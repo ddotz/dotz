@@ -339,7 +339,7 @@ export function extractTransparentPng(
 	const engine = opts?.engine ?? "auto";
 	const tolerance = Math.max(4, Math.min(120, Math.round(opts?.tolerance ?? 28)));
 	const feather = opts?.feather ?? 1;
-	const timeoutMs = opts?.timeoutMs ?? 30_000;
+	const timeoutMs = opts?.timeoutMs ?? 90_000;
 
 	const initial = inspectPngAlpha(resolvedInput);
 	if (initial.isPng && initial.hasTransparency) {

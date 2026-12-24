@@ -71,6 +71,7 @@ export type BuildLayersDeps = {
 		editUrl: string;
 		object: FlowDetectedObject;
 		outputPath: string;
+		historyIndex?: number;
 		timeoutMs: number;
 		exportResolution?: string;
 		allowPaidExport?: boolean;
@@ -100,11 +101,38 @@ function copyAtomic(sourcePath: string, targetPath: string): void {
 	renameSync(tmp, targetPath);
 }
 
+function writeBackgroundPngAtomic(sourcePath: string, targetPath: string): void {
+	if (inspectPngAlpha(sourcePath).isPng) {
+		copyAtomic(sourcePath, targetPath);
+		return;
+	}
+	mkdirSync(dirname(targetPath), { recursive: true });
+	const tmp = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp.png`;
+	const conv = Bun.spawnSync(["magick", sourcePath, `PNG24:${tmp}`], {
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 30_000,
+	});
+	if (conv.exitCode === 0 && existsSync(tmp)) {
+		renameSync(tmp, targetPath);
+		return;
+	}
+	if (existsSync(tmp)) {
+		try {
+			unlinkSync(tmp);
+		} catch (err) {
+			void err;
+		}
+	}
+	copyAtomic(sourcePath, targetPath);
+}
+
 function resolveTargetAsset(
 	dataDir: string,
 	projectId?: string,
 	assetId?: string,
 	version?: number,
+	requestedObjects?: string[],
 ): { project: FlowProject; asset: FlowAsset } | null {
 	let project: FlowProject | null = null;
 	if (projectId) {
@@ -113,14 +141,34 @@ function resolveTargetAsset(
 		project = listProjects(dataDir).find(p => p.assets.some(a => a.assetId === assetId)) ?? null;
 	}
 	if (!project) return null;
-	const asset =
-		version !== undefined
-			? project.assets.find(a => a.version === version && (!assetId || a.assetId === assetId))
-			: assetId
-				? [...project.assets].reverse().find(a => a.assetId === assetId)
-				: project.assets[project.assets.length - 1];
-	if (!asset) return null;
-	return { project, asset };
+	if (version !== undefined) {
+		const exact = project.assets.find(a => a.version === version && (!assetId || a.assetId === assetId));
+		return exact ? { project, asset: exact } : null;
+	}
+	const pool = assetId ? project.assets.filter(a => a.assetId === assetId) : project.assets;
+	if (pool.length === 0) return null;
+	const wants = (requestedObjects ?? []).map(s => s.trim().toLowerCase()).filter(Boolean);
+	if (wants.length > 0) {
+		let best: FlowAsset | null = null;
+		let bestHits = -1;
+		for (const candidate of pool) {
+			const names = new Set((candidate.objects ?? []).map(o => o.name.toLowerCase()));
+			const hits = wants.filter(w => names.has(w)).length;
+			if (hits > bestHits) {
+				bestHits = hits;
+				best = candidate;
+			}
+		}
+		if (best && bestHits > 0) return { project, asset: best };
+	}
+	const latest = pool[pool.length - 1]!;
+	if (pool.length > 1) {
+		const sameAsset = pool.filter(a => a.assetId === latest.assetId);
+		if (sameAsset.length > 1 && /remove background|extract object/i.test(latest.prompt)) {
+			return { project, asset: sameAsset[0]! };
+		}
+	}
+	return { project, asset: latest };
 }
 
 function defaultInspectObjects(opts: {
@@ -161,8 +209,9 @@ function defaultExtractObjectLayer(opts: {
 				kind: "image",
 				prompt: attemptPrompt,
 				aspect: opts.asset.aspect,
-				objectAction: "extract_object",
+				objectAction: "remove_bg",
 				objectName: opts.object.name,
+				historyIndex: Math.max(0, opts.asset.version - 1),
 				transform: {
 					objectName: opts.object.name,
 					srcBbox: opts.object.bbox,
@@ -198,6 +247,7 @@ function defaultDeleteObjectFromAsset(opts: {
 	editUrl: string;
 	object: FlowDetectedObject;
 	outputPath: string;
+	historyIndex?: number;
 	timeoutMs: number;
 	exportResolution?: string;
 	allowPaidExport?: boolean;
@@ -225,6 +275,7 @@ function defaultDeleteObjectFromAsset(opts: {
 				aspect: opts.asset.aspect,
 				objectAction: "delete",
 				objectName: opts.object.name,
+				historyIndex: opts.historyIndex,
 				transform: {
 					objectName: opts.object.name,
 					srcBbox: opts.object.bbox,
@@ -274,7 +325,7 @@ function selectTargetObjects(
 }
 
 export function runLayersPipeline(opts: BuildLayersOptions, deps?: BuildLayersDeps): BuildLayersResult {
-	const resolved = resolveTargetAsset(opts.dataDir, opts.projectId, opts.assetId, opts.version);
+	const resolved = resolveTargetAsset(opts.dataDir, opts.projectId, opts.assetId, opts.version, opts.objects);
 	if (!resolved) {
 		return {
 			ok: false,
@@ -382,6 +433,7 @@ export function runLayersPipeline(opts: BuildLayersOptions, deps?: BuildLayersDe
 			editUrl: curEditUrl,
 			object: obj,
 			outputPath: bgStepPath,
+			historyIndex: i === 0 ? Math.max(0, asset.version - 1) : undefined,
 			timeoutMs,
 			exportResolution: opts.exportResolution,
 			allowPaidExport: opts.allowPaidExport,
@@ -399,7 +451,7 @@ export function runLayersPipeline(opts: BuildLayersOptions, deps?: BuildLayersDe
 	}
 
 	const bgFinalPath = join(outDir, "background.png");
-	copyAtomic(latestBgFile, bgFinalPath);
+	writeBackgroundPngAtomic(latestBgFile, bgFinalPath);
 	const bgAlpha = inspectPngAlpha(bgFinalPath);
 
 	for (const tmpName of [

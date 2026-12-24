@@ -76,6 +76,18 @@ try {
     return;
   }
 
+  if (typeof CFG.historyIndex === "number" && CFG.historyIndex >= 0) {
+    const hRegion = tab.getByRole("region", { name: /기록|History/i }).first();
+    if (await hRegion.isVisible({ timeout: 2500 }).catch(() => false)) {
+      const tiles = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
+      const cnt = await tiles.count().catch(() => 0);
+      if (CFG.historyIndex < cnt) {
+        await tiles.nth(CFG.historyIndex).click({ force: true }).catch(() => false);
+        await sleep(1500);
+      }
+    }
+  }
+
   let createdNewProject = false;
   if (!/\\/project\\/[^/?#]+/.test(tab.url())) {
     const newBtn = tab.getByRole("button", { name: /새 프로젝트|New project/i }).first();
@@ -102,11 +114,11 @@ ${renameProjectTitleHelperSource()}
   const beforeTiles = await collectTileSignatures(tab);
   const beforeTileLabels = new Set(beforeTiles.map((t) => t.label));
 
-  await configureSettings(tab);
-
   const promptTarget = await locateGeneratePromptBox(tab);
-  const promptBox = promptTarget.box;
-  await fillGeneratePrompt(tab, promptTarget, CFG.kind, CFG.prompt);
+  if (!promptTarget.isAgentChat) {
+    await configureSettings(tab);
+  }
+  const promptBox = await fillGeneratePrompt(tab, promptTarget, CFG.kind, CFG.prompt);
   await sleep(300);
 
   const genBtn = await resolveGenerateSubmitButton(tab);
@@ -272,6 +284,7 @@ export function buildEditScript(opts: {
 	transform?: FlowTransform;
 	objectAction?: FlowObjectAction;
 	objectName?: string;
+	historyIndex?: number;
 	hasUserInstruction?: boolean;
 	exportResolution?: string;
 	allowPaidExport?: boolean;
@@ -288,6 +301,7 @@ export function buildEditScript(opts: {
 		transform: opts.transform ?? null,
 		objectAction: opts.objectAction ?? "edit",
 		objectName: opts.objectName ?? "",
+		historyIndex: typeof opts.historyIndex === "number" && opts.historyIndex >= 0 ? Math.floor(opts.historyIndex) : -1,
 		hasUserInstruction: Boolean(opts.hasUserInstruction),
 		exportResolution: opts.exportResolution ?? "",
 		allowPaidExport: Boolean(opts.allowPaidExport),
@@ -307,28 +321,6 @@ const mapPt = (pt, box) => {
     x: box.x + (nx / 1000) * box.width,
     y: box.y + (ny / 1000) * box.height,
   };
-};
-
-const collectHistoryCount = async (p) => {
-  return await p.evaluate(() => {
-    const region = document.querySelector('[role="region"][aria-label*="기록"], [role="region"][aria-label*="History" i], [aria-label="기록"], [aria-label="History" i]');
-    if (!region) return 0;
-    const items = region.querySelectorAll('button, a, [role="button"], [role="option"], [role="listitem"], [role="group"]');
-    return items.length;
-  }).catch(() => 0);
-};
-
-const clickNewestHistoryItem = async (p) => {
-  const region = p.getByRole("region", { name: /기록|History/i }).first();
-  const visible = await region.isVisible().catch(() => false);
-  if (!visible) return false;
-  const items = region.locator('button, a, [role="button"], [role="option"], [role="group"]');
-  const count = await items.count().catch(() => 0);
-  if (count <= 0) return false;
-  const target = items.nth(count - 1);
-  await target.click({ force: true }).catch(() => false);
-  await sleep(1200);
-  return true;
 };
 
 const snapshotCanvasSig = async (p) => {
@@ -391,6 +383,18 @@ try {
     return;
   }
 
+  if (typeof CFG.historyIndex === "number" && CFG.historyIndex >= 0) {
+    const hRegion = tab.getByRole("region", { name: /기록|History/i }).first();
+    if (await hRegion.isVisible({ timeout: 2500 }).catch(() => false)) {
+      const tiles = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
+      const cnt = await tiles.count().catch(() => 0);
+      if (CFG.historyIndex < cnt) {
+        await tiles.nth(CFG.historyIndex).click({ force: true }).catch(() => false);
+        await sleep(1500);
+      }
+    }
+  }
+
   const beforeUrl = tab.url();
   const beforeIds = extractFlowIds(beforeUrl);
   let beforeHistoryCount = await collectHistoryCount(tab);
@@ -399,7 +403,7 @@ try {
   let submitted = false;
   const genBtn = tab.getByRole("button", { name: /생성 시작|Generate/i }).first();
   const applyChangesBtn = tab.locator("button").filter({ hasText: /변경사항.*적용|Apply\\s+\\d+\\s+change|Apply\\s+changes?/i }).first();
-  const floatingDoneBtn = tab.locator('button:not([aria-label="수정 완료"]):not([aria-label="Done editing" i])').filter({ hasText: /^완료$|^Done$/i }).first();
+  const floatingDoneBtn = tab.locator('button:not([aria-label="수정 완료"]):not([aria-label="Done editing" i])').filter({ hasText: /^완료$|^Done$/i }).last();
 
   const submitPendingEdit = async () => {
     if ((await applyChangesBtn.isVisible().catch(() => false)) && !(await applyChangesBtn.isDisabled().catch(() => true))) {
@@ -532,7 +536,11 @@ try {
       emitResult({ ok: false, reason: "policy_blocked", message: refusal.message, url: tab.url() });
       return;
     }
-    const busy = await tab.locator('[role="progressbar"], [aria-busy="true"]').first().isVisible().catch(() => false);
+    const progressBusy = await tab.locator('[role="progressbar"], [aria-busy="true"]').first().isVisible().catch(() => false);
+    const dlBtnCheck = tab.getByRole("button", { name: /미디어 다운로드|Download/i }).first();
+    const dlVisible = await dlBtnCheck.isVisible().catch(() => false);
+    const dlDisabled = dlVisible ? await dlBtnCheck.isDisabled().catch(() => false) : false;
+    const busy = progressBusy || dlDisabled;
     if (busy) sawBusy = true;
 
     const curIds = extractFlowIds(tab.url());
@@ -550,7 +558,6 @@ try {
       break;
     }
     const elapsed = Date.now() - clickedAt;
-    const dlVisible = await tab.getByRole("button", { name: /미디어 다운로드|Download/i }).first().isVisible().catch(() => false);
     const curCanvasSig = await snapshotCanvasSig(tab);
     if (elapsed >= 5000 && dlVisible && !busy && (sawBusy || (beforeCanvasSig && curCanvasSig && curCanvasSig !== beforeCanvasSig))) {
       updated = true;
@@ -561,6 +568,14 @@ try {
   if (!updated) {
     emitResult({ ok: false, reason: "timeout", url: tab.url(), message: "Timed out waiting for edited asset" });
     return;
+  }
+
+  if (CFG.objectAction === "extract_object") {
+    const postIds = extractFlowIds(tab.url());
+    const postHistory = await collectHistoryCount(tab);
+    if ((!postIds.assetId || postIds.assetId === beforeIds.assetId) && postHistory <= beforeHistoryCount) {
+      await openExtractedLibraryAsset(tab, beforeIds.projectId, beforeIds.assetId);
+    }
   }
 
   const dlInfo = await downloadFromEdit(tab, CFG.outputPath, 75000, {
@@ -618,6 +633,18 @@ try {
   if (gate.blocked) {
     emitResult({ ok: false, reason: gate.reason, url: gate.url });
     return;
+  }
+
+  if (typeof CFG.historyIndex === "number" && CFG.historyIndex >= 0) {
+    const hRegion = tab.getByRole("region", { name: /기록|History/i }).first();
+    if (await hRegion.isVisible({ timeout: 2500 }).catch(() => false)) {
+      const tiles = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
+      const cnt = await tiles.count().catch(() => 0);
+      if (CFG.historyIndex < cnt) {
+        await tiles.nth(CFG.historyIndex).click({ force: true }).catch(() => false);
+        await sleep(1500);
+      }
+    }
   }
 
   const beforeIds = extractFlowIds(tab.url());

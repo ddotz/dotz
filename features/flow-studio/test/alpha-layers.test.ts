@@ -322,6 +322,16 @@ describe("transparent prompt and REPL script selectors", () => {
 		expect(transparent.prompt).toMatch(/shadow/i);
 		expect(transparent.koSummary).toContain("투명");
 		expect(normal.prompt).not.toContain("#FFFFFF");
+
+		const whiteSubject = compileImagePrompt({
+			subject: "무광 흰색 세라믹 머그컵",
+			aspect: "1:1",
+			style: "photoreal",
+			transparent: true,
+		});
+		expect(whiteSubject.prompt).toContain("single isolated subject");
+		expect(whiteSubject.prompt).not.toContain("#FFFFFF");
+		expect(whiteSubject.prompt).toMatch(/#14213D|deep studio navy|contrasting/i);
 	});
 
 	test("buildGenerateScript supports both new agent chat /image input and legacy textbox selector", () => {
@@ -334,6 +344,9 @@ describe("transparent prompt and REPL script selectors", () => {
 		});
 		expect(script).toContain("목표를 설명하고");
 		expect(script).toContain("/image");
+		expect(script).toContain("이미지를 설명하세요");
+		expect(script).toContain("locateDirectPromptBox");
+		expect(script).toContain("const promptBox = await fillGeneratePrompt(");
 		expect(script).toContain("무엇을 만들고 싶으신가요|What would you like to create");
 		expect(() => new Function(`return (async () => {\n${script}\n});`)).not.toThrow();
 	});
@@ -348,6 +361,9 @@ describe("transparent prompt and REPL script selectors", () => {
 			outputPath: "/tmp/nobg.png",
 		});
 		expect(removeBgScript).toContain('button[aria-label="추출"]');
+		expect(removeBgScript).toContain("selectPrimaryForegroundObject");
+		expect(removeBgScript).toContain(".extract-panel button");
+		expect(removeBgScript).toContain('img[alt*="타일"]');
 		expect(removeBgScript).toContain("배경");
 		expect(removeBgScript).toContain("Remove");
 		expect(removeBgScript).toContain("NB3");
@@ -363,9 +379,12 @@ describe("transparent prompt and REPL script selectors", () => {
 			objectAction: "extract_object",
 			objectName: "Teapot",
 			transform: { objectName: "Teapot", srcBbox: [300, 350, 600, 750], dstBbox: [300, 350, 600, 750] },
+			historyIndex: 0,
 			outputPath: "/tmp/teapot.png",
 		});
 		expect(extractScript).toContain("selectNativeObject");
+		expect(extractScript).toContain('"historyIndex":0');
+		expect(extractScript).toContain("openExtractedLibraryAsset");
 		expect(extractScript).toContain('button[aria-label="추출"]');
 		expect(extractScript).toContain("추출");
 		expect(extractScript).toContain("NB3");
@@ -478,6 +497,76 @@ describe("layers separation pipeline and CLI flags", () => {
 		expect(mug.bbox).toEqual([580, 420, 780, 720]);
 		expect(mug.rgbaVerified).toBe(true);
 		expect(inspectPngAlpha(mug.path).rgbaVerified).toBe(true);
+	});
+
+	test("runLayersPipeline selects base version containing requested objects and converts JPEG background to real PNG", () => {
+		const dir = makeTempDir();
+		const srcV1 = join(dir, "v1-scene.png");
+		const srcV2 = join(dir, "v2-cutout.png");
+		const bgPng = makeOpaqueRgbSubjectPng(24, 24, [150, 120, 90], [180, 140, 100]);
+		writeFileSync(srcV1, bgPng);
+		writeFileSync(srcV2, bgPng);
+
+		const bgJpg = join(dir, "inpaint.jpg");
+		const mk = Bun.spawnSync(["magick", srcV1, "-quality", "92", bgJpg], { stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+		expect(mk.exitCode).toBe(0);
+
+		recordAsset(
+			dir,
+			{ projectId: "proj-multi-ver", projectUrl: "https://flow.google.com/project/proj-multi-ver", title: "Multi Ver" },
+			{
+				assetId: "asset-base",
+				kind: "image",
+				version: 1,
+				prompt: "Table with Teapot and Mug",
+				editUrl: "https://flow.google.com/project/proj-multi-ver/edit/asset-base",
+				localPath: srcV1,
+				aspect: "16:9",
+				objects: [
+					{ name: "Teapot", bbox: [150, 300, 500, 800] },
+					{ name: "Mug", bbox: [600, 450, 820, 820] },
+				],
+			},
+		);
+		recordAsset(
+			dir,
+			{ projectId: "proj-multi-ver", projectUrl: "https://flow.google.com/project/proj-multi-ver", title: "Multi Ver" },
+			{
+				assetId: "asset-base",
+				kind: "image",
+				version: 2,
+				parentAssetId: "asset-base",
+				prompt: "Remove background via Flow native NB3",
+				editUrl: "https://flow.google.com/project/proj-multi-ver/edit/asset-base",
+				localPath: srcV2,
+				aspect: "16:9",
+				objects: [{ name: "Teapot", bbox: [150, 300, 500, 800] }],
+			},
+		);
+
+		const seenHistoryIdx: Array<number | undefined> = [];
+		const outDir = join(dir, "layers-out");
+		const res = runLayersPipeline(
+			{ dataDir: dir, projectId: "proj-multi-ver", objects: ["Teapot", "Mug"], outDir },
+			{
+				alphaEngine: "pure",
+				extractObjectLayer: ({ asset, outputPath }) => {
+					expect(asset.version).toBe(1);
+					writeFileSync(outputPath, encodeRgbaPng(24, 24, makeSolidRgbaBuffer(24, 24, (x, y) => (x >= 6 && x < 18 && y >= 6 && y < 18 ? [200, 50, 50, 255] : [0, 0, 0, 0]))));
+					return { ok: true, filePath: outputPath };
+				},
+				deleteObjectFromAsset: ({ editUrl, historyIndex, outputPath }) => {
+					seenHistoryIdx.push(historyIndex);
+					writeFileSync(outputPath, readFileSync(bgJpg));
+					return { ok: true, filePath: outputPath, editUrl };
+				},
+			},
+		);
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		expect(res.manifest.version).toBe(1);
+		expect(seenHistoryIdx).toEqual([0, undefined]);
+		expect(inspectPngAlpha(res.manifest.layers[0]!.path).isPng).toBe(true);
 	});
 
 	test("parseArgv and CLI smoke tests handle transparent, remove-bg, extract-object, and layers", () => {

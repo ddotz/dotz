@@ -332,12 +332,19 @@ export function compileImagePrompt(spec: {
 		...(spec.avoid ?? []).map(v => v.trim()).filter(Boolean),
 	];
 
+	const hasLightSubject = /(흰|백색|하얀|아이보리|크림|은색|화이트|순백|\bwhite\b|\bivory\b|\bcream\b|\bsnow\b|\bsilver\b|\bpearl\b|\balabaster\b|\bporcelain\b)/i.test(
+		spec.subject,
+	);
+	const cutoutBgSpec = hasLightSubject
+		? "completely flat, uniform solid contrasting deep studio navy (#14213D) background"
+		: "completely flat, uniform solid pure white (#FFFFFF) studio background";
+
 	const promptLines = [
 		`Subject: ${spec.subject.trim()}.`,
 		`Framing & Composition: ${framing}, composed specifically for a ${aspect} frame.`,
 		...(transparent
 			? [
-				"Background & Cutout Isolation: Single isolated subject on a completely flat, uniform solid pure white (#FFFFFF) studio background with zero shadows, zero props, and clean cutout edges.",
+				`Background & Cutout Isolation: Single isolated subject on a ${cutoutBgSpec} with zero shadows, zero props, and clean cutout edges.`,
 			]
 			: []),
 		`Visual Style: ${styleInfo.en}.`,

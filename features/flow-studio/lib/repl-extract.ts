@@ -94,23 +94,39 @@ const locateGeneratePromptBox = async (p) => {
   return { box: legacyBox, isAgentChat: false };
 };
 
+const locateDirectPromptBox = async (p, fallbackBox) => {
+  const directRoleBox = p.getByRole("textbox", {
+    name: /이미지를 설명하세요|동영상을 설명하세요|Describe (?:your )?(?:image|video)|무엇을 만들고 싶으신가요|What would you like to create/i,
+  }).first();
+  if (await directRoleBox.isVisible({ timeout: 2500 }).catch(() => false)) {
+    return directRoleBox;
+  }
+  const visibleBox = p.locator('[role="textbox"][contenteditable="true"], textarea, [role="textbox"]').first();
+  if (await visibleBox.isVisible({ timeout: 2000 }).catch(() => false)) {
+    return visibleBox;
+  }
+  return fallbackBox;
+};
+
 const fillGeneratePrompt = async (p, target, kind, rawPrompt) => {
   const clean = String(rawPrompt || "").replace(/\\s*\\n+\\s*/g, " ").trim();
   if (!target.isAgentChat) {
     await fillFlowTextbox(p, target.box, clean);
-    return;
+    return target.box;
   }
   const slashCmd = kind === "video" ? "/video" : "/image";
   const modeChip = p.getByRole("button", { name: kind === "video" ? /^\\/video$|^동영상$|^Video$/i : /^\\/image$|^이미지$|^Image$/i }).first();
   const hasSlashPrefix = /^\\/(?:image|video)\\b/i.test(clean);
   if (await clickIfVisible(modeChip, 1000)) {
-    await sleep(250);
-    await fillFlowTextbox(p, target.box, clean);
-    return;
+    await sleep(300);
+    await configureSettings(p);
+    const activeBox = await locateDirectPromptBox(p, target.box);
+    await fillFlowTextbox(p, activeBox, clean);
+    return activeBox;
   }
   if (hasSlashPrefix) {
     await fillFlowTextbox(p, target.box, clean);
-    return;
+    return target.box;
   }
   await dismissFlowOverlays(p);
   await target.box.waitFor({ state: "visible", timeout: 15000 });
@@ -124,20 +140,23 @@ const fillGeneratePrompt = async (p, target, kind, rawPrompt) => {
   await p.keyboard.press("Backspace").catch(() => false);
   await sleep(100);
   await p.keyboard.insertText(slashCmd).catch(() => false);
-  await sleep(350);
+  await sleep(450);
   const slashOpt = p.locator('[role="option"], [role="menuitem"]').filter({ hasText: new RegExp(slashCmd.replace("/", "\\\\/"), "i") }).first();
-  if (await clickIfVisible(slashOpt, 1200)) {
-    await sleep(200);
-    await p.keyboard.insertText(clean).catch(() => false);
-    await sleep(200);
-  } else {
-    await p.keyboard.insertText(" " + clean).catch(() => false);
-    await sleep(200);
+  if (await clickIfVisible(slashOpt, 1500)) {
+    await sleep(400);
+    await configureSettings(p);
+    const activeBox = await locateDirectPromptBox(p, target.box);
+    await fillFlowTextbox(p, activeBox, clean);
+    return activeBox;
   }
-  const currentText = await target.box.evaluate((el) => ("value" in el ? String(el.value || "") : (el.innerText || el.textContent || "")).trim()).catch(() => "");
+  await p.keyboard.insertText(" " + clean).catch(() => false);
+  await sleep(200);
+  const activeBox = await locateDirectPromptBox(p, target.box);
+  const currentText = await activeBox.evaluate((el) => ("value" in el ? String(el.value || "") : (el.innerText || el.textContent || "")).trim()).catch(() => "");
   if (!currentText) {
-    await fillFlowTextbox(p, target.box, slashCmd + " " + clean);
+    await fillFlowTextbox(p, activeBox, slashCmd + " " + clean);
   }
+  return activeBox;
 };
 
 const resolveGenerateSubmitButton = async (p) => {
@@ -156,6 +175,89 @@ const resolveGenerateSubmitButton = async (p) => {
 
 export function nativeExtractHelpersSource(): string {
 	return `
+const collectHistoryCount = async (p) => {
+  return await p.evaluate(() => {
+    const region = document.querySelector('[role="region"][aria-label*="기록"], [role="region"][aria-label*="History" i], [aria-label="기록"], [aria-label="History" i]');
+    if (!region) return 0;
+    const tileImgs = region.querySelectorAll('img[alt*="타일"], img[alt*="tile" i]');
+    if (tileImgs.length > 0) return tileImgs.length;
+    const items = region.querySelectorAll('button, a, [role="button"], [role="option"], [role="listitem"], [role="group"]');
+    return items.length;
+  }).catch(() => 0);
+};
+
+const clickNewestHistoryItem = async (p) => {
+  const region = p.getByRole("region", { name: /기록|History/i }).first();
+  const visible = await region.isVisible().catch(() => false);
+  if (!visible) return false;
+  const tileImgs = region.locator('img[alt*="타일"], img[alt*="tile" i]');
+  const tileCount = await tileImgs.count().catch(() => 0);
+  if (tileCount > 0) {
+    await tileImgs.nth(tileCount - 1).click({ force: true }).catch(() => false);
+    await sleep(1200);
+    return true;
+  }
+  const items = region.locator('button, a, [role="button"], [role="option"], [role="group"]');
+  const count = await items.count().catch(() => 0);
+  if (count <= 0) return false;
+  const target = items.nth(count - 1);
+  await target.click({ force: true }).catch(() => false);
+  await sleep(1200);
+  return true;
+};
+
+const openExtractedLibraryAsset = async (p, projectId, prevAssetId) => {
+  if (!projectId) return false;
+  await p.goto("https://flow.google.com/project/" + projectId, { waitUntil: "domcontentloaded" });
+  const tile = p.locator('img[alt*="타일"], img[alt*="tile" i]').first();
+  if (!(await tile.waitFor({ state: "visible", timeout: 12000 }).then(() => true).catch(() => false))) {
+    return false;
+  }
+  await sleep(800);
+  await tile.click({ force: true }).catch(() => false);
+  const navDeadline = Date.now() + 12000;
+  while (Date.now() < navDeadline) {
+    await sleep(400);
+    const ids = extractFlowIds(p.url());
+    if (ids.assetId && ids.assetId !== prevAssetId) {
+      await sleep(1500);
+      return true;
+    }
+  }
+  return false;
+};
+
+const selectPrimaryForegroundObject = async (p, aspectStr) => {
+  await enterImageEditMode(p);
+  let scan = await scanDetectedObjectNodes(p, aspectStr);
+  for (let attempt = 0; attempt < 5 && scan.items.length === 0; attempt++) {
+    await sleep(300);
+    scan = await scanDetectedObjectNodes(p, aspectStr);
+  }
+  if (!scan.items.length) return false;
+  const bgRe = /^(background|sky|wall|window|ceiling|floor|ground|table|wooden table|desk|curtain|backdrop|surface|room)$/i;
+  const fgItems = scan.items.filter((it) => !bgRe.test(String(it.name || "").trim()));
+  const pool = fgItems.length > 0 ? fgItems : scan.items;
+  let best = pool[0];
+  let bestScore = -Infinity;
+  for (const it of pool) {
+    const [x1, y1, x2, y2] = it.bbox;
+    const area = Math.max(1, (x2 - x1) * (y2 - y1));
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const dist = Math.hypot(cx - 500, cy - 500);
+    const score = area / 10000 - dist / 40;
+    if (score > bestScore) {
+      bestScore = score;
+      best = it;
+    }
+  }
+  const btn = p.locator("button[aria-label]").nth(best.domIndex);
+  await btn.click({ force: true });
+  await sleep(400);
+  return true;
+};
+
 const runNativeExtractAction = async (p, action, opts, floatingDoneBtn, submitPendingEdit) => {
   if (action === "extract_object") {
     const sel = await selectNativeObject(
@@ -175,6 +277,28 @@ const runNativeExtractAction = async (p, action, opts, floatingDoneBtn, submitPe
       }
     }
     await sleep(300);
+  } else if (action === "remove_bg") {
+    const extractCheck = p.locator(
+      '.mode-pill-row button[aria-label="추출"], .mode-pill-row button[aria-label="Extract" i]'
+    ).first();
+    if (!(await extractCheck.isVisible({ timeout: 800 }).catch(() => false))) {
+      let selected = false;
+      if (opts.objectName || opts.srcBbox) {
+        const sel = await selectNativeObject(
+          p,
+          { objectName: opts.objectName || "", srcBbox: opts.srcBbox || false },
+          opts.aspect || "",
+        );
+        selected = Boolean(sel.found);
+      }
+      if (!selected) {
+        selected = await selectPrimaryForegroundObject(p, opts.aspect || "");
+      }
+      if (!selected && opts.fallbackRegion) {
+        await replayCanvasSelection(p, opts.fallbackRegion);
+      }
+      await sleep(300);
+    }
   }
 
   const extractPill = p.locator(
@@ -193,17 +317,17 @@ const runNativeExtractAction = async (p, action, opts, floatingDoneBtn, submitPe
   let clickedAction = false;
   if (action === "remove_bg") {
     const removeBgBtn = p.getByRole("button", { name: /배경\\s*삭제\\s*NB3|배경\\s*삭제|Remove\\s*background\\s*NB3|Remove\\s*background/i }).first();
-    clickedAction = await clickIfVisible(removeBgBtn, 5000, true);
+    clickedAction = (await clickIfVisible(removeBgBtn, 5000, false)) || (await clickIfVisible(removeBgBtn, 2000, true));
   } else {
     const nb3Btn = p.getByRole("button", { name: /추출\\s*NB3|Extract\\s*NB3/i })
       .filter({ hasNotText: /배경\\s*삭제|Remove\\s*background/i })
       .first();
-    clickedAction = await clickIfVisible(nb3Btn, 4000, true);
+    clickedAction = (await clickIfVisible(nb3Btn, 4000, false)) || (await clickIfVisible(nb3Btn, 2000, true));
     if (!clickedAction) {
       const plainBtn = p.locator('button:not([aria-label="추출"]):not([aria-label="Extract" i])')
         .filter({ hasText: /^추출$|^Extract$/i })
         .last();
-      clickedAction = await clickIfVisible(plainBtn, 3000, true);
+      clickedAction = (await clickIfVisible(plainBtn, 3000, false)) || (await clickIfVisible(plainBtn, 1500, true));
     }
   }
   if (!clickedAction) {
@@ -214,13 +338,26 @@ const runNativeExtractAction = async (p, action, opts, floatingDoneBtn, submitPe
     };
   }
 
-  await sleep(800);
-  if (await floatingDoneBtn.isVisible().catch(() => false)) {
-    await floatingDoneBtn.click({ force: true }).catch(() => false);
+  await sleep(500);
+  const extractDoneBtn = p.locator('.extract-panel button').filter({ hasText: /^완료$|^Done$/i }).last();
+  let clickedDone = false;
+  if (await extractDoneBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+    for (let i = 0; i < 10; i++) {
+      if (!(await extractDoneBtn.isDisabled().catch(() => false))) break;
+      await sleep(200);
+    }
+    clickedDone = await extractDoneBtn.click().then(() => true).catch(() => false);
+    if (!clickedDone) {
+      clickedDone = await extractDoneBtn.click({ force: true }).then(() => true).catch(() => false);
+    }
     await sleep(800);
   }
-  await submitPendingEdit();
-  return { ok: true, transformApplied: true, submitted: true };
+  if (!clickedDone && (await floatingDoneBtn.isVisible().catch(() => false))) {
+    clickedDone = await floatingDoneBtn.click({ force: true }).then(() => true).catch(() => false);
+    await sleep(800);
+  }
+  const submittedNow = await submitPendingEdit();
+  return { ok: true, transformApplied: true, submitted: clickedDone || submittedNow };
 };
 `.trim();
 }

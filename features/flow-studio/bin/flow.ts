@@ -414,6 +414,7 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 				transform,
 				objectAction,
 				objectName: targetObjName,
+				historyIndex: strFlag(flags, "version") ? Math.max(0, parent.version - 1) : undefined,
 				hasUserInstruction: Boolean(instruction),
 				exportResolution: strFlag(flags, "export-resolution"),
 				allowPaidExport: boolFlag(flags, "allow-paid-export"),
