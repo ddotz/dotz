@@ -474,6 +474,26 @@ test("watchdog is cleared on stop, ignores stale process timers, and restarts cl
 	expect(s.agent()).toBe(b);
 });
 
+test("each restart in a row for a turn that never starts waits twice as long, up to 16 minutes, and a turn that starts resets the wait", async () => {
+	const { o, agent, turn, sessionFile } = setup();
+	const MIN = 60_000;
+	const restartsAfter = async (minutes: number) => {
+		o.deliver("hello", true);
+		const waiting = agent();
+		await waiting.push({ type: "session", ref: sessionFile });
+		await advance(minutes * MIN - 1000);
+		expect(waiting.killed, `before ${minutes} min`).toBe(0);
+		await advance(2000);
+		await flush();
+		expect(waiting.killed, `after ${minutes} min`).toBe(1);
+		expect(agent()).not.toBe(waiting);
+	};
+	for (const minutes of [2, 4, 8, 16, 16]) await restartsAfter(minutes);
+	o.deliver("hello", true);
+	await turn({ type: "assistant", text: "ok", stop: "stop" });
+	await restartsAfter(2);
+});
+
 test("agy conv-session rotates stale parked session with handover, rotates idle conv-session past 80K, and defers fresh boot unless open requests exist on rotate", async () => {
 	const agyFake: RuntimeAdapter = {
 		id: "agy",

@@ -16,7 +16,7 @@ import type { OrchError } from "./orch-error.ts";
 import { createOrchEvents } from "./orch-events.ts";
 import { createOrchRecovery, type OrchRecovery } from "./orch-recovery.ts";
 import { createOrchSpawn } from "./orch-spawn.ts";
-import { createOrchState, KEEPALIVE_FROM_MS, KEEPALIVE_MAX, KEEPALIVE_TO_MS, keepaliveErrorDropped, MAX_RESTARTS, type OrchOpts, PROBE_TEXT, RESTART_WINDOW_MS, type Saved, WATCHDOG_MS } from "./orch-state.ts";
+import { createOrchState, KEEPALIVE_FROM_MS, KEEPALIVE_MAX, KEEPALIVE_TO_MS, keepaliveErrorDropped, MAX_RESTARTS, type OrchOpts, PROBE_TEXT, RESTART_WINDOW_MS, type Saved, startWaitMs } from "./orch-state.ts";
 import { createPromptSync } from "./orchestrator-parts.ts";
 import { createOwnerCancel, stopFound, type StopFound } from "./ownerstop.ts";
 import { anthropicUsage } from "./providers.ts";
@@ -107,9 +107,10 @@ export function createOrchestrator(opts: OrchOpts) {
 		s.watchdog = setTimeout(() => {
 			s.watchdog = undefined;
 			if (!target || s.proc !== target) return;
+			s.unstartedRestarts++;
 			log(`${who} did not start a turn after a delivery; restarting it`);
 			restartWhenFree("did not start a turn after a delivery");
-		}, WATCHDOG_MS);
+		}, startWaitMs(s.unstartedRestarts));
 	}
 
 	function killHard(old: AgentProcess): void {

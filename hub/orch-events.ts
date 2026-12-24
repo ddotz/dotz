@@ -62,6 +62,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					stuck.begin();
 					s.unstarted.length = 0;
 					clearTimeout(s.watchdog);
+					s.unstartedRestarts = 0;
 					recovery.clearTransientTimer();
 					break;
 				case "turn_end":
