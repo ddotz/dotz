@@ -267,7 +267,8 @@ export const authHeld = (target: string): boolean => authHolds(target, authWait)
 // with no model turn; one gateway line says what happened. A pick on a card being revised is refused there (409 revising) and told.
 async function cardChatAnswer(target: string, b: Burst): Promise<void> {
 	const replies = useReplies()!, head = b.events[0]!;
-	const cards = replies.open(convOfTarget(target));
+	// Only a card already up when he wrote it: one the queue showed while the message waited here is not the one he answered.
+	const written = String(head.written ?? head.ts), cards = replies.open(convOfTarget(target)).filter(c => !c.asked || c.asked <= written);
 	// A quote names its card by the post's ts (web) or a Discord message id; a quote of anything else is about no card.
 	const said = (head.reply as { id?: unknown } | undefined)?.id;
 	const quoted = typeof said === "string" && said ? (cards.find(c => c.asked === said || c.posts?.includes(said))?.ref ?? said) : undefined;
@@ -297,7 +298,8 @@ export function flush(target: string): void {
 	const session = convs.forTarget(target)?.o;
 	// A card's own option typed out ("1) 보내기") about the conversation's open reply card: run by code, no model turn. Every other word reaches the model,
 	// which reads it from the conversation (the reply intent design); a pick that names no card comes back here once, marked, as an ordinary turn.
-	if (!b.cardsRead && b.events.length === 1 && !head.attachments?.length && head.author !== AGENT_AUTHOR && useReplies() && ownerPick(String(head.text ?? "")))
+	// A button's or messenger number's answer carries the same words but already answered its own card: read here again, it approved the next one (2026-12-24).
+	if (!b.cardsRead && b.events.length === 1 && !isButtonPick(head) && !head.attachments?.length && head.author !== AGENT_AUTHOR && useReplies() && ownerPick(String(head.text ?? "")))
 		return void cardChatAnswer(target, b);
 	const errAnswer = session?.orch.error && b.events.length === 1 ? errorAnswer(String(head.text ?? "")) : undefined;
 	if (errAnswer) return void answerOrchError(target, errAnswer, session!, b.replyTo);
@@ -499,7 +501,7 @@ export function flushQueue(target: string): void {
 			for (const i of items) {
 				const event = { ts: now(), kind: "message", source: "web", channel: "web", author: i.author ?? "local", text: i.text, mid: i.id, ...(i.cid ? { cid: i.cid } : {}) };
 				emit("inbox", event);
-				b.events.push(event);
+				b.events.push({ ...event, written: i.ts });
 				b.replyTo = i.id;
 				lastOwner.set("web", i.id);
 			}
