@@ -10,8 +10,8 @@ import { clock, flush } from "./runtime/test-clock.ts";
 
 const BARE = "provider  model  context  max-out  thinking  images\nanthropic-subscription  claude-opus-5-5  1M  128K  yes  yes\n";
 const row = (id: string) => `anthropic-subscription  ${id}  1M  128K  yes  yes\n`;
-// OmO lists the Mythos models here, so dotz has none to add to models.json (the last test lists without them).
-let TABLE = BARE + ["claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"].map(row).join("");
+// OmO lists every model dotz would add here, so dotz has none to add to models.json (the last test lists without them).
+let TABLE = BARE + ["claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-6"].map(row).join("");
 const OMP_JSON = JSON.stringify({ models: [{ kind: "chat", selector: "anthropic/claude-opus-5-5", provider: "anthropic", reasoning: true }] });
 let spawns = 0;
 let gate: Promise<void> | undefined;
@@ -85,14 +85,14 @@ test("a model added to the agent's models.json is listed at the next ask, not 10
 	expect(spawns).toBeGreaterThan(0);
 });
 
-test("the Mythos models OmO's Claude login lacks are written to models.json and the next ask reads the list again", async () => {
+test("the models OmO's Claude login lacks are written to models.json and the next ask reads the list again", async () => {
 	const models = join(dirname(auth), "models.json");
 	rmSync(models, { force: true });
 	TABLE = BARE;
 	login();
 	await availableModels();
 	const ids = JSON.parse(readFileSync(models, "utf8")).providers["anthropic-subscription"].models.map((m: { id: string }) => m.id);
-	expect(ids).toEqual(["claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"]);
+	expect(ids).toEqual(["claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-6"]);
 	TABLE = BARE + ids.map(row).join("");
 	spawns = 0;
 	clock.now += 1000;
@@ -106,7 +106,7 @@ test("the Mythos models OmO's Claude login lacks are written to models.json and 
 });
 
 test("stale-while-revalidate returns cached models immediately on expired TTL and refreshes in background, while forgetProviderReads forces a fresh read", async () => {
-	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2");
+	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2") + row("claude-opus-5-6");
 	forgetProviderReads();
 	const initial = await availableModels();
 	expect(initial.map(m => m.selector)).not.toContain("anthropic/claude-sonnet-6");
@@ -132,7 +132,7 @@ test("stale-while-revalidate returns cached models immediately on expired TTL an
 	expect(freshReply.map(m => m.selector)).toContain("anthropic/claude-sonnet-6");
 
 	// Explicit invalidation still forces a blocking fresh read.
-	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2");
+	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2") + row("claude-opus-5-6");
 	forgetProviderReads();
 	spawns = 0;
 	const forced = await availableModels();
