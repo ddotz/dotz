@@ -2,12 +2,19 @@
 // every other word reaches the model with the card note, and the model's markers act through the reply flow: a send only as a confirm card.
 import { afterEach, expect, test } from "bun:test";
 import { CARDS_LEAD } from "./approval-queue.ts";
+import { webAnswer } from "./approval-wire.ts";
 import { convs } from "./convsessions.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { emit, emitDelivery, onEmit, type HubEvent } from "./events.ts";
-import { bursts, flush, intake } from "./intake.ts";
+import { bursts, flush, flushQueue, intake } from "./intake.ts";
+import { answerAsk, setAskApplier } from "./messenger.ts";
+import { allNotices, resetNoticesForTest } from "./notices.ts";
+import { enqueue } from "./queue.ts";
 import { createReplyActions, setReplies, type ActCtx, type ActResult, type OpenCard, type ReplyDeps } from "./reply-actions.ts";
+import { orch } from "./orchestrator.ts";
 import { awaiting, convOfTarget, out, queue } from "./outbound.ts";
+import { replies } from "./reply-wire.ts";
+import { deliverAnswer } from "./routes.ts";
 import { addDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 
 type Replies = ReturnType<typeof createReplyActions>;
@@ -30,7 +37,7 @@ function fake(cards: OpenCard[], o: { confirm?: ActResult } = {}) {
 	return { acts, confirms, actedOnce };
 }
 const say = (target: string, text: string, mid = "m1", reply?: string) => {
-	intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: target, author: "local", text, mid, ...(reply ? { reply: { id: reply, author: "", content: "카드" } } : {}) }, target, mid);
+	intake({ ts: iso(Date.now()), kind: "message", source: "web", channel: target, author: "local", text, mid, ...(reply ? { reply: { id: reply, author: "", content: "카드" } } : {}) }, target, mid);
 	flush(target);
 };
 // The owner's message `mid` in `target` as the inbox keeps it: what the model's answer names.
@@ -107,6 +114,41 @@ test("a typed 1) 보내기 quoting an older card's post sends that card when two
 	const f = fake([...openIn("RD00001", "ch:91031", asked), ...openIn("RD00002", "ch:91031", iso(Date.now() - 1000))]);
 	say("ch:91031", "1) 보내기", "m1", asked);
 	expect(await f.actedOnce).toEqual({ ref: "RD00001", action: "send" });
+});
+
+// 2026-12-24: a press on the first card was read again, once its burst settled, as words typed about the card the queue had shown meanwhile.
+test("one messenger 1 on the first of two queued cards answers that card only: the next card stays open", async () => {
+	resetNoticesForTest();
+	const card = (ref: string, name: string) => `[ask] ${name}\n${draftApprovalBlock({ to: "친구", toLabel: "받는이", body: name, ref, question: "이 글 보낼까요?" })}`;
+	const stateOf = (ref: string) => allNotices().find(n => n.decision?.draft?.ref === ref)?.decision?.state;
+	const acts: Promise<ActResult>[] = [];
+	setReplies({ ...replies, act: (...a: Parameters<Replies["act"]>) => (acts.push(replies.act(...a)), acts.at(-1)!) });
+	setAskApplier((id, body, login) => webAnswer(id, body, login, a => deliverAnswer({ ...a, login })));
+	await out("web", card("hand-a", "카드A"), undefined, { source: "orchestrator" });
+	await out("web", card("hand-b", "카드B"), undefined, { source: "orchestrator" });
+	expect([stateOf("hand-a"), stateOf("hand-b")]).toEqual(["open", undefined]);
+	const shown = new Promise<void>(r => onEmit(e => void (e.kind === "out" && String(e.text).includes("(hand-b)") && r())));
+	expect(await answerAsk("web", "1", "jandi:1")).toBe(true);
+	await shown;
+	flush("web");
+	await Promise.all(acts);
+	expect([stateOf("hand-a"), stateOf("hand-b"), acts.length]).toEqual(["answered", "open", 0]);
+	resetNoticesForTest();
+});
+
+test("a typed 1) 보내기 never sends a card shown after it was written", () => {
+	const late = fake(openIn("RL00001", "ch:91081", iso(Date.now() + 60_000)));
+	say("ch:91081", "1) 보내기");
+	expect([late.acts, awaiting.get("ch:91081")?.map(w => w.ref)]).toEqual([[], ["m1"]]);
+});
+
+test("a typed 1) 보내기 that waited in the web queue never sends a card shown while it waited", () => {
+	orch.status = "idle";
+	const item = enqueue("main", "1) 보내기", "local");
+	const queued = fake(openIn("RL00002", convOfTarget("web"), item.ts));
+	item.ts = iso(Date.parse(item.ts) - 1000);
+	flushQueue("main");
+	expect([queued.acts, awaiting.get("web")?.some(w => w.ref === item.id)]).toEqual([[], true]);
 });
 
 test("a marker line in the orchestrator's answer runs the revise and is not shown", async () => {
