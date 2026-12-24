@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { measureMobile, measureMotion, measureRaw, prepCss } from "./measure-more.ts";
+import { measureWrap } from "./measure-wrap.ts";
 import { decodePng, measureRegionContrast, type Rect, type Rgb } from "../lib/png-contrast.ts";
 
 export const RULES: Record<string, { w: number; label: string }> = {
@@ -27,6 +28,8 @@ export const RULES: Record<string, { w: number; label: string }> = {
 	"body-size": { w: 1, label: "글자 크기" },
 	"line-height": { w: 1, label: "줄 간격" },
 	"line-length": { w: 1, label: "한 줄 길이" },
+	"line-break-cjk": { w: 1, label: "어절 중간 줄바꿈" },
+	"line-orphan": { w: 1, label: "짧은 외톨이 줄" },
 	"overflow-x": { w: 1.5, label: "가로 넘침" },
 	"zoom-lock": { w: 1, label: "확대 잠금" },
 	"safe-area": { w: 0.5, label: "안전 영역에 cover 없음" },
@@ -695,7 +698,7 @@ async function main() {
 				await withTimeout(view.evaluate("document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1)))))"), 10000, "글꼴 기다리기");
 				for (const c of COMBOS.filter((x) => x.w === w)) {
 					const cfg = { scheme: c.scheme, touch: w === 390 && c.scheme === "light", narrow: w === 390 };
-					const raw = await withTimeout(view.evaluate(`(() => { const K = (${kit})(${JSON.stringify(cfg)}); (${measureA})(K); (${measureB})(K); (${prepCss})(K); (${measureMobile})(K); (${measureMotion})(K); (${measureRaw})(K); return JSON.stringify({ swapped: K.swapped, unread: K.unread, hits: K.hits, imageBackedTexts: K.imageBackedTexts || [] }); })()`), 60000, "측정");
+					const raw = await withTimeout(view.evaluate(`(() => { const K = (${kit})(${JSON.stringify(cfg)}); (${measureA})(K); (${measureB})(K); (${measureWrap})(K); (${prepCss})(K); (${measureMobile})(K); (${measureMotion})(K); (${measureRaw})(K); return JSON.stringify({ swapped: K.swapped, unread: K.unread, hits: K.hits, imageBackedTexts: K.imageBackedTexts || [] }); })()`), 60000, "측정");
 					const out = JSON.parse(String(raw)) as PageOut;
 					swappedMax = Math.max(swappedMax, out.swapped);
 					unreadMax = Math.max(unreadMax, out.unread);
