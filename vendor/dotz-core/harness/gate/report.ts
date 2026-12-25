@@ -79,8 +79,8 @@ export function askedScriptOf(text: string): Script | undefined {
 }
 
 /** The script `replyLanguage` in machine-rules.json pins every reply to (`ko` is hangul, `en` is latin); undefined when it is not set, and then the prompts decide. */
-export function pinnedScript(): Script | undefined {
-	const pinned = replyLanguage();
+export function pinnedScript(rulesDir?: string): Script | undefined {
+	const pinned = replyLanguage(rulesDir);
 	return pinned === undefined ? undefined : pinned === "ko" ? "hangul" : "latin";
 }
 

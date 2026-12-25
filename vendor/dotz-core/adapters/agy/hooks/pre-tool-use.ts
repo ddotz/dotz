@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
-import { checkAgyWorkerCall } from "./lib/briefs-agy.ts";
 import { logHookError, type PreToolUseInput, runHook } from "./lib/io.ts";
+import { rulesDir } from "./lib/paths.ts";
 import { loadConversationState, saveConversationState } from "./lib/state.ts";
-import { classifyTool, commandOf, targetPathOf, toOmpToolCall } from "./lib/tool-map.ts";
+import { classifyTool, commandCwdOf, commandOf, targetPathOf, toOmpToolCall } from "./lib/tool-map.ts";
 import { inDotz } from "../../../harness/gate/host.ts";
 import { deletionProblem } from "../../../harness/guard/deletion.ts";
 import { externalAction } from "../../../harness/guard/eval-scan.ts";
@@ -11,7 +11,7 @@ import { failureStreak, pollingProblem } from "../../../harness/guard/loops.ts";
 import { machineRuleProblem } from "../../../harness/guard/machine-rules.ts";
 import { openMistakeProblem } from "../../../harness/guard/open-mistakes.ts";
 import { detectCycle, REPEAT_ESCALATION_ATTEMPTS, REPEAT_HISTORY, REPEAT_WINDOW_MS, type RepeatCall, repeatArgsDigest, repeatBlockReason, repeatStopReason, requiredLaps } from "../../../harness/guard/repeat.ts";
-import { capturePreEdit, ensureBaseline, findGitRoot, isReadOnlyShell, probeShell } from "../../../harness/hosts/session.ts";
+import { isReadOnlyShell } from "../../../harness/hosts/readonly.ts";
 
 interface PreToolDecision {
 	decision: "allow" | "deny" | "ask" | "force_ask";
@@ -44,7 +44,7 @@ await runHook<PreToolUseInput, PreToolDecision>("PreToolUse", { decision: "allow
 			const deletionDeny = deletionProblem(cmd, cwd, homedir());
 			if (deletionDeny) return { decision: "deny", reason: deletionDeny };
 
-			const machineDeny = machineRuleProblem(cmd);
+			const machineDeny = machineRuleProblem(cmd, rulesDir());
 			if (machineDeny) return { decision: "deny", reason: machineDeny };
 
 			if (isSleepLoop(cmd)) {
@@ -64,12 +64,14 @@ await runHook<PreToolUseInput, PreToolDecision>("PreToolUse", { decision: "allow
 	// 4. Worker brief validation & footer injection (invoke_subagent / swarm.add)
 	let overwrite: Record<string, unknown> | undefined;
 	if (kind === "subagent" || kind === "swarm") {
+		const { checkAgyWorkerCall } = await import("./lib/briefs-agy.ts");
 		const verdict = checkAgyWorkerCall(toolName, args, cwd);
 		if (verdict.deny) return { decision: "deny", reason: verdict.deny };
 		overwrite = verdict.overwrite;
 	}
 
-	const needsTexts = kind === "edit" || kind === "write";
+	const gateDisabled = process.env.DONE_GATE_DISABLED === "1";
+	const needsTexts = !gateDisabled && (kind === "edit" || kind === "write");
 	const state = loadConversationState(convId, needsTexts);
 	let stateDirty = false;
 
@@ -84,22 +86,24 @@ await runHook<PreToolUseInput, PreToolDecision>("PreToolUse", { decision: "allow
 			}
 		}
 		const callId = String(input.toolCall?.id ?? "");
-		if (callId && !isReadOnlyShell(cmd)) {
+		if (!gateDisabled && callId && !isReadOnlyShell(cmd)) {
+			const { cachedGitRoot, ensureBaseline, findGitRoot, probeShell } = await import("../../../harness/hosts/session.ts");
 			const signal = AbortSignal.timeout(6_000);
-			const repo = await findGitRoot(cwd, signal);
+			const targetCwd = commandCwdOf(args, cwd);
+			const repo = cachedGitRoot(state.baselines, targetCwd) ?? (await findGitRoot(targetCwd, signal));
 			if (repo) await ensureBaseline(state, repo, signal);
-			const failures = await probeShell(state, callId, signal, cwd);
+			const failures = await probeShell(state, callId, signal, { cwd: targetCwd, command: cmd });
 			if (failures.length > 0) logHookError("PreToolUse shell probe", failures.join("; "));
 			stateDirty = true;
 		}
 	}
 
-	// Capture pre-edit baseline before edit_file / write_file modifies disk
-	if (kind === "edit" || kind === "write") {
+	if (!gateDisabled && (kind === "edit" || kind === "write")) {
 		const absPath = targetPathOf(args, cwd);
 		if (absPath) {
+			const { cachedGitRoot, capturePreEdit, ensureBaseline, findGitRoot } = await import("../../../harness/hosts/session.ts");
 			const signal = AbortSignal.timeout(4_000);
-			const repo = await findGitRoot(absPath, signal);
+			const repo = cachedGitRoot(state.baselines, absPath) ?? (await findGitRoot(absPath, signal));
 			if (repo) {
 				const baseline = await ensureBaseline(state, repo, signal);
 				capturePreEdit(baseline, repo, absPath);
@@ -149,6 +153,9 @@ await runHook<PreToolUseInput, PreToolDecision>("PreToolUse", { decision: "allow
 		}
 	}
 
-	if (stateDirty) saveConversationState(state, needsTexts);
+	if (stateDirty) {
+		state.closed = false;
+		saveConversationState(state, needsTexts);
+	}
 	return overwrite ? { decision: "allow", overwrite } : { decision: "allow" };
 });

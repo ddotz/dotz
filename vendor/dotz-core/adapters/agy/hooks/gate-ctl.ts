@@ -9,7 +9,7 @@ import { baseRef } from "../../../harness/gate/snapshot.ts";
 import { hasRuleKit } from "../../../harness/gate/stages.ts";
 import { AST_GREP } from "../../../harness/gate/types.ts";
 import { machineRules } from "../../../harness/guard/machine-rules.ts";
-import { HARNESS_ROOT, PLUGIN_DATA, PLUGIN_ROOT, PRINCIPLES_DIR, initHarnessEnv } from "./lib/paths.ts";
+import { HARNESS_ROOT, PLUGIN_DATA, PLUGIN_ROOT, PRINCIPLES_DIR, initHarnessEnv, rulesDir } from "./lib/paths.ts";
 import { loadConversationState, saveConversationState } from "./lib/state.ts";
 import { ackCoreRules, syncPlugin } from "./sync.ts";
 
@@ -32,7 +32,7 @@ async function main(): Promise<void> {
 			harnessRootExists: existsSync(HARNESS_ROOT),
 			astGrep: AST_GREP,
 			astGrepExists: existsSync(AST_GREP),
-			machineRules: machineRules(),
+			machineRules: machineRules(rulesDir()),
 			bundledPrinciples: principles,
 			...(repo
 				? {

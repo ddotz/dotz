@@ -77,7 +77,7 @@ export class BaseTexts {
 
 	/** After the command that `before` preceded: every file it changed that the session never changed takes its content now as its base text. */
 	async move(before: Snapshot, signal: AbortSignal): Promise<void> {
-		const after = await takeSnapshot(this.repo, signal);
+		const after = await takeSnapshot(this.repo, signal, before);
 		const files = changedFiles(before, after, await committedFiles(this.repo, before.head, after.head, signal)).filter(file => !this.changed.has(file));
 		await mapLimit(files, SAVE_CONCURRENCY, async file => this.keep(file, await hashFile(this.repo, file, signal), signal));
 		await this.moveRebaseOnto(before, after, signal);
@@ -92,7 +92,7 @@ export class BaseTexts {
 	 * content at the new HEAD. The session never changed it.
 	 */
 	async moveBrought(before: Snapshot, startedAt: number, signal: AbortSignal): Promise<void> {
-		const after = await takeSnapshot(this.repo, signal);
+		const after = await takeSnapshot(this.repo, signal, before);
 		if (after.head === before.head || after.head === "none") return;
 		if (await committedBefore(this.repo, after.head, startedAt, signal)) {
 			const files = (await committedFiles(this.repo, before.head, after.head, signal)).filter(file => !this.changed.has(file) && !Object.hasOwn(after.dirty, file));

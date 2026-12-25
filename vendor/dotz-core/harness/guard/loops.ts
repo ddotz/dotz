@@ -58,13 +58,27 @@ const shown = (command: string): string => {
 	return flat.length > SHOWN_COMMAND ? `${flat.slice(0, SHOWN_COMMAND)}...` : flat;
 };
 
+const SEARCH_NO_MATCH_HEADS: Record<string, true> = { rg: true, grep: true, egrep: true, fgrep: true, "git grep": true };
+const BARE_EXIT_ONE = /^(?:(?:command\s+)?exited\s+with\s+)?exit\s+(?:status|code)\s+1$/i;
+
+function isSearchNoMatch(outcome: BashOutcome): boolean {
+	if (outcome.exitCode !== 1) return false;
+	const line = outcome.firstErrorLine.trim();
+	if (line !== "" && !BARE_EXIT_ONE.test(line)) return false;
+	return SEARCH_NO_MATCH_HEADS[headKey(outcome.command)] === true;
+}
+
 /** Counts the trailing failures of `history` that share one key (head, exit code, normalized first error line). Three in a row give a notice to write the root cause; when `next` has the head of that streak, the fourth try is blocked. A success or a different key resets the streak. */
 export function failureStreak(history: readonly BashOutcome[], next: string): { notice?: string; block?: string } {
 	const last = history[history.length - 1];
-	if (last === undefined || last.exitCode === 0) return {};
+	if (last === undefined || last.exitCode === 0 || isSearchNoMatch(last)) return {};
 	const key = failureKey(last);
 	let run = 1;
-	while (run < history.length && history[history.length - 1 - run].exitCode !== 0 && failureKey(history[history.length - 1 - run]) === key) run++;
+	while (run < history.length) {
+		const prev = history[history.length - 1 - run];
+		if (prev.exitCode === 0 || isSearchNoMatch(prev) || failureKey(prev) !== key) break;
+		run++;
+	}
 	if (run < STREAK) return {};
 	const head = headKey(last.command);
 	const what = `\`${shown(last.command)}\` (exit ${last.exitCode}, "${last.firstErrorLine.trim()}")`;

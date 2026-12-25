@@ -17,10 +17,10 @@ export interface MachineRules {
 const ALL_OFF: MachineRules = { bunOnly: false, noChrome: false };
 
 /** The rules switched on by `<harnessDir()>/machine-rules.json` (`{"bunOnly": boolean, "noChrome": boolean}`), read on every call. A missing, unparsable or wrongly shaped file turns every rule off. */
-export function machineRules(): MachineRules {
+export function machineRules(rulesDir = harnessDir()): MachineRules {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(readFileSync(join(harnessDir(), "machine-rules.json"), "utf8"));
+		parsed = JSON.parse(readFileSync(join(rulesDir, "machine-rules.json"), "utf8"));
 	} catch {
 		return ALL_OFF;
 	}
@@ -85,8 +85,8 @@ export function mainCheckoutExcluded(folder: string): boolean {
  * AGENTS.md machine rules, enforced for every agent on a machine whose `machine-rules.json` turns them on (see `machineRules`): bun is the only package manager (`bunOnly`), and Google Chrome.app must not be launched (`noChrome`; under the Kaku terminal it aborts in TransformProcessType and loop-crashes Chrome; use the aside CLI).
  * Matched on the command word of each simple command, so quoted mentions (rg 'npm install', commit messages) pass.
  */
-export function machineRuleProblem(command: string): string | undefined {
-	const { bunOnly, noChrome } = machineRules();
+export function machineRuleProblem(command: string, rulesDir?: string): string | undefined {
+	const { bunOnly, noChrome } = machineRules(rulesDir);
 	if (!bunOnly && !noChrome) return undefined;
 	for (const { words } of shellSegments(command)) {
 		const found = commandHead(words);

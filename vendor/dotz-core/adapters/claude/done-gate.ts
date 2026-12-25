@@ -8,8 +8,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { inDotz } from "../../harness/gate/host.ts";
-import { promptScriptOf, type Script } from "../../harness/gate/report.ts";
-import { capturePreEdit, emptyGateState, ensureBaseline, findGitRoot, type HostGateState, isReadOnlyShell, probeShell, recordShellWrites, recordToolCall, repoRelativePath, withFileLock } from "../../harness/hosts/session.ts";
+import { pinnedScript, promptScriptOf, type Script } from "../../harness/gate/report.ts";
+import { cachedGitRoot, capturePreEdit, emptyGateState, ensureBaseline, findGitRoot, type HostGateState, isReadOnlyShell, probeShell, recordShellWrites, recordToolCall, repoRelativePath, withFileLock } from "../../harness/hosts/session.ts";
 import { judgeStop } from "../../harness/hosts/stop.ts";
 import { log, STATE_DIR } from "./log.ts";
 
@@ -170,7 +170,7 @@ export async function onPrompt(input: Input, state: DoneGateState): Promise<Outp
   }
   state.turn = crypto.randomUUID();
   state.closed = false;
-  state.userScript = promptScriptOf(prompt);
+  state.userScript = pinnedScript() ?? promptScriptOf(prompt);
   state.todoRefusals = 0;
   state.gate.baselines = {};
   state.gate.sourceWrites = {};
@@ -189,16 +189,16 @@ export async function onPreTool(input: Input, state: DoneGateState): Promise<voi
     const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
     if (isReadOnlyShell(command)) return;
     const signal = AbortSignal.timeout(6_000);
-    const repo = input.cwd ? await findGitRoot(input.cwd, signal) : undefined;
+    const repo = input.cwd ? (cachedGitRoot(state.gate.baselines, input.cwd) ?? (await findGitRoot(input.cwd, signal))) : undefined;
     if (repo) await ensureBaseline(state.gate, repo, signal);
-    const failures = await probeShell(state.gate, input.tool_use_id, signal, input.cwd);
+    const failures = await probeShell(state.gate, input.tool_use_id, signal, { cwd: input.cwd, command });
     if (failures.length > 0) log({ hook: "done-gate", mode: "pre", session: input.session_id, shellProbeFailures: failures });
     return;
   }
   const path = EDIT_TOOLS[input.tool_name ?? ""] ? editedPath(input.tool_input, input.cwd ?? process.cwd()) : undefined;
   if (!path) return;
   const signal = AbortSignal.timeout(8_000);
-  const repo = await findGitRoot(path, signal);
+  const repo = cachedGitRoot(state.gate.baselines, path) ?? (await findGitRoot(path, signal));
   if (!repo) return;
   capturePreEdit(await ensureBaseline(state.gate, repo, signal), repo, path);
 }
@@ -210,7 +210,7 @@ export async function onPostTool(input: Input, state: DoneGateState): Promise<vo
   const path = EDIT_TOOLS[tool] ? editedPath(toolInput, input.cwd ?? process.cwd()) : undefined;
   if (path) {
     const signal = AbortSignal.timeout(8_000);
-    const repo = await findGitRoot(path, signal);
+    const repo = cachedGitRoot(state.gate.baselines, path) ?? (await findGitRoot(path, signal));
     const rel = repo ? repoRelativePath(repo, path) : undefined;
     if (repo && rel) {
       await ensureBaseline(state.gate, repo, signal);
@@ -229,6 +229,10 @@ export async function onPostTool(input: Input, state: DoneGateState): Promise<vo
 export async function onStop(input: Input, state: DoneGateState, transcript: string): Promise<Output> {
   if (process.env.DONE_GATE_DISABLED === "1") {
     state.closed = true;
+    state.gate.shellProbes = {};
+    state.gate.shellProbeAt = {};
+    state.gate.shellProbeCwd = {};
+    state.gate.shellProbeStashes = undefined;
     return {};
   }
   if ((input.background_tasks ?? []).some(t => t.status === "running")) return {};
@@ -246,12 +250,16 @@ export async function onStop(input: Input, state: DoneGateState, transcript: str
     conversationId: input.session_id ?? "unknown",
     turnKey: state.turn,
     reply,
-    userScript: state.userScript,
+    userScript: pinnedScript() ?? state.userScript,
     askRefusal,
     signal: AbortSignal.timeout(STOP_BUDGET_MS),
   });
   if (verdict.kind === "refuse") return { decision: "block", reason: verdict.reason };
   state.closed = true;
+  state.gate.shellProbes = {};
+  state.gate.shellProbeAt = {};
+  state.gate.shellProbeCwd = {};
+  state.gate.shellProbeStashes = undefined;
   return verdict.notice ? { systemMessage: verdict.notice } : {};
 }
 

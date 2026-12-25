@@ -11,10 +11,10 @@ export interface NoticeText {
 	ko: string;
 }
 
-function ruleOf(name: "noticeLanguage" | "replyLanguage"): unknown {
+function ruleOf(name: "noticeLanguage" | "replyLanguage", rulesDir = harnessDir()): unknown {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(readFileSync(join(harnessDir(), "machine-rules.json"), "utf8"));
+		parsed = JSON.parse(readFileSync(join(rulesDir, "machine-rules.json"), "utf8"));
 	} catch {
 		return undefined;
 	}
@@ -22,13 +22,13 @@ function ruleOf(name: "noticeLanguage" | "replyLanguage"): unknown {
 }
 
 /** The language of the notices the user sees: `noticeLanguage` in `<harnessDir()>/machine-rules.json` ("en" or "ko"), read on every call; English when the file or the field is missing or holds anything else. Messages for the agent (refusal reasons, additionalContext) stay English. */
-export function noticeLanguage(): NoticeLanguage {
-	return ruleOf("noticeLanguage") === "ko" ? "ko" : "en";
+export function noticeLanguage(rulesDir?: string): NoticeLanguage {
+	return ruleOf("noticeLanguage", rulesDir) === "ko" ? "ko" : "en";
 }
 
 /** The language every reply of this machine must be in: `replyLanguage` in `<harnessDir()>/machine-rules.json` ("en" or "ko"), read on every call; undefined (the prompts decide) when the file or the field is missing or holds anything else. */
-export function replyLanguage(): NoticeLanguage | undefined {
-	const value = ruleOf("replyLanguage");
+export function replyLanguage(rulesDir?: string): NoticeLanguage | undefined {
+	const value = ruleOf("replyLanguage", rulesDir);
 	return value === "ko" || value === "en" ? value : undefined;
 }
 

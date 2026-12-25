@@ -55,7 +55,7 @@ async function codeProblemsOf(state: HostGateState, signal: AbortSignal): Promis
 		if (!existsSync(repo)) continue;
 		const sessionOwned = new Set([...baseline.toolEdited, ...baseline.bashWrote]);
 		if (sessionOwned.size === 0) continue;
-		const now = await takeSnapshot(repo, signal);
+		const now = await takeSnapshot(repo, signal, baseline.snapshot);
 		const committed = await committedFiles(repo, baseline.snapshot.head, now.head, signal);
 		const touched = changedFiles(baseline.snapshot, now, committed).filter(f => sessionOwned.has(f));
 		const agreeing = acceptedGateFiles(repo);

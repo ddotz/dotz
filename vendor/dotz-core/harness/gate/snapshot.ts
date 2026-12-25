@@ -21,6 +21,7 @@ export interface Snapshot {
 	head: string;
 	tree: string;
 	dirty: Record<string, string>;
+	dirtyStats?: Record<string, [number, number]>;
 }
 
 /** The commit or tree a diff against this snapshot's HEAD starts from: the empty tree for a repo without commits. */
@@ -86,26 +87,52 @@ function linkTarget(path: string): string {
 	}
 }
 
-/** A content hash; a file over 1 MiB is identified by size and mtime instead, and an unreadable one by the same. Rejects as soon as `signal` aborts. */
-export async function hashFile(repo: string, file: string, signal: AbortSignal): Promise<string> {
+const STAT_CACHE_GUARD_MS = 50;
+
+interface HashedFile {
+	hash: string;
+	stat?: [number, number];
+}
+
+async function hashFileWithStat(
+	repo: string,
+	file: string,
+	signal: AbortSignal,
+	cachedHash?: string,
+	cachedStat?: readonly [number, number],
+): Promise<HashedFile> {
 	signal.throwIfAborted();
 	const path = join(repo, file);
 	let stat: Stats;
 	try {
 		stat = lstatSync(path);
 	} catch {
-		return "deleted";
+		return { hash: "deleted" };
 	}
-	if (stat.isSymbolicLink()) return linkTarget(path);
-	if (stat.isDirectory()) return "dir";
-	if (!stat.isFile()) return "special";
-	if (stat.size > MAX_HASHED_BYTES) return `large:${stat.size}:${stat.mtimeMs}`;
+	if (stat.isSymbolicLink()) return { hash: linkTarget(path) };
+	if (stat.isDirectory()) return { hash: "dir" };
+	if (!stat.isFile()) return { hash: "special" };
+	if (stat.size > MAX_HASHED_BYTES) return { hash: `large:${stat.size}:${stat.mtimeMs}` };
+	if (
+		cachedHash !== undefined &&
+		cachedStat !== undefined &&
+		cachedStat[0] === stat.size &&
+		cachedStat[1] === stat.mtimeMs &&
+		(stat.mtimeMs % 1 !== 0 || Date.now() - stat.mtimeMs > STAT_CACHE_GUARD_MS)
+	) {
+		return { hash: cachedHash, stat: [stat.size, stat.mtimeMs] };
+	}
 	try {
-		return await contentHash(path, signal);
+		return { hash: await contentHash(path, signal), stat: [stat.size, stat.mtimeMs] };
 	} catch (error) {
 		signal.throwIfAborted();
-		return isRecord(error) && error.code === "ENOENT" ? "deleted" : `unreadable:${stat.size}:${stat.mtimeMs}`;
+		return { hash: isRecord(error) && error.code === "ENOENT" ? "deleted" : `unreadable:${stat.size}:${stat.mtimeMs}` };
 	}
+}
+
+/** A content hash; a file over 1 MiB is identified by size and mtime instead, and an unreadable one by the same. Rejects as soon as `signal` aborts. */
+export async function hashFile(repo: string, file: string, signal: AbortSignal): Promise<string> {
+	return (await hashFileWithStat(repo, file, signal)).hash;
 }
 
 /** Runs `fn` over `items` with at most `limit` calls in flight and returns the results in the order of `items`. */
@@ -120,11 +147,22 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
 	return out;
 }
 
-export async function takeSnapshot(repo: string, signal: AbortSignal): Promise<Snapshot> {
+export async function takeSnapshot(repo: string, signal: AbortSignal, previous?: Snapshot): Promise<Snapshot> {
 	const [head, tree, status] = await Promise.all([gitRef(repo, "HEAD", signal), gitRef(repo, "HEAD^{tree}", signal), git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], signal)]);
 	const files = [...new Set(parseStatus(status))];
-	const hashes = await mapLimit(files, HASH_CONCURRENCY, file => hashFile(repo, file, signal));
-	return { head, tree, dirty: Object.fromEntries(files.map((file, i) => [file, hashes[i]])) };
+	const hashed = await mapLimit(files, HASH_CONCURRENCY, file => hashFileWithStat(repo, file, signal, previous?.dirty[file], previous?.dirtyStats?.[file]));
+	const dirty: Record<string, string> = {};
+	const dirtyStats: Record<string, [number, number]> = {};
+	let hasStats = false;
+	for (let i = 0; i < files.length; i++) {
+		dirty[files[i]] = hashed[i].hash;
+		const st = hashed[i].stat;
+		if (st !== undefined) {
+			dirtyStats[files[i]] = st;
+			hasStats = true;
+		}
+	}
+	return hasStats ? { head, tree, dirty, dirtyStats } : { head, tree, dirty };
 }
 
 export async function committedFiles(repo: string, from: string, to: string, signal: AbortSignal): Promise<string[]> {

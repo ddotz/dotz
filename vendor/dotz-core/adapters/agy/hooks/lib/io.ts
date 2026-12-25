@@ -1,8 +1,9 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { withFileLock } from "../../../../harness/hosts/session.ts";
 import { PLUGIN_DATA, initHarnessEnv } from "./paths.ts";
 import { stateFilePath } from "./state.ts";
+
+const MAX_HOOK_LOG_BYTES = 5 * 1024 * 1024;
 
 export interface BaseHookInput {
 	conversationId?: string;
@@ -45,12 +46,22 @@ export interface StopInput extends BaseHookInput {
 	continuationActive?: boolean;
 }
 
+function rotateHookLog(file: string): void {
+	try {
+		if (statSync(file).size >= MAX_HOOK_LOG_BYTES) renameSync(file, `${file}.1`);
+	} catch {
+		return;
+	}
+}
+
 export function logHookError(hook: string, error: unknown): void {
 	try {
 		const dir = join(PLUGIN_DATA, "harness", "logs");
 		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "agy-hooks-errors.log");
+		rotateHookLog(file);
 		const msg = error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ""}` : String(error);
-		appendFileSync(join(dir, "agy-hooks-errors.log"), `[${new Date().toISOString()}] ${hook}: ${msg}\n`, "utf8");
+		appendFileSync(file, `[${new Date().toISOString()}] ${hook}: ${msg}\n`, "utf8");
 	} catch {
 		return;
 	}
@@ -74,6 +85,7 @@ export async function runHook<T extends BaseHookInput, R extends object>(
 	try {
 		const input = await readHookInput<T>();
 		if (!shouldSkip?.(input)) {
+			const { withFileLock } = await import("../../../../harness/hosts/session.ts");
 			output = await withFileLock(`${stateFilePath(input.conversationId || "default")}.lock`, async () => handler(input));
 		}
 	} catch (error) {

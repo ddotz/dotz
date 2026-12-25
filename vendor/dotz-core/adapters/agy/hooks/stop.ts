@@ -1,7 +1,7 @@
+import { inDotz } from "../../../harness/gate/host.ts";
 import { type StopInput, logHookError, runHook } from "./lib/io.ts";
-import { loadConversationState, saveConversationState } from "./lib/state.ts";
-import { judgeStop } from "../../../harness/hosts/stop.ts";
-import { readTranscriptSummary } from "./lib/transcript.ts";
+import { rulesDir } from "./lib/paths.ts";
+import { hasSessionOwned, hydrateConversationTexts, loadConversationState, saveConversationState } from "./lib/state.ts";
 
 interface StopOutput {
 	decision?: "continue" | "allow";
@@ -19,24 +19,49 @@ function formatAgyAskRefusal(lines: string[]): string {
 	].join("\n");
 }
 
-await runHook<StopInput, StopOutput>("Stop", {}, async (input) => {
-	if (process.env.DONE_GATE_DISABLED === "1") return {};
-	if (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return {};
+function shouldSkipStop(input: StopInput): boolean {
+	if (process.env.DONE_GATE_DISABLED === "1") return true;
+	if (input.fullyIdle === false) return true;
+	if (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return true;
+	if (inDotz() && !process.env.DOTZ_LANE) return true;
+	return false;
+}
 
-	const convId = input.conversationId || "default";
-	const state = loadConversationState(convId, true);
-	const transcript = readTranscriptSummary(input.transcriptPath, input.lastUserInput);
-	const verdict = await judgeStop({
-		state,
-		conversationId: convId,
-		turnKey: transcript.turnKey,
-		reply: transcript.lastReply,
-		userScript: transcript.userScript,
-		askRefusal: formatAgyAskRefusal,
-		signal: AbortSignal.timeout(STOP_TIMEOUT_MS),
-	});
-	saveConversationState(state, true);
-	if (verdict.kind === "refuse") return { decision: "continue", reason: verdict.reason };
-	if (verdict.notice) logHookError("Stop notice", verdict.notice);
-	return {};
-});
+await runHook<StopInput, StopOutput>(
+	"Stop",
+	{},
+	async (input) => {
+		const convId = input.conversationId || "default";
+		const state = loadConversationState(convId, false);
+		if (!state.waiver && hasSessionOwned(state)) hydrateConversationTexts(state);
+		const [{ judgeStop }, { pinnedScript }, { readTranscriptSummary }] = await Promise.all([
+			import("../../../harness/hosts/stop.ts"),
+			import("../../../harness/gate/report.ts"),
+			import("./lib/transcript.ts"),
+		]);
+		const pinned = pinnedScript(rulesDir());
+		const needUserScript = !inDotz() && pinned === undefined;
+		const transcript = readTranscriptSummary(input.transcriptPath, input.lastUserInput, { needUserScript });
+		const verdict = await judgeStop({
+			state,
+			conversationId: convId,
+			turnKey: transcript.turnKey,
+			reply: transcript.lastReply,
+			userScript: pinned ?? transcript.userScript,
+			askRefusal: formatAgyAskRefusal,
+			signal: AbortSignal.timeout(STOP_TIMEOUT_MS),
+		});
+		if (verdict.kind === "allow") {
+			state.closed = true;
+			state.shellProbes = {};
+			state.shellProbeAt = {};
+			state.shellProbeCwd = {};
+			state.shellProbeStashes = undefined;
+		}
+		saveConversationState(state, false);
+		if (verdict.kind === "refuse") return { decision: "continue", reason: verdict.reason };
+		if (verdict.notice) logHookError("Stop notice", verdict.notice);
+		return {};
+	},
+	shouldSkipStop,
+);

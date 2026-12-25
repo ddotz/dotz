@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pruneStaleBases } from "../gate/base-text.ts";
 import { gitShow } from "../gate/escape-common.ts";
 import { gateFilePath, readGateFile } from "../gate/gate-file.ts";
@@ -9,161 +9,18 @@ import { evidenceCall } from "../gate/ran.ts";
 import { isSourceFile } from "../gate/session.ts";
 import { changedFiles, committedFiles, fingerprint, git, mapLimit, rebaseOnto, takeSnapshot } from "../gate/snapshot.ts";
 import type { Snapshot } from "../gate/snapshot.ts";
+import { bashDirs } from "../gate/tool-paths.ts";
 import { isRecord, message } from "../gate/util.ts";
-import { shellSegments, type ShellWord } from "../guard/shell.ts";
+export { isReadOnlyShell } from "./readonly.ts";
 
 const MAX_PREEDIT_BYTES = 512 * 1024;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_STALE_MS = 150_000;
+const MAX_SHELL_PROBES = 8;
+const PARENT_TRAVERSAL = /(?:^|[\s"'=/])\.{2}(?:$|[\s"'/])/;
 const repoCache = new Map<string, string | null>();
 const CONTENT_HASH = /^[0-9a-f]{64}$/;
 const keptTextPath = (hash: string): string => join(stateDir(), "base", `host-${hash}`);
-const READONLY_SHELL_DEPTH = 6;
-const READONLY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const READONLY_PREFIX = new Set(["!", "if", "then", "elif", "else"]);
-const READONLY_REDIRECT = new Set(["<", "<<<", "<&"]);
-const WRITE_REDIRECT = new Set([">", ">>", ">|", "&>", "&>>"]);
-const PURE_READ_COMMANDS = new Set([
-	"grep", "egrep", "fgrep", "ls", "cat", "head", "tail", "wc", "nl", "stat", "file", "tree", "diff", "cmp",
-	"pwd", "which", "type", "basename", "dirname", "realpath", "readlink", "date", "uname", "ps", "printenv",
-	"hostname", "whoami", "id", "echo", "printf", "uniq", "cut", "tr", "jq", "cd", "true", "false", "test",
-	"[", "[[", "shasum", "sha256sum", "md5sum", "du", "df", "xxd", "od",
-]);
-const FIND_MUTATE = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/;
-const GIT_SAFE_FLAGS = new Set(["--no-pager", "--no-optional-locks", "--paginate", "-p"]);
-const GIT_READ_SUBS = new Set([
-	"status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "blame", "cat-file",
-	"describe", "rev-list", "symbolic-ref", "merge-base", "shortlog", "for-each-ref", "grep",
-	"branch", "remote", "tag",
-]);
-const GIT_BAD_ARG = /^(?:--output(?:=|$)|-O|--open-files-in-pager(?:=|$)|--ext-diff$)/;
-const GIT_BRANCH_MUTATE = /^(?:-[dDmMcC]|--delete|--move|--copy|--edit-description|--set-upstream-to|--unset-upstream)/;
-const GIT_TAG_MUTATE = /^(?:-[asudfmF]|--annotate|--sign|--local-user|--delete|--force|--message|--file)/;
-
-function hasUnsafeShellSyntax(command: string): boolean {
-	let sq = false;
-	let dq = false;
-	let bt = false;
-	let paren = 0;
-	for (let i = 0; i < command.length; i++) {
-		const c = command[i];
-		if (sq) {
-			if (c === "'") sq = false;
-			continue;
-		}
-		if (c === "\\") {
-			i++;
-			continue;
-		}
-		if (dq) {
-			if (c === '"') dq = false;
-			else if (c === "`") bt = !bt;
-			else if (c === "$" && command[i + 1] === "(") {
-				paren++;
-				i++;
-			} else if (c === ")" && paren > 0) paren--;
-			continue;
-		}
-		if (c === "'") sq = true;
-		else if (c === '"') dq = true;
-		else if (c === "`") bt = !bt;
-		else if (c === "#") {
-			while (i < command.length && command[i] !== "\n") i++;
-		} else if ((c === "<" || c === ">") && command[i + 1] === "(") return true;
-		else if (c === "<" && command[i + 1] === "<" && command[i + 2] !== "<") return true;
-		else if (c === "$" && command[i + 1] === "(") {
-			paren++;
-			i++;
-		} else if (c === ")" && paren > 0) paren--;
-	}
-	return sq || dq || bt || paren !== 0;
-}
-
-const hasDynamicArg = (word: ShellWord): boolean => word.expands || (word.live && word.text.includes("$"));
-
-function isSafeGitArgs(args: readonly ShellWord[]): boolean {
-	if (args.some(hasDynamicArg)) return false;
-	let at = 0;
-	while (at < args.length && args[at].text.startsWith("-")) {
-		const opt = args[at].text;
-		if (opt === "-C") {
-			at += 2;
-			continue;
-		}
-		if (GIT_SAFE_FLAGS.has(opt)) {
-			at++;
-			continue;
-		}
-		return false;
-	}
-	const sub = args[at]?.text;
-	if (!sub || !GIT_READ_SUBS.has(sub)) return false;
-	const rest = args.slice(at + 1).map(w => w.text);
-	if (rest.some(a => GIT_BAD_ARG.test(a))) return false;
-	if (sub === "branch") {
-		if (rest.some(a => GIT_BRANCH_MUTATE.test(a))) return false;
-		const listing = rest.includes("--list") || rest.includes("-l");
-		if (!listing && rest.some(a => !a.startsWith("-"))) return false;
-	} else if (sub === "tag") {
-		if (rest.some(a => GIT_TAG_MUTATE.test(a))) return false;
-		const listing = rest.length === 0 || rest.includes("-l") || rest.includes("--list");
-		if (!listing) return false;
-	} else if (sub === "remote") {
-		if (rest.length > 0 && !rest.every(a => a === "-v" || a === "--verbose") && rest[0] !== "get-url" && rest[0] !== "show") return false;
-	}
-	return true;
-}
-
-function isSafeReadProgram(name: string, args: readonly ShellWord[]): boolean {
-	if (PURE_READ_COMMANDS.has(name)) return true;
-	if (name === "rg") return !args.some(w => hasDynamicArg(w) || w.text === "--pre" || w.text.startsWith("--pre="));
-	if (name === "fd") return !args.some(w => hasDynamicArg(w) || w.text === "-x" || w.text === "-X" || w.text === "--exec" || w.text.startsWith("--exec=") || w.text === "--exec-batch" || w.text.startsWith("--exec-batch=") || /^-[^-]*[xX]/.test(w.text));
-	if (name === "sort") return !args.some(w => hasDynamicArg(w) || w.text === "-o" || w.text === "--output" || w.text.startsWith("--output=") || /^-[^-]*o/.test(w.text));
-	if (name === "find") return !args.some(w => hasDynamicArg(w) || FIND_MUTATE.test(w.text));
-	if (name === "git") return isSafeGitArgs(args);
-	return false;
-}
-
-function isSafeRedirect(r: ShellWord): boolean {
-	const op = r.operator ?? "";
-	if (READONLY_REDIRECT.has(op)) return true;
-	if (r.live || r.expands) return false;
-	if (op === ">&") return /^\d+$/.test(r.text) || r.text === "-";
-	return WRITE_REDIRECT.has(op) && r.text === "/dev/null";
-}
-
-/** Fail-closed check for shell commands guaranteed not to write files, so hooks can skip git working-tree snapshots on pure inspection commands. */
-export function isReadOnlyShell(command: string, depth = 0): boolean {
-	if (depth > READONLY_SHELL_DEPTH) return false;
-	const trimmed = command.trim();
-	if (trimmed === "") return true;
-	if (hasUnsafeShellSyntax(trimmed)) return false;
-	const segments = shellSegments(trimmed);
-	if (segments.length === 0) return false;
-	for (const segment of segments) {
-		for (const redirect of segment.redirects) {
-			if (!isSafeRedirect(redirect)) return false;
-			if (redirect.subs.some(sub => !isReadOnlyShell(sub, depth + 1))) return false;
-		}
-		for (const word of segment.words) {
-			if (word.subs.some(sub => !isReadOnlyShell(sub, depth + 1))) return false;
-		}
-		let at = 0;
-		while (at < segment.words.length) {
-			const w = segment.words[at];
-			if (!w.expands && (READONLY_ASSIGN.test(w.text) || (!w.live && READONLY_PREFIX.has(w.text)))) {
-				at++;
-				continue;
-			}
-			break;
-		}
-		if (at >= segment.words.length) continue;
-		const head = segment.words[at];
-		if (head.live || head.expands) return false;
-		if (!isSafeReadProgram(basename(head.text), segment.words.slice(at + 1))) return false;
-	}
-	return true;
-}
 
 export interface RepoBaseline {
 	snapshot: Snapshot;
@@ -181,6 +38,11 @@ export interface StopTurnState {
 	lastCodeSig: string;
 	refusals: number;
 	guided?: string[];
+}
+
+export interface ShellProbeTarget {
+	cwd?: string;
+	command?: string;
 }
 
 export interface HostGateState {
@@ -270,6 +132,41 @@ export function repoRelativePath(repo: string, absPath: string): string | undefi
 	return rel;
 }
 
+function existingDirFor(pathOrDir: string): string | undefined {
+	let cur = resolve(pathOrDir);
+	while (!existsSync(cur)) {
+		const up = dirname(cur);
+		if (up === cur) return undefined;
+		cur = up;
+	}
+	return statSync(cur).isDirectory() ? cur : dirname(cur);
+}
+
+export function cachedGitRoot(baselines: Readonly<Record<string, unknown>>, pathOrDir: string): string | undefined {
+	const dir = existingDirFor(pathOrDir);
+	if (!dir) return undefined;
+	const canonDir = canonicalPath(dir);
+	const candidates = Object.keys(baselines)
+		.filter(repo => canonDir === repo || canonDir.startsWith(`${repo}${sep}`))
+		.sort((a, b) => b.length - a.length);
+	for (const repo of candidates) {
+		if (!existsSync(join(repo, ".git"))) continue;
+		let walk = canonDir;
+		let nested = false;
+		while (walk !== repo) {
+			if (existsSync(join(walk, ".git"))) {
+				nested = true;
+				break;
+			}
+			const up = dirname(walk);
+			if (up === walk) break;
+			walk = up;
+		}
+		if (!nested) return repo;
+	}
+	return undefined;
+}
+
 export async function findGitRoot(pathOrDir: string, signal: AbortSignal): Promise<string | undefined> {
 	const dir = existsSync(pathOrDir) && statSync(pathOrDir).isDirectory() ? pathOrDir : dirname(pathOrDir);
 	if (!existsSync(dir)) return undefined;
@@ -337,10 +234,52 @@ async function asStashed(repo: string, files: string[], stashes: readonly string
 	return found;
 }
 
-export async function probeShell(state: HostGateState, callId: string, signal: AbortSignal, cwd?: string): Promise<string[]> {
+async function targetReposForProbe(state: HostGateState, target: ShellProbeTarget | undefined, signal: AbortSignal): Promise<string[]> {
+	const all = Object.keys(state.baselines).filter(repo => existsSync(repo));
+	if (!target || (target.cwd === undefined && target.command === undefined)) return all;
+	const command = target.command ?? "";
+	if (command !== "" && PARENT_TRAVERSAL.test(command)) return all;
+	const picked = new Set<string>();
+	const cwd = target.cwd ?? process.cwd();
+	const cwdRepo = cachedGitRoot(state.baselines, cwd) ?? (await findGitRoot(cwd, signal));
+	if (cwdRepo && all.includes(cwdRepo)) picked.add(cwdRepo);
+	if (command !== "") {
+		for (const dir of bashDirs({ command, cwd }, cwd)) {
+			const matched = cachedGitRoot(state.baselines, dir);
+			if (matched && all.includes(matched)) picked.add(matched);
+		}
+		for (const repo of all) {
+			if (command.includes(repo)) picked.add(repo);
+		}
+	}
+	return [...picked];
+}
+
+function capShellProbes(state: HostGateState): void {
+	const keys = Object.keys(state.shellProbes);
+	if (keys.length <= MAX_SHELL_PROBES) return;
+	for (const old of keys.slice(0, keys.length - MAX_SHELL_PROBES)) {
+		delete state.shellProbes[old];
+		delete state.shellProbeAt[old];
+		delete state.shellProbeCwd[old];
+		if (state.shellProbeStashes) delete state.shellProbeStashes[old];
+	}
+}
+
+export async function probeShell(state: HostGateState, callId: string, signal: AbortSignal, target?: string | ShellProbeTarget): Promise<string[]> {
 	const startedAt = Date.now();
-	const repos = Object.keys(state.baselines).filter(repo => existsSync(repo));
-	const settled = await Promise.allSettled(repos.map(async repo => ({ snapshot: await takeSnapshot(repo, signal), stashes: (await git(repo, ["stash", "list", "--format=%H"], signal)).split("\n").filter(Boolean) })));
+	const probeTarget: ShellProbeTarget | undefined = typeof target === "string" ? { cwd: target } : target;
+	const cwd = probeTarget?.cwd;
+	const repos = await targetReposForProbe(state, probeTarget, signal);
+	const settled = await Promise.allSettled(
+		repos.map(async repo => {
+			const [snapshot, stashOut] = await Promise.all([
+				takeSnapshot(repo, signal, state.baselines[repo]?.snapshot),
+				git(repo, ["stash", "list", "--format=%H"], signal),
+			]);
+			return { snapshot, stashes: stashOut.split("\n").filter(Boolean) };
+		}),
+	);
 	const probed: Record<string, Snapshot> = {};
 	const stashes: Record<string, string[]> = {};
 	const failures: string[] = [];
@@ -355,6 +294,7 @@ export async function probeShell(state: HostGateState, callId: string, signal: A
 		(state.shellProbeStashes ??= {})[callId] = stashes;
 		state.shellProbeAt[callId] = startedAt;
 		if (cwd !== undefined) state.shellProbeCwd[callId] = cwd;
+		capShellProbes(state);
 	}
 	return failures;
 }
@@ -379,6 +319,38 @@ function recordDirectPasses(repo: string, command: string, cwd: string, before: 
 	}
 }
 
+interface RepoWriteResult {
+	repo: string;
+	before: Snapshot;
+	after: Snapshot;
+	bashWrote: string[];
+	movedBases: Array<[string, string]>;
+}
+
+async function inspectRepoShellWrite(
+	repo: string,
+	baseline: RepoBaseline,
+	before: Snapshot,
+	stashes: readonly string[],
+	startedAt: number | undefined,
+	signal: AbortSignal,
+): Promise<RepoWriteResult> {
+	const after = await takeSnapshot(repo, signal, before);
+	const committed = startedAt === undefined ? await committedFiles(repo, before.head, after.head, signal) : await freshlyCommitted(repo, before.head, after.head, startedAt, signal);
+	const wrote = changedFiles(before, after, committed);
+	const popped = await asStashed(repo, wrote.filter(file => CONTENT_HASH.test(after.dirty[file] ?? "")), stashes, signal);
+	const bashWrote = wrote.filter(file => !popped.has(file));
+	const movedBases: Array<[string, string]> = [];
+	const rebased = await rebaseOnto(repo, before.head, after.head, signal, { startedAt });
+	if (rebased !== undefined) {
+		const upstreamFiles = await committedFiles(repo, rebased.mergeBase, rebased.onto, signal);
+		for (const file of upstreamFiles) {
+			if (!Object.hasOwn(baseline.snapshot.dirty, file)) movedBases.push([file, rebased.onto]);
+		}
+	}
+	return { repo, before, after, bashWrote, movedBases };
+}
+
 export async function recordShellWrites(state: HostGateState, callId: string, signal: AbortSignal, foregroundPassCommand?: string): Promise<string[]> {
 	const probes = state.shellProbes[callId];
 	if (!probes) return [];
@@ -389,28 +361,29 @@ export async function recordShellWrites(state: HostGateState, callId: string, si
 	delete state.shellProbeCwd[callId];
 	const stashes = state.shellProbeStashes?.[callId] ?? {};
 	delete state.shellProbeStashes?.[callId];
+	const entries = Object.entries(probes).filter(([repo]) => Boolean(state.baselines[repo]) && existsSync(repo));
+	const settled = await Promise.allSettled(
+		entries.map(([repo, before]) => inspectRepoShellWrite(repo, state.baselines[repo], before, stashes[repo] ?? [], startedAt, signal)),
+	);
 	const failures: string[] = [];
-	for (const [repo, before] of Object.entries(probes)) {
-		const baseline = state.baselines[repo];
-		if (!baseline || !existsSync(repo)) continue;
-		try {
-			const after = await takeSnapshot(repo, signal);
-			const committed = startedAt === undefined ? await committedFiles(repo, before.head, after.head, signal) : await freshlyCommitted(repo, before.head, after.head, startedAt, signal);
-			const wrote = changedFiles(before, after, committed);
-			const popped = await asStashed(repo, wrote.filter(file => CONTENT_HASH.test(after.dirty[file] ?? "")), stashes[repo] ?? [], signal);
-			for (const file of wrote) if (!popped.has(file) && !baseline.bashWrote.includes(file)) baseline.bashWrote.push(file);
-			const rebased = await rebaseOnto(repo, before.head, after.head, signal, { startedAt });
-			if (rebased !== undefined) {
-				const upstreamFiles = await committedFiles(repo, rebased.mergeBase, rebased.onto, signal);
-				for (const file of upstreamFiles) {
-					if (!Object.hasOwn(baseline.snapshot.dirty, file)) (baseline.movedBases ??= {})[file] = rebased.onto;
-				}
-			}
-			if (foregroundPassCommand !== undefined && cwd !== undefined) recordDirectPasses(repo, foregroundPassCommand, cwd, before, after);
-		} catch (error) {
-			failures.push(`${repo}: ${message(error)}`);
+	settled.forEach((result, index) => {
+		const [repo] = entries[index];
+		if (result.status !== "fulfilled") {
+			failures.push(`${repo}: ${message(result.reason)}`);
+			return;
 		}
-	}
+		const baseline = state.baselines[repo];
+		if (!baseline) return;
+		for (const file of result.value.bashWrote) {
+			if (!baseline.bashWrote.includes(file)) baseline.bashWrote.push(file);
+		}
+		for (const [file, onto] of result.value.movedBases) {
+			(baseline.movedBases ??= {})[file] = onto;
+		}
+		if (foregroundPassCommand !== undefined && cwd !== undefined) {
+			recordDirectPasses(repo, foregroundPassCommand, cwd, result.value.before, result.value.after);
+		}
+	});
 	return failures;
 }
 

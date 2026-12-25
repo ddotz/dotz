@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 export type ToolKind = "shell" | "read" | "edit" | "write" | "search" | "subagent" | "swarm" | "other";
 
 const SHELL_TOOLS = new Set(["run_command", "bash"]);
-const READ_TOOLS = new Set(["read_file", "view_file", "read"]);
+const READ_TOOLS = new Set(["read_file", "view_file", "read", "mcp_dotz_dotz_recall", "dotz_recall"]);
 const EDIT_TOOLS = new Set(["edit_file", "replace_file_content", "multi_replace_file_content", "edit", "ast_edit"]);
 const WRITE_TOOLS = new Set(["write_file", "write_to_file", "write"]);
 const SEARCH_TOOLS = new Set(["grep_search", "find_by_name", "list_dir", "grep", "glob", "mcp_dotz_dotz_search", "mcp_dotz_dotz_find", "dotz_search", "dotz_find"]);
@@ -34,6 +34,12 @@ export function classifyTool(toolName: string): ToolKind {
 export function commandOf(args: Record<string, unknown> | undefined): string | undefined {
 	if (!args) return undefined;
 	return str(args, "CommandLine", "commandLine", "command");
+}
+
+export function commandCwdOf(args: Record<string, unknown> | undefined, fallback: string): string {
+	if (!args) return fallback;
+	const raw = str(args, "Cwd", "cwd", "WorkingDirectory");
+	return raw ? resolve(fallback, raw) : fallback;
 }
 
 export function targetPathOf(args: Record<string, unknown> | undefined, cwd?: string): string | undefined {
