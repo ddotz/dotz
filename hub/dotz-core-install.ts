@@ -20,7 +20,7 @@ type Ran = { code: number; out: string };
 export type RunInstall = (cwd: string, signal: AbortSignal) => Promise<Ran>;
 
 export type CodingInstall = {
-	/** The pinned payload that ships inside the dotz code (`vendor/dotz-core/`). */
+	/** The canonical coding harness source maintained inside the dotz repo (`vendor/dotz-core/`). */
 	vendored: string;
 	/** The folder dotz owns for it: `<data dir>/dotz-core`. */
 	dest: string;
@@ -153,7 +153,7 @@ function payloadMeta(root: string): string {
 	return h.digest("hex");
 }
 
-// The sync script also generates dotz-side files, so a re-sync at the same upstream commit changes the payload without changing SHIPPED_FROM.
+// Edits inside vendor/dotz-core/ can change the payload without changing SHIPPED_FROM, so hash every file too.
 function payloadHash(root: string): string {
 	const h = createHash("sha256");
 	for (const f of listFiles(root)) h.update(`${f}\0${statSync(join(root, f)).mode & 0o777}\0`).update(readFileSync(join(root, f)));
@@ -166,13 +166,13 @@ function depsStale(dest: string): boolean {
 }
 
 /**
- * Makes `dest` hold the vendored payload and returns what to log. Idempotent: with SHIPPED_FROM and `harness/.setup-version` equal to the vendored
- * commit, `.payload-stamp` equal to the hash of the vendored files, no INSTALLING marker and the dependencies in place it changes nothing. Any other state starts with the INSTALLING marker and ends by removing
+ * Makes `dest` hold the `vendor/dotz-core/` payload and returns what to log. Idempotent: with SHIPPED_FROM and `harness/.setup-version` equal to the
+ * payload's SHIPPED_FROM marker, `.payload-stamp` equal to the hash of the payload files, no INSTALLING marker and the dependencies in place it changes nothing. Any other state starts with the INSTALLING marker and ends by removing
  * it, so `codingHarnessDir` is undefined while the install runs and after any step failed, until a later call succeeds.
  * Files: SHIPPED_FILES first lists every path the old and the new tree name; the files the old install listed and the new tree dropped are deleted
  * (one already gone is fine, one reached through a symlink is skipped), then the new tree's files are replaced (a path through a symlink refuses the
  * install, a file or folder that is not in SHIPPED_FILES and is in the way fails it); then SHIPPED_FILES holds the new list only and
- * `harness/.setup-version` and SHIPPED_FROM name the commit. Everything else under `dest` (gate-state, orchestrator-state, harness/logs: the harness's
+ * `harness/.setup-version` and SHIPPED_FROM hold the marker id. Everything else under `dest` (gate-state, orchestrator-state, harness/logs: the harness's
  * own state) is left alone. `bun install --frozen-lockfile` runs in `<dest>/harness` when its package.json or bun.lock changed or node_modules is
  * missing, and is stopped after `installTimeoutMs`; a failed or stopped one counts as a failed install.
  */
@@ -224,7 +224,7 @@ export async function installCodingHarness(o: CodingInstall): Promise<string[]> 
 }
 
 /**
- * Installs the payload vendored in this dotz copy into `<dataDir>/dotz-core`. The gateway awaits it before it starts the orchestrator and restores
+ * Installs the `vendor/dotz-core/` payload from this dotz copy into `<dataDir>/dotz-core`. The gateway awaits it before it starts the orchestrator and restores
  * lanes (hub/main.ts), because both read the folder when they spawn; it is bounded, and a failed install leaves the folder unusable instead of throwing.
  */
 export const ensureCodingHarness = (dataDir: string, runInstall?: RunInstall): Promise<string[]> =>

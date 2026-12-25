@@ -59,9 +59,10 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   the owner's auto-memory (`~/.claude/projects/<repo>/memory/`) out: such a lane neither reads nor writes it. Not loaded either, and
   possibly a surprise: the repo's own `.mcp.json` servers (`--strict-mcp-config` takes only dotz's). When the payload ships skills
   carrying `disable-model-invocation`, the instructions file ends with a note that maps `skill://<name>` to
-  `<payload>/skills/<name>/SKILL.md`, which the model reads with its file tool (agy gets the same note). When the payload ships omp
-  agents, the sync writes Claude Code copies to `adapters/claude/agents/` (tools mapped to Claude Code's names, no omp `model` role)
-  and the generated manifest lists only those (omitting `agents` when none exist), so omp keeps the originals.
+  `<payload>/skills/<name>/SKILL.md`, which the model reads with its file tool (agy gets the same note). The built-in payload ships
+  no bundled agents (`.claude-plugin/plugin.json` omits `agents`); any agents from mounted skill packs are converted to Claude Code
+  copies in `<compiled-pack>/claude-agents/` by `hub/skill-packs.ts` (`claudeAgent`, tools mapped to Claude Code's names, no omp
+  `model` role) and listed in the compiled manifest, so omp keeps the originals.
   Only the CLI's own login authenticates such a lane: when the owner's `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`)
   sets `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `forceLoginMethod`, or an `env` entry
   `ANTHROPIC_*`, `AWS_*`, `CLAUDE_CODE_USE_*` or `HTTP(S)_PROXY`/`NO_PROXY`/`ALL_PROXY`, read only at each lane start and never
@@ -123,32 +124,31 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
 
 ## 5. The coding harness payload
 
-- `vendor/dotz-core/` in the dotz code is a pinned copy of the harness's public payload, produced by the harness repository's
-  `agent/harness/ship.ts`. It is never edited by hand: `bun scripts/sync-dotz-core.ts <dotz-harness checkout> [--commit <rev>]`
-  ships into a sibling folder and swaps it in, so a failed ship keeps the old copy. `vendor/dotz-core/SHIPPED_FROM` holds the
-  harness commit. The `vendor/` segment is what the harness's own done gate reads as vendored code, so a session that syncs a
-  new copy is not judged for the copied lines.
-- The sync also adds the same commit's `adapters/` (runtime files only: no tests, tsconfig, `install.ts` or `launcher.ts`; taken with
-  `git archive`, never from the working tree) with their `../agent/` import paths rewritten to the payload layout, checks that every
-  relative import of those files resolves inside the payload, writes `.claude-plugin/plugin.json` (`name: "dotz-core"`, hooks: `./adapters/claude/hooks.json`)
-  and runs the harness's own personal-value scan (`personalHits` of that commit's ship.ts) over the whole result; any failure keeps
-  the old copy. `adapters/agy/` is bundled the same way.
+- `vendor/dotz-core/` in the dotz repo is the canonical source of dotz's built-in coding harness (`extensions/`, `harness/`,
+  `rules/`, `AGENTS.md`, `adapters/claude/`, `adapters/agy/`, and `.claude-plugin/plugin.json`). It is maintained directly inside
+  this repository rather than synced from an external checkout. `vendor/dotz-core/SHIPPED_FROM` stays as the install-completion
+  marker id read by `hub/dotz-core-install.ts` and `hub/skill-packs.ts` for compatibility with existing installs.
+- Payload integrity: `hub/dotz-core-payload.test.ts` checks `vendor/dotz-core/` directly—a non-empty `SHIPPED_FROM`, valid
+  `.claude-plugin/plugin.json` (`name: "dotz-core"`, hooks: `./adapters/claude/hooks.json`, no bundled `agents` or `skills`),
+  valid `adapters/claude/hooks.json`, `adapters/agy/plugin.json` and `adapters/agy/hooks.json`, clean standing instructions
+  (`AGENTS.md` and `rules/harness-rules.md`), no symlinks under `adapters/`, and every relative import in `adapters/**/*.ts`
+  resolving to a file inside `vendor/dotz-core/`.
 - Install: `hub/dotz-core-install.ts` runs once at every gateway start whose runtimes include omp or whose lanes run on a runtime
   that loads the payload (`caps.doneGate`), and `hub/main.ts` waits for it
   before it starts the orchestrator and restores lanes, because both read the folder when they spawn. The wait is bounded (the
   `bun install` step stops after 120 s) and an install that fails is logged, never thrown. Every dotz version change
   (self-update, a re-run of `install.sh`, a `git pull`) ends in a gateway restart, so this one place sees each new copy;
   `install.sh` and `setup.ts` need no step of their own. It fills `<data dir>/dotz-core` (never `~/.omp/agent`) and is
-  idempotent: with `SHIPPED_FROM` and `harness/.setup-version` equal to the vendored commit, `.payload-stamp` equal to the hash
-  of the vendored files (paths, modes and bytes: the sync script also generates dotz-side files, so a re-sync at the same upstream
-  commit changes the payload without changing `SHIPPED_FROM`), no `INSTALLING` marker and the dependencies in place it changes nothing. Any other state starts by writing `INSTALLING` and ends by removing it, so the
+  idempotent: with `SHIPPED_FROM` and `harness/.setup-version` equal to `vendor/dotz-core/SHIPPED_FROM`, `.payload-stamp` equal to the hash
+  of the payload files (paths, modes and bytes: direct edits inside `vendor/dotz-core/` change the payload without requiring
+  `SHIPPED_FROM` to change), no `INSTALLING` marker and the dependencies in place it changes nothing. Any other state starts by writing `INSTALLING` and ends by removing it, so the
   folder counts as installed (`codingHarnessDir`) only when `SHIPPED_FROM` is there and `INSTALLING` is not: not before the first
   install, not while one runs, and not after one failed, until a later start succeeds (a spawn that needs it then starts without
   the harness, section 2). Files: `SHIPPED_FILES` first lists every path the old and the new tree name; the
   files the old install listed and the new tree dropped are deleted (one already gone is fine, an entry that leaves the folder, is
   absolute or runs through a symlink is skipped), then the new tree's files are replaced (a path through a symlink refuses the
   install; a file or folder in the way that `SHIPPED_FILES` does not list fails it, and a shipped folder may become a file and
-  the reverse); then `SHIPPED_FILES` lists the new tree only and `harness/.setup-version` and `SHIPPED_FROM` name the commit.
+  the reverse); then `SHIPPED_FILES` lists the new tree only and `harness/.setup-version` and `SHIPPED_FROM` hold that marker id.
   Anything else in that folder (`gate-state/`, `orchestrator-state/`, `harness/logs/`, the harness's own state) is left alone.
   `bun install --frozen-lockfile` runs in `harness/` only when its `package.json` or `bun.lock` changed since the last
   successful install or `node_modules` is missing; one that fails or is stopped makes the install failed.

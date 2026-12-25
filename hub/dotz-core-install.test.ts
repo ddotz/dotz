@@ -68,7 +68,7 @@ describe("installCodingHarness", () => {
 		expect(statSync(join(dest, "rules/harness-rules.md")).mtimeMs).toBe(before);
 	});
 
-	test("a re-sync at the same SHIPPED_FROM that changed a file or a mode is installed again; the same tree is not", async () => {
+	test("an edit at the same SHIPPED_FROM that changed a file or a mode is installed again; the same tree is not", async () => {
 		const vendored = tree(payload("aaa111", { "adapters/claude/hooks.json": "old" }));
 		const { dest } = target();
 		const { run } = recorder();
