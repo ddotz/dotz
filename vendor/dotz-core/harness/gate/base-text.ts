@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { gitShow } from "./escape-common.ts";
 import { stateDir } from "./log.ts";
-import { changedFiles, committedBefore, committedFiles, git, hashFile, mapLimit, takeSnapshot } from "./snapshot.ts";
+import { changedFiles, committedBefore, committedFiles, git, hashFile, mapLimit, rebaseOnto, takeSnapshot } from "./snapshot.ts";
 import type { Snapshot } from "./snapshot.ts";
 import type { TextAt } from "./types.ts";
 
@@ -48,6 +49,9 @@ export function pruneStaleBases(now = Date.now()): void {
 export class BaseTexts {
 	readonly changed = new Set<string>();
 	private readonly entries = new Map<string, Entry>();
+	private readonly initialDirty = new Set<string>();
+	private readonly sessionHeads = new Set<string>();
+	private initialHead = "none";
 	private seenHead = "none";
 	private dir: string | undefined;
 	private stored = 0;
@@ -57,12 +61,15 @@ export class BaseTexts {
 
 	/** Copies the text of every file `snapshot` lists as dirty; the run's base point is that snapshot. Never rejects: a file that cannot be copied is unknown. */
 	async start(snapshot: Snapshot, signal: AbortSignal): Promise<void> {
+		this.initialHead = snapshot.head;
 		this.seenHead = snapshot.head;
+		for (const file of Object.keys(snapshot.dirty)) this.initialDirty.add(file);
 		await mapLimit(Object.entries(snapshot.dirty), SAVE_CONCURRENCY, ([file, hash]) => this.keep(file, hash, signal));
 	}
 
 	/** Takes `before`, the repo just before a history-moving command, as seen: the files committed since the previous look and the files whose content is not their base text are the session's. */
 	async observe(before: Snapshot, signal: AbortSignal): Promise<void> {
+		if (before.head !== "none" && before.head !== this.initialHead) this.sessionHeads.add(before.head);
 		for (const file of await committedFiles(this.repo, this.seenHead, before.head, signal)) this.changed.add(file);
 		this.seenHead = before.head;
 		for (const [file, hash] of Object.entries(before.dirty)) if (this.entries.get(file)?.hash !== hash) this.changed.add(file);
@@ -73,6 +80,7 @@ export class BaseTexts {
 		const after = await takeSnapshot(this.repo, signal);
 		const files = changedFiles(before, after, await committedFiles(this.repo, before.head, after.head, signal)).filter(file => !this.changed.has(file));
 		await mapLimit(files, SAVE_CONCURRENCY, async file => this.keep(file, await hashFile(this.repo, file, signal), signal));
+		await this.moveRebaseOnto(before, after, signal);
 		this.seenHead = after.head;
 	}
 
@@ -85,10 +93,43 @@ export class BaseTexts {
 	 */
 	async moveBrought(before: Snapshot, startedAt: number, signal: AbortSignal): Promise<void> {
 		const after = await takeSnapshot(this.repo, signal);
-		if (after.head === before.head || after.head === "none" || !(await committedBefore(this.repo, after.head, startedAt, signal))) return;
-		const files = (await committedFiles(this.repo, before.head, after.head, signal)).filter(file => !this.changed.has(file) && !Object.hasOwn(after.dirty, file));
-		await mapLimit(files, SAVE_CONCURRENCY, async file => this.keep(file, await hashFile(this.repo, file, signal), signal));
-		this.seenHead = after.head;
+		if (after.head === before.head || after.head === "none") return;
+		if (await committedBefore(this.repo, after.head, startedAt, signal)) {
+			const files = (await committedFiles(this.repo, before.head, after.head, signal)).filter(file => !this.changed.has(file) && !Object.hasOwn(after.dirty, file));
+			await mapLimit(files, SAVE_CONCURRENCY, async file => this.keep(file, await hashFile(this.repo, file, signal), signal));
+			await this.moveRebaseOnto(before, after, signal, startedAt);
+			this.seenHead = after.head;
+			return;
+		}
+		if (await this.moveRebaseOnto(before, after, signal, startedAt)) this.seenHead = after.head;
+	}
+
+	private async moveRebaseOnto(before: Snapshot, after: Snapshot, signal: AbortSignal, startedAt?: number): Promise<boolean> {
+		const rebased = await rebaseOnto(this.repo, before.head, after.head, signal, { startedAt, excludeHeads: this.sessionHeads });
+		if (rebased === undefined) return false;
+		const upstreamFiles = await committedFiles(this.repo, rebased.mergeBase, rebased.onto, signal);
+		await mapLimit(upstreamFiles, SAVE_CONCURRENCY, async file => {
+			if (this.initialDirty.has(file)) return;
+			if (!this.changed.has(file) && !Object.hasOwn(after.dirty, file)) {
+				await this.keep(file, await hashFile(this.repo, file, signal), signal);
+			} else if (this.changed.has(file) && !Object.hasOwn(before.dirty, file)) {
+				await this.keepBlob(rebased.onto, file, signal);
+			}
+		});
+		return true;
+	}
+
+	private async keepBlob(commit: string, file: string, signal: AbortSignal): Promise<void> {
+		const text = await gitShow(this.repo, commit, file, signal);
+		if (text === undefined) {
+			this.entries.set(file, { hash: DELETED, saved: false });
+			return;
+		}
+		const data = Buffer.from(text, "utf8");
+		const hash = createHash("sha256").update(data).digest("hex");
+		this.entries.set(file, { hash, saved: false });
+		if (this.disposed || data.length > MAX_TEXT_BYTES || this.stored >= MAX_STORED_BYTES) return;
+		if (await this.save(hash, data)) this.entries.set(file, { hash, saved: true });
 	}
 
 	/** Before the session's first tool edit of `file`: when git ignores it (so no snapshot saw it), its text now, or null when it does not exist yet, is its base text. */

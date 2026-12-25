@@ -71,7 +71,7 @@ async function codeProblemsOf(state: HostGateState, signal: AbortSignal): Promis
 				repo,
 				base: baseRef(baseline.snapshot),
 				files,
-				baseText: baselineTextAt(baseline),
+				baseText: baselineTextAt(baseline, repo),
 				toolEdited: new Set(baseline.toolEdited),
 				acceptedText: acceptedTextAt(repo),
 			},

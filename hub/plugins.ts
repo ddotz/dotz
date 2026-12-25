@@ -6,9 +6,9 @@
 // `claim` (Discord channels outside the bot's categories), `thread` (an owner message in a thread), `deny` (shell
 // command guard), `reply` and `repliesWithFiles` (sending an approved mail reply with its files). With no plugin installed every call below returns at once. No config.ts import: the command guard
 // loads this too.
-import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Claim } from "./discord.ts";
 import type { SentMail } from "../features/reply-drafts/lib/tone.ts";
@@ -102,6 +102,79 @@ function saveFailures(): void {
 
 // *.test.ts and *.d.ts may sit next to a plugin (its own tests) and are not plugins.
 const isPluginFile = (f: string) => /\.(ts|js)$/.test(f) && !/\.(test|d)\.(ts|js)$/.test(f) && !f.startsWith(".");
+
+const DENY_CACHE_FILE = "plugin-deny-cache.json";
+type DenyCacheEntry = { mtime: number; hasDeny: boolean };
+
+function readDenyCache(file: string): Record<string, DenyCacheEntry> {
+	if (!existsSync(file)) return {};
+	try {
+		const raw = JSON.parse(readFileSync(file, "utf8"));
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+		const out: Record<string, DenyCacheEntry> = {};
+		for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+			if (v && typeof v === "object" && typeof (v as DenyCacheEntry).mtime === "number" && typeof (v as DenyCacheEntry).hasDeny === "boolean") {
+				out[k] = { mtime: (v as DenyCacheEntry).mtime, hasDeny: (v as DenyCacheEntry).hasDeny };
+			}
+		}
+		return out;
+	} catch (error) {
+		note(`plugin deny cache unreadable: ${error}`);
+		return {};
+	}
+}
+
+function writeDenyCache(file: string, cache: Record<string, DenyCacheEntry>): void {
+	const text = `${JSON.stringify(cache)}\n`;
+	try {
+		if (existsSync(file) && readFileSync(file, "utf8") === text) return;
+		mkdirSync(dirname(file), { recursive: true });
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, text);
+		renameSync(tmp, file);
+	} catch (error) {
+		note(`plugin deny cache not saved: ${error}`);
+	}
+}
+
+export async function loadDenyPlugins(dataDir: string, log: (line: string) => void = () => undefined): Promise<void> {
+	note = log;
+	loaded = [];
+	didLoad = true;
+	pluginDir = join(dataDir, "custom", "plugins");
+	seen = new Map();
+	dropped = new Set();
+	failed = new Map();
+	failuresFile = pluginFailuresFile(dataDir);
+	const files = pluginFiles();
+	if (!files.size) {
+		saveFailures();
+		return;
+	}
+	const cacheFile = join(dataDir, "state", DENY_CACHE_FILE);
+	const prevCache = readDenyCache(cacheFile);
+	const nextCache: Record<string, DenyCacheEntry> = {};
+	for (const [file, mtime] of files) {
+		seen.set(file, mtime);
+		const cached = prevCache[file];
+		if (cached && cached.mtime === mtime && !cached.hasDeny) {
+			nextCache[file] = cached;
+			continue;
+		}
+		try {
+			const entry = asLoaded((await import(pathToFileURL(join(pluginDir, file)).href)).default, file);
+			const hasDeny = typeof entry.plugin.deny === "function";
+			nextCache[file] = { mtime, hasDeny };
+			if (hasDeny) loaded.push(entry);
+		} catch (error) {
+			log(`plugin ${file} not loaded: ${error}`);
+			failed.set(file, String(error));
+		}
+	}
+	saveFailures();
+	writeDenyCache(cacheFile, nextCache);
+	if (loaded.length) log(`plugins: ${loaded.map(l => l.name).join(", ")}`);
+}
 
 /** Replaces the loaded set with the plugins in <dataDir>/custom/plugins. */
 export async function loadPlugins(dataDir: string, log: (line: string) => void = () => undefined): Promise<void> {

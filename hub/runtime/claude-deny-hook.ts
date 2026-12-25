@@ -16,7 +16,7 @@ import { codeLockReason } from "../codeguard.ts";
 import { projectWriteBlock } from "../project-write-guard.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
 import { prepareCommitIdentity, publicPostDeny, systemDeny } from "../systemdeny.ts";
-import { loadPlugins, pluginDeny } from "../plugins.ts";
+import { loadDenyPlugins, pluginDeny } from "../plugins.ts";
 
 export const BLOCK_EXIT_CODE = 2;
 // Claude Code is told to wait 10 s (claude.ts writeSettings); the hook gives up and blocks before that.
@@ -74,7 +74,7 @@ if (import.meta.main) {
 				reason = projectWriteBlock({ tool: input.tool_name, input: input.tool_input, cwd: input.cwd ?? process.cwd(), dataDir });
 			}
 			if (command && !reason) {
-				await loadPlugins(dataDir);
+				await loadDenyPlugins(dataDir);
 				reason = denyReason(command, dataDir, input.cwd);
 			}
 		}

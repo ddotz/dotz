@@ -138,6 +138,60 @@ export async function committedBefore(repo: string, commit: string, startedAt: n
 	return /^\d+$/.test(committed) && Number(committed) < Math.floor(startedAt / 1000);
 }
 
+export async function rebaseOnto(
+	repo: string,
+	beforeHead: string,
+	afterHead: string,
+	signal: AbortSignal,
+	opts?: { startedAt?: number; excludeHeads?: ReadonlySet<string> },
+): Promise<{ mergeBase: string; onto: string } | undefined> {
+	if (beforeHead === "none" || afterHead === "none" || beforeHead === afterHead) return undefined;
+	let mergeBase: string;
+	try {
+		mergeBase = (await git(repo, ["merge-base", beforeHead, afterHead], signal)).trim();
+	} catch {
+		signal.throwIfAborted();
+		return undefined;
+	}
+	if (!mergeBase || mergeBase === afterHead) return undefined;
+	const logOut = await git(repo, ["log", "--reverse", "--first-parent", "--format=%H %ct", `${mergeBase}..${afterHead}`], signal);
+	const chain = logOut
+		.split("\n")
+		.filter(Boolean)
+		.map(line => {
+			const [sha, ct] = line.split(" ");
+			return { sha, ct: Number(ct) };
+		});
+	if (chain.length === 0) return undefined;
+	const cutoff = opts?.startedAt !== undefined ? Math.floor(opts.startedAt / 1000) : undefined;
+	const excluded = opts?.excludeHeads;
+	if (mergeBase === beforeHead) {
+		if (cutoff === undefined) return undefined;
+		let onto: string | undefined;
+		for (const commit of chain) {
+			if (!Number.isFinite(commit.ct) || commit.ct >= cutoff || excluded?.has(commit.sha)) break;
+			onto = commit.sha;
+		}
+		return onto ? { mergeBase, onto } : undefined;
+	}
+	const cherryOut = await git(repo, ["cherry", beforeHead, afterHead], signal);
+	const replayed = new Set(
+		cherryOut
+			.split("\n")
+			.filter(line => line.startsWith("- "))
+			.map(line => line.slice(2).trim()),
+	);
+	if (replayed.size === 0) return undefined;
+	let onto: string | undefined;
+	for (const commit of chain) {
+		if (replayed.has(commit.sha)) break;
+		if (cutoff !== undefined && (!Number.isFinite(commit.ct) || commit.ct >= cutoff)) break;
+		if (excluded?.has(commit.sha)) break;
+		onto = commit.sha;
+	}
+	return onto ? { mergeBase, onto } : undefined;
+}
+
 /** Files committed since the baseline, dirty files whose hash differs from it, and files that were dirty then and are clean now (reverted, stashed or committed). */
 export function changedFiles(base: Snapshot, now: Snapshot, committed: readonly string[]): string[] {
 	const out = new Set(committed);

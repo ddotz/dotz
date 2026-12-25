@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { descendantsOf } from "../agent-tree.ts";
 import { log } from "../config.ts";
 import { cpuSeconds } from "../kept-procs.ts";
-import { readTailLines, readTailText } from "./agy-subagents.ts";
+import { readTailLines, readTailText } from "./agy-subagent-tail.ts";
 
 export const AGY_FINAL_SILENT_MS = 15_000;
 export const AGY_FINAL_CANCEL_GRACE_MS = 4_000;

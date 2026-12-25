@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyDenyReason } from "./agy-deny-hook.ts";
@@ -597,4 +597,44 @@ test("agyDenyReason allows up to 2 parallel invoke_subagent calls per orchestrat
 	]);
 	expect(raceResults.filter(r => r.decision === "allow")).toHaveLength(2);
 	expect(raceResults.filter(r => r.decision === "deny" && String(r.reason).includes("run_workflow(parallel)"))).toHaveLength(1);
+});
+
+test("agy-deny-hook stays decoupled from i18n/config and skips importing non-deny plugins via deny cache", async () => {
+	const hookSrc = readFileSync(join(import.meta.dir, "agy-deny-hook.ts"), "utf8");
+	expect(hookSrc).not.toContain("./agy-subagents.ts");
+	expect(hookSrc).not.toMatch(/^import\b.*claude-deny-hook\.ts/m);
+	expect(hookSrc).not.toMatch(/^import\b.*\.\.\/plugins\.ts/m);
+
+	const data = mkdtempSync(join(tmpdir(), "agy-deny-cache-"));
+	const pdir = join(data, "custom", "plugins");
+	mkdirSync(pdir, { recursive: true });
+	const marker = join(data, "loaded-count.txt");
+	const noDeny = join(pdir, "10-no-deny.ts");
+	writeFileSync(
+		noDeny,
+		`import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(marker)}, "1\\n");\nexport default { name: "no-deny" };\n`,
+	);
+	writeFileSync(
+		join(pdir, "20-with-deny.ts"),
+		`export default { name: "with-deny", deny(cmd: string) { return cmd.includes("forbidden-cmd") ? "blocked by custom" : undefined; } };\n`,
+	);
+	const hookPath = join(import.meta.dir, "agy-deny-hook.ts");
+	const invoke = async (command: string) => {
+		const p = Bun.spawn([process.execPath, hookPath], {
+			stdin: new Response(JSON.stringify({ cwd: data, toolCall: { name: "run_command", args: { CommandLine: command } } })),
+			stdout: "pipe",
+			env: { ...process.env, DOTZ_DIR: data, DOTZ_AGY_HOOK: "1" },
+		});
+		return JSON.parse(await new Response(p.stdout).text());
+	};
+	expect(await invoke("echo ok")).toEqual({ decision: "allow" });
+	expect(await invoke("echo ok")).toEqual({ decision: "allow" });
+	expect(await invoke("forbidden-cmd")).toMatchObject({ decision: "deny", reason: expect.stringContaining("blocked by custom") });
+	expect(readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(1);
+
+	const future = new Date(Date.now() + 5000);
+	writeFileSync(noDeny, `export default { name: "no-deny", deny(cmd: string) { return cmd.includes("newly-blocked") ? "now blocked" : undefined; } };\n`);
+	utimesSync(noDeny, future, future);
+	expect(await invoke("newly-blocked")).toMatchObject({ decision: "deny", reason: expect.stringContaining("now blocked") });
+	rmSync(data, { recursive: true, force: true });
 });

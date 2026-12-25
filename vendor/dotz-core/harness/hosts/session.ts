@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pruneStaleBases } from "../gate/base-text.ts";
+import { gitShow } from "../gate/escape-common.ts";
 import { gateFilePath, readGateFile } from "../gate/gate-file.ts";
 import { recordPass, stateDir } from "../gate/log.ts";
 import { evidenceCall } from "../gate/ran.ts";
 import { isSourceFile } from "../gate/session.ts";
-import { changedFiles, committedFiles, fingerprint, git, mapLimit, takeSnapshot } from "../gate/snapshot.ts";
+import { changedFiles, committedFiles, fingerprint, git, mapLimit, rebaseOnto, takeSnapshot } from "../gate/snapshot.ts";
 import type { Snapshot } from "../gate/snapshot.ts";
 import { isRecord, message } from "../gate/util.ts";
 import { shellSegments, type ShellWord } from "../guard/shell.ts";
@@ -169,6 +170,7 @@ export interface RepoBaseline {
 	baseTexts: Record<string, string | null>;
 	toolEdited: string[];
 	bashWrote: string[];
+	movedBases?: Record<string, string>;
 }
 
 export interface StopTurnState {
@@ -397,6 +399,13 @@ export async function recordShellWrites(state: HostGateState, callId: string, si
 			const wrote = changedFiles(before, after, committed);
 			const popped = await asStashed(repo, wrote.filter(file => CONTENT_HASH.test(after.dirty[file] ?? "")), stashes[repo] ?? [], signal);
 			for (const file of wrote) if (!popped.has(file) && !baseline.bashWrote.includes(file)) baseline.bashWrote.push(file);
+			const rebased = await rebaseOnto(repo, before.head, after.head, signal, { startedAt });
+			if (rebased !== undefined) {
+				const upstreamFiles = await committedFiles(repo, rebased.mergeBase, rebased.onto, signal);
+				for (const file of upstreamFiles) {
+					if (!Object.hasOwn(baseline.snapshot.dirty, file)) (baseline.movedBases ??= {})[file] = rebased.onto;
+				}
+			}
 			if (foregroundPassCommand !== undefined && cwd !== undefined) recordDirectPasses(repo, foregroundPassCommand, cwd, before, after);
 		} catch (error) {
 			failures.push(`${repo}: ${message(error)}`);
@@ -427,8 +436,11 @@ export function capturePreEdit(baseline: RepoBaseline, repo: string, absPath: st
 	return rel;
 }
 
-export function baselineTextAt(baseline: RepoBaseline): (file: string) => Promise<string | null | undefined> {
+export function baselineTextAt(baseline: RepoBaseline, repo?: string): (file: string) => Promise<string | null | undefined> {
 	return async (file: string) => {
+		if (repo !== undefined && baseline.movedBases && Object.hasOwn(baseline.movedBases, file)) {
+			return (await gitShow(repo, baseline.movedBases[file], file)) ?? null;
+		}
 		if (Object.hasOwn(baseline.baseTexts, file)) return baseline.baseTexts[file];
 		const hash = baseline.snapshot.dirty[file];
 		return hash !== undefined && CONTENT_HASH.test(hash) && existsSync(keptTextPath(hash)) ? readFileSync(keptTextPath(hash), "utf8") : undefined;

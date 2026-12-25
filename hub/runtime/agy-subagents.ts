@@ -1,25 +1,14 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { isNote } from "../i18n.ts";
+import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, contextTokensFromSteps, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
 import { headTail, touchedPath, withTouchedFiles } from "./handover-files.ts";
 
-export const EDIT_TOOLS = ["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "write_file", "create_file", "edit_notebook"];
+export { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit };
 
 type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };
 
-export const AGY_SUBAGENT_CTX_WARN_TOKENS = 260_000;
-export const AGY_SUBAGENT_CTX_HARD_TOKENS = 380_000;
 const CTX_UPDATE_STEP_TOKENS = 10_000;
-
-export function subagentCtxWarnLimit(): number {
-	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_CTX_WARN);
-	return Number.isFinite(raw) && raw > 0 ? raw : AGY_SUBAGENT_CTX_WARN_TOKENS;
-}
-
-export function subagentCtxHardLimit(): number {
-	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_CTX_HARD);
-	return Math.max(subagentCtxWarnLimit(), Number.isFinite(raw) && raw > 0 ? raw : AGY_SUBAGENT_CTX_HARD_TOKENS);
-}
 
 export type SubagentCtxAlert = {
 	id: string;
@@ -63,119 +52,6 @@ export function subagentToolConvId(toolCallId: unknown, sessionId?: string, know
 	if (known?.has(prefix)) return prefix;
 	const m = SUBAGENT_CALL_PREFIX_RE.exec(toolCallId);
 	return m && m[1] !== sessionId ? m[1] : undefined;
-}
-
-export const decodedArg = (v: unknown): unknown => {
-	if (typeof v !== "string") return v;
-	try {
-		return JSON.parse(v);
-	} catch (e) {
-		if (e instanceof SyntaxError) return v;
-		throw e;
-	}
-};
-
-export function readTailText(file: string, maxBytes = 131_072): { mtime: number; size: number; text: string } | undefined {
-	let st: ReturnType<typeof statSync>;
-	try {
-		st = statSync(file);
-	} catch (e) {
-		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
-		throw e;
-	}
-	const start = Math.max(0, st.size - maxBytes);
-	const len = st.size - start;
-	if (len <= 0) return { mtime: st.mtimeMs, size: st.size, text: "" };
-	let fd: number | undefined;
-	try {
-		fd = openSync(file, "r");
-		const buf = Buffer.allocUnsafe(len);
-		const got = readSync(fd, buf, 0, len, start);
-		let text = buf.toString("utf8", 0, got);
-		if (start > 0) {
-			const nl = text.indexOf("\n");
-			if (nl >= 0) text = text.slice(nl + 1);
-		}
-		return { mtime: st.mtimeMs, size: st.size, text };
-	} catch (e) {
-		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
-		throw e;
-	} finally {
-		if (fd !== undefined) closeSync(fd);
-	}
-}
-
-export function readTailLines(file: string, maxBytes = 131_072, afterBytes = 0): { mtime: number; size: number; lines: { raw: string; endBytes: number }[] } | undefined {
-	let st: ReturnType<typeof statSync>;
-	try {
-		st = statSync(file);
-	} catch (e) {
-		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
-		throw e;
-	}
-	if (st.size <= afterBytes) return { mtime: st.mtimeMs, size: st.size, lines: [] };
-	const start = Math.max(afterBytes, st.size - maxBytes);
-	const len = st.size - start;
-	if (len <= 0) return { mtime: st.mtimeMs, size: st.size, lines: [] };
-	let buf: Buffer;
-	let got = 0;
-	let fd: number | undefined;
-	try {
-		fd = openSync(file, "r");
-		buf = Buffer.allocUnsafe(len);
-		got = readSync(fd, buf, 0, len, start);
-	} catch (e) {
-		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
-		throw e;
-	} finally {
-		if (fd !== undefined) closeSync(fd);
-	}
-	let pos = 0;
-	if (start > afterBytes) {
-		const nl = buf.indexOf(10, 0);
-		if (nl < 0 || nl >= got) return { mtime: st.mtimeMs, size: st.size, lines: [] };
-		pos = nl + 1;
-	}
-	const lines: { raw: string; endBytes: number }[] = [];
-	while (pos < got) {
-		const nl = buf.indexOf(10, pos);
-		const end = nl >= 0 && nl < got ? nl : got;
-		const endBytes = start + (nl >= 0 && nl < got ? nl + 1 : end);
-		const raw = buf.subarray(pos, end).toString("utf8");
-		pos = nl >= 0 && nl < got ? nl + 1 : got;
-		if (raw) lines.push({ raw, endBytes });
-	}
-	return { mtime: st.mtimeMs, size: st.size, lines };
-}
-
-function contextTokensFromSteps(steps: readonly Json[]): number | undefined {
-	for (let i = steps.length - 1; i >= 0; i--) {
-		const step = steps[i]!;
-		if (step.type === "CHECKPOINT") return undefined;
-		if (step.type !== "PLANNER_RESPONSE") continue;
-		const input = typeof step.input_tokens === "number" && Number.isFinite(step.input_tokens) ? step.input_tokens : 0;
-		const cr = typeof step.cache_read_tokens === "number" && Number.isFinite(step.cache_read_tokens) ? step.cache_read_tokens : 0;
-		const ctx = input + cr;
-		if (ctx > 0) return ctx;
-	}
-	return undefined;
-}
-
-export function latestSubagentContextTokens(lines: readonly { raw: string }[]): number | undefined {
-	const steps: Json[] = [];
-	for (const { raw } of lines) {
-		try {
-			steps.push(JSON.parse(raw));
-		} catch (e) {
-			if (e instanceof SyntaxError) continue;
-			throw e;
-		}
-	}
-	return contextTokensFromSteps(steps);
 }
 
 export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean, ctxWarnLimit = subagentCtxWarnLimit()): Partial<TrackedSubagent> | undefined {

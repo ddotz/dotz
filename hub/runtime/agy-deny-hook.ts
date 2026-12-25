@@ -9,10 +9,21 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
 import { projectWriteBlock } from "../project-write-guard.ts";
-import { loadPlugins } from "../plugins.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
-import { decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagents.ts";
-import { denyReason, HOOK_DEADLINE_MS } from "./claude-deny-hook.ts";
+import { decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
+
+const HOOK_DEADLINE_MS = 8000;
+const PLUGIN_FILE_RE = /\.(ts|js)$/;
+const IGNORED_PLUGIN_RE = /\.(test|d)\.(ts|js)$/;
+let denyPluginsTouched = false;
+
+function hasPluginFiles(dataDir: string): boolean {
+	try {
+		return readdirSync(join(dataDir, "custom", "plugins")).some(f => PLUGIN_FILE_RE.test(f) && !IGNORED_PLUGIN_RE.test(f) && !f.startsWith("."));
+	} catch (e) {
+		return Boolean(e) && false;
+	}
+}
 
 export { EDIT_TOOLS };
 const PATH_ARGS = ["TargetFile", "AbsolutePath", "FilePath", "Path"];
@@ -641,7 +652,12 @@ export async function agyDenyReason(
 		const at = typeof args.Cwd === "string" ? resolve(cwd, args.Cwd) : cwd;
 		const lock = locked ? codeLockReason("bash", { command, cwd: at }, at, locked) : undefined;
 		if (lock) return lock;
-		await loadPlugins(dataDir);
+		if (denyPluginsTouched || hasPluginFiles(dataDir)) {
+			denyPluginsTouched = true;
+			const { loadDenyPlugins } = await import("../plugins.ts");
+			await loadDenyPlugins(dataDir);
+		}
+		const { denyReason } = await import("./claude-deny-hook.ts");
 		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent || isCrossWorker) ?? checkSubagentCtx();
 	}
 	if (!EDIT_TOOLS.includes(call.name ?? "")) return undefined;

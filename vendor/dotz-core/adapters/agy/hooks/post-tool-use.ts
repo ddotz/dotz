@@ -97,7 +97,7 @@ await runHook<PostToolUseInput, Record<string, unknown>>("PostToolUse", {}, asyn
 					repo,
 					base: baseRef(baseline.snapshot),
 					files: [rel],
-					baseText: baselineTextAt(baseline),
+					baseText: baselineTextAt(baseline, repo),
 					toolEdited: new Set([rel]),
 					acceptedText: acceptedTextAt(repo),
 				},
