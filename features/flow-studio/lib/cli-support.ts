@@ -60,6 +60,24 @@ const BOOLEAN_FLAGS = new Set([
 	"transparent",
 	"remove-bg",
 	"allow-paid-export",
+	"sync",
+	"chunked",
+	"normalize-audio",
+	"no-normalize-audio",
+	"no-subtitles",
+	"static-subtitles",
+	"lock-subtitle-pos",
+	"no-grade",
+	"no-color-match",
+	"bridge-next",
+	"with-voiceover",
+	"no-sfx",
+	"no-duck-bgm",
+	"cinema-bars",
+	"allow-in-frame-text",
+	"force",
+	"unlock",
+	"list",
 ]);
 
 export function parseArgv(argv: string[]): ParsedArgs {
@@ -211,8 +229,10 @@ function defaultSpawnRepl(
 	args: string[],
 	timeoutMs: number,
 	env: NodeJS.ProcessEnv,
+	stdinText?: string,
 ): { exitCode: number | null; stdout: string; stderr: string } {
 	const proc = Bun.spawnSync(args, {
+		...(stdinText !== undefined ? { stdin: Buffer.from(stdinText, "utf8") } : {}),
 		stdout: "pipe",
 		stderr: "pipe",
 		timeout: timeoutMs,
@@ -288,13 +308,17 @@ export function runAsideRepl(
 	secretOpts?: { args: string[]; env: Record<string, string> },
 	deps?: RunAsideReplDeps,
 ): { result: ReplResult; exitCode: number } {
-	const args = ["aside", "repl", "--agent", "other", "--title", title, ...(secretOpts?.args ?? []), "--", script];
+	const useStdin = !deps?.spawnRepl && script.length > 48_000;
+	const args = useStdin
+		? ["aside", "repl", "--agent", "other", "--title", title, ...(secretOpts?.args ?? [])]
+		: ["aside", "repl", "--agent", "other", "--title", title, ...(secretOpts?.args ?? []), "--", script];
 	const procTimeout = Math.max(timeoutMs + 25_000, 130_000);
 	const env = secretOpts ? { ...process.env, ...secretOpts.env } : process.env;
 	const spawnRepl = deps?.spawnRepl ?? defaultSpawnRepl;
 	const platform = deps?.platform ?? process.platform;
+	const runOnce = () => (useStdin ? defaultSpawnRepl(args, procTimeout, env, script) : spawnRepl(args, procTimeout, env));
 
-	let proc = spawnRepl(args, procTimeout, env);
+	let proc = runOnce();
 	let interpreted = interpretReplProc(proc);
 
 	if (
@@ -312,7 +336,7 @@ export function runAsideRepl(
 			if (checkAsidePort()) break;
 			sleepMs(intervalMs);
 		}
-		proc = spawnRepl(args, procTimeout, env);
+		proc = runOnce();
 		interpreted = interpretReplProc(proc);
 	}
 

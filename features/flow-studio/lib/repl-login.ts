@@ -55,7 +55,9 @@ const isOnFlowSignedIn = async (p) => {
   const gate = await detectFlowGate(p);
   if (gate.blocked) return false;
   const hasSignInCta = await p.getByRole("button", { name: /^로그인$|^Sign in$|Continue with Google|Google로 계속/i }).first().isVisible().catch(() => false);
-  const hasAppUi = await p.getByRole("button", { name: /새 프로젝트|New project/i }).first().isVisible().catch(() => false);
+  const hasAppUi =
+    (await p.getByRole("button", { name: /새 프로젝트|New project/i }).first().isVisible().catch(() => false)) ||
+    (await p.getByRole("tab", { name: /프로젝트|Projects|빠른 흐름|Quick Flow/i }).first().isVisible().catch(() => false));
   return hasAppUi || !hasSignInCta;
 };
 

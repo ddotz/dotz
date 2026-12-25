@@ -1,6 +1,7 @@
 import type { FlowObjectAction, FlowRegion, FlowTransform, MediaKind } from "./meta-prompt.ts";
 import { configureSettingsHelperSource, generatePromptHelpersSource, nativeExtractHelpersSource } from "./repl-extract.ts";
-import { capReplTimeout, deriveFlowProjectTitle, renameProjectTitleHelperSource, replCatchFinallySource, sharedHelpersSource } from "./repl-helpers.ts";
+import { downloadAssetsAndEmitFragment, openFlowProjectFragment, pollProjectAssetsFragment } from "./repl-fragments.ts";
+import { capReplTimeout, deriveFlowProjectTitle, replCatchFinallySource, sharedHelpersSource } from "./repl-helpers.ts";
 
 export { buildLoginScript } from "./repl-login.ts";
 export { deriveFlowProjectTitle };
@@ -20,6 +21,7 @@ export function mapNormPointToBox(
 function wrapRepl(body: string): string {
 	return `await (async () => {\n${body.trim()}\n})();`;
 }
+
 
 export function buildGenerateScript(opts: {
 	kind: MediaKind;
@@ -64,52 +66,10 @@ ${configureSettingsHelperSource()}
 
 ${generatePromptHelpersSource()}
 
-let tab;
-try {
-  tab = await openTab(CFG.projectUrl || "https://flow.google.com/");
-  await sleep(1800);
-  await dismissFlowOverlays(tab);
+${openFlowProjectFragment()}
 
-  let gate = await detectFlowGate(tab);
-  if (gate.blocked) {
-    emitResult({ ok: false, reason: gate.reason, url: gate.url });
-    return;
-  }
-
-  if (typeof CFG.historyIndex === "number" && CFG.historyIndex >= 0) {
-    const hRegion = tab.getByRole("region", { name: /기록|History/i }).first();
-    if (await hRegion.isVisible({ timeout: 2500 }).catch(() => false)) {
-      const tiles = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
-      const cnt = await tiles.count().catch(() => 0);
-      if (CFG.historyIndex < cnt) {
-        await tiles.nth(CFG.historyIndex).click({ force: true }).catch(() => false);
-        await sleep(1500);
-      }
-    }
-  }
-
-  let createdNewProject = false;
-  if (!/\\/project\\/[^/?#]+/.test(tab.url())) {
-    const newBtn = tab.getByRole("button", { name: /새 프로젝트|New project/i }).first();
-    await newBtn.waitFor({ state: "visible", timeout: 15000 });
-    await newBtn.click();
-    await tab.waitForURL(/\\/project\\/[^/?#]+/, { timeout: 20000 });
-    createdNewProject = true;
-    await sleep(1200);
-    await dismissFlowOverlays(tab);
-    gate = await detectFlowGate(tab);
-    if (gate.blocked) {
-      emitResult({ ok: false, reason: gate.reason, url: gate.url });
-      return;
-    }
-  }
-
-${renameProjectTitleHelperSource()}
-  if (createdNewProject && CFG.projectTitle) {
-    await renameProjectTitle(tab, CFG.projectTitle);
-  }
-
-  const projectUrl = tab.url().split("/edit/")[0];
+  const openedProjId = extractFlowIds(tab.url()).projectId;
+  const projectUrl = openedProjId ? "https://flow.google.com/project/" + openedProjId : tab.url().split("/edit/")[0];
   const beforeHrefs = new Set(await collectEditHrefs(tab));
   const beforeTiles = await collectTileSignatures(tab);
   const beforeTileLabels = new Set(beforeTiles.map((t) => t.label));
@@ -150,70 +110,7 @@ ${renameProjectTitleHelperSource()}
   }
 
   const beforeAssetIds = new Set(Array.from(beforeHrefs).map((h) => extractFlowIds(h).assetId).filter(Boolean));
-  const foundByAsset = new Map();
-  const clickedTileLabels = new Set();
-  const addFoundUrl = (rawUrl) => {
-    if (!rawUrl) return false;
-    const abs = rawUrl.startsWith("http") ? rawUrl : new URL(rawUrl, "https://flow.google.com").toString();
-    const ids = extractFlowIds(abs);
-    if (!ids.assetId || beforeAssetIds.has(ids.assetId) || foundByAsset.has(ids.assetId)) return false;
-    foundByAsset.set(ids.assetId, abs);
-    return true;
-  };
-  const findNextReadyTile = (curTiles) => {
-    if (CFG.count <= 1) return findReadyNewTile(curTiles, beforeTiles, beforeTileLabels);
-    const byLabel = curTiles.find((t) => !t.hasBusy && t.label && !beforeTileLabels.has(t.label) && !clickedTileLabels.has(t.label));
-    if (byLabel) return byLabel;
-    const fallback = findReadyNewTile(curTiles, beforeTiles, beforeTileLabels);
-    if (fallback && (!fallback.label || !clickedTileLabels.has(fallback.label))) return fallback;
-    return null;
-  };
-
-  const deadline = Date.now() + CFG.timeoutMs;
-  let firstFoundAt = 0;
-  while (Date.now() < deadline) {
-    await sleep(2500);
-    gate = await detectFlowGate(tab);
-    if (gate.blocked) {
-      emitResult({ ok: false, reason: gate.reason, url: gate.url });
-      return;
-    }
-    const refusal = await detectPolicyRefusal(tab);
-    if (refusal.blocked) {
-      emitResult({ ok: false, reason: "policy_blocked", message: refusal.message, url: tab.url() });
-      return;
-    }
-    if (/\\/edit\\/[^/?#]+/.test(tab.url())) {
-      addFoundUrl(tab.url());
-      if (foundByAsset.size >= CFG.count) break;
-      if (CFG.count > 1) {
-        if (!firstFoundAt && foundByAsset.size > 0) firstFoundAt = Date.now();
-        await tab.goto(projectUrl, { waitUntil: "domcontentloaded" });
-        await sleep(1200);
-      }
-    }
-    const hrefs = await collectEditHrefs(tab);
-    for (const h of hrefs) {
-      if (!beforeHrefs.has(h)) addFoundUrl(h);
-    }
-    if (foundByAsset.size >= CFG.count) break;
-
-    const curTiles = await collectTileSignatures(tab);
-    const readyTile = findNextReadyTile(curTiles);
-    if (readyTile) {
-      if (readyTile.label) clickedTileLabels.add(readyTile.label);
-      const clickedUrl = await clickTileForEdit(tab, readyTile, "");
-      if (clickedUrl) addFoundUrl(clickedUrl);
-      if (foundByAsset.size >= CFG.count) break;
-      if (CFG.count > 1 && /\\/edit\\/[^/?#]+/.test(tab.url())) {
-        if (!firstFoundAt && foundByAsset.size > 0) firstFoundAt = Date.now();
-        await tab.goto(projectUrl, { waitUntil: "domcontentloaded" });
-        await sleep(1200);
-      }
-    }
-    if (foundByAsset.size > 0 && !firstFoundAt) firstFoundAt = Date.now();
-    if (CFG.count > 1 && firstFoundAt > 0 && Date.now() - firstFoundAt >= 20000) break;
-  }
+${pollProjectAssetsFragment({ projectUrlExpr: "projectUrl", timeoutExpr: "CFG.timeoutMs", sleepMs: 2500, preSleep: true })}
 
   const targetUrls = Array.from(foundByAsset.values()).slice(0, CFG.count);
   if (targetUrls.length === 0) {
@@ -221,56 +118,7 @@ ${renameProjectTitleHelperSource()}
     return;
   }
 
-  const indexedOutputPath = (basePath, idx) => {
-    if (idx === 0) return basePath;
-    const dot = basePath.lastIndexOf(".");
-    const slash = basePath.lastIndexOf("/");
-    return dot > slash && dot > 0
-      ? basePath.slice(0, dot) + "-" + (idx + 1) + basePath.slice(dot)
-      : basePath + "-" + (idx + 1);
-  };
-
-  const items = [];
-  for (let idx = 0; idx < targetUrls.length; idx++) {
-    const targetUrl = targetUrls[idx];
-    if (tab.url() !== targetUrl) {
-      await tab.goto(targetUrl, { waitUntil: "domcontentloaded" });
-      await sleep(1500);
-    }
-    const itemOutPath = indexedOutputPath(CFG.outputPath, idx);
-    const dlInfo = await downloadFromEdit(tab, itemOutPath, 75000, {
-      exportResolution: CFG.exportResolution,
-      allowPaidExport: CFG.allowPaidExport,
-    });
-    const objects = CFG.kind === "image" ? await collectDetectedObjects(tab, CFG.aspect).catch(() => []) : [];
-    const editUrl = tab.url();
-    const ids = extractFlowIds(editUrl);
-    items.push({
-      assetId: ids.assetId,
-      editUrl,
-      outputPath: itemOutPath,
-      downloadedPath: dlInfo.downloadedPath,
-      suggestedFilename: dlInfo.suggestedFilename,
-      objects,
-    });
-  }
-
-  const first = items[0];
-  const firstIds = extractFlowIds(first.editUrl);
-  const finalProjectId = firstIds.projectId || extractFlowIds(projectUrl).projectId;
-  const finalProjectUrl = finalProjectId ? "https://flow.google.com/project/" + finalProjectId : projectUrl;
-  emitResult({
-    ok: true,
-    projectId: finalProjectId,
-    assetId: first.assetId,
-    projectUrl: finalProjectUrl,
-    editUrl: first.editUrl,
-    outputPath: first.outputPath,
-    downloadedPath: first.downloadedPath,
-    suggestedFilename: first.suggestedFilename,
-    objects: first.objects,
-    ...(CFG.count > 1 || items.length > 1 ? { assets: items } : {}),
-  });
+${downloadAssetsAndEmitFragment({ projectUrlExpr: "projectUrl" })}
 ${replCatchFinallySource()}
 `);
 }
@@ -334,6 +182,8 @@ const snapshotCanvasSig = async (p) => {
         void e;
       }
     }
+    const vids = Array.from(document.querySelectorAll("main video, video")).map((v) => (v.currentSrc || v.src || "") + ":" + (v.duration || 0)).filter(Boolean);
+    if (vids.length > 0) return "vids:" + vids.length + ":" + vids[vids.length - 1].slice(-80);
     const imgs = Array.from(document.querySelectorAll("main img, img")).map((im) => im.currentSrc || im.src || "").filter(Boolean);
     return "imgs:" + imgs.length + ":" + (imgs[imgs.length - 1] || "").slice(-64);
   }).catch(() => "");

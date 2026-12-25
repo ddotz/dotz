@@ -11,13 +11,11 @@ import {
 	parseArgv,
 	parseBboxFlag,
 	parseKind,
-	parsePluginCreateFlags,
 	parseRegionFlags,
 	readLoginCredentials,
 	resolveDataDir,
 	resolveProjectAndAsset,
 	runAsideRepl,
-	runStandalonePostprocess,
 	strFlag,
 	type AlphaSummary,
 	type ReplResult,
@@ -47,32 +45,29 @@ import {
 	buildLoginScript,
 	deriveFlowProjectTitle,
 } from "../lib/repl-scripts.ts";
-import {
-	configurePlugin,
-	createLocalPlugin,
-	getPlugin,
-	installPluginArchive,
-	listPlugins,
-	removePlugin,
-	runAutoPostprocessPlugins,
-	runPostprocessPlugin,
-	setPluginEnabled,
-	type PostprocessPluginResult,
-} from "../lib/plugins.ts";
+import { buildCommercialQualityGuardrails } from "../lib/cinema-spec.ts";
+import { handlePlugin, handlePostprocess } from "../lib/plugin-cli.ts";
+import { runAutoPostprocessPlugins } from "../lib/plugins.ts";
+import { runChunkedGenerate } from "../lib/repl-video.ts";
 import { runWithPolicyRetry } from "../lib/retry.ts";
 import {
-	deliveredAssetPath,
 	flowRoot,
 	getProject,
-	loadJsonFile,
 	listProjects,
 	nextAssetPath,
 	recordAsset,
-	recordDeliveredVariant,
 	updateAssetObjects,
-	type FlowAsset,
-	type FlowDeliveredVariant,
 } from "../lib/store.ts";
+import { handleFonts, handleStory, handleStyles } from "../lib/story-cli.ts";
+import { resolveContinuityBundle } from "../lib/studio-bible.ts";
+import {
+	configuredFlowModel,
+	handleCharacter,
+	handleResume,
+	handleWorld,
+	splitCsvFlag,
+} from "../lib/studio-cli.ts";
+import { buildStyleConsistencyLock, isVideoStylePreset } from "../lib/video-styles.ts";
 
 function handleLogin(flags: Record<string, string | boolean>, dataDir: string): void {
 	const asJson = boolFlag(flags, "json");
@@ -192,13 +187,6 @@ function handlePrefs(positionals: string[], flags: Record<string, string | boole
 	console.log(JSON.stringify(loadPrefs(dataDir), null, 2));
 }
 
-function configuredFlowModel(dataDir: string, kind: "image" | "video"): string | undefined {
-	const raw = loadJsonFile<Record<string, unknown>>(join(dataDir, "media-models.json"));
-	if (!raw) return undefined;
-	const key = kind === "video" ? "flowVideoModel" : "flowImageModel";
-	return typeof raw[key] === "string" && raw[key].trim() ? raw[key].trim() : undefined;
-}
-
 function handleGenerate(flags: Record<string, string | boolean>, dataDir: string): void {
 	const kind = parseKind(strFlag(flags, "kind"));
 	const text = strFlag(flags, "prompt") ?? strFlag(flags, "text") ?? "";
@@ -212,6 +200,23 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 	const transparent = kind === "image" && boolFlag(flags, "transparent");
 	const projectIdFlag = strFlag(flags, "project");
 	const existing = projectIdFlag ? getProject(dataDir, projectIdFlag) : null;
+	const characterIds = splitCsvFlag(flags, "character").length
+		? splitCsvFlag(flags, "character")
+		: splitCsvFlag(flags, "characters");
+	const worldId = strFlag(flags, "world");
+	const explicitIngredients = splitCsvFlag(flags, "ingredient").concat(splitCsvFlag(flags, "ingredients"));
+	const startFrame = strFlag(flags, "start-frame");
+	const endFrame = strFlag(flags, "end-frame");
+	const continuity =
+		characterIds.length > 0 || worldId || explicitIngredients.length > 0
+			? resolveContinuityBundle(dataDir, {
+				characterIds,
+				worldId,
+				outfit: strFlag(flags, "outfit"),
+				location: strFlag(flags, "location"),
+				extraIngredients: explicitIngredients,
+			})
+			: null;
 
 	let finalPrompt = text;
 	let koSummary = text;
@@ -231,8 +236,17 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 				dialogue: strFlag(flags, "dialogue"),
 				durationSec: strFlag(flags, "duration") ? Number(strFlag(flags, "duration")) : undefined,
 			});
-			finalPrompt = compiled.prompt;
-			koSummary = compiled.koSummary;
+			const rawStylePreset = strFlag(flags, "video-style") ?? continuity?.world?.stylePreset;
+			const styleLock = isVideoStylePreset(rawStylePreset)
+				? buildStyleConsistencyLock(rawStylePreset, continuity?.world?.styleGuide)
+				: null;
+			finalPrompt = [
+				...(styleLock ? [styleLock.lockBlock] : []),
+				compiled.prompt,
+				...buildCommercialQualityGuardrails(boolFlag(flags, "allow-in-frame-text") ? "minimal_signage" : "forbid"),
+				...(styleLock ? [`Forbid medium drift: ${styleLock.negativeBans.join(", ")}.`] : []),
+			].join("\n");
+			koSummary = styleLock ? `${compiled.koSummary} · 스타일: ${styleLock.blueprint.nameKo}` : compiled.koSummary;
 			aspect = compiled.aspect;
 		} else {
 			const compiled = compileImagePrompt({
@@ -242,55 +256,113 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 				lighting: strFlag(flags, "lighting"),
 				mood: strFlag(flags, "mood"),
 				framing: strFlag(flags, "framing"),
+				avoid: continuity?.avoid,
 				resolution: resolution === "1K" ? "1K" : "2K",
 				transparent,
 			});
-			finalPrompt = compiled.prompt;
-			koSummary = compiled.koSummary;
+			const rawStylePreset = strFlag(flags, "video-style") ?? continuity?.world?.stylePreset;
+			const styleLock = isVideoStylePreset(rawStylePreset)
+				? buildStyleConsistencyLock(rawStylePreset, continuity?.world?.styleGuide)
+				: null;
+			finalPrompt = [
+				...(styleLock ? [styleLock.lockBlock] : []),
+				compiled.prompt,
+				...buildCommercialQualityGuardrails(boolFlag(flags, "allow-in-frame-text") ? "minimal_signage" : "forbid"),
+				...(styleLock ? [`Forbid medium drift: ${styleLock.negativeBans.join(", ")}.`] : []),
+			].join("\n");
+			koSummary = styleLock ? `${compiled.koSummary} · 스타일: ${styleLock.blueprint.nameKo}` : compiled.koSummary;
 			aspect = compiled.aspect;
 			resolution = compiled.resolution;
 		}
 	}
 
+	if (continuity?.continuityPromptBlock) {
+		finalPrompt = `${continuity.continuityPromptBlock}\n\n${finalPrompt}`;
+		if (continuity.koSummaryNote) koSummary = `${koSummary}\n${continuity.koSummaryNote}`;
+	}
+
 	const count = Number(strFlag(flags, "count") ?? prefs.defaultCount ?? 1) || 1;
-	const videoMode = strFlag(flags, "video-mode") === "ingredients" ? "ingredients" : "frames";
-	const timeoutMs = Number(strFlag(flags, "timeout") ?? 240_000) || 240_000;
+	const videoMode = strFlag(flags, "video-mode") === "ingredients" ? "ingredients" : startFrame || endFrame ? "frames" : continuity?.ingredientPaths.length ? "ingredients" : "frames";
+	const defaultTotalTimeout = kind === "video" ? 360_000 : 180_000;
+	const timeoutMs = Number(strFlag(flags, "timeout") ?? defaultTotalTimeout) || defaultTotalTimeout;
 	const ext = kind === "video" ? "mp4" : "png";
 	const stagingPath = join(flowRoot(dataDir), "inbox", `gen-${Date.now()}.${ext}`);
 	const projectUrl = existing?.projectUrl ?? (projectIdFlag ? `https://flow.google.com/project/${projectIdFlag}` : undefined);
-	const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
-
 	const model = strFlag(flags, "model") ?? configuredFlowModel(dataDir, kind);
 	const projectTitle = deriveFlowProjectTitle({ explicit: strFlag(flags, "title"), text, prompt: finalPrompt, kind });
-	const retryOut = runWithPolicyRetry({
-		initialPrompt: finalPrompt,
-		kind,
-		maxPolicyRetries: 2,
-		runAttempt: (attemptPrompt) => {
-			const script = buildGenerateScript({
-				kind,
-				prompt: attemptPrompt,
-				projectUrl,
-				projectTitle,
-				aspect,
-				resolution,
-				model,
-				thinking: strFlag(flags, "thinking"),
-				count,
-				videoMode,
-				exportResolution: strFlag(flags, "export-resolution"),
-				allowPaidExport: boolFlag(flags, "allow-paid-export"),
-				outputPath: stagingPath,
-				timeoutMs: replTimeoutMs,
-			});
-			return runAsideRepl("Flow Studio generate", script, timeoutMs);
-		},
-	});
-	const { result, exitCode } = retryOut;
+	const useChunked =
+		!boolFlag(flags, "sync") &&
+		(kind === "video" || boolFlag(flags, "chunked") || Boolean(startFrame || endFrame || continuity?.ingredientPaths.length));
+
+	let result: ReplResult;
+	let exitCode: number;
+	let finalAttemptPrompt: string;
+	let retryAttempts: unknown[];
+	let jobId: string | undefined;
+
+	if (useChunked) {
+		const chunked = runChunkedGenerate({
+			dataDir,
+			kind,
+			initialPrompt: finalPrompt,
+			koSummary,
+			projectUrl,
+			projectTitle,
+			aspect,
+			resolution,
+			model,
+			thinking: strFlag(flags, "thinking"),
+			count,
+			videoMode,
+			startFrame,
+			endFrame,
+			ingredients: startFrame || endFrame ? undefined : continuity?.ingredientPaths,
+			exportResolution: strFlag(flags, "export-resolution"),
+			allowPaidExport: boolFlag(flags, "allow-paid-export"),
+			outputPath: stagingPath,
+			totalTimeoutMs: timeoutMs,
+		});
+		result = chunked.result;
+		exitCode = chunked.exitCode;
+		finalAttemptPrompt = chunked.finalPrompt;
+		retryAttempts = chunked.attempts;
+		jobId = chunked.job?.jobId;
+	} else {
+		const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
+		const retryOut = runWithPolicyRetry({
+			initialPrompt: finalPrompt,
+			kind,
+			maxPolicyRetries: 2,
+			runAttempt: (attemptPrompt) => {
+				const script = buildGenerateScript({
+					kind,
+					prompt: attemptPrompt,
+					projectUrl,
+					projectTitle,
+					aspect,
+					resolution,
+					model,
+					thinking: strFlag(flags, "thinking"),
+					count,
+					videoMode,
+					exportResolution: strFlag(flags, "export-resolution"),
+					allowPaidExport: boolFlag(flags, "allow-paid-export"),
+					outputPath: stagingPath,
+					timeoutMs: replTimeoutMs,
+				});
+				return runAsideRepl("Flow Studio generate", script, timeoutMs);
+			},
+		});
+		result = retryOut.result;
+		exitCode = retryOut.exitCode;
+		finalAttemptPrompt = retryOut.finalPrompt;
+		retryAttempts = retryOut.attempts;
+	}
+
 	if (!result.ok || !result.projectId || !result.assetId || !result.editUrl) {
 		const isPolicyBlocked = result.reason === "policy_blocked";
 		const payload: ReplResult = isPolicyBlocked
-			? { ...result, retriesExhausted: true, attempts: retryOut.attempts }
+			? { ...result, retriesExhausted: true, attempts: retryAttempts as ReplResult["attempts"] }
 			: result;
 		failBlockedOrError(payload, isPolicyBlocked ? 4 : exitCode || 1, asJson);
 	}
@@ -301,7 +373,7 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 		kind,
 		stagingPath,
 		title: projectTitle,
-		prompt: retryOut.finalPrompt,
+		prompt: finalAttemptPrompt,
 		koSummary,
 		aspect,
 		resolution,
@@ -310,11 +382,16 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 	for (const item of outcomes) console.log(`[file] ${item.deliveredPath}`);
 	const primary = outcomes[0]!;
 	const projectUrlFinal = result.projectUrl ?? `https://flow.google.com/project/${result.projectId}`;
-	console.log(JSON.stringify({ ok: true, projectId: result.projectId, projectUrl: projectUrlFinal, deliveredPath: primary.deliveredPath, ...(primary.alpha ? { alpha: primary.alpha } : {}), ...(primary.postprocess ? { postprocess: primary.postprocess } : {}), asset: primary.asset, ...(outcomes.length > 1 ? { assets: outcomes } : {}) }, null, 2));
+	console.log(JSON.stringify({ ok: true, ...(jobId ? { jobId } : {}), projectId: result.projectId, projectUrl: projectUrlFinal, deliveredPath: primary.deliveredPath, ...(primary.alpha ? { alpha: primary.alpha } : {}), ...(primary.postprocess ? { postprocess: primary.postprocess } : {}), asset: primary.asset, ...(outcomes.length > 1 ? { assets: outcomes } : {}) }, null, 2));
 }
 
 function handleEdit(flags: Record<string, string | boolean>, dataDir: string): void {
-	const instruction = strFlag(flags, "text") ?? strFlag(flags, "prompt") ?? "";
+	const rawInstruction = strFlag(flags, "text") ?? strFlag(flags, "prompt") ?? "";
+	const frameSecFlag = strFlag(flags, "frame-sec");
+	const instruction =
+		frameSecFlag && rawInstruction
+			? `[Focus at ${frameSecFlag}s] ${rawInstruction}`
+			: rawInstruction;
 	const objectName = strFlag(flags, "object");
 	const extractObject = strFlag(flags, "extract-object");
 	const removeBg = boolFlag(flags, "remove-bg");
@@ -473,145 +550,6 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 	console.log(JSON.stringify({ ok: true, projectId: project.projectId, parentAssetId: parent.assetId, deliveredPath, ...(alpha ? { alpha } : {}), ...(post.results.length ? { postprocess: post.results } : {}), ...(result.transformApplied !== undefined ? { transformApplied: result.transformApplied } : {}), asset: finalAsset }, null, 2));
 }
 
-function failPluginCli(message: string, asJson: boolean): never {
-	if (asJson) console.log(JSON.stringify({ ok: false, error: message }, null, 2));
-	else console.error(message);
-	process.exit(1);
-}
-
-function handlePlugin(positionals: string[], flags: Record<string, string | boolean>, dataDir: string): void {
-	const sub = positionals[0] ?? "list";
-	const asJson = boolFlag(flags, "json");
-	try {
-		if (sub === "list") {
-			const plugins = listPlugins(dataDir);
-			if (asJson) return console.log(JSON.stringify({ ok: true, plugins }, null, 2));
-			if (plugins.length === 0) return console.log("설치된 후처리 플러그인이 없습니다.");
-			for (const p of plugins) {
-				console.log(`${p.id} | ${p.name} v${p.version} | ${p.kinds.join(",")} | ${p.enabled ? "enabled" : "disabled"}`);
-			}
-			return;
-		}
-		if (sub === "create") {
-			const plugin = createLocalPlugin(dataDir, parsePluginCreateFlags(flags));
-			if (asJson) console.log(JSON.stringify({ ok: true, plugin }, null, 2));
-			else console.log(`플러그인 생성 완료: ${plugin.id} (${plugin.name} v${plugin.version}) -> ${plugin.installDir}`);
-			return;
-		}
-		if (sub === "install") {
-			const archivePath = positionals[1] ?? strFlag(flags, "archive");
-			if (!archivePath) failPluginCli("plugin install requires <archive-path>", asJson);
-			const plugin = installPluginArchive(dataDir, archivePath);
-			if (asJson) console.log(JSON.stringify({ ok: true, plugin }, null, 2));
-			else console.log(`플러그인 설치 완료: ${plugin.id} (${plugin.name} v${plugin.version}) [${plugin.kinds.join(", ")}]`);
-			return;
-		}
-		const id = positionals[1] ?? strFlag(flags, "id");
-		if (!id) failPluginCli(`plugin ${sub} requires <id>`, asJson);
-		if (sub === "enable" || sub === "disable") {
-			const plugin = setPluginEnabled(dataDir, id, sub === "enable");
-			if (asJson) console.log(JSON.stringify({ ok: true, plugin }, null, 2));
-			else console.log(`플러그인 ${plugin.id}: ${plugin.enabled ? "활성화됨" : "비활성화됨"}`);
-			return;
-		}
-		if (sub === "config") {
-			const rawSet = strFlag(flags, "set");
-			if (!rawSet) {
-				const plugin = getPlugin(dataDir, id);
-				if (!plugin) failPluginCli(`Plugin not found: ${id}`, asJson);
-				console.log(JSON.stringify(asJson ? { ok: true, plugin } : (plugin.config ?? {}), null, 2));
-				return;
-			}
-			const parsed = JSON.parse(rawSet) as unknown;
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-				failPluginCli("plugin config --set must be a JSON object", asJson);
-			}
-			const plugin = configurePlugin(dataDir, id, parsed as Record<string, unknown>);
-			console.log(JSON.stringify(asJson ? { ok: true, plugin } : (plugin.config ?? {}), null, 2));
-			return;
-		}
-		if (sub === "remove") {
-			if (!removePlugin(dataDir, id)) failPluginCli(`Plugin not found: ${id}`, asJson);
-			if (asJson) console.log(JSON.stringify({ ok: true, removed: true, id }, null, 2));
-			else console.log(`플러그인을 삭제했습니다: ${id}`);
-			return;
-		}
-		failPluginCli(`Unknown plugin subcommand: ${sub} (expected create | install | list | enable | disable | config | remove)`, asJson);
-	} catch (err) {
-		failPluginCli(err instanceof Error ? err.message : String(err), asJson);
-	}
-}
-
-function handlePostprocess(flags: Record<string, string | boolean>, dataDir: string): void {
-	const asJson = boolFlag(flags, "json");
-	const fileFlag = strFlag(flags, "file");
-	if (fileFlag) {
-		const out = runStandalonePostprocess({ dataDir, filePath: fileFlag, pluginId: strFlag(flags, "plugin"), kind: strFlag(flags, "kind"), outputPath: strFlag(flags, "output") });
-		if (!out.ok) {
-			if (asJson) console.log(JSON.stringify(out, null, 2));
-			else console.error(out.error);
-			process.exit(1);
-		}
-		console.log(asJson ? JSON.stringify(out, null, 2) : `[file] ${out.deliveredPath}`);
-		return;
-	}
-	const { project, asset } = resolveProjectAndAsset(
-		dataDir,
-		strFlag(flags, "project"),
-		strFlag(flags, "asset"),
-		strFlag(flags, "version"),
-	);
-	const pluginFlag = strFlag(flags, "plugin");
-	const targets = pluginFlag
-		? [getPlugin(dataDir, pluginFlag) ?? failPluginCli(`플러그인을 찾을 수 없습니다: ${pluginFlag}`, asJson)]
-		: listPlugins(dataDir).filter(p => p.enabled && p.kinds.includes(asset.kind));
-	if (targets.length === 0) {
-		const message = "적용할 활성 후처리 플러그인이 없습니다.";
-		if (asJson) {
-			console.log(JSON.stringify({ ok: true, projectId: project.projectId, assetId: asset.assetId, version: asset.version, kind: asset.kind, results: [], message }, null, 2));
-		} else {
-			console.log(`${message} \`flow.ts plugin install <archive>\`로 로컬 플러그인을 설치하세요.`);
-		}
-		return;
-	}
-	const results: PostprocessPluginResult[] = [];
-	let latestRecorded: FlowAsset | null = null;
-	for (const plugin of targets) {
-		const outputPath = deliveredAssetPath(dataDir, project.projectId, plugin.id, asset.localPath);
-		const res = runPostprocessPlugin({
-			dataDir,
-			pluginId: plugin.id,
-			sourcePath: asset.localPath,
-			outputPath,
-			kind: asset.kind,
-			projectId: project.projectId,
-			assetId: asset.assetId,
-			version: asset.version,
-			aspect: asset.aspect,
-			resolution: asset.resolution,
-			allowDisabled: Boolean(pluginFlag),
-		});
-		results.push(res);
-		if (!res.ok) continue;
-		const variant: FlowDeliveredVariant = {
-			pluginId: plugin.id,
-			localPath: res.localPath,
-			...(res.meta ? { meta: res.meta } : {}),
-			createdAt: new Date().toISOString(),
-		};
-		latestRecorded = recordDeliveredVariant(dataDir, project.projectId, { version: asset.version, assetId: asset.assetId }, variant);
-		console.log(`[file] ${res.localPath}`);
-	}
-	const failures = results.filter((r): r is { ok: false; pluginId: string; error: string } => !r.ok);
-	const summary = { ok: failures.length === 0, projectId: project.projectId, assetId: asset.assetId, version: asset.version, kind: asset.kind, results, ...(latestRecorded ? { asset: latestRecorded } : {}) };
-	if (failures.length > 0) {
-		if (asJson) console.log(JSON.stringify(summary, null, 2));
-		else console.error(`후처리 플러그인 실행에 실패했습니다: ${failures.map(r => `${r.pluginId}: ${r.error}`).join("; ")}`);
-		process.exit(1);
-	}
-	console.log(JSON.stringify(summary, null, 2));
-}
-
 function handleInspect(flags: Record<string, string | boolean>, dataDir: string): void {
 	const { project, asset } = resolveProjectAndAsset(
 		dataDir,
@@ -734,8 +672,14 @@ function printUsage(): void {
 			"",
 			"Commands:",
 			"  brief      Assess request clarity and build decision card or compiled prompt",
-			"  generate   Generate an image (--transparent for verified RGBA PNG) or video in Google Flow",
-			"  edit       Edit an existing Flow image (prompt, --object/--move/--delete-object, --remove-bg, --extract-object) or video",
+			"  generate     Generate an image (--transparent for verified RGBA PNG) or video in Google Flow (--start-frame, --end-frame, --ingredient, --character, --world)",
+			"  resume       Resume polling/downloading an in-flight chunked Flow generation job",
+			"  character    Manage reusable character bible sheets (create | list | get | update | generate-sheet | lock | delete)",
+			"  world        Manage reusable world/setting bible sheets (create | list | get | update | set-location | delete)",
+			"  story        Commercial storyline plan, QA audit, keyframes, multi-scene render, color grade, and multi-style subtitle MP4 assemble",
+			"  styles       List or inspect 10 commercial monetizable video style blueprints (list | show <id>)",
+			"  fonts        List or install OFL commercial Korean subtitle fonts (Pretendard, Paperlogy, Gmarket Sans)",
+			"  edit         Edit an existing Flow image (prompt, --object/--move/--delete-object, --remove-bg, --extract-object) or video (--frame-sec)",
 			"  inspect    Collect Flow auto-detected object bboxes for an existing image asset",
 			"  layers     Separate an image into transparent object layers + inpainted background with layers.json",
 			"  animate      Animate an existing Flow image into a video",
@@ -756,12 +700,18 @@ async function main(): Promise<void> {
 		printUsage();
 		return;
 	}
-	const handlers: Record<string, () => void> = {
+	const handlers: Record<string, () => void | Promise<void>> = {
 		brief: () => handleBrief(flags, dataDir),
 		projects: () => handleProjects(flags, dataDir),
 		prefs: () => handlePrefs(positionals, flags, dataDir),
 		login: () => handleLogin(flags, dataDir),
 		generate: () => handleGenerate(flags, dataDir),
+		resume: () => handleResume(flags, dataDir),
+		character: () => handleCharacter(positionals, flags, dataDir),
+		world: () => handleWorld(positionals, flags, dataDir),
+		story: () => handleStory(positionals, flags, dataDir),
+		styles: () => handleStyles(positionals, flags),
+		fonts: () => handleFonts(positionals, flags, dataDir),
 		edit: () => handleEdit(flags, dataDir),
 		inspect: () => handleInspect(flags, dataDir),
 		layers: () => handleLayers(flags, dataDir),
@@ -775,7 +725,7 @@ async function main(): Promise<void> {
 		printUsage();
 		process.exit(1);
 	}
-	run();
+	await run();
 }
 
 await main();

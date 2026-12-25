@@ -181,9 +181,12 @@ const collectTileSignatures = async (p) => {
       const inMainGrid = Boolean(el.closest('main, [role="grid"], [role="list"], [role="main"]'));
       if (!hasMedia && !tileRe.test(label) && !inMainGrid) continue;
       const text = (el.innerText || "").replace(/\\s+/g, " ").trim();
+      const imgs = Array.from(el.querySelectorAll("img"));
+      const hasUnloadedImg = imgs.length > 0 && imgs.every((im) => !im.complete || im.naturalWidth === 0);
       const hasBusy =
         el.getAttribute("aria-busy") === "true" ||
         Boolean(el.querySelector('[role="progressbar"], [aria-busy="true"]')) ||
+        hasUnloadedImg ||
         busyRe.test(label + " " + text);
       out.push({ index: i, label, hasBusy });
     }
@@ -191,16 +194,19 @@ const collectTileSignatures = async (p) => {
   }).catch(() => []);
 };
 
+const isUploadedFilenameLabel = (lbl) => /^\\d{10,}-[a-z0-9]{4}-.+\\.(?:jpe?g|png|webp)$/i.test(String(lbl || "").trim());
+
 const findReadyNewTile = (curTiles, beforeTiles, beforeLabels) => {
-  const byLabel = curTiles.find((t) => !t.hasBusy && t.label && !beforeLabels.has(t.label));
+  const isFresh = (t) => !t.hasBusy && (!t.label || (!beforeLabels.has(t.label) && !isUploadedFilenameLabel(t.label)));
+  const byLabel = curTiles.find((t) => t.label && isFresh(t));
   if (byLabel) return byLabel;
   if (curTiles.length > beforeTiles.length) {
     const firstBefore = beforeTiles[0] ? beforeTiles[0].label : "";
-    if (curTiles[0] && curTiles[0].label !== firstBefore && !curTiles[0].hasBusy) {
+    if (curTiles[0] && curTiles[0].label !== firstBefore && isFresh(curTiles[0])) {
       return curTiles[0];
     }
     for (let i = curTiles.length - 1; i >= 0; i--) {
-      if (!curTiles[i].hasBusy) return curTiles[i];
+      if (isFresh(curTiles[i])) return curTiles[i];
     }
   }
   return null;
@@ -284,7 +290,7 @@ const pickMenuIndex = (items, exportOpts) => {
 
 const downloadFromEdit = async (p, outPath, waitReadyMs = 75000, exportOpts = {}) => {
   await ensureParentDir(outPath);
-  const dlBtn = p.getByRole("button", { name: /미디어 다운로드|Download/i }).first();
+  const dlBtn = p.getByRole("button", { name: /미디어 다운로드|Download|^다운로드$/i }).first();
   await dlBtn.waitFor({ state: "visible", timeout: 30000 });
   const readyDeadline = Date.now() + waitReadyMs;
   while (Date.now() < readyDeadline) {
@@ -359,10 +365,11 @@ const downloadFromEdit = async (p, outPath, waitReadyMs = 75000, exportOpts = {}
 };
 
 const dismissFlowOverlays = async (p) => {
-  const consentBtn = p.getByRole("button", { name: /^(동의함|나중에|모두 동의|Accept all|Accept|Later|Got it|I agree)$/i }).first();
-  if (await consentBtn.isVisible({ timeout: 600 }).catch(() => false)) {
+  for (let i = 0; i < 3; i++) {
+    const consentBtn = p.getByRole("button", { name: /^(동의함|나중에|모두 동의|시작하기|건너뛰기|Accept all|Accept|Later|Got it|I agree|Get started|Skip)$/i }).first();
+    if (!(await consentBtn.isVisible({ timeout: 500 }).catch(() => false))) break;
     await consentBtn.click({ timeout: 2000 }).catch(() => false);
-    await sleep(350);
+    await sleep(300);
   }
 };
 

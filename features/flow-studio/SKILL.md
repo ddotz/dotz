@@ -34,12 +34,37 @@ bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
      --text "노을빛이 들어오는 조용한 성수동 카페 테이블 위 라떼 아트" \
      --aspect 16:9 --style photoreal --resolution 2K --count 1 --json
    ```
-   - 영상 예시:
+   - 영상 예시 (분할 Submit→Poll→Download 자동 적용, 기본 6분 대기, `Frames`/`Ingredients` 업로드 및 캐릭터 시트 연동 지원):
      ```bash
+     # 텍스트→영상 (Ingredients 또는 T2V)
      bun {repo}/features/flow-studio/bin/flow.ts generate \
        --kind video \
+       --title "비 오는 서울 골목 산책" \
        --text "비 오는 서울 골목을 걷는 우산 쓴 사람" \
-       --aspect 9:16 --camera slow_zoom --audio ambient_sfx --video-mode frames --json
+       --aspect 9:16 --camera slow_zoom --audio ambient_sfx --json
+
+     # 시작/끝 프레임 지정 영상화 (Frames I2V)
+     bun {repo}/features/flow-studio/bin/flow.ts generate \
+       --kind video \
+       --start-frame /abs/path/opening.png \
+       --end-frame /abs/path/closing.png \
+       --text "카메라가 천천히 앞으로 다가오며 빗방울이 맺힘" \
+       --aspect 16:9 --json
+
+     # 캐릭터·세계관 시트 자동 주입 (텍스트 락 + 레퍼런스 이미지 자동 첨부)
+     bun {repo}/features/flow-studio/bin/flow.ts generate \
+       --kind video \
+       --character shiba-milo \
+       --world cozy-seoul \
+       --outfit cafe \
+       --location seongsu-cafe \
+       --text "창가 자리에서 초코 쿠키를 한 입 베어 물며 행복하게 웃음" \
+       --aspect 9:16 --json
+     ```
+   - 장시간 렌더링이 타임아웃으로 중단돼도 서버에서 계속 생성되므로, 크레딧 낭비 없이 이어받기(`resume`)로 완료본만 내려받을 수 있어요:
+     ```bash
+     bun {repo}/features/flow-studio/bin/flow.ts resume --job <jobId> --json
+     bun {repo}/features/flow-studio/bin/flow.ts resume --project <projectId> --json
      ```
    - **투명 PNG 생성 (`--transparent`)**: 이미지 생성에 `--transparent`를 붙이면 단일 피사체·균일 단색 배경(그림자·배경 소품 배제)으로 프롬프트를 보강하고, 다운로드 후 PNG 알파를 검사해 불투명이면 원본을 보존한 채 검증된 4채널 RGBA PNG(`-transparent.png`)를 생성해요(JSON에 `alpha: { rgbaVerified, hasTransparency, transparentRatio }` 포함).
    ```bash
@@ -54,6 +79,102 @@ bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
    - 2~3줄 한국어 디렉팅 요약(구도·스타일·조명 또는 카메라·오디오)
    - `[file] /abs/path/to/v1-image.png`
    - 후속 수정용 식별자: `projectId`, `assetId`, 버전(`v1`)
+
+## 1-2. 캐릭터 & 세계관 설정시트(바이블) 지속 관리 (`character`, `world`)
+
+같은 캐릭터와 화풍으로 이미지·영상 콘텐츠를 계속 뽑을 때는 먼저 `~/.dotz/flow/studio/`에 설정시트를 등록하고 공식 레퍼런스 이미지(대표 포트레이트·4면 턴어라운드·표정 시트)를 고정해요.
+
+```bash
+# 1) 세계관·화풍 설정시트 등록
+bun {repo}/features/flow-studio/bin/flow.ts world create cozy-seoul \
+  --name "코지 서울" \
+  --style-guide "Warm Korean cinematic pastel illustration, soft hand-drawn linework, film grain" \
+  --palette "warm cream, terracotta, muted sage" \
+  --lighting "soft afternoon window light" --json
+
+bun {repo}/features/flow-studio/bin/flow.ts world set-location cozy-seoul \
+  --key seongsu-cafe \
+  --name "성수동 우드 카페" \
+  --description "Sunlit brick-and-oak corner cafe with ceramic mugs and window plants" --json
+
+# 2) 캐릭터 설정시트 등록
+bun {repo}/features/flow-studio/bin/flow.ts character create shiba-milo \
+  --name "마일로" \
+  --world cozy-seoul \
+  --visual-lock "Chubby red-brown Shiba Inu with upright pointed triangular ears, cream cheeks, tiny dark nose, warm expressive eyes" \
+  --outfit "mustard knit scarf and tiny canvas apron" \
+  --voice "warm cheerful playful tone" \
+  --rules "keep upright triangular Shiba ears,keep mustard scarf" \
+  --avoid "floppy ears,realistic fur photo" --json
+
+# 3) 공식 레퍼런스 시트 자동 생성 (turnaround | portrait | expressions)
+bun {repo}/features/flow-studio/bin/flow.ts character generate-sheet shiba-milo --variant portrait --json
+bun {repo}/features/flow-studio/bin/flow.ts character generate-sheet shiba-milo --variant turnaround --json
+
+# 4) 오너 검토·수정 후 확정 잠금
+bun {repo}/features/flow-studio/bin/flow.ts character lock shiba-milo --json
+```
+
+- 확정된 캐릭터·세계관은 `generate --character <id> --world <id>` 및 `story` 파이프라인에서 텍스트 불변 토큰과 레퍼런스 이미지(최대 4장)가 자동 주입돼요.
+
+## 1-3. 상업용 스타일 10종 · 스토리라인 → 사전 QA → 교차 앵커 키프레임 → 멀티씬 렌더 & 합본 (`styles`, `story`, `fonts`)
+
+단순한 AI 클립이 아니라 **수익화 가능한 상업 영상 수준**으로 뽑으려면, 기획 단계에서 10종 상업 제작 스타일(`flow.ts styles list`) 중 하나를 세계관(`world --video-style`) 또는 스토리(`story plan --video-style`)에 고정하고, **샷 크기·렌즈·앵글·3비트 미세동작·시선/조명 연속성·타 매체 혼입 금지 락**을 유지한 채 **교차 키프레임 앵커 체이닝 + 컷 경계 노출 보정 + 프레임 적응형 20fps 키네틱 자막**으로 마감해요.
+
+- **10종 상업 수익화 제작 스타일 (`--video-style <id>`)**:
+  - `luxury_cf` (럭셔리 브랜드 CF · 24fps) · `k_drama_cinema` (K-드라마 실사 · 24fps) · `anime_feature` (극장판 2D 애니 · 24fps) · `pixar_3d` (3D 캐릭터 애니 · 24fps) · `webtoon_motion` (감성 인스타툰 모션 · 24fps) · `clay_stopmotion` (클레이 스톱모션 · 15fps) · `cyber_neon` (사이버 네온 뮤비 · 24fps) · `vintage_analog` (16mm 필름 레트로 · 24fps) · `editorial_docu` (매거진 다큐 · 24fps) · `viral_shorts_pop` (고리텐션 쇼츠 팝 · 30fps)
+
+```bash
+# 0) 스타일 카탈로그 확인 & (최초 1회 권장) OFL 상업용 한글 폰트 설치
+bun {repo}/features/flow-studio/bin/flow.ts styles list --json
+bun {repo}/features/flow-studio/bin/flow.ts fonts install --json
+
+# 1) 상업용 스토리라인·씬별 콘티 기획 (--video-style로 화풍·렌즈·색보정·자막·FPS·타매체 금지까지 일괄 잠금)
+bun {repo}/features/flow-studio/bin/flow.ts story plan cookie-morning \
+  --title "마일로의 쿠키 모닝" \
+  --premise "아침 햇살이 드는 성수동 카페에서 마일로가 초코 쿠키를 굽고 한 입 베어 물며 하루를 시작한다" \
+  --character shiba-milo --world cozy-seoul \
+  --video-style webtoon_motion --aspect 9:16 --duration 20 --scenes 4 --mode keyframe_i2v --json
+
+# 2) 씬별 촬영 문법·전환(cut|match_frame|dissolve|dip_black|dip_white|wipe_left|slide_left|smooth_left|whip_blur)·강약 자막 큐 지정
+#    자막 텍스트의 **강조어**는 자동으로 크기·컬러 강조되며, intensity(whisper|normal|emphasis|punch)로 강약 조절
+bun {repo}/features/flow-studio/bin/flow.ts story update-scene cookie-morning \
+  --scene 2 --shot-size mcu --lens 85mm_portrait --camera dolly_in --transition smooth_left \
+  --subtitles-json '[{"text":"오븐이 열리는 **바로 그 순간**","intensity":"emphasis","role":"caption"},{"text":"갓 구운 쿠키 **완성!**","intensity":"punch","role":"hook"}]' --json
+
+# 3) 렌더링 전 상업용 QA 게이트 실행 (텍스트 깨짐 위험·단조로운 샷 반복·원거리 립싱크 어색함 사전 차단)
+bun {repo}/features/flow-studio/bin/flow.ts story audit cookie-morning --json
+
+# 4) 씬별 오프닝 키프레임 이미지 생성 (화면 내 텍스트 금지 + 캐릭터·세계관 레퍼런스 자동 첨부)
+bun {repo}/features/flow-studio/bin/flow.ts story keyframes cookie-morning --json
+
+# 5) 오너가 키프레임 확인·필요 컷만 edit으로 보정한 뒤 승인
+bun {repo}/features/flow-studio/bin/flow.ts story approve cookie-morning --json
+
+# 6) 씬별 영상 렌더링 (기본: 승인 키프레임→Frames I2V + 자동 Visual QC 컨택트시트·일관성 채점)
+bun {repo}/features/flow-studio/bin/flow.ts story render cookie-morning --json
+
+# 7) (선택) 캐릭터 고정 성우 TTS 음성 합성 & 실제 발화 워드 타임스탬프 정렬 (ElevenLabs · OpenAI · macOS say 자동 선택)
+bun {repo}/features/flow-studio/bin/flow.ts story voiceover cookie-morning --json
+
+# 8) (선택) 전체 씬 2x2 Visual QC 컨택트시트 일괄 생성·검수 (드리프트 의심 씬만 --scene N --force 재렌더)
+bun {repo}/features/flow-studio/bin/flow.ts story qc cookie-morning --json
+
+# 9) 4버스 오디오(성우+전환 SFX+BGM 오토덕킹+-14 LUFS) + 컷 노출 매칭 + 20fps 발화 싱크 이중외곽선/형광펜 키네틱 자막 완편 합본
+bun {repo}/features/flow-studio/bin/flow.ts story assemble cookie-morning \
+  --bgm /abs/path/bgm.mp3 --subtitle-style shorts_kinetic --json
+```
+
+- **프레임별 자동 분석 & 20fps 키네틱 자막 합본**: `story assemble`은 정적 자막이 아니라 **각 씬의 실제 프레임을 2fps로 분석(구간별 밝기·배경 복잡도·얼굴/피사체 밀도·움직임 에너지·색온도)** 해 얼굴/피사체를 피하는 최적 세이프존 위치, 배경 대비에 맞춘 텍스트/스트로크/스크림 강도, 장면 색온도와 조화되는 고대비 강조색, 그리고 모션 강도에 맞춘 5종 키네틱 애니메이션(`gentle_drift`, `bar_wipe`, `word_karaoke`, `spring_pop`, `impact_punch`)을 20fps 투명 알파 `.mov`로 자동 렌더링·합성해요(고정 위치는 `--lock-subtitle-pos`, 정적 PNG 모드는 `--static-subtitles`).
+- **자막 스타일 6종 (`--subtitle-style`)**:
+  - `cinema_clean` (영화·브랜드 필름 정갈한 하단 자막)
+  - `editorial_bar` (매거진·다큐 좌측 컬러 바 + 헤드라인 계층)
+  - `shorts_kinetic` (쇼츠·릴스 두꺼운 스트로크 + `#FFE600` 키워드 팝 + 하단 20% 세이프존)
+  - `variety_pop` (한국 예능 이중 테두리 + 펀치 기울기·컬러 배지)
+  - `minimal_vlog` (감성 브이로그 글래스 필 + 여유 자간)
+  - `news_lower_third` (제품 리뷰·정보 좌측 하단 로워서드 카드)
+- `transition: "match_frame"` 또는 `renderMode: "chain_last_frame"` 씬은 직전 씬 클립의 마지막 프레임을 `ffmpeg`로 자동 추출해 다음 씬 `--start-frame`으로 넘겨 컷 연결성을 높이며, `--end-frame` 지정 시 시작→끝 프레임 보간으로 연결해요.
+- 초안 단계에서는 `--model veo-3.1-fast` 또는 `omni-1.2-flash`로 빠르게 전체 흐름을 확인한 뒤, 핵심 씬만 `--scene <n> --force --model veo-3.1-quality`로 업그레이드할 수 있어요.
 
 ## 2. 반복 객체 단위 수정 (`edit`) 및 네이티브 객체 감지 (`inspect`)
 

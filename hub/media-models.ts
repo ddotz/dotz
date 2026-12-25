@@ -27,6 +27,7 @@ export const FLOW_IMAGE_MODELS: readonly MediaModelOption[] = [
 export const FLOW_VIDEO_MODELS: readonly MediaModelOption[] = [
 	{ id: "veo-3.1-fast", name: "Veo 3.1 Fast" },
 	{ id: "veo-3.1-quality", name: "Veo 3.1 Quality" },
+	{ id: "veo-3.1-lite", name: "Veo 3.1 Lite" },
 	{ id: "omni-1.2-flash", name: "Omni 1.2 Flash" },
 ];
 
