@@ -3,7 +3,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { cfg, chainAfter, DATA_DIR, entryOf, takeRecoveries } from "./config.ts";
 import { atTime, Chain, failsOver, failureReason, forgetFallbackState, hubChain, keyedWorker, keyHostOk, keyProviderOk, modelList, modelsDev, resetFallbackState, resetModelCatalogs, runtimeChained, spendOnKey, warmModelCatalogs, workerKeyEnv } from "./fallback.ts";
 import { writeWorkerProfile } from "./runtime/omo.ts";
@@ -12,12 +12,21 @@ import { classifyProviderError, poolRetryAt } from "./providers.ts";
 mkdirSync(join(DATA_DIR, "secrets"), { recursive: true });
 // The models.dev boundary: OmO lists no model in tests, so a key entry's limits come from this catalog.
 let devFetches = 0;
+const origModelListRead = modelList.readAsync;
+const origModelsDevFile = modelsDev.file;
+const origModelsDevFetch = modelsDev.fetchAsync;
 modelsDev.file = join(mkdtempSync(join(tmpdir(), "dotz-models-dev-")), "models-dev.json");
 modelList.readAsync = async () => "{}";
 modelsDev.fetchAsync = async () => {
 	devFetches++;
 	return JSON.stringify({ anthropic: { models: { "claude-opus-5-5": { name: "Claude Opus 5.5", reasoning: true, modalities: { input: ["text", "image", "pdf"] }, limit: { context: 1_000_000, output: 128_000 }, cost: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 } } } } });
 };
+afterAll(() => {
+	modelList.readAsync = origModelListRead;
+	modelsDev.file = origModelsDevFile;
+	modelsDev.fetchAsync = origModelsDevFetch;
+	resetModelCatalogs();
+});
 
 const HOUR = 3600e3;
 

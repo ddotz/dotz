@@ -25,6 +25,7 @@ import { useField } from "./usage-share.ts";
 import { type AccountReport, AccountUsage, type ClaudeResets, type QuotaLimit, cliTokensSettled, ompAccounts, ompStanding, scopeOf, subscriptionAccount, subscriptionAccounts } from "./usage-account.ts";
 import { rolesOn, runtimeIdOf } from "./runtime/runtime-id.ts";
 import { listWithSubscriptionModels } from "./runtime/omo-settings.ts";
+import { modelsDev } from "./fallback.ts";
 import { agyBin } from "./runtime/detect.ts";
 import { classifyProviderError, ControlError, OWNER_RETRY_MS, poolRetryAt, type ProviderErrorKind, resumeDelay, TRANSIENT_RETRIES, transientBackoff } from "./provider-errors.ts";
 import { rateLimitDelay, setRateLimitQuotaReader } from "./rate-limit-delay.ts";
@@ -85,7 +86,7 @@ const TTL_MS = 20_000;
 const MODELS_TTL_MS = 10 * 60_000;
 const mtimeOf = (path: string | null | undefined): number => { try { return path ? statSync(path).mtimeMs : 0; } catch { return 0; } };
 const claudeBin = (): string => process.env.DOTZ_CLAUDE ?? (process.env.DOTZ_TEST_DIR ? "" : "claude");
-const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models.json"), Bun.which(OMO), Bun.which(OMP), claudeBin() ? Bun.which(claudeBin()) : null, Bun.which(agyBin())].map(mtimeOf).join(":");
+const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models.json"), modelsDev.file, Bun.which(OMO), Bun.which(OMP), claudeBin() ? Bun.which(claudeBin()) : null, Bun.which(agyBin())].map(mtimeOf).join(":");
 // The credential store moves between reads (a login, a key import, a pin) and a test or a second agent dir swaps the file: the
 // cache holds only the store it read, so a path or mtime change reads again instead of serving another store's accounts.
 const authStamp = (): string => `${authFile()}:${mtimeOf(authFile())}`;

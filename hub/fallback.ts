@@ -160,6 +160,7 @@ function modelDef(selector: string): ModelDef | undefined {
 export const modelsDev = {
 	file: join(DATA_DIR, "models-dev.json"),
 	fetchAsync: async (): Promise<string | undefined> => {
+		if (process.env.DOTZ_TEST_DIR) return undefined;
 		try {
 			const res = await fetch("https://models.dev/api.json", { signal: AbortSignal.timeout(5_000) });
 			return res.ok ? await res.text() : undefined;
@@ -169,27 +170,71 @@ export const modelsDev = {
 		}
 	},
 };
-const devCacheFresh = () => existsSync(modelsDev.file) && Date.now() - statSync(modelsDev.file).mtimeMs < 86_400_000;
-type DevModel = { name?: string; reasoning?: boolean; modalities?: { input?: string[] }; limit?: { context?: number; output?: number }; cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number } };
-type DevCatalog = Record<string, { models?: Record<string, DevModel> }>;
+const DEV_CACHE_TTL_MS = 86_400_000;
+const DEV_FAIL_BACKOFF_MS = 15 * 60_000;
+export type DevModel = {
+	id?: string;
+	name?: string;
+	family?: string;
+	release_date?: string;
+	status?: string;
+	reasoning?: boolean;
+	tool_call?: boolean;
+	modalities?: { input?: string[]; output?: string[] };
+	limit?: { context?: number; input?: number; output?: number };
+	cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number };
+};
+export type DevCatalog = Record<string, { models?: Record<string, DevModel> }>;
 let devCatalog: DevCatalog | undefined;
+let devCatalogFile: string | undefined;
+let devCatalogMtime: number | undefined;
+let devFetchedAt: number | undefined;
+let devFetchFailedAt: number | undefined;
 let warmDevRun: Promise<void> | undefined;
-function modelsDevDef(selector: string): ModelDef | undefined {
-	if (!devCatalog) {
-		if (existsSync(modelsDev.file)) {
+const devFileMtime = (): number | undefined => {
+	try {
+		return statSync(modelsDev.file).mtimeMs;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		log(`models.dev stat failed: ${e}`);
+		return undefined;
+	}
+};
+const devCacheFresh = (mtime = devFileMtime()): boolean => {
+	if (mtime === undefined) return false;
+	if (devFetchedAt !== undefined && devCatalogFile === modelsDev.file && devCatalogMtime === mtime) return Date.now() - devFetchedAt < DEV_CACHE_TTL_MS;
+	return Date.now() - mtime < DEV_CACHE_TTL_MS;
+};
+const devRetryAllowed = (): boolean => devFetchFailedAt === undefined || Date.now() - devFetchFailedAt >= DEV_FAIL_BACKOFF_MS;
+export function readDevCatalog(refresh = true): DevCatalog | undefined {
+	const mtime = devFileMtime();
+	if (mtime !== undefined) {
+		if (!devCatalog || devCatalogFile !== modelsDev.file || devCatalogMtime !== mtime) {
 			try {
 				devCatalog = JSON.parse(readFileSync(modelsDev.file, "utf8")) as DevCatalog;
+				devCatalogFile = modelsDev.file;
+				devCatalogMtime = mtime;
 			} catch (e) {
 				log(`models.dev catalog not read: ${e}`);
+				return undefined;
 			}
-			if (!devCacheFresh()) void warmDevCatalog(true);
-		} else {
-			void warmDevCatalog();
 		}
+		if (refresh && !devCacheFresh(mtime) && devRetryAllowed()) void warmDevCatalog(true);
+		return devCatalog;
 	}
-	if (!devCatalog) return undefined;
+	if (devCatalogFile === modelsDev.file) {
+		devCatalog = undefined;
+		devCatalogFile = undefined;
+		devCatalogMtime = undefined;
+	}
+	if (refresh && devRetryAllowed()) void warmDevCatalog();
+	return undefined;
+}
+function modelsDevDef(selector: string): ModelDef | undefined {
+	const catalog = readDevCatalog(true);
+	if (!catalog) return undefined;
 	const [provider, ...rest] = selector.split("/");
-	const m = devCatalog[provider]?.models?.[rest.join("/")];
+	const m = catalog[provider]?.models?.[rest.join("/")];
 	if (!m?.limit?.context) return undefined;
 	const c = m.cost;
 	return {
@@ -218,16 +263,32 @@ async function warmDefs(): Promise<void> {
 	return warmDefsRun;
 }
 async function warmDevCatalog(forceRefresh = false): Promise<void> {
-	if (devCatalog && !forceRefresh) return;
+	if (devCatalog && !forceRefresh && devCatalogFile === modelsDev.file && devCacheFresh()) return;
 	warmDevRun ??= (async () => {
 		try {
 			const fresh = !forceRefresh && devCacheFresh();
 			const text = fresh ? readFileSync(modelsDev.file, "utf8") : await modelsDev.fetchAsync();
-			if (!text) return;
+			if (!text) {
+				if (!fresh) devFetchFailedAt = Date.now();
+				return;
+			}
 			const read = JSON.parse(text) as DevCatalog;
-			if (!fresh) writeAtomic(modelsDev.file, text);
+			if (!fresh) {
+				let prev: string | undefined;
+				try {
+					prev = readFileSync(modelsDev.file, "utf8");
+				} catch (e) {
+					if ((e as NodeJS.ErrnoException).code !== "ENOENT") log(`models.dev previous cache not read: ${e}`);
+				}
+				if (prev !== text) writeAtomic(modelsDev.file, text);
+				devFetchedAt = Date.now();
+			}
+			devFetchFailedAt = undefined;
 			devCatalog = read;
+			devCatalogFile = modelsDev.file;
+			devCatalogMtime = devFileMtime();
 		} catch (e) {
+			devFetchFailedAt = Date.now();
 			log(`models.dev catalog not warmed: ${e}`);
 		} finally {
 			warmDevRun = undefined;
@@ -247,10 +308,15 @@ export function warmKeyedCatalogs(entries: FallbackEntry[]): void {
 export function bootFallback(): void {
 	load();
 	for (const target of ["orchestrator", "lanes", "workers"] as const) warmKeyedCatalogs(fallbackChain(target));
+	if (!devCacheFresh()) void warmDevCatalog();
 }
 export function resetModelCatalogs(): void {
 	defs = undefined;
 	devCatalog = undefined;
+	devCatalogFile = undefined;
+	devCatalogMtime = undefined;
+	devFetchedAt = undefined;
+	devFetchFailedAt = undefined;
 	warmDefsRun = undefined;
 	warmDevRun = undefined;
 	warming = undefined;

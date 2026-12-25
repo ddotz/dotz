@@ -5,6 +5,7 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { authFile } from "./apikey-policy.ts";
+import { modelsDev, resetModelCatalogs } from "./fallback.ts";
 import { availableModels, forgetProviderReads } from "./providers.ts";
 import { clock, flush } from "./runtime/test-clock.ts";
 
@@ -138,4 +139,60 @@ test("stale-while-revalidate returns cached models immediately on expired TTL an
 	const forced = await availableModels();
 	expect(spawns).toBeGreaterThan(0);
 	expect(forced.map(m => m.selector)).not.toContain("anthropic/claude-sonnet-6");
+});
+
+test("updating the shared models.dev cache invalidates modelsStamp and syncs newly discovered subscription models", async () => {
+	const models = join(dirname(auth), "models.json");
+	const prevDev = readFileSync(modelsDev.file, "utf8");
+	try {
+		rmSync(models, { force: true });
+		TABLE = BARE + ["claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-5"].map(row).join("");
+		writeFileSync(modelsDev.file, "{}");
+		utimesSync(modelsDev.file, ++stamp, ++stamp);
+		resetModelCatalogs();
+		forgetProviderReads();
+		await availableModels();
+		spawns = 0;
+		clock.now += 1000;
+		await availableModels();
+		expect(spawns).toBe(0);
+
+		writeFileSync(
+			modelsDev.file,
+			JSON.stringify({
+				anthropic: {
+					models: {
+						"claude-sonnet-5-6": {
+							name: "Claude Sonnet 5.6",
+							family: "claude-sonnet",
+							release_date: "2026-12-21",
+							reasoning: true,
+							tool_call: true,
+							modalities: { input: ["text", "image"], output: ["text"] },
+							limit: { context: 1_000_000, output: 128_000 },
+							cost: { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+						},
+					},
+				},
+			}),
+		);
+		utimesSync(modelsDev.file, ++stamp, ++stamp);
+		await availableModels();
+		const syncedIds = JSON.parse(readFileSync(models, "utf8")).providers["anthropic-subscription"].models.map((m: { id: string }) => m.id);
+		expect(syncedIds).toContain("claude-sonnet-5-6");
+
+		TABLE += row("claude-sonnet-5-6");
+		spawns = 0;
+		clock.now += 1000;
+		const listed = await availableModels();
+		expect(listed.map(m => m.selector)).toContain("anthropic/claude-sonnet-5-6");
+		spawns = 0;
+		clock.now += 1000;
+		await availableModels();
+		expect(spawns).toBe(0);
+	} finally {
+		writeFileSync(modelsDev.file, prevDev);
+		utimesSync(modelsDev.file, ++stamp, ++stamp);
+		resetModelCatalogs();
+	}
 });
