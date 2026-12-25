@@ -10,7 +10,8 @@ import { coalesceFor } from "./quick-chat.ts";
 import { recipeAnswer } from "./recipes.ts";
 import { cardAnswerLines } from "./card-answer.ts";
 import { askedText, emit, emitDelivery, eventTarget, isPeerMessage, onEmit, type HubEvent } from "./events.ts";
-import { markJudging, openChoices, type ListedChoice } from "./notices.ts";
+import { allNotices, markJudging, openChoices, type ListedChoice } from "./notices.ts";
+import { isCardRelevant } from "./ask-followup.ts";
 import { isDoctorLook } from "./doctor-text.ts";
 import { attachmentLine, attachmentLines, type Upload } from "./files.ts";
 import { pickedLines, type Picked } from "./picked.ts";
@@ -184,6 +185,7 @@ function inboxBody(e: Record<string, any>): string {
 			project: home?.startsWith("ch:") ? home : typeof e.channel_name === "string" ? e.channel_name : undefined,
 			dataDir: DATA_DIR,
 			convKey: convs.keyOf(e.channel),
+			sessionStamp: sessionStamp(e.channel),
 		});
 		if (proactive) lines.push(proactive);
 	}
@@ -414,9 +416,10 @@ export async function sendWeb(s: WebSend): Promise<void> {
 			const byOwner = s.login !== AGENT_AUTHOR;
 			if (byOwner && approvesBudget(name, s.text)) sendToLane(name, "/budget-ok");
 			const listed = isButtonPick(s) ? [] : openChoices(channel).filter(q => q.id !== s.decision);
+			const judged = byOwner ? listed.filter(q => isCardRelevant(s.text, q, allNotices().find(n => n.id === q.id)?.decision?.options.map(o => o.label) ?? [])) : [];
 			const how = sendToLane(name, [`${byOwner ? "[owner via web]" : "[agent via web]"} ${s.text}`, ...(s.picks?.length || s.decision ? decisionLines({ picks: s.picks, reply_to: s.replyTo, decision: s.decision }) : []), ...openQuestionLines(listed), s.reply ? replyLine(s.reply) : "", s.files?.length ? attachmentLines(s.files) : "", s.elements?.length ? pickedLines(s.elements) : "", ...(s.refs ?? [])].filter(Boolean).join("\n"), mid, false, ownerWantsUltrathink(s.text));
 			if (s.decision) emit("inbox", heard);
-			else if (byOwner && listed.length) markJudging(listed, { ts: heard.ts, text: s.text });
+			else if (byOwner && judged.length) markJudging(judged, { ts: heard.ts, text: s.text });
 			emitDelivery(channel, mid, how);
 			// The web shows the receipt as the message's delivery state only (no canned receipt message, owner 2026-10-17).
 			livestatus.begin(channel, channel, true);

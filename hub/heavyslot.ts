@@ -5,7 +5,7 @@
 // recheck only covers holders that die without releasing and a watch that missed a release. Only node builtins: hub/receipts.ts imports it.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { join } from "node:path";
 
@@ -95,7 +95,8 @@ function systemFreeMemoryPct(): number | undefined {
 	let pct: number | undefined;
 	try {
 		if (process.platform === "darwin") {
-			const raw = execFileSync("sysctl", ["-n", "kern.memorystatus_level"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+			const sysctlBin = existsSync("/usr/sbin/sysctl") ? "/usr/sbin/sysctl" : "sysctl";
+			const raw = execFileSync(sysctlBin, ["-n", "kern.memorystatus_level"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
 			const n = Number(raw);
 			pct = Number.isFinite(n) && n >= 0 && n <= 100 ? n : undefined;
 		} else if (process.platform === "linux") {

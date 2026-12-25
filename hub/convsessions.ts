@@ -42,6 +42,7 @@ export type ConvDeps = {
 	quick?: () => boolean;
 	kinds: () => readonly string[] | undefined;
 	maxLive: () => number;
+	fixedMaxLive?: () => number | undefined;
 	idleMin: () => number;
 	mailOf: (thread: string) => string | undefined;
 	make: (o: OrchOpts) => Orchestrator;
@@ -400,6 +401,7 @@ export function createConvSessions(d: ConvDeps) {
 			const timer = setInterval(sweep, SWEEP_MS);
 			timer.unref?.();
 			trackTimer("conversation sessions idle stop", timer);
+			if ((d.fixedMaxLive ?? convMaxLive)() !== undefined) return;
 			void capacity.sample();
 			const sampler = setInterval(() => void capacity.sample(), CAPACITY_MS);
 			sampler.unref?.();
@@ -433,6 +435,7 @@ export const convs = createConvSessions({
 	quick: () => (quickOn ??= convQuickChatOn()),
 	kinds: convKinds,
 	maxLive: () => convMaxLive() ?? capacity.max(),
+	fixedMaxLive: convMaxLive,
 	idleMin: convIdleStopMin,
 	mailOf: thread => mailByThread(thread)?.key,
 	make: createOrchestrator,

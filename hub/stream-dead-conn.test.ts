@@ -8,7 +8,7 @@ import { advance } from "./runtime/test-clock.ts";
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const c of cleanups.splice(0)) c(); });
 
-const nextOrNone = (r: ReadableStreamDefaultReader<string>) => Promise.race([r.read().then(x => x.value), new Promise<string>(res => setImmediate(() => res("none")))]);
+const nextOrNone = (r: ReadableStreamDefaultReader<string>) => Promise.race([r.read().then(x => (x.done ? "none" : x.value)), new Promise<string>(res => setImmediate(() => res("none")))]);
 
 test("a stream that is opened and never read is dropped once its backlog passes the bound, and later events are not queued for it", async () => {
 	const ac = new AbortController();

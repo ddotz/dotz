@@ -11,7 +11,7 @@ export const servicePath = (s: Pick<ServiceSpec, "home">, platform = process.pla
 	platform === "darwin" ? join(s.home, "Library", "LaunchAgents", `${LABEL}.plist`) : join(s.home, ".config", "systemd", "user", UNIT);
 
 export function servicePATH(s: ServiceSpec): string {
-	const dirs = [...s.pathDirs, join(s.home, ".bun", "bin"), join(s.home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", ...(s.windowsDirs ?? [])];
+	const dirs = [...s.pathDirs, join(s.home, ".bun", "bin"), join(s.home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", ...(s.windowsDirs ?? [])];
 	return [...new Set(dirs.filter(Boolean))].join(":");
 }
 

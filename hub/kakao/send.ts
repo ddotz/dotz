@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { claimHolder, claimSend } from "../draft-claim.ts";
+import { claimHolder, claimSend, claimToken, keepClaimToken } from "../draft-claim.ts";
 import { claimLearned } from "../edit-learned.ts";
 import { withLock } from "../file-lock.ts";
 import { readState } from "../statefile.ts";
@@ -123,7 +123,7 @@ const ms = (ts: string) => Date.parse(ts);
 
 type Verdict = "approved" | "cancelled" | "none" | "waiting" | "spent";
 
-const VERDICT_OF: Record<DraftVerdict["verdict"], Verdict> = { send: "approved", edit: "cancelled", drop: "cancelled", skip: "cancelled", "send-main": "none", "send-main-as-is": "none", "send-mail": "none", own: "none", "send-as-is": "approved", undo: "none", none: "none", changed: "none", waiting: "waiting", spent: "spent" };
+const VERDICT_OF: Record<DraftVerdict["verdict"], Verdict> = { send: "approved", edit: "cancelled", drop: "cancelled", skip: "cancelled", "send-main": "none", "send-main-as-is": "none", "send-mail": "none", "send-mail-as-is": "none", own: "none", "send-as-is": "approved", undo: "none", none: "none", changed: "none", waiting: "waiting", spent: "spent" };
 
 const STATE: Record<string, DraftView["draft"]["state"]> = { pending: "pending", dropped: "dropped", stale: "stale", sent: "sent" };
 /** A room draft as the one reply flow shows it (hub/kakao/reply-adapter.ts): the view its cards draw and its approvalHash reads; `drafts` holds the one it replaced. */
@@ -155,10 +155,11 @@ export function kakaoView(d: Draft, drafts: Draft[]): DraftView {
 	};
 }
 
-// The same rule as every other draft (hub/draft-approval.ts draftVerdict): only the owner's own sealed picks after the draft was made count, the
-// owner's LAST pick wins, and a 보내기 counts only for the version it named (its approvalHash).
+function rawVerdict(d: Draft, paths: KakaoPaths): DraftVerdict {
+	return draftVerdict(paths.inbox, d.code, ms(d.created), approvalHash(kakaoView(d, readDrafts(paths))));
+}
 function verdict(d: Draft, paths: KakaoPaths): Verdict {
-	return VERDICT_OF[draftVerdict(paths.inbox, d.code, ms(d.created), approvalHash(kakaoView(d, readDrafts(paths)))).verdict];
+	return VERDICT_OF[rawVerdict(d, paths).verdict];
 }
 
 export async function approval(code: string, deps: SendDeps): Promise<boolean> {
@@ -192,12 +193,12 @@ export function answerChatDrafts(paths: KakaoPaths, chatId: string, opts: { afte
 		const list = readDrafts(paths), closed: string[] = [], optAt = opts.at !== undefined ? Date.parse(opts.at) : Number.NaN;
 		const next = list.map(d => {
 			const hit = opts.code ? d.code === opts.code && (d.status === "pending" || (d.status === "sent" && d.unconfirmed)) : d.chatId === chatId && d.status === "pending";
-			if (!hit || d.pressing || claimHolder(claimFile(paths, d.code)) === "live") return d;
+			if (!hit || claimHolder(claimFile(paths, d.code)) === "live") return d;
 			const createdMs = Date.parse(d.created);
 			const match = !!opts.code || (opts.at === undefined && opts.afterLogId === undefined) || (Number.isFinite(optAt) && Number.isFinite(createdMs) && createdMs <= optAt) || (!d.own && !!opts.afterLogId && !!d.basisLogId && newer(opts.afterLogId, d.basisLogId));
 			if (!match) return d;
 			closed.push(d.code);
-			const { unconfirmed: _u, ...rest } = d;
+			const { unconfirmed: _u, pressing: _p, ...rest } = d;
 			const closedAt = opts.at && (!Number.isFinite(createdMs) || Date.parse(opts.at) >= createdMs) ? opts.at : new Date().toISOString();
 			return { ...rest, status: "answered" as const, closedAt, closedHow: "external" as const };
 		});
@@ -674,9 +675,10 @@ export function confirmSent(code: string, deps: Pick<SendDeps, "paths">): SendRe
 	return lockDrafts(deps.paths, () => {
 		const d = readDrafts(deps.paths).find(x => x.code === code);
 		if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
-		if (d.status !== "sent" || !d.unconfirmed) return refuse("확인할 전송이 없는 초안이에요", "not_pending");
-		if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 완료할 수 없어요", "already_sending");
-		updateDraftStatus(deps.paths, code, "sent", { unconfirmed: undefined });
+		if (claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 완료할 수 없어요", "already_sending");
+		const stuckPressing = d.status === "pending" && d.pressing !== undefined;
+		if (!stuckPressing && (d.status !== "sent" || !d.unconfirmed)) return refuse("확인할 전송이 없는 초안이에요", "not_pending");
+		updateDraftStatus(deps.paths, code, "sent", { unconfirmed: undefined, pressing: undefined, ...(d.sentAt ? {} : { sentAt: new Date().toISOString() }) });
 		return { ok: true };
 	});
 }
@@ -743,13 +745,17 @@ async function sendClaimed(code: string, deps: SendDeps & { latestIncoming: (cha
 	if (!deps.ownerApproved) {
 		// The inbox pick names the stored text: another text handed in here is a version he never approved.
 		if (deps.text !== undefined && deps.text !== d.text) return refuse(reasonOf("changed").text, "changed");
-		const v = verdict(d, deps.paths);
+		const raw = rawVerdict(d, deps.paths);
+		const v = VERDICT_OF[raw.verdict];
 		if (v === "cancelled") {
 			setStatus(deps.paths, code, "dropped");
 			return refuse("보내지 않기로 한 초안이에요", "not_approved");
 		}
 		if (v === "waiting" || v === "spent") return refuse(v === "waiting" ? WAITING_REFUSED : SPENT_REFUSED, "not_approved");
 		if (v !== "approved") return refuse("아직 보내도 된다는 답을 받지 못했어요", "not_approved");
+		const claim = claimFile(deps.paths, code);
+		if (raw.token && (raw.go || deps.retry) && claimToken(claim) === raw.token) return refuse(SPENT_REFUSED, "not_approved");
+		if (raw.token) keepClaimToken(claim, raw.token);
 	}
 	// A message the owner typed himself answers what he sees: no newer-message check, as a typed send never had one.
 	if (!d.own) {

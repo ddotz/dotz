@@ -1,4 +1,4 @@
-const chEvidence = l => !!l.trim() && !CH_CLOSE.test(l) && !/^\s*\[file\]\s+\S/.test(l) && !CH_OPT.test(l) && !CH_HEAD.test(l);
+const chEvidence = l => !!l.trim() && !CH_CLOSE.test(l) && !/^\s*\[file\]\s+\S/.test(l) && !CH_SPACE.test(l) && !CH_OPT.test(l) && !CH_HEAD.test(l);
 function chOpens(lines, i) {
   const rest = lines.slice(i + 1), stop = rest.findIndex(l => CH_HEAD.test(l) || CH_FENCE.test(l)), own = stop < 0 ? rest : rest.slice(0, stop), first = own.findIndex(l => CH_OPT.test(l));
   if (first < 0) return false;
@@ -24,6 +24,6 @@ const ntQuotes = n => !!(n && n.decision) && (/^prompt:(?:review|enforced):/.tes
 function ntEvFold(n, text) {
   const ev = n.decision.evidence;
   if (!ev || !ev.length) return null;
-  const lines = String(text ?? "").split("\n"), cut = lines.findIndex(l => !l.trim()), lead = cut < 0 ? [] : lines.slice(cut + 1), file = /^\s*\[file\]\s+\S/;
-  return { head: [...(ntQuotes(n) ? ev : ev.map(l => noticeKo(l, { ...NK, keepFiles: true }))), ...lines.filter(l => file.test(l))].join("\n"), rest: choiceBody(lead.filter(l => !file.test(l)).join("\n"), ntPlain(n.title)) };
+  const lines = String(text ?? "").split("\n"), cut = lines.findIndex(l => !l.trim()), lead = cut < 0 ? [] : lines.slice(cut + 1), keep = l => /^\s*\[file\]\s+\S/.test(l) || CH_SPACE.test(l);
+  return { head: [...(ntQuotes(n) ? ev : ev.map(l => noticeKo(l, { ...NK, keepFiles: true }))), ...lines.filter(keep)].join("\n"), rest: choiceBody(lead.filter(l => !keep(l)).join("\n"), ntPlain(n.title)) };
 }

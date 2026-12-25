@@ -18,7 +18,7 @@ import { resolveProjectVerify, runProjectVerify } from "./project-verify.ts";
 import { unlanded } from "./lanetree.ts";
 import { prompt } from "./laneprompt.ts";
 import { attachNote } from "./attach-lines.ts";
-import { bannedHits, bannedNote } from "./word-ban.ts";
+import { autoReplaceBanned, bannedHits, bannedNote } from "./word-ban.ts";
 import { withDoneLive } from "./done-live-wire.ts";
 
 // A line that says something stays unchecked ("실기기 미확인") reads as if that closes the job (owner, 2026-11-09). It must say why it cannot be
@@ -95,17 +95,17 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 			return prompt(lane, msg().unverifiedRefused(unchecked));
 		}
 		lane.unverifiedRefused = undefined;
-		// In a language with its own script, an English paragraph or text above the status line goes back once (prune-tests 2026-11-18: an
-		// English summary above a Korean [run] line reached the owner twice). The next report goes through; the shared rewrite still takes it.
 		const off = reportLanguage(stripHandoff(text), lang());
-		if (off && lane.proc && !lane.languageRefused) {
+		if (off?.before && lane.proc && !lane.languageRefused) {
 			lane.languageRefused = true;
 			persist(lane);
-			log(`lane ${lane.name} report refused (${off.before ? "text above the status line" : "a paragraph not in the install language"})`);
-			return prompt(lane, msg().languageRefused(off.head, off.before, languageName(lang())));
+			log(`lane ${lane.name} report refused (text above the status line)`);
+			return prompt(lane, msg().languageRefused(off.head, true, languageName(lang())));
 		}
 		lane.languageRefused = undefined;
-		const banned = bannedHits(text);
+		const fixed = autoReplaceBanned(text);
+		if (fixed.replaced.length && !fixed.remaining.length) text = fixed.text;
+		const banned = fixed.remaining.length ? fixed.remaining : (fixed.replaced.length ? [] : bannedHits(text));
 		if (banned.length && lane.proc && !lane.bannedRefused) {
 			lane.bannedRefused = true;
 			persist(lane);

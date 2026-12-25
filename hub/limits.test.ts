@@ -120,25 +120,18 @@ test.if(process.platform === "darwin")("a refresh keeps the smaller of the vm_st
 	}
 });
 
-test("vmStatAvailableBytes discounts reclaimable pages by compressor occupancy and swap usage while keeping free pages as floor", () => {
+test("vmStatAvailableBytes does not double-subtract compressor pages while discounting swap usage and keeping free pages as floor", () => {
 	const vm = [
-		"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
-		"Pages free: 100000.",
-		"Pages inactive: 200000.",
-		"Pages speculative: 40000.",
-		"Pages occupied by compressor: 200000.",
-	].join("\n");
-	expect(vmStatAvailableBytes(vm)).toBe((100000 + 40000) * 16384);
-	const heavy = [
 		"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
 		"Pages free: 100000.",
 		"Pages inactive: 200000.",
 		"Pages speculative: 40000.",
 		"Pages occupied by compressor: 260000.",
 	].join("\n");
-	expect(vmStatAvailableBytes(heavy)).toBe(100000 * 16384);
+	expect(vmStatAvailableBytes(vm)).toBe((100000 + 200000 + 40000) * 16384);
 	expect(swapUsedBytes("vm.swapusage: total = 2048.00M  used = 886.50M  free = 1161.50M  (encrypted)")).toBe(Math.round(886.5 * 1024 ** 2));
-	expect(vmStatAvailableBytes(vm, "vm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M")).toBe(100000 * 16384 + Math.max(0, 40000 * 16384 - 512 * 1024 ** 2));
+	expect(vmStatAvailableBytes(vm, "vm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M")).toBe(100000 * 16384 + Math.max(0, 240000 * 16384 - 512 * 1024 ** 2));
+	expect(vmStatAvailableBytes(vm, "vm.swapusage: total = 8192.00M  used = 8192.00M  free = 0.00M")).toBe(100000 * 16384);
 });
 
 test("owner-priority lanes get +1 slot headroom above lanes cap when resources allow, while still respecting memory and CPU overload", () => {

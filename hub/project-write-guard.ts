@@ -1,7 +1,7 @@
 // Per-project write guard (`forbid_write` / `allow_write`): blocks shell, eval, and file-edit write attempts targeting
 // protected URLs, spreadsheet IDs, or path patterns for the active project, across all runtimes (omo, omp, agy, Claude Code).
 // Pure fs + path + codeguard helpers (no hub/config.ts import) so PreToolUse hooks stay fast and lightweight.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -40,15 +40,29 @@ const AGY_PATH_KEYS = ["TargetFile", "AbsolutePath", "FilePath", "Path", "path",
 const SHELL_WRITE_INTENT =
 	/(?:^|[^=<>&\d-])\d?>>?\|?\s*\S|(?:^|[\s;&|(`"'])(?:tee|cp|mv|rm|truncate|mkdir|touch|chmod|chown|install)\b|(?:^|[\s;&|(`"'])sed\s+[^\n;&|]*-[a-zA-Z]*i|\b(?:Bun\.write|(?:writeFile|appendFile)(?:Sync)?|writeAtomic|renameSync|unlinkSync|rmSync|write_text|write_bytes)\s*\(|\bopen\s*\([^)\n]*,\s*["'][rbt]*[wax+]|\bcurl\b[^|;&\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)\b|--request\s+(?:POST|PUT|PATCH|DELETE)\b|--data(?:-\w+)?\b|\s-d\s|--json\b|--form\b|-F\s)|\b(?:fetch|axios)\s*\([^)\n]*(?:POST|PUT|PATCH|DELETE)\b|\b(?:update|append|write|set|put|post|delete|clear|batchUpdate|batch-update|upload|publish|push|insert|create|modify|replace|sync|overwrite|remove|drop|patch)\b/i;
 
+const jsonFileCache = new Map<string, { stamp: string; value: Record<string, unknown> | undefined }>();
+
 function readJsonSafe(file: string): Record<string, unknown> | undefined {
-	if (!existsSync(file)) return undefined;
+	let stamp: string;
 	try {
-		const parsed = JSON.parse(readFileSync(file, "utf8"));
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+		const st = statSync(file, { bigint: true });
+		stamp = `${st.mtimeNs}:${st.size}`;
 	} catch {
-		// unreadable or malformed JSON is ignored so a corrupt optional file never breaks unrelated calls
+		jsonFileCache.delete(file);
 		return undefined;
 	}
+	const hit = jsonFileCache.get(file);
+	if (hit && hit.stamp === stamp) return hit.value;
+	let value: Record<string, unknown> | undefined;
+	try {
+		const parsed = JSON.parse(readFileSync(file, "utf8"));
+		value = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+	} catch {
+		value = undefined;
+	}
+	if (jsonFileCache.size >= 128) jsonFileCache.clear();
+	jsonFileCache.set(file, { stamp, value });
+	return value;
 }
 
 function stringList(v: unknown): string[] {
@@ -142,14 +156,22 @@ function isPathPattern(pattern: string): boolean {
 	return /^(?:~\/|\/|\.{1,2}\/)/.test(pattern) || (/[/*?]/.test(pattern) && !/^https?:\/\//i.test(pattern));
 }
 
+const globReCache = new Map<string, RegExp>();
+
 function globToRegExp(glob: string): RegExp {
-	const escaped = glob
-		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-		.replace(/\*\*/g, "\0GLOBSTAR\0")
-		.replace(/\*/g, "[^/]*")
-		.replace(/\?/g, "[^/]")
-		.replace(/\0GLOBSTAR\0/g, ".*");
-	return new RegExp(`^${escaped}$`);
+	let re = globReCache.get(glob);
+	if (!re) {
+		const escaped = glob
+			.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+			.replace(/\*\*/g, "\0GLOBSTAR\0")
+			.replace(/\*/g, "[^/]*")
+			.replace(/\?/g, "[^/]")
+			.replace(/\0GLOBSTAR\0/g, ".*");
+		re = new RegExp(`^${escaped}$`);
+		if (globReCache.size >= 256) globReCache.clear();
+		globReCache.set(glob, re);
+	}
+	return re;
 }
 
 function matchPathPattern(targetPath: string, pattern: string, cwd: string): boolean {

@@ -18,7 +18,7 @@ function uploadXhr(f, name, onProgress) {
     const end = fn => v => { clearTimeout(idle); upRun.delete(rec); if (!--upLive) removeEventListener("beforeunload", upGuard); fn(v); };
     const fine = end(ok), bad = end(no);
     const lost = () => { if (rec.hid) { upCut.add(rec); upNoteSoon(); } bad(new Error(TX("chat.upload.lost"))); };
-    x.upload.onprogress = ev => { rec.hid = false; watch(); if (onProgress && ev.lengthComputable) onProgress(f.size * ev.loaded / ev.total); };
+    x.upload.onprogress = ev => { rec.hid = false; watch(); if (onProgress && ev.lengthComputable && ev.total > 0) onProgress(f.size * ev.loaded / ev.total); };
     x.onload = () => {
       pairGate(x.status, x.getResponseHeader("x-dotz-pair"));
       let d = {};
@@ -105,7 +105,7 @@ function upCancel(t, id) {
   delete UPS[t][id];
   if (job.abort) job.abort();
 }
-const upPct = job => Math.min(100, Math.floor(job.sent / job.size * 100));
+const upPct = job => (job.size > 0 ? Math.min(100, Math.floor(job.sent / job.size * 100)) : 0);
 const upMeta = job => `${upBytes(job.sent)} / ${upBytes(job.size)}`;
 // Between repaints a progress event touches its own ring and sub line only.
 function upPaint(t, job) {

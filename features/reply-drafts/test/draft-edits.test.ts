@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import * as outlang from "../../../hub/outlang.ts";
 import type { ReplyItem } from "../../../hub/reply-draft.ts";
 import { buildDraft, callOf, editDraft, restoreDraft, reviseDraft } from "../lib/flow.ts";
+import { editDraftBundle } from "../lib/edit-bundle.ts";
+import { claimFile } from "../lib/store.ts";
 import type { Runner } from "../lib/tone.ts";
 import { paths } from "../lib/settings.ts";
 import { addDraft, getDraft, setStatus, type DraftRec } from "../lib/store.ts";
@@ -194,4 +196,39 @@ test("reviseDraft enforces draftTrace budget cap", async () => {
 	const ok = await reviseDraft("RBUD01", "더 짧게", { call: fakeModel([j(goodReply)]).call, trace: live });
 	expect(ok.ok).toBe(true);
 	expect(live.calls.length).toBeGreaterThanOrEqual(1);
+});
+
+test("P1-10: editDraftBundle re-reads fresh draft inside .edit lock after async attachFolders", async () => {
+	addDraft(rec({ id: "RBND01" }));
+	let sawLock = false;
+	const res = await editDraftBundle(
+		"RBND01",
+		{ text: "새 본문", files: { library: ["doc.pdf"] } },
+		{
+			attachFolders: async () => {
+				setStatus("RBND01", "sent");
+				return [env.dir];
+			},
+			withRecipient: d => d,
+			stripControl: s => s,
+		},
+	);
+	expect(res).toMatchObject({ ok: false, code: "not_pending", status: 409 });
+	expect(getDraft("RBND01")?.status).toBe("sent");
+	expect(getDraft("RBND01")?.body).toBe("확인해 보고 말씀드릴게요.");
+
+	addDraft(rec({ id: "RBND02" }));
+	const ok = await editDraftBundle(
+		"RBND02",
+		{ text: "잠금 확인 본문" },
+		{
+			attachFolders: async () => [],
+			withRecipient: d => (sawLock = true, d),
+			stripControl: s => s,
+		},
+	);
+	expect(ok).toEqual({ ok: true });
+	expect(sawLock).toBe(true);
+	expect(getDraft("RBND02")?.body).toBe("잠금 확인 본문");
+	expect(claimFile("RBND02")).toContain("RBND02");
 });

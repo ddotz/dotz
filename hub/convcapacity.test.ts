@@ -1,6 +1,6 @@
 // How many conversation sessions may run at once follows the computer's free memory and load (owner 2026-10-28), never below 1.
 import { expect, test } from "bun:test";
-import { availableBytes, capacityFrom, settleMax, treeRss } from "./convcapacity.ts";
+import { availableBytes, capacityFrom, createCapacity, settleMax, treeRss } from "./convcapacity.ts";
 
 const GB = 1024 ** 3, MB = 1024 ** 2;
 const base = { totalBytes: 16 * GB, cpus: 10, load1: 2, live: 0, perSessionBytes: 600 * MB };
@@ -44,4 +44,21 @@ test("the cap moves only when two samples in a row point the same way, by the sm
 	cur = settleMax(cur.max, cur.pending, 2);
 	cur = settleMax(cur.max, cur.pending, 1);
 	expect(cur.max).toBe(2);
+});
+
+test("createCapacity ignores wake sleep-gap spike and smooths transient 9->1->9 dip without thrashing", async () => {
+	let now = 1_000_000;
+	let curSample = { totalBytes: 32 * GB, cpus: 12, load1: 2, live: 0, perSessionBytes: 600 * MB, availBytes: 16 * GB };
+	const logs: string[] = [];
+	const cap = createCapacity(() => [], line => logs.push(line), { read: async () => curSample, now: () => now });
+	expect((await cap.sample()).max).toBe(9);
+	now += 60 * 60_000;
+	curSample = { ...curSample, availBytes: 1 * GB, load1: 18 };
+	expect((await cap.sample()).max).toBe(9);
+	now += 30_000;
+	expect((await cap.sample()).max).toBe(9);
+	now += 30_000;
+	curSample = { ...curSample, availBytes: 16 * GB, load1: 2 };
+	expect((await cap.sample()).max).toBe(9);
+	expect(logs).toHaveLength(1);
 });

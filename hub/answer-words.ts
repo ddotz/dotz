@@ -4,7 +4,7 @@ import { msg } from "./i18n.ts";
 import { asksLimitStopInChat } from "./limit-ask.ts";
 import { asksPersonalInChat } from "./personal-ask.ts";
 import { parseTone } from "./tone.ts";
-import { bannedHits, bannedNote } from "./word-ban.ts";
+import { autoReplaceBanned, bannedHits, bannedNote } from "./word-ban.ts";
 
 const returnedAsks = new Set<string>();
 const RETURNED_MAX = 500;
@@ -62,7 +62,8 @@ export function answerReview(canTake: () => boolean): (text: string, target?: st
 	return (text, target, askOnly = false) => {
 		if (!canTake()) return undefined;
 		if (!askOnly) {
-			const hits = bannedHits(text);
+			const fixed = autoReplaceBanned(text);
+			const hits = fixed.remaining.length ? fixed.remaining : (fixed.replaced.length ? [] : bannedHits(text));
 			if (hits.length) return `[dotz gateway] ${bannedNote(hits)} That answer was held back and not delivered: send the whole answer again with only those words changed.`;
 			if (asksPersonalInChat(text)) return `${msg().personalAskNote} That answer was held back and not delivered: ask through dotz_auth instead of chat.`;
 			if (asksLimitStopInChat(text)) return `${msg().limitStopAskNote} That answer was held back and not delivered: remove the limit-stop question and send the answer again.`;

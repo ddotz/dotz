@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advance } from "./runtime/test-clock.ts";
+import { advance, clock } from "./runtime/test-clock.ts";
 import { createWorkerHold, hasYieldedPrompts, STALE_OLD_BYTES, STALE_OLD_MS, STALE_PARKED_BYTES, STALE_PARKED_MS, staleRotatePrior } from "./worker-hold.ts";
 
 const dirs: string[] = [];
@@ -122,4 +122,21 @@ test("createWorkerHold coalesces incoming requests keeping highest-priority / la
 	live = 0;
 	await advance(5_000);
 	expect(ran).toEqual(["failover"]);
+});
+
+test("createWorkerHold compensates for a 61-minute laptop sleep gap without cutting running workers on wake", async () => {
+	let live = 1;
+	let acted = 0;
+	const proc = {};
+	const hold = createWorkerHold({ process: () => proc, live: () => live, log: () => {}, boundMs: 30 * 60_000 });
+	hold.run("rotate", () => acted++);
+	await advance(60_000);
+	expect(acted).toBe(0);
+	clock.now += 61 * 60_000;
+	await advance(5_000);
+	expect(acted).toBe(0);
+	expect(hold.waiting()).toBe(true);
+	live = 0;
+	await advance(5_000);
+	expect(acted).toBe(1);
 });

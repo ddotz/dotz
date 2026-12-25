@@ -87,7 +87,7 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 			const rec = getDraft(id);
 			if (!rec) return [];
 			const hold = accountHold(rec);
-			const allowAnyRcpt = opts?.asIs && !draftAttachIssues(rec).length && !rec.libraryMiss;
+			const allowAnyRcpt = opts?.asIs === true;
 			return [...draftRefusals(withRecipient(rec), allowAnyRcpt ? { anyRecipient: true } : {}), ...(hold ? [hold] : [])];
 		},
 		drop: id => void dropDraft(id),

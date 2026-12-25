@@ -159,3 +159,40 @@ test("/api/send returns the card to its author once, then lets the same ref thro
 	expect(first.reason).toContain("build.zip");
 	expect((await send(card(ref))).delivered).toBe(true);
 });
+
+test("attachNote checks >첨부 without space, mail.attachments on combined cards, and backticked or parenthetical names", () => {
+	const ref1 = nextRef();
+	const tight = card(ref1, []).replace("> 첨부: build.zip (1KB)", ">첨부: `build.zip` (최종본)").replace("> 첨부: checklist.txt (1KB)", ">첨부: checklist.txt (1KB)");
+	expect(review(`${tight}\n[file] ${zip}`)).toContain("checklist.txt");
+	expect(review(`${tight}\n[file] ${zip}`)).toBeUndefined();
+
+	const ref2 = nextRef();
+	const normalizedOk = card(ref2, [`[file] ${zip}`, `[file] ${txt}`]).replace("> 첨부: build.zip (1KB)", "> 첨부: `build.zip` (최종본)");
+	expect(review(normalizedOk)).toBeUndefined();
+
+	const ref3 = nextRef();
+	const combined = [
+		"[ask] 댓글 답글과 함께 보낼 메일이에요.",
+		"> 대상: @user",
+		">",
+		"> 메일로 보내드릴게요!",
+		">",
+		"> 함께 보낼 메일",
+		"> 받는이: kim@example.com",
+		"> 제목: 자료",
+		"> 첨부: build.zip (1KB)",
+		">",
+		"> 첨부합니다.",
+		"",
+		`결정: 보낼까요? (${ref3})`,
+		"**1) 보내기**",
+		"보내요",
+		"**2) 고치기 …**",
+		"고쳐요",
+		"**3) 보내지 않기**",
+		"안 보내요",
+	].join("\n");
+	expect(review(combined)).toContain("build.zip");
+	const ref4 = nextRef();
+	expect(review(`${combined.replace(ref3, ref4)}\n\n[file] ${zip}`)).toBeUndefined();
+});

@@ -210,7 +210,6 @@ function makeBoard(container, key, opts = {}) {
       const h0 = it.node.querySelector(it.head);
       if (h0) { h0.classList.add("bhead"); h0.tabIndex = 0; h0.title = TX("base.board.head_hint"); }
       const first = w.firstElementChild, old = first && !first.classList.contains("brz") ? first : null;
-      // A card whose markup did not change keeps its node, so scroll positions and hover survive a re-render.
       if (old !== it.node && !(old && old.outerHTML === it.node.outerHTML)) {
         const top = old ? old.scrollTop : 0, oh = old && old.querySelector(it.head), refocus = !!oh && document.activeElement === oh;
         if (old) old.replaceWith(it.node); else { w.prepend(it.node); if (fresh.has(it.id)) motionIn(it.node); }

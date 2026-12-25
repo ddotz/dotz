@@ -146,7 +146,7 @@ export const gmailKey = (a: string): string => {
 };
 export const untag = (a: string): string => gmailKey(a.replace(/\+[^@]*(?=@)/, ""));
 export const selfKeys = (self: readonly string[] | undefined) => new Set((self ?? []).flatMap(addressesOf).map(untag));
-const MACHINE_NAME = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|administrator|notification|newsletter|news@|marketing|알림|공지/i;
+const MACHINE_NAME = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|administrator|notification|newsletter|news@|marketing@|알림|공지/i;
 const BULK_MAIL_DOMAIN = /^info@mail\./i;
 
 /** Whether a sender (a name, an address or "Name <address>") is a machine: the one judgement behind a mail's 자동 발송 tag and a reply draft's "automated sender". */

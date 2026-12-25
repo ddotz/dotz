@@ -155,25 +155,37 @@ function isOmoClaudeShadow(file: string): boolean {
 	}
 }
 
-function peekAgyTranscript(file: string): { parent?: string; orchestrator?: boolean } {
-	const head = readHeadChunk(file, 4096);
-	const nl = head.indexOf("\n");
-	const first = nl >= 0 ? head.slice(0, nl) : head;
-	try {
-		const o = JSON.parse(first) as Record<string, unknown>;
-		const content = String(o.content ?? "");
-		if (o.type === "SYSTEM_MESSAGE") {
-			const sender = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})\b/.exec(content)?.[1];
-			if (sender) return { parent: sender };
+const AGY_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})\b/;
+
+function peekAgyTranscript(file: string): { parent?: string; orchestrator?: boolean; ephemeral?: "doctor-fix" | "reflect" } {
+	const head = readHeadChunk(file, 16384);
+	const lines = head.split("\n").filter(Boolean).slice(0, 6);
+	let orchestrator = false;
+	for (const line of lines) {
+		try {
+			const o = JSON.parse(line) as Record<string, unknown>;
+			const content = String(o.content ?? "");
+			if (o.type === "SYSTEM_MESSAGE") {
+				const sender = AGY_SENDER_RE.exec(content)?.[1];
+				if (sender) return { parent: sender };
+			}
+			if (o.type === "USER_INPUT") {
+				if (content.includes("[dotz 닥터]") || content.includes("[dotz doctor]")) return { ephemeral: "doctor-fix" };
+				if (content.includes("[dotz reflect]")) return { ephemeral: "reflect" };
+				if (content.includes("[dotz gateway]") || content.includes("[handover]")) orchestrator = true;
+			}
+		} catch (e) {
+			if (!(e instanceof SyntaxError)) throw e;
+			const sender = AGY_SENDER_RE.exec(line)?.[1];
+			if (line.includes('"type":"SYSTEM_MESSAGE"') && sender) return { parent: sender };
+			if (line.includes('"type":"USER_INPUT"')) {
+				if (line.includes("[dotz 닥터]") || line.includes("[dotz doctor]")) return { ephemeral: "doctor-fix" };
+				if (line.includes("[dotz reflect]")) return { ephemeral: "reflect" };
+				if (line.includes("[dotz gateway]") || line.includes("[handover]")) orchestrator = true;
+			}
 		}
-		if (o.type === "USER_INPUT" && (content.includes("[dotz gateway]") || content.includes("[handover]"))) return { orchestrator: true };
-	} catch (e) {
-		if (!(e instanceof SyntaxError)) throw e;
-		const sender = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})\b/.exec(head)?.[1];
-		if (head.includes('"type":"SYSTEM_MESSAGE"') && sender) return { parent: sender };
-		if (head.includes('"type":"USER_INPUT"') && (head.includes("[dotz gateway]") || head.includes("[handover]"))) return { orchestrator: true };
 	}
-	return {};
+	return orchestrator ? { orchestrator: true } : {};
 }
 
 export function collectSessions(since: number, opts: SourceOptions): Src[] {
@@ -244,6 +256,10 @@ export function collectSessions(since: number, opts: SourceOptions): Src[] {
 			const peek = peekAgyTranscript(p);
 			if (peek.parent) {
 				push({ file: p, child: true, runtime: "agy", parent: peek.parent, label: `${words.worker} ${shortId} [agy]` });
+				continue;
+			}
+			if (peek.ephemeral) {
+				push({ file: p, child: false, runtime: "agy", target: `ephemeral:${peek.ephemeral}`, label: `${peek.ephemeral} ${shortId} [agy]` });
 				continue;
 			}
 			if (laneDirName) {

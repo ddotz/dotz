@@ -43,3 +43,18 @@ test("a Discord card the owner pressed (closed at once) shows the send's state i
 	expect(sent).not.toContain("보내지 못했어요");
 	expect(edit).toHaveBeenCalledTimes(6);
 });
+
+test("P1-9: showSendOnCard falls back to stored notice card and restores button components on back (undo/reopen)", async () => {
+	const backRef = "os-back-state";
+	const backCard = `[ask] 메일 답장 초안이에요\n${draftApprovalBlock({ to: "kim@example.com", toLabel: "받는이", subject: "Re: 문의", body: "본문", ref: backRef, question: "이 답장 보낼까요?" })}`;
+	await out(CONV, backCard);
+	markDraftPosted(CONV, backRef, TARGET, ["1400000000000000009"]);
+	settleOpenDecision(listNotices(500).items.find(n => n.decision?.state === "open" && n.decision.draft?.ref === backRef)!.id, "1) 보내기");
+	edit.mockClear();
+
+	reportSend({ ref: backRef, conv: CONV, title: `이 답장 보낼까요? (${backRef})`, state: "back", text: "보내기를 취소했어요", cause: "cancel", at: Date.now() });
+	expect(edit).toHaveBeenCalledTimes(1);
+	expect(lastEdit()).toMatchObject({ target: TARGET, id: "1400000000000000009", opts: { buttons: true } });
+	expect(lastEdit().text).toContain("**1) 보내기**");
+	expect(lastEdit().text).not.toContain("처리됨:");
+});

@@ -24,8 +24,10 @@ function shLib() {
   if (window.Terminal && window.FitAddon && css && css.sheet) return Promise.resolve();
   const add = (tag, attrs) => new Promise((res, rej) => { const n = el(tag, { ...attrs, onload: res, onerror: () => rej(new Error(TX("misc.sh.load_failed"))) }); document.head.append(n); });
   return (shLibP ||= (async () => {
-    if (!document.querySelector("link[data-sh]")) await add("link", { rel: "stylesheet", href: "/vendor/xterm.css", "data-sh": "1" });
-    if (!window.Terminal) await add("script", { src: "/vendor/xterm.js" });
+    const jobs = [];
+    if (!document.querySelector("link[data-sh]")) jobs.push(add("link", { rel: "stylesheet", href: "/vendor/xterm.css", "data-sh": "1" }));
+    if (!window.Terminal) jobs.push(add("script", { src: "/vendor/xterm.js" }));
+    if (jobs.length) await Promise.all(jobs);
     if (!window.FitAddon) await add("script", { src: "/vendor/addon-fit.js" });
   })().catch(e => { shLibP = null; throw e; }));
 }

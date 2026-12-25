@@ -6,7 +6,8 @@ import { askComponentsFor, askInteraction, ASK_PREFIX } from "./askbuttons.ts";
 import { parseDecisions } from "./choices.ts";
 import { buildPayloads } from "./discord-format.ts";
 import { paths } from "./config.ts";
-import { approvalHash, asksForFile, briefLines, draftActionOf, draftApprovalBlock, draftVerdict, keepBrief, NO_ATTACHMENT_WARNING, pairCheck, parseDraftApproval, sameDraft, withStagedFiles } from "./draft-approval.ts";
+import { approvalHash, asksForFile, briefLines, draftActionOf, draftApprovalBlock, draftVerdict, keepBrief, NO_ATTACHMENT_WARNING, pairCheck, parseDraftApproval, sameDraft, SEND_GATE, withStagedFiles } from "./draft-approval.ts";
+import { appendSealed } from "./approval-seal.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { emit } from "./events.ts";
 import { inboxText } from "./intake.ts";
@@ -394,5 +395,19 @@ test("approvalHash includes sorted d.mail.cc and domainTypo recognizes expanded 
 		["kora.com", "korea.com"],
 	] as const) {
 		expect(domainTypo(typo)).toBe(expected);
+	}
+});
+
+test("P0-3: draftVerdict expires stale SEND_GATE go marks past maxGoAgeMs", () => {
+	const dir = mkdtempSync(join(tmpdir(), "go-ttl-"));
+	try {
+		const inbox = join(dir, "inbox.jsonl");
+		const created = Date.parse("2026-11-01T00:00:00.000Z");
+		const goAt = created + 10_000;
+		appendSealed(inbox, { ts: new Date(goAt).toISOString(), kind: SEND_GATE, source: "gateway", text: "", ref: "RTTL01", mark: "go", id: "go-1", action: "send", hash: "h1" });
+		expect(draftVerdict(inbox, "RTTL01", created, "h1", { nowMs: goAt + 60_000, maxGoAgeMs: 3_600_000 })).toMatchObject({ verdict: "send", go: true });
+		expect(draftVerdict(inbox, "RTTL01", created, "h1", { nowMs: goAt + 3_600_001, maxGoAgeMs: 3_600_000 })).toEqual({ verdict: "spent" });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

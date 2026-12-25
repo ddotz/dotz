@@ -16,7 +16,15 @@ let nscTodo = [], nscFillRaf = 0;   // lists whose last rows are still to come: 
 const nscListed = n => !!n.id && n.cls !== "log" && !n.dismissed;
 const nscFits = (n, k) => k === "all" || n.cls === k || (k === "news" && n.cls === "conv");
 const nscIn = k => NT.items.filter(n => nscListed(n) && nscFits(n, k));
-const nscUnreadIn = k => NT.items.reduce((c, n) => c + (nscListed(n) && !n.read && nscFits(n, k) ? 1 : 0), 0);
+const nscUnreadIn = k => {
+  const now = Date.now();
+  return NT.items.reduce((c, n) => {
+    if (!nscListed(n) || n.read || !nscFits(n, k)) return c;
+    const d = n.decision;
+    if (d && d.state === "open" && ((d.hold && d.hold.state === "held") || d.expired || (d.expires_at && Date.parse(d.expires_at) <= now))) return c;
+    return c + 1;
+  }, 0);
+};
 const nscGroup = n => (ntLaterTwin(n) ? "past" : ntNeeds(n) || n.waits ? "need" : n.read ? "past" : "news");
 const nscReadable = () => nscIn(NSC.f).filter(n => !n.read && !ntNeeds(n) && !ntLaterTwin(n));
 const nscLoginCard = n => !!n.decision && (String(n.decision.to || "").startsWith("auth:") || (n.decision.options || []).some(o => o.action === "watch-reconnect"));

@@ -92,6 +92,11 @@
   "misc.pq.pc_offline_empty": "{name} not connected · nothing received yet",
   "misc.cb.run": "Run in terminal",
   "misc.cb.copy_code": "Copy code",
+  "misc.cb.collapse": "Collapse",
+  "misc.cb.expand": {
+    "one": "Show all ({n} line)",
+    "other": "Show all ({n} lines)"
+  },
   "misc.sh.load_failed": "Couldn't load the terminal",
   "misc.sh.off": "The shell is off",
   "misc.sh.off_note": "The shell is off. Press Enter to start it again.",

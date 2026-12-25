@@ -10,6 +10,7 @@ import { directResultRead, installLaneHandlers, relayedResultsRead } from "./lan
 import { allNotices, listNotices, needsAnswer, resetNoticesForTest, unreadCount } from "./notices.ts";
 import { queue } from "./outbound.ts";
 import { classify } from "./push.ts";
+import { markRead } from "./reads.ts";
 import { MAIN } from "./session-key.ts";
 
 const delivered: { text: string; opts?: unknown }[] = [];
@@ -40,6 +41,7 @@ beforeEach(() => {
 	directRelay.clear();
 	delivered.length = 0;
 	seen.length = 0;
+	markRead({ target: "worklog", ts: new Date(tick).toISOString() });
 });
 
 let tick = Date.parse("2031-04-01T00:00:00.000Z");

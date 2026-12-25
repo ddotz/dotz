@@ -1,11 +1,19 @@
-import { beforeEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { paths } from "./config.ts";
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { existsSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { now, paths } from "./config.ts";
 import { emit } from "./events.ts";
-import { laterNotice, markJudging, resetNoticesForTest, type Notice } from "./notices.ts";
-import { flushNotices } from "./notices-store.ts";
+import { answerDecision, JUDGING_MS, laterNotice, markJudging, resetNoticesForTest, type Notice } from "./notices.ts";
+import { holds } from "./notices-decisions.ts";
+import { unholdDecision } from "./notices-answers.ts";
+import { flushNotices, items, reconcileStored, settleDecision } from "./notices-store.ts";
 
-let clock = Date.now();
+const outboxSize = existsSync(paths.outbox) ? statSync(paths.outbox).size : 0;
+const inboxSize = existsSync(paths.inbox) ? statSync(paths.inbox).size : 0;
+afterAll(() => {
+	if (existsSync(paths.outbox)) truncateSync(paths.outbox, outboxSize);
+	if (existsSync(paths.inbox)) truncateSync(paths.inbox, inboxSize);
+});
+let clock = Date.parse(now()) - 2 * 3_600_000;
 const ts = () => new Date((clock += 1000)).toISOString();
 const stored = (): Notice[] => (flushNotices(), JSON.parse(readFileSync(paths.notices, "utf8")));
 const ask = () => emit("outbox", { ts: ts(), kind: "out", source: "orchestrator", target: "web", text: "[ask] 보고서를 언제 보낼까요?\n결정: 보고서를 언제 보낼까요?\n**1) 오늘**\n**2) 내일**" });
@@ -127,4 +135,62 @@ test("typed words answer the newest question only: an older card with the same o
 	post("[ask] 둘을 정해 주세요.\n\n**1) 결정: 항목C를 진행할까요?**\n- **1) 진행**: 바로 해요.\n- **2) 보류**: 둬요.\n\n**2) 결정: 항목D를 진행할까요?**\n- **1) 진행**: 바로 해요.\n- **2) 보류**: 둬요.");
 	owner("1");
 	expect(Object.values(states())).toEqual(["answered", "answered"]);
+});
+
+test("multi-block and fallback picks without decision id scope to reply_to and pick titles without closing older unrelated cards", () => {
+	const post = (text: string) => {
+		const at = ts();
+		emit("outbox", { ts: at, kind: "out", source: "orchestrator", target: "web", text });
+		return at;
+	};
+	const one = (q: string) => `[ask] ${q}\n결정: ${q}\n**1) 진행**\n**2) 보류**`;
+	post(one("오래된 무관한 질문할까요?"));
+	const atNew = post("[ask] 둘을 정해 주세요.\n\n결정: 새 질문 A?\n**1) 진행**\n**2) 보류**\n\n결정: 새 질문 B?\n**1) 진행**\n**2) 보류**");
+	emit("inbox", {
+		ts: ts(),
+		kind: "message",
+		source: "web",
+		channel: "web",
+		text: "결정 답: 1) 진행 · 2) 보류",
+		reply_to: atNew,
+		picks: [
+			{ q: "새 질문 A?", n: 1, label: "진행" },
+			{ q: "새 질문 B?", n: 2, label: "보류" },
+		],
+	});
+	const states = () => Object.fromEntries(stored().filter(n => n.kind === "decision").map(n => [n.title, n.decision!.state]));
+	expect(states()).toEqual({ "오래된 무관한 질문할까요?": "open", "새 질문 A?": "answered", "새 질문 B?": "answered" });
+
+	resetNoticesForTest();
+	post(one("예전 카드할까요?"));
+	post(one("최신 카드할까요?"));
+	emit("inbox", {
+		ts: ts(),
+		kind: "message",
+		source: "web",
+		channel: "web",
+		text: "1) 진행",
+		picks: [{ q: "최신 카드할까요?", n: 1, label: "진행" }],
+	});
+	expect(states()).toEqual({ "예전 카드할까요?": "open", "최신 카드할까요?": "answered" });
+});
+
+test("settleDecision cancels a pending 5s hold timer and reconcileStored clears stale persisted judging", async () => {
+	ask();
+	const c = first();
+	const res = await answerDecision(c.id, { n: 1, hold: true }, async () => {});
+	expect(res.status).toBe(200);
+	expect(holds.by.has(c.id)).toBe(true);
+	settleDecision(c, "", ts(), true);
+	expect(holds.by.has(c.id)).toBe(false);
+	expect(unholdDecision(c.id).status).toBe(409);
+
+	resetNoticesForTest();
+	ask();
+	const stale = items.find(n => n.kind === "decision")!;
+	const oldAt = new Date(Date.parse(now()) - JUDGING_MS - 60_000).toISOString();
+	stale.decision!.judging = { at: oldAt, text: "오래된 확인 중" };
+	reconcileStored();
+	expect(stale.decision!.judging).toBeUndefined();
+	expect(stale.decision!.kept_open).toEqual({ at: oldAt });
 });

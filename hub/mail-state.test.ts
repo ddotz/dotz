@@ -268,3 +268,52 @@ describe("evictSurplus: the keep limit", () => {
 		expect(keys(evictSurplus(failed, 1, 1))).toEqual(["new1"]);
 	});
 });
+
+describe("classification and migration edge cases", () => {
+	const m = (subject: string, text = "", more: Partial<{ from: string; to: string; cc: string }> = {}) => replyExpected({ from: "Kim <kim@example.com>", to: "Owner <owner@example.com>", subject, text, ...more }, own);
+
+	test("tail unsubscribe/수신거부 past 4KB still excludes newsletters from 답장 필요", () => {
+		const longBody = `안녕하세요, 확인 부탁드립니다.\n${"본문 내용입니다. ".repeat(500)}\n더 이상 받지 않으려면 수신거부 링크를 눌러주세요.`;
+		expect(longBody.length).toBeGreaterThan(5000);
+		expect(m("이번 주 소식", longBody)).toBe(false);
+		const enBody = `Could you check this?\n${"Newsletter update content. ".repeat(300)}\nClick here to unsubscribe.`;
+		expect(enBody.length).toBeGreaterThan(5000);
+		expect(m("Weekly roundup", enBody)).toBe(false);
+	});
+
+	test("URLs with query params, pleased, and Pull Request do not false-trigger 답장 필요", () => {
+		expect(m("배포 완료", "로그는 https://example.com/logs?id=42&request=1 에서 확인하세요.")).toBe(false);
+		expect(m("Update", "I am pleased to share the final build.")).toBe(false);
+		expect(m("Pull Request #42 merged", "Pull Request #42 was merged into main.")).toBe(false);
+		expect(m("Review", "Please take a look at the deck.")).toBe(true);
+		expect(m("Quote", "We have a request for next month.")).toBe(true);
+	});
+
+	test("TODO regex only anchors to summary section headers so prose 할 일이 많아 does not suppress real questions", () => {
+		expect(m("일정 문의", "요즘 할 일이 많아 바쁩니다. 내일 미팅 가능하실까요?")).toBe(true);
+		expect(m("일정 문의", "할 일이 많아서 늦었습니다. 견적 확인 부탁드립니다.")).toBe(true);
+		expect(m("일정 안내", "요약: 공유\n- 할 일: 없음")).toBe(false);
+		expect(m("일정 안내", "요약: 공유\n할 일: 참석 여부 회신")).toBe(true);
+	});
+
+	test("BULK_SUBJECT only suppresses tagged 공지/공고/announcement/notice prefixes, not 1:1 reviews", () => {
+		expect(m("공지사항 문구 검토 부탁드립니다", "초안 확인 부탁드립니다.")).toBe(true);
+		expect(m("채용 공고 초안 확인 요청", "문구 의견 주세요.")).toBe(true);
+		expect(m("Can you review our announcement draft?", "Let me know your thoughts.")).toBe(true);
+		expect(m("[공지] 점검 안내", "확인 부탁드립니다.")).toBe(false);
+		expect(m("공지: 점검 안내", "확인 부탁드립니다.")).toBe(false);
+		expect(m("[Announcement] Office closed", "Please note.")).toBe(false);
+	});
+
+	test("migrateMails normalizes addresses, compares timestamps across offsets, and ignores empty or (제목 없음) subjects", () => {
+		const rows: StoredMail[] = [
+			{ key: "in-tz", subject: "견적서", from: '"Kim, Min" <k.im+work@gmail.com>', at: "2026-10-24T10:00:00+09:00", needsReply: true },
+			{ key: "out-tz", subject: "Re: 견적서", from: "owner@example.com", to: "kim@gmail.com", at: "2026-10-24T02:00:00Z" },
+			{ key: "in-nosub", subject: "(제목 없음)", from: "lee@example.com", at: "2026-10-24T01:00:00Z", needsReply: true },
+			{ key: "out-nosub", subject: "(제목 없음)", from: "owner@example.com", to: "lee@example.com", at: "2026-10-24T02:00:00Z" },
+		];
+		migrateMails(rows, { own, now: NOW });
+		expect(rows.find(r => r.key === "in-tz")?.reply).toBe("replied");
+		expect(rows.find(r => r.key === "in-nosub")?.reply).toBe("needs");
+	});
+});

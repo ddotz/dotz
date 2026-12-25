@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { HUB_TOKEN } from "./config.ts";
+import { ownerForward } from "./entry-check.ts";
 import { deleteMail, mailByKey, mailKey, postMail, recordMail, type MailDeps } from "./mail.ts";
 import { applyMailboxFlags, canOf, mailAction, mailActions, MAIL_ACTIONS, type MailAction, type SyncDeps } from "./mail-sync.ts";
 import { makeRoute } from "./routes.ts";
@@ -142,7 +143,7 @@ describe("mailbox -> dotz", () => {
 
 describe("the routes", () => {
 	const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "", mailDeps: () => mailDeps });
-	const call = (method: string, path: string, body?: object) => route(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }));
+	const call = (method: string, path: string, body?: object) => route(ownerForward(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) })));
 
 	test("POST /api/mail/<key>/action and /api/mail/actions, the card fields, and POST /api/mail/state with the new fields", async () => {
 		const key = await incoming("fx");

@@ -11,9 +11,10 @@ const ANS_WORDY = 30, ANS_LEAD_MAX = 80, ANS_TABLE_COLS = 5;
 // spec: the spec the hub stored with the answer (event.spec); a spec that fails validateSpec is not drawn, the text is.
 const answerNode = (text, { cls = "md", shaped = false, lead = true, spec } = {}) => mdNode(text, cls, false, { shaped, lead, spec: spec && validateSpec(spec).ok ? spec : null });
 // A body with its `[file]` lines taken out (fileLines): the text, the file rows, then the evidence line, which stays the last thing.
-function answerParts({ text, files }, o = {}) {
-  const md = answerNode(text, { ...o, shaped: files.length > 0 }), ev = files.length ? md.querySelector(":scope > .ans-ev:last-child") : null;
-  return [md, ...ansFiles(files), ev].filter(Boolean);
+function answerParts({ text, files, spaces }, o = {}) {
+  const spList = Array.isArray(spaces) ? spaces : [];
+  const md = answerNode(text, { ...o, shaped: files.length > 0 || spList.length > 0 }), ev = files.length || spList.length ? md.querySelector(":scope > .ans-ev:last-child") : null;
+  return [md, ...ansFiles(files), typeof spaceCardsNode === "function" ? spaceCardsNode(spList) : null, ev].filter(Boolean);
 }
 const ansRow = (key, value) => `<div class="rc-row"><span class="rc-k">${inline(key)}</span><span class="rc-w">${value}</span></div>`;
 // The answer's one bold thing is its first sentence, drawn only when a shape below it carries the rest. A first line with no sentence end counts when it

@@ -48,16 +48,9 @@ export function availableBytes(vmStat?: string, meminfo?: string): number {
 	return freemem();
 }
 
-const run = async (cmd: string[]): Promise<string> => {
-	try {
-		const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
-		const out = await new Response(p.stdout).text();
-		await p.exited;
-		return out;
-	} catch {
-		return "";
-	}
-};
+const WAKE_GAP_MS = 90_000;
+const DOWN_CONFIRM = 3;
+const SMOOTH_ALPHA = 0.35;
 
 /**
  * The cap moves only when two samples in a row point the same way, and then by the smaller of the two steps, so a one-off reading (a
@@ -70,13 +63,24 @@ export function settleMax(current: number | undefined, pending: number | undefin
 	return { max: current, pending: next };
 }
 
+export type CapacityHooks = {
+	read?: () => Promise<Sample>;
+	now?: () => number;
+};
+
 /** Keeps the latest sample; `livePids` are the conversation sessions running now. */
-export function createCapacity(livePids: () => number[], log: (line: string) => void) {
+export function createCapacity(livePids: () => number[], log: (line: string) => void, hooks: CapacityHooks = {}) {
+	const now = hooks.now ?? Date.now;
 	let last: Capacity | undefined;
 	let lastMax = 0;
+	let lastSampleAt = 0;
 	let pending: number | undefined;
+	let downStreak = 0;
 	let smoothedPer: number | undefined;
-	async function sample(): Promise<Capacity> {
+	let smoothedAvail: number | undefined;
+	let smoothedLoad: number | undefined;
+	async function readRaw(): Promise<Sample> {
+		if (hooks.read) return hooks.read();
 		const os = platform();
 		let meminfo: string | undefined;
 		if (os === "linux") {
@@ -90,10 +94,32 @@ export function createCapacity(livePids: () => number[], log: (line: string) => 
 		const pids = livePids();
 		const sizes = pids.length ? treeRss(await processTable(), pids).filter(n => n > 0) : [];
 		const measured = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : DEFAULT_SESSION_BYTES;
-		smoothedPer = sizes.length ? (smoothedPer ? smoothedPer * 0.7 + measured * 0.3 : measured) : DEFAULT_SESSION_BYTES;
-		const raw = capacityFrom({ availBytes: avail, totalBytes: totalmem(), cpus: cpus().length, load1: loadavg()[0] ?? 0, live: pids.length, perSessionBytes: smoothedPer });
-		const s = settleMax(last?.max, pending, raw.max);
+		return { availBytes: avail, totalBytes: totalmem(), cpus: cpus().length, load1: loadavg()[0] ?? 0, live: pids.length, perSessionBytes: measured };
+	}
+	async function sample(): Promise<Capacity> {
+		const t = now();
+		const wakeJump = lastSampleAt > 0 && t - lastSampleAt > WAKE_GAP_MS;
+		lastSampleAt = t;
+		const measured = await readRaw();
+		if (wakeJump && last) {
+			pending = undefined;
+			downStreak = 0;
+			return last;
+		}
+		smoothedPer = measured.live > 0 ? (smoothedPer ? smoothedPer * 0.7 + measured.perSessionBytes * 0.3 : measured.perSessionBytes) : DEFAULT_SESSION_BYTES;
+		smoothedAvail = smoothedAvail === undefined ? measured.availBytes : smoothedAvail * (1 - SMOOTH_ALPHA) + measured.availBytes * SMOOTH_ALPHA;
+		smoothedLoad = smoothedLoad === undefined ? measured.load1 : smoothedLoad * (1 - SMOOTH_ALPHA) + measured.load1 * SMOOTH_ALPHA;
+		const raw = capacityFrom({ availBytes: smoothedAvail, totalBytes: measured.totalBytes, cpus: measured.cpus, load1: smoothedLoad, live: measured.live, perSessionBytes: smoothedPer });
+		let nextMax = raw.max;
+		if (last && raw.max < last.max) {
+			downStreak++;
+			if (downStreak < DOWN_CONFIRM) nextMax = last.max;
+		} else {
+			downStreak = 0;
+		}
+		const s = settleMax(last?.max, pending, nextMax);
 		pending = s.pending;
+		if (last && s.max < last.max) downStreak = 0;
 		last = { max: s.max, reason: raw.reason };
 		if (last.max !== lastMax) log(`conversation sessions: up to ${last.max} at once now (${last.reason})`);
 		lastMax = last.max;

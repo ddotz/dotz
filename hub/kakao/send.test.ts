@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendSealed } from "../approval-seal.ts";
 import { parseDecisions } from "../choices.ts";
-import { approvalHash } from "../draft-approval.ts";
+import { approvalHash, SPENT_REFUSED } from "../draft-approval.ts";
 import { answerChatDrafts, approval, confirmSent, createDraft, draftBlock, draftClaimFile, editDraft, forgetWarm, kakaoView, listDrafts, readDrafts, sendDraft, sendText, type Draft } from "./send.ts";
 import { claimSend } from "../draft-claim.ts";
 import { KAKAO_BUNDLE, kakaoPaths, type Runner } from "./types.ts";
@@ -651,29 +651,35 @@ test("editDraft and confirmSent reject unconfirmed / live-claim drafts with type
 	expect(confirmSent(unconf.code, { paths })).toEqual({ ok: true });
 });
 
-test("answerChatDrafts closes matching external-answered pending drafts and skips pressing or live-claimed drafts", async () => {
+test("answerChatDrafts closes matching external-answered pending drafts (including stale pressing without live claim) and skips live-claimed drafts", async () => {
 	const d1 = await make({ chatId: "400" });
 	const d2 = await createDraft({ ...base, chatId: "402", own: true, text: "직접 보낼 말" }, { paths, runner: fakeKmsg().runner, now: () => T0 + 10_000 });
 	const d3 = await make({ chatId: "403", text: "누르는 중" });
 	const d4 = await make({ chatId: "404", text: "live 잠금" });
+	const d5 = await make({ chatId: "405", text: "live pressing" });
 	const dOther = await make({ chatId: "401" });
 
-	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === d3.code ? { ...x, pressing: { part: 0, text: x.text, at: T0 } } : x))));
-	const rel = claimSend(draftClaimFile(paths, d4.code), true)!;
+	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === d3.code || x.code === d5.code ? { ...x, pressing: { part: 0, text: x.text, at: T0 } } : x))));
+	const rel4 = claimSend(draftClaimFile(paths, d4.code), true)!;
+	const rel5 = claimSend(draftClaimFile(paths, d5.code), true)!;
 	try {
 		expect(answerChatDrafts(paths, "400", { afterLogId: "600", at: at(5) })).toEqual([d1.code]);
 		expect(answerChatDrafts(paths, "402", { afterLogId: "600", at: at(5) })).toEqual([]);
-		expect(answerChatDrafts(paths, "403", { afterLogId: "600", at: at(5) })).toEqual([]);
+		expect(answerChatDrafts(paths, "403", { afterLogId: "600", at: at(5) })).toEqual([d3.code]);
 		expect(answerChatDrafts(paths, "404", { afterLogId: "600", at: at(5) })).toEqual([]);
+		expect(answerChatDrafts(paths, "405", { afterLogId: "600", at: at(5) })).toEqual([]);
 	} finally {
-		rel();
+		rel4();
+		rel5();
 	}
 
 	const after = readDrafts(paths);
 	expect(after.find(x => x.code === d1.code)).toMatchObject({ status: "answered", closedAt: at(5), closedHow: "external" });
 	expect(after.find(x => x.code === d2.code)?.status).toBe("pending");
-	expect(after.find(x => x.code === d3.code)?.status).toBe("pending");
+	expect(after.find(x => x.code === d3.code)).toMatchObject({ status: "answered", closedAt: at(5), closedHow: "external" });
+	expect(after.find(x => x.code === d3.code)?.pressing).toBeUndefined();
 	expect(after.find(x => x.code === d4.code)?.status).toBe("pending");
+	expect(after.find(x => x.code === d5.code)?.status).toBe("pending");
 	expect(after.find(x => x.code === dOther.code)?.status).toBe("pending");
 });
 
@@ -705,4 +711,44 @@ test("recentOwn pre-send guard catches manual fromMe replies for normal, intent,
 	})).toMatchObject({ ok: false, code: "stale", reason: "이미 카카오톡에서 직접 답장했어요" });
 	expect(k2.calls).toEqual([]);
 	expect((await stored(p2.code)).status).toBe("answered");
+});
+
+test("P0-3: sendDraft enforces single-use claimToken on retry against inbox approval", async () => {
+	const d = await make({ chatId: "600", text: "단발 테스트" });
+	owner(10, { text: "1) 보내기", ...pick(d, "보내기") });
+	const failing = fakeKmsg();
+	const first = await sendDraft(d.code, {
+		...sender(failing),
+		confirm: async () => false,
+		runner: async argv => {
+			if (argv.includes("send-text") || argv.includes("ax-send")) return { code: 1, stdout: "", stderr: "fail" };
+			return failing.runner(argv);
+		},
+	});
+	expect(first.ok).toBe(false);
+	const k2 = fakeKmsg();
+	const reused = await sendDraft(d.code, { ...sender(k2), retry: true });
+	expect(reused).toMatchObject({ ok: false, code: "not_approved", reason: SPENT_REFUSED });
+	expect(k2.calls).toEqual([]);
+
+	owner(20, { text: "1) 보내기", ...pick(d, "보내기") });
+	const fresh = await sendDraft(d.code, { ...sender(k2), retry: true });
+	expect(fresh.ok).toBe(true);
+	expect(k2.calls).toHaveLength(1);
+});
+
+test("P0-4: confirmSent recovers pending+pressing zombie when claim is not live and refuses live claim", async () => {
+	const d = await make({ chatId: "610", text: "좀비 복구" });
+	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === d.code ? { ...x, pressing: { part: 0, text: x.text, at: T0 }, unconfirmed: true } : x))));
+	const rel = claimSend(draftClaimFile(paths, d.code), true)!;
+	try {
+		expect(confirmSent(d.code, { paths })).toMatchObject({ ok: false, code: "already_sending" });
+	} finally {
+		rel();
+	}
+	expect(confirmSent(d.code, { paths })).toEqual({ ok: true });
+	const after = await stored(d.code);
+	expect(after.status).toBe("sent");
+	expect(after.pressing).toBeUndefined();
+	expect(after.unconfirmed).toBeUndefined();
 });

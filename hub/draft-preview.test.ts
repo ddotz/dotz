@@ -2,6 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DATA_DIR } from "./config.ts";
 import { attachDraftPreviews } from "./draft-preview.ts";
 
 const root = mkdtempSync(join(tmpdir(), "dotz-draft-preview-"));
@@ -62,4 +63,46 @@ test("ignores non-text attachments, secret paths, and send-approval cards", () =
 	writeFileSync(draft, "별도 첨부 문서 본문입니다.");
 	const cardMsg = `[ask] 메일 초안이에요.\n> 받는이: user@example.com\n> 제목: 안내\n> 첨부: attach-note.md (1KB)\n>\n> 본문입니다.\n\n결정: 보낼까요? (ref-1)\n**1) 보내기**\n보내요\n[file] ${draft}`;
 	expect(attachDraftPreviews(cardMsg)).toBe(cardMsg);
+});
+
+test("refuses PRIVATE_DATA paths inside DATA_DIR and paths outside allowed roots", () => {
+	const memDir = join(DATA_DIR, "memory");
+	const acctDir = join(DATA_DIR, "accounts");
+	mkdirSync(memDir, { recursive: true });
+	mkdirSync(acctDir, { recursive: true });
+	const memNote = join(memDir, "private-note.md");
+	const acctTxt = join(acctDir, "profile.txt");
+	writeFileSync(memNote, "민감한 개인 메모리 초안 내용입니다.");
+	writeFileSync(acctTxt, "계정 관련 내부 텍스트 내용입니다.");
+
+	const memMsg = `확인해 주세요.\n[file] ${memNote}`;
+	const acctMsg = `확인해 주세요.\n[file] ${acctTxt}`;
+	expect(attachDraftPreviews(memMsg)).toBe(memMsg);
+	expect(attachDraftPreviews(acctMsg)).toBe(acctMsg);
+	rmSync(memNote, { force: true });
+	rmSync(acctTxt, { force: true });
+});
+
+test("inserts preview before the first real [file] line outside code fences without corrupting fences", () => {
+	const draft = join(dir, "real-draft.md");
+	writeFileSync(draft, "실제 첨부 초안 본문입니다. 일정 변경 안내드립니다.");
+
+	const input = [
+		"사용법 예시:",
+		"```",
+		"[file] /example/fake-inside-fence.md",
+		"```",
+		"```inline code```",
+		"실제 파일입니다.",
+		`[file] ${draft}`,
+	].join("\n");
+
+	const out = attachDraftPreviews(input);
+	expect(out).toContain("**미리보기 · `real-draft.md`**");
+	const fenceEnd = out.indexOf("```\n```inline code```");
+	const previewAt = out.indexOf("**미리보기");
+	const realFileAt = out.indexOf(`[file] ${draft}`);
+	expect(fenceEnd).toBeGreaterThan(0);
+	expect(previewAt).toBeGreaterThan(fenceEnd);
+	expect(realFileAt).toBeGreaterThan(previewAt);
 });

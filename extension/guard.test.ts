@@ -706,3 +706,17 @@ test("hooks: resumed session_start skips redundant callRules when history alread
 	expect(sent).toHaveLength(1);
 	expect(sent[0].content).toContain("Done when:");
 });
+
+test("addProjectFooter auto-appends headless/unfocused browser testing footer idempotently for UI/screenshot briefs", () => {
+	const ui = { prompt: "Verify the dashboard layout with Playwright screenshot.\nDone when: screenshot looks clean" };
+	addProjectFooter(ui, "main", dir, dir);
+	const first = ui.prompt;
+	expect(first).toContain("[orchestrator-guard: browser-testing]");
+	expect(first).toContain("Google Chrome.app");
+	addProjectFooter(ui, "main", dir, dir);
+	expect(ui.prompt).toBe(first);
+
+	const plain = { prompt: "Refactor parser helper.\nDone when: bun test passes" };
+	addProjectFooter(plain, "main", dir, dir);
+	expect(plain.prompt).not.toContain("[orchestrator-guard: browser-testing]");
+});

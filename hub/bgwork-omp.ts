@@ -1,5 +1,6 @@
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { SubagentFile } from "./activity.ts";
+import { getCrossWorker } from "./cross-worker.ts";
 
 /** The fields of a worker record bgwork.ts reads, in OmO's words: omp's subagents are mapped onto them, so one mapping (toWork) serves both runtimes. */
 export type OmpRec = {
@@ -16,6 +17,7 @@ export type OmpRec = {
 	description?: string;
 	resolved_model?: { model_id: string; reasoning_effort?: string };
 	final_response?: string;
+	error?: string;
 	ctx_tokens?: number;
 	ctx_warn?: boolean;
 };
@@ -143,11 +145,28 @@ function modelOf(s: SubagentFile): OmpRec["resolved_model"] {
 	return { model_id: id, ...(effort ? { reasoning_effort: effort } : {}) };
 }
 
+function errorOf(s: SubagentFile, report: string | undefined): string | undefined {
+	if (s.status !== "failed" && s.status !== "aborted") return undefined;
+	const cwErr = getCrossWorker(s.id)?.error;
+	if (cwErr) return cwErr;
+	const direct = (s as { error?: unknown }).error;
+	if (typeof direct === "string" && direct.trim()) return direct.trim();
+	if (s.intent?.startsWith("error: ")) {
+		const fromIntent = s.intent.slice(7).trim();
+		if (fromIntent) return fromIntent;
+	}
+	if (report && /^\[fail\]/i.test(report.trim())) {
+		return report.trim().replace(/^\[fail\]\s*/i, "").split("\n")[0]?.trim() || undefined;
+	}
+	return undefined;
+}
+
 /** omp keeps no task store: a worker's record is built from the subagent its process reports in frames and from the output file it left (`<id>.md` beside its `<id>.jsonl`). The list is in memory, so a gateway restart starts it empty. */
 export const ompRecs = (subagents: readonly SubagentFile[], source?: string): OmpRec[] =>
 	subagents.map(s => {
 		const model = modelOf(s);
-		const report = s.status === "done" ? outputOf(s.transcript) : undefined;
+		const report = s.status === "done" || s.status === "failed" ? outputOf(s.transcript) : undefined;
+		const error = errorOf(s, report);
 		const name = s.name ?? s.id;
 		return {
 			task_id: s.id,
@@ -163,6 +182,7 @@ export const ompRecs = (subagents: readonly SubagentFile[], source?: string): Om
 			description: s.description || name,
 			...(model ? { resolved_model: model } : {}),
 			...(report ? { final_response: report } : {}),
+			...(error ? { error } : {}),
 			...(s.ctxTokens ? { ctx_tokens: s.ctxTokens } : {}),
 			...(s.ctxWarn ? { ctx_warn: true } : {}),
 		};

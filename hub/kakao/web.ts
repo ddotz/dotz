@@ -18,7 +18,8 @@ import { fetchMedia, mediaTarget, replySource, serveLocalFile } from "./media.ts
 import { type AxStep, type Focus, sameText } from "./room.ts";
 import { claimHolder } from "../draft-claim.ts";
 import { mapLimit } from "../map-limit.ts";
-import { answerChatDrafts, confirmSent, createDraft, type Draft, draftClaimFile, hasManualOwnReply, KAKAO_CODE, listDrafts, newer, type OwnMsg, readDrafts, type SendMs } from "./send.ts";
+import { answerChatDrafts, confirmSent, createDraft, type Draft, draftClaimFile, dropDraft, hasManualOwnReply, KAKAO_CODE, listDrafts, newer, type OwnMsg, readDrafts, type SendMs } from "./send.ts";
+import { reasonOf } from "../reply-reasons.ts";
 import type { KakaoConfig, KakaoPaths, Room, Runner } from "./types.ts";
 import { chatView, clip, owedRooms, pendingRow, watchLists, withSummary } from "./web-shape.ts";
 import { json } from "../routes-util.ts";
@@ -120,6 +121,43 @@ const readJsonFile = <T>(file: string, fallback: T): T => {
 
 
 const digits = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
+const ownerOnlyRes = () => json({ ok: false, code: "owner_only", error: reasonOf("owner_only").text }, 403);
+const alreadySendingRes = () => json({ ok: false, code: "already_sending", error: reasonOf("already_sending").text }, 409);
+
+function stopKakaoSends(paths: KakaoPaths, chatId: string, replies?: ReturnType<typeof useReplies>): Response | undefined {
+	const drafts = readDrafts(paths).filter(d => d.chatId === chatId && d.status === "pending");
+	for (const d of drafts) {
+		if (claimHolder(draftClaimFile(paths, d.code)) === "live") return alreadySendingRes();
+		const st = replies?.sendState(d.code);
+		if (st === "queued" || st === "sending") return alreadySendingRes();
+	}
+	for (const d of drafts) {
+		const st = replies?.sendState(d.code);
+		if (st === "undo" && replies?.cancel(d.code) === "late") return alreadySendingRes();
+		if (st === "failed") replies?.forget(d.code);
+	}
+	return undefined;
+}
+
+function dropRoomDrafts(paths: KakaoPaths, chatId: string, broadcast: (event: Record<string, unknown>) => void): void {
+	const dropped: string[] = [];
+	for (const d of readDrafts(paths)) {
+		if (d.chatId !== chatId || d.status !== "pending") continue;
+		if (dropDraft(d.code, { paths }).ok) dropped.push(d.code);
+	}
+	if (!dropped.length) return;
+	broadcast({ kind: "kakao_draft", chatId });
+	for (const ref of dropped) broadcast({ kind: "reply", ref });
+}
+
+function confirmPressedInDb(paths: KakaoPaths, d: Draft, own: readonly OwnMsg[]): boolean {
+	if (!d.pressing || claimHolder(draftClaimFile(paths, d.code)) === "live") return false;
+	const pressed = draftParts(d.pressing.text)[d.pressing.part];
+	if (pressed === undefined) return false;
+	const createdMs = Date.parse(d.created);
+	const after = own.filter(m => (Number.isFinite(createdMs) ? sentAtMs(m.sentAt) > createdMs : !d.own && !!d.basisLogId && !!m.logId && newer(m.logId, d.basisLogId)));
+	return after.some(m => sameText(pressed, m.text)) && confirmSent(d.code, { paths }).ok;
+}
 
 export function createKakaoWeb(deps: WebDeps) {
 	// One answer shape for every route that acts through the one reply flow: the old keys plus the item. `said`: the room's own words, the version
@@ -220,9 +258,10 @@ export function createKakaoWeb(deps: WebDeps) {
 	};
 	const waveRoom = async (config: KakaoConfig, chatId: string, on: boolean): Promise<void> => {
 		const { [chatId]: _old, ...rest } = waved();
-		const logId = on ? (await waitingRooms(config, true).catch(() => new Map<string, string>())).get(chatId) : undefined;
+		const logId = on ? (await waitingRooms(config, true).catch(() => new Map<string, string>())).get(chatId) ?? readDrafts(paths).findLast(d => d.chatId === chatId && d.status === "pending")?.basisLogId : undefined;
 		writePrivate(unrepliedFile, `${JSON.stringify(logId ? { ...rest, [chatId]: logId } : rest, null, 1)}\n`);
 		waiting = undefined;
+		if (on) dropRoomDrafts(paths, chatId, deps.broadcast);
 		deps.broadcast({ kind: "kakao_unreplied" });
 	};
 	const closedAtOf = (d: Draft, msg: OwnMsg): string => {
@@ -260,8 +299,7 @@ export function createKakaoWeb(deps: WebDeps) {
 			try { own = await recentOwn(config, chatId); } catch { /* DB unreadable leaves the card open */ return undefined; }
 			const hit = hasManualOwnReply(d, own);
 			if (!hit) return false;
-			closeExternal(d, hit);
-			return true;
+			return closeExternal(d, hit).length > 0;
 		},
 	};
 	// The pending reply drafts of the watched rooms for the one 답장 확인 queue (GET /api/kakao/drafts): the draft, its room's name and the message it
@@ -313,7 +351,7 @@ export function createKakaoWeb(deps: WebDeps) {
 
 	const draftCtx = { deps, paths, now, getDb, allRooms, eligible, setAsk, storedAsks };
 
-	async function route(req: Request, url: URL, parts: string[]): Promise<Response | undefined> {
+	async function route(req: Request, url: URL, parts: string[], isAgent = false): Promise<Response | undefined> {
 		if (parts[0] === "api" && parts[1] === "link-preview") return linkPreview.route(req, url, parts);
 		if (parts[0] !== "api" || parts[1] !== "kakao") return undefined;
 		const config = readConfig(paths);
@@ -456,11 +494,17 @@ export function createKakaoWeb(deps: WebDeps) {
 			}
 
 			if (sub === "no-reply" && parts.length === 5 && (method === "POST" || method === "DELETE")) {
+				if (isAgent) return ownerOnlyRes();
+				if (method === "POST") {
+					const busy = stopKakaoSends(paths, chatId, deps.replies?.());
+					if (busy) return busy;
+				}
 				await waveRoom(config!, chatId, method === "POST");
 				return json({ ok: true });
 			}
 
 			if (sub === "send" && parts.length === 5 && method === "POST") {
+				if (isAgent) return ownerOnlyRes();
 				const text = String((await body()).text ?? "");
 				// The text of a draft of several messages is that draft (an older web's 다시 보내기 posts it here): it goes out part by part from its
 				// first unsent part. A draft whose parts already went out partly and that can no longer be sent is refused: the joined text would
@@ -499,6 +543,7 @@ export function createKakaoWeb(deps: WebDeps) {
 
 			// 직접 쓸게: the owner writes the reply himself, the open question goes away.
 			if (sub === "ask" && parts.length === 6 && parts[5] === "drop" && method === "POST") {
+				if (isAgent) return ownerOnlyRes();
 				setAsk(chatId, undefined);
 				deps.broadcast({ kind: "kakao_draft", chatId });
 				return json({ ok: true });
@@ -666,8 +711,9 @@ export function createKakaoWeb(deps: WebDeps) {
 			if (!config?.enabled) return "unknown";
 			const own = await recentOwn(config, d.chatId);
 			if (d.status === "pending") {
+				if (confirmPressedInDb(paths, d, own)) return "confirmed";
 				const hit = hasManualOwnReply(d, own);
-				return hit ? (closeExternal(d, hit), "external") : "unknown";
+				return hit && closeExternal(d, hit).length > 0 ? "external" : "unknown";
 			}
 			if (d.status !== "sent" || !d.unconfirmed) return "unknown";
 			const createdMs = Date.parse(d.created);
@@ -680,7 +726,7 @@ export function createKakaoWeb(deps: WebDeps) {
 				if (!confirmed && pressed !== undefined && sameText(pressed, m.text)) { confirmed = true; continue; }
 				external = m;
 			}
-			if (external) { closeExternal(d, external); return "external"; }
+			if (external) return closeExternal(d, external).length > 0 ? "external" : "unknown";
 			if (confirmed) return confirmSent(d.code, { paths }).ok ? "confirmed" : "unknown";
 			return "unknown";
 		},

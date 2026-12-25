@@ -24,29 +24,55 @@ export type Saved = { tag: string; branch?: string; patch?: string; dirtyPatch?:
 // Local work the update cannot carry over by itself: shown with a button (settings → 업데이트) and in the notice.
 export type Keep = { line: string; commits: Commit[]; dirty: string[]; saved?: Saved };
 
-// Is this checkout one the owner develops in (never auto-discard its local work)? self_update.keep_local says so explicitly; else an
-// install.sh --git clone (marker .git/dotz-install) or the default install folder is not a developer checkout.
+const SELF_CACHE_TTL_MS = 2_000;
+const realpathCache = new Map<string, { at: number; value: string }>();
+const lockedConfigCache = new Map<string, { at: number; stamp: string; flag: unknown }>();
+
+function cachedReal(p: string): string {
+	const now = Date.now();
+	const hit = realpathCache.get(p);
+	if (hit && now - hit.at < SELF_CACHE_TTL_MS) return hit.value;
+	let value: string;
+	try {
+		value = realpathSync(p);
+	} catch {
+		value = resolve(p);
+	}
+	if (realpathCache.size >= 64) realpathCache.clear();
+	realpathCache.set(p, { at: now, value });
+	return value;
+}
+
 export function keepsLocal(dir: string, flag: unknown, env: Record<string, string | undefined> = process.env): boolean {
 	if (typeof flag === "boolean") return flag;
 	if (existsSync(join(dir, ".git", "dotz-install"))) return false;
-	const real = (p: string) => {
-		try {
-			return realpathSync(p);
-		} catch {
-			return resolve(p);
-		}
-	};
-	return real(dir) !== real(env.DOTZ_HOME || join(homedir(), ".local", "share", "dotz"));
+	return cachedReal(dir) !== cachedReal(env.DOTZ_HOME || join(homedir(), ".local", "share", "dotz"));
 }
 
-// The code folder of this install when the bot must not change it (not a developer checkout, same rule as above), else undefined.
-// Shared by the guards (hub/codeguard.ts): reads self_update.keep_local from <dataDir>/config.json itself, so it runs in any process.
 export function lockedCodeDir(dataDir: string, dir = join(import.meta.dir, ".."), env: Record<string, string | undefined> = process.env): string | undefined {
-	let flag: unknown;
+	const cfgPath = join(dataDir, "config.json");
+	let stamp = "missing";
 	try {
-		flag = JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8")).self_update?.keep_local;
+		const st = statSync(cfgPath, { bigint: true });
+		stamp = `${st.mtimeNs}:${st.size}`;
 	} catch {
-		flag = undefined;
+		stamp = "missing";
+	}
+	const now = Date.now();
+	const hit = lockedConfigCache.get(cfgPath);
+	let flag: unknown;
+	if (hit && hit.stamp === stamp && now - hit.at < SELF_CACHE_TTL_MS) {
+		flag = hit.flag;
+	} else {
+		if (stamp !== "missing") {
+			try {
+				flag = JSON.parse(readFileSync(cfgPath, "utf8")).self_update?.keep_local;
+			} catch {
+				flag = undefined;
+			}
+		}
+		if (lockedConfigCache.size >= 32) lockedConfigCache.clear();
+		lockedConfigCache.set(cfgPath, { at: now, stamp, flag });
 	}
 	return keepsLocal(dir, flag, env) ? undefined : resolve(dir);
 }

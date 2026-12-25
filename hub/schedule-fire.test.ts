@@ -283,3 +283,47 @@ test("the first sentence: the first line's first sentence without list marks or 
 		expect(said.includes("\n")).toBe(false);
 	}
 });
+
+test("owner schedule fast path delivers directly via out() with 0 LLM tokens, while hardTask still wakes the model", () => {
+	const outs: { target: string; text: string }[] = [];
+	const wakes: string[] = [];
+	const plain = addSchedule({ name: "물 마시기", kind: "owner", text: "물 한 잔 마셔요", in_minutes: 600 });
+	fireSchedule(plain, undefined, ["run-owner-fast"], {
+		emit: () => {},
+		deliver: text => void wakes.push(text),
+		inboxText,
+		fallback: () => "web",
+		out: async (target, text) => void outs.push({ target, text }),
+	});
+	expect(wakes).toEqual([]);
+	expect(outs).toHaveLength(1);
+	expect(outs[0]!.text).toContain("물 한 잔 마셔요");
+
+	const hard = addSchedule({ name: "코드 확인", kind: "owner", text: "Run `bun test` in /tmp/repo", in_minutes: 600 });
+	fireSchedule(hard, undefined, ["run-owner-hard"], {
+		emit: () => {},
+		deliver: text => void wakes.push(text),
+		inboxText,
+		fallback: () => "web",
+		out: async (target, text) => void outs.push({ target, text }),
+	});
+	expect(wakes).toHaveLength(1);
+});
+
+test("unhealthy-login schedule pre-gate skips LLM wake and posts a skip notice when project has failing login monitors", () => {
+	const outs: { target: string; text: string }[] = [];
+	const wakes: string[] = [];
+	const s = addSchedule({ name: "정기 크롤링", kind: "task", text: "대시보드 상태 정리해 줘", in_minutes: 600, conv: "ch:999" });
+	fireSchedule(s, undefined, ["run-login-gate"], {
+		emit: () => {},
+		deliver: text => void wakes.push(text),
+		inboxText,
+		fallback: () => "web",
+		out: async (target, text) => void outs.push({ target, text }),
+		unhealthyLogins: project => (project === "ch:999" ? ["login-portal"] : []),
+	});
+	expect(wakes).toEqual([]);
+	expect(outs).toHaveLength(1);
+	expect(outs[0]!.target).toBe("ch:999");
+	expect(outs[0]!.text).toContain("login-portal");
+});

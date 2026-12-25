@@ -40,10 +40,10 @@ export { addProjectFooter, FOLDER_RULES_MARKER, livePin, LOOKUP_PIN, ownWorkerPi
 import { applyDirsOf, GIT_APPLY, GIT_APPLY_NAMED, GIT_APPLY_RE, patchIsApplied, patchLanded } from "./guard-patches.ts";
 import { createLongGuard, deletionBlock } from "./guard-long.ts";
 import { createRepeatGuard, type RepeatCtx, type RepeatEvent } from "./guard-repeat.ts";
-import { dotzCallBlock, installDotzGate, installDotzRules, subagentCallBlock, type WorkerRunning } from "./guard-dotz.ts";
+import { dotzCallBlock, installDotzGate, installDotzRules, netSessionBlock, subagentCallBlock, type WorkerRunning } from "./guard-dotz.ts";
 import { assignRoutes, readRoutes, sessionFileOf } from "./worker-route.ts";
 import { evalSpawnBlock, reviveBrief } from "./guard-spawn.ts";
-export { codeLockReason, laneMergeBlock, projectWriteBlock, quickChatBlock, sharedWriteBlock } from "./guard-dotz.ts";
+export { codeLockReason, laneMergeBlock, netSessionBlock, projectWriteBlock, quickChatBlock, settingsConvBlock, sharedWriteBlock } from "./guard-dotz.ts";
 export type { WorkerRunning } from "./guard-dotz.ts";
 
 // Active configuration: the defaults until installGuard() loads <DOTZ_DIR>/config.json. The exported checks take their
@@ -333,8 +333,19 @@ export function settleFromText(state: ProjectState, text: string): boolean {
 }
 
 function stripEffort(pi: { on(name: string, handler: (event: RepeatEvent) => unknown): unknown }): WorkerRunning {
-	pi.on("tool_call", event => (event?.toolName === "task" ? { input: assignRoutes(event.input, undefined) } : undefined));
+	pi.on("tool_call", event => {
+		const net = netSessionBlock(String(event?.toolName ?? ""), event?.input);
+		if (net) return { block: true, reason: net };
+		return event?.toolName === "task" ? { input: assignRoutes(event.input, undefined) } : undefined;
+	});
 	return () => false;
+}
+
+function installNetOnly(pi: { on(name: string, handler: (event: RepeatEvent) => unknown): unknown }): void {
+	pi.on("tool_call", event => {
+		const net = netSessionBlock(String(event?.toolName ?? ""), event?.input);
+		return net ? { block: true, reason: net } : undefined;
+	});
 }
 
 function hasOrchState(ctx: any): boolean {
@@ -364,7 +375,38 @@ function hasOrchState(ctx: any): boolean {
 	return false;
 }
 
-/** Installs the worker guard and returns whether the guard knows a worker as running (a write to its agent:// steers it, not revives it). Off or deferred to an installed copy, it knows none. The payload of a coding lane (DOTZ_CODING_HARNESS) is the exception: its own orchestrator-guard covers the generic checks, so dotz keeps only the rules it lacks (guard-dotz.ts) and reads the payload's worker state. */
+function registerCompactSwitch(pi: any, config: GuardConfig): void {
+	pi.registerCommand("compact-switch", {
+		description: "Compact on the current model first (its cache is still warm), then switch: /compact-switch provider/model[:thinking]",
+		handler: async (args: unknown, ctx: any) => {
+			const selector = String(args ?? "").trim();
+			const parts = selector.match(/^([^/\s]+)\/([^:\s]+)(?::(\w+))?$/);
+			debug({ phase: "switch-start", selector, parsed: Boolean(parts), tokens: contextTokens(ctx), usage: ctx?.getContextUsage?.() });
+			if (!parts) return ctx.ui.notify("usage: /compact-switch provider/model[:thinking], e.g. /compact-switch anthropic/claude-opus-5-5:medium", "warning");
+			const model = ctx.modelRegistry?.find(parts[1], parts[2]);
+			if (!model) return ctx.ui.notify(`orchestrator-guard: model ${parts[1]}/${parts[2]} not found`, "warning");
+			const tokens = contextTokens(ctx);
+			try {
+				if (tokens >= config.switch_compact_min_tokens) {
+					try {
+						await ctx.compact({ suppressContinuation: true });
+					} catch (error) {
+						if (!/Nothing to compact|NoOp/i.test(`${(error as Error)?.name} ${(error as Error)?.message}`)) throw error;
+						debug({ phase: "switch-compact-noop" });
+					}
+				}
+				if (!(await pi.setModel(model))) return ctx.ui.notify(`orchestrator-guard: could not switch to ${selector}`, "warning");
+				if (parts[3]) pi.setThinkingLevel(parts[3]);
+				debug({ phase: "switch", selector, tokensBefore: tokens, tokensAfter: contextTokens(ctx) });
+				ctx.ui.notify(`orchestrator-guard: switched to ${selector} (context ${Math.round(tokens / 1000)}K -> ${Math.round(contextTokens(ctx) / 1000)}K)`, "info");
+			} catch (error) {
+				debug({ phase: "switch-error", message: String(error) });
+				ctx.ui.notify(`orchestrator-guard: switch aborted, model unchanged (${error instanceof Error ? error.message : String(error)})`, "warning");
+			}
+		},
+	});
+}
+
 export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): WorkerRunning {
 	if (!config.enabled) return stripEffort(pi);
 	const installed = config.defer_to_installed ? installedOriginal(pi, "orchestrator-guard") : undefined;
@@ -373,7 +415,9 @@ export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): 
 		logOnce(pi, "guard-deferred", payload
 			? `dotz guard: ${installed} is loaded with the coding harness, so dotz's copy of the worker guard keeps only the rules that harness lacks (lane merge, shared owner files, eval-started workers, usage-limit stop line, expensive-model gate). Set guard.defer_to_installed to false in <DOTZ_DIR>/config.json to run all of it.`
 			: `dotz guard: ${installed} is installed, so dotz's copy of the worker guard stays off (every hook would run twice). Set guard.defer_to_installed to false in <DOTZ_DIR>/config.json to run it anyway.`);
-		return payload ? installDotzRules(pi, config, payload) : () => false;
+		if (payload) return installDotzRules(pi, config, payload);
+		if (process.env.DOTZ_NET_SESSION === "1") installNetOnly(pi);
+		return () => false;
 	}
 	G = config;
 	host = pi; lookupPin = omoProviderName(loadLookupModel(dataDir(), m => logOnce(pi, "lookup-model", m)));
@@ -476,36 +520,7 @@ export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): 
 	}
 
 	const gate = installDotzGate(pi, config);
-
-	pi.registerCommand("compact-switch", {
-		description: "Compact on the current model first (its cache is still warm), then switch: /compact-switch provider/model[:thinking]",
-		handler: async (args: unknown, ctx: any) => {
-			const selector = String(args ?? "").trim();
-			const parts = selector.match(/^([^/\s]+)\/([^:\s]+)(?::(\w+))?$/);
-			debug({ phase: "switch-start", selector, parsed: Boolean(parts), tokens: contextTokens(ctx), usage: ctx?.getContextUsage?.() });
-			if (!parts) return ctx.ui.notify("usage: /compact-switch provider/model[:thinking], e.g. /compact-switch anthropic/claude-opus-5-5:medium", "warning");
-			const model = ctx.modelRegistry?.find(parts[1], parts[2]);
-			if (!model) return ctx.ui.notify(`orchestrator-guard: model ${parts[1]}/${parts[2]} not found`, "warning");
-			const tokens = contextTokens(ctx);
-			try {
-				if (tokens >= config.switch_compact_min_tokens) {
-					try {
-						await ctx.compact({ suppressContinuation: true });
-					} catch (error) {
-						if (!/Nothing to compact|NoOp/i.test(`${(error as Error)?.name} ${(error as Error)?.message}`)) throw error;
-						debug({ phase: "switch-compact-noop" });
-					}
-				}
-				if (!(await pi.setModel(model))) return ctx.ui.notify(`orchestrator-guard: could not switch to ${selector}`, "warning");
-				if (parts[3]) pi.setThinkingLevel(parts[3]);
-				debug({ phase: "switch", selector, tokensBefore: tokens, tokensAfter: contextTokens(ctx) });
-				ctx.ui.notify(`orchestrator-guard: switched to ${selector} (context ${Math.round(tokens / 1000)}K -> ${Math.round(contextTokens(ctx) / 1000)}K)`, "info");
-			} catch (error) {
-				debug({ phase: "switch-error", message: String(error) });
-				ctx.ui.notify(`orchestrator-guard: switch aborted, model unchanged (${error instanceof Error ? error.message : String(error)})`, "warning");
-			}
-		},
-	});
+	registerCompactSwitch(pi, config);
 	const reviewedPatches = new Set<string>(), cellVars = new Map<string, string>();
 	let compactions = 0;
 
@@ -529,6 +544,8 @@ export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): 
 
 	const guardToolCall = async (event: any, ctx: any): Promise<any> => {
 		const tool = String(event?.toolName ?? "");
+		const net = netSessionBlock(tool, event?.input);
+		if (net) return { block: true, reason: net };
 		if (ctx?.agent?.kind === "sub" && compactions >= SUB_COMPACT_STOP) {
 			debug({ phase: "sub-stop-block", agent: ctx.agent.id, tool });
 			return { block: true, reason: STOP_REASON };
@@ -673,12 +690,17 @@ export function installSubagentGuard(pi: { on(name: string, handler: (event: Rep
 		return;
 	}
 	const installed = config.defer_to_installed ? installedOriginal(pi, "orchestrator-guard") : undefined;
-	if (installed && !payloadHolding("orchestrator-guard")) return;
+	if (installed && !payloadHolding("orchestrator-guard")) {
+		if (process.env.DOTZ_NET_SESSION === "1") installNetOnly(pi);
+		return;
+	}
 	const repeat = installed ? undefined : createRepeatGuard(config);
 	if (repeat) pi.on("tool_result", repeat.record);
 	pi.on("before_subagent_spawn", evalSpawnBlock);
 	pi.on("tool_call", async (event, ctx) => {
 		const tool = String(event?.toolName ?? "");
+		const net = netSessionBlock(tool, event?.input);
+		if (net) return { block: true, reason: net };
 		const generic = repeat ? (broadSearchProblem(tool, event?.input) ?? deletionBlock(tool, event?.input, (ctx as { cwd?: string } | undefined)?.cwd)) : undefined;
 		const reason = generic ?? subagentCallBlock(tool, event?.input, (ctx as { cwd?: string } | undefined)?.cwd);
 		if (!reason) return (await repeat?.check(event, ctx)) ?? (tool === "task" ? { input: assignRoutes(event?.input, undefined) } : undefined);

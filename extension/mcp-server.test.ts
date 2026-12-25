@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { callSignal, HUB_CALL_TIMEOUT_MS } from "./index.ts";
 import { mcpHandler, normalizeToolArgs, roleTools, type McpTool } from "./mcp-server.ts";
 
-const ROLE_ENV = ["DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_CONV", "DOTZ_RUNTIME"];
+const ROLE_ENV = ["DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_CONV", "DOTZ_RUNTIME", "DOTZ_DIR"];
 const saved = Object.fromEntries(ROLE_ENV.map(k => [k, process.env[k]]));
 afterEach(() => {
 	for (const k of ROLE_ENV) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
@@ -19,13 +19,13 @@ const asRole = (env: Record<string, string>) => {
 
 test("a lane gets the lane tools, the orchestrator its own, any other process none", () => {
 	asRole({ DOTZ_LANE: "fk" });
-	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_main", "dotz_merge", "dotz_recall", "dotz_verify", "dotz_worker"]);
+	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_main", "dotz_merge", "dotz_network", "dotz_recall", "dotz_space", "dotz_verify", "dotz_worker"]);
 	asRole({ DOTZ_ORCHESTRATOR: "1" });
 	const main = roleTools().map(t => t.name);
 	expect(main).toEqual(expect.arrayContaining(["dotz_send", "dotz_lane", "dotz_watch", "dotz_schedule", "dotz_conv"]));
 	expect(main).not.toContain("dotz_main");
 	asRole({ DOTZ_LANE: "fk", DOTZ_RUNTIME: "agy" });
-	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_find", "dotz_main", "dotz_merge", "dotz_recall", "dotz_search", "dotz_verify", "dotz_worker"]);
+	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_find", "dotz_main", "dotz_merge", "dotz_network", "dotz_recall", "dotz_search", "dotz_space", "dotz_verify", "dotz_worker"]);
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
 	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_search", "dotz_find"]));
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "claude" });
@@ -36,29 +36,34 @@ test("a lane gets the lane tools, the orchestrator its own, any other process no
 
 test("quick-chat and mail sessions omit refused management tools from MCP tools/list while main, other conversations, and lanes stay intact", async () => {
 	const OMITTED = ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth", "dotz_connect", "dotz_peer", "dotz_verify", "dotz_escalate"];
+	const peerDir = mkdtempSync(join(tmpdir(), "dotz-mcp-peers-"));
+	writeFileSync(join(peerDir, "config.json"), JSON.stringify({ web: { peers: ["https://peer.example"] } }));
+	try {
+		asRole({ DOTZ_DIR: peerDir, DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
+		const quickTools = roleTools();
+		const quickNames = quickTools.map(t => t.name);
+		for (const name of OMITTED) expect(quickNames).not.toContain(name);
+		expect(quickNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_recall", "dotz_search", "dotz_find"]));
+		const handle = mcpHandler(quickTools);
+		const listed = ((await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))?.result as { tools: { name: string }[] }).tools.map(t => t.name);
+		for (const name of OMITTED) expect(listed).not.toContain(name);
 
-	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
-	const quickTools = roleTools();
-	const quickNames = quickTools.map(t => t.name);
-	for (const name of OMITTED) expect(quickNames).not.toContain(name);
-	expect(quickNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_recall", "dotz_search", "dotz_find"]));
-	const handle = mcpHandler(quickTools);
-	const listed = ((await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))?.result as { tools: { name: string }[] }).tools.map(t => t.name);
-	for (const name of OMITTED) expect(listed).not.toContain(name);
+		asRole({ DOTZ_DIR: peerDir, DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
+		expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
 
-	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
-	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
+		asRole({ DOTZ_DIR: peerDir, DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:123", DOTZ_RUNTIME: "agy" });
+		expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
 
-	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:123", DOTZ_RUNTIME: "agy" });
-	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
+		asRole({ DOTZ_DIR: peerDir, DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "mail:acme-1", DOTZ_RUNTIME: "agy" });
+		const mailNames = roleTools().map(t => t.name);
+		for (const name of OMITTED) expect(mailNames).not.toContain(name);
+		expect(mailNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_recall", "dotz_search", "dotz_find"]));
 
-	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "mail:acme-1", DOTZ_RUNTIME: "agy" });
-	const mailNames = roleTools().map(t => t.name);
-	for (const name of OMITTED) expect(mailNames).not.toContain(name);
-	expect(mailNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_recall", "dotz_search", "dotz_find"]));
-
-	asRole({ DOTZ_LANE: "fk", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
-	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_merge", "dotz_auth"]));
+		asRole({ DOTZ_DIR: peerDir, DOTZ_LANE: "fk", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
+		expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_merge", "dotz_auth"]));
+	} finally {
+		rmSync(peerDir, { recursive: true, force: true });
+	}
 });
 
 test("callSignal applies default 30s timeout and combines with caller AbortSignal", async () => {

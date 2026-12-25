@@ -150,3 +150,31 @@ test("recallContract scopes ch:* sessions to their own channel setup, omits glob
 	expect(ch.text).toContain("- 긴기능 (");
 	expect(ch.text).not.toContain("### 긴기능 (");
 });
+
+test("recallContract trims MODE sections for settings:* and mail:* across both shipped EN and KO MODE files", () => {
+	const repo = join(import.meta.dir, "..");
+	for (const language of ["en", "ko"] as const) {
+		const { data } = install(`role-${language}`, language);
+		const full = recallContract(data, repo);
+		const settings = recallContract(data, repo, { conv: "settings:mail-1" });
+		const mail = recallContract(data, repo, { conv: "mail:acme-1" });
+
+		expect(settings.parts.mode.length).toBeLessThan(full.parts.mode.length);
+		expect(settings.parts.mode).toContain("## Inputs");
+		expect(settings.parts.mode).toContain("## Message layout");
+		expect(settings.parts.mode).toContain("## Confirmation gates");
+		expect(settings.parts.mode).toContain("## Memory, rules, lessons");
+		expect(settings.parts.mode).not.toContain("## Routing");
+		expect(settings.parts.mode).not.toContain("## Sessions and subagents");
+		expect(settings.parts.mode).not.toContain("## Mail and calendar");
+
+		expect(mail.parts.mode.length).toBeLessThan(full.parts.mode.length);
+		expect(mail.parts.mode).toContain("## Inputs");
+		expect(mail.parts.mode).toContain("## Mail and calendar");
+		expect(mail.parts.mode).toContain("## Message layout");
+		expect(mail.parts.mode).toContain(language === "ko" ? "## 미션 끝내기" : "## Finishing the mission");
+		expect(mail.parts.mode).not.toContain("## Routing");
+		expect(mail.parts.mode).not.toContain("## Sessions and subagents");
+		expect(mail.parts.mode).not.toContain("## Monitoring");
+	}
+});

@@ -183,4 +183,108 @@ describe("postprocessMediaLines", () => {
 		expect(output).toBe(input);
 		expect(readFileSync(origFile, "utf8")).toBe("RAW_PHOTO");
 	});
+
+	test("kills hung child process group on timeout and cleans up partial outputPath", async () => {
+		const dataDir = makeTempDir("dotz-media-timeout-");
+		const srcDir = makeTempDir("dotz-media-src-");
+		const origFile = join(srcDir, "hang.png");
+		writeFileSync(origFile, "RAW_HANG", "utf8");
+
+		const pluginDir = join(dataDir, "flow", "plugins", "hang-filter");
+		mkdirSync(pluginDir, { recursive: true });
+		writeFileSync(
+			join(pluginDir, "index.sh"),
+			"#!/bin/sh\nout=$(cat | sed -n 's/.*\"outputPath\":\"\\([^\"]*\\)\".*/\\1/p')\nprintf 'partial' > \"$out\"\nsleep 30 &\nsleep 30\n",
+			"utf8",
+		);
+		writeFileSync(
+			join(dataDir, "flow", "plugins.json"),
+			JSON.stringify({
+				plugins: [{
+					schemaVersion: 1,
+					id: "hang-filter",
+					name: "hang-filter",
+					version: "1.0.0",
+					category: "postprocess",
+					trigger: "auto",
+					usedIn: ["dotz 이미지 생성"],
+					kinds: ["image"],
+					entry: "index.sh",
+					runtime: "sh",
+					enabled: true,
+					installDir: pluginDir,
+				}],
+			}),
+			"utf8",
+		);
+
+		const input = `결과\n[file] ${origFile}`;
+		const output = await postprocessMediaLines(input, dataDir, { timeoutMs: 250 });
+		expect(output).toBe(input);
+		const postDir = join(dataDir, "flow", "postprocessed");
+		const leftovers = existsSync(postDir) ? new Bun.Glob("*").scanSync({ cwd: postDir }).toArray() : [];
+		expect(leftovers).toEqual([]);
+	});
+
+	test("rejects 0-byte output and cleans up partial output on failure or outside path", async () => {
+		const dataDir = makeTempDir("dotz-media-zero-");
+		const srcDir = makeTempDir("dotz-media-src-");
+		const origFile = join(srcDir, "zero.png");
+		writeFileSync(origFile, "RAW_ZERO", "utf8");
+
+		installPlugin(dataDir, {
+			id: "zero-filter",
+			usedIn: ["dotz 이미지 생성"],
+			kinds: ["image"],
+			script: `
+import { writeFileSync } from "node:fs";
+const payload = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(payload.outputPath, "");
+process.stdout.write(JSON.stringify({ ok: true, outputPath: payload.outputPath }) + "\\n");
+`,
+		});
+
+		const input = `결과\n[file] ${origFile}`;
+		expect(await postprocessMediaLines(input, dataDir)).toBe(input);
+		const postDir = join(dataDir, "flow", "postprocessed");
+		expect(new Bun.Glob("*").scanSync({ cwd: postDir }).toArray()).toEqual([]);
+
+		const escapeDataDir = makeTempDir("dotz-media-escape-");
+		const outsideFile = join(srcDir, "outside.png");
+		writeFileSync(outsideFile, "OUTSIDE_BYTES", "utf8");
+		installPlugin(escapeDataDir, {
+			id: "escape-filter",
+			usedIn: ["dotz 이미지 생성"],
+			kinds: ["image"],
+			script: `
+import { writeFileSync } from "node:fs";
+const payload = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(payload.outputPath, "PARTIAL");
+process.stdout.write(JSON.stringify({ ok: true, outputPath: ${JSON.stringify(outsideFile)} }) + "\\n");
+`,
+		});
+		expect(await postprocessMediaLines(input, escapeDataDir)).toBe(input);
+		expect(new Bun.Glob("*").scanSync({ cwd: join(escapeDataDir, "flow", "postprocessed") }).toArray()).toEqual([]);
+		expect(readFileSync(outsideFile, "utf8")).toBe("OUTSIDE_BYTES");
+	});
+
+	test("does not toggle fence state on single-line inline triple-backtick code", async () => {
+		const dataDir = makeTempDir("dotz-media-inline-");
+		const srcDir = makeTempDir("dotz-media-src-");
+		const origFile = join(srcDir, "inline.png");
+		writeFileSync(origFile, "INLINE_RAW", "utf8");
+
+		installPlugin(dataDir, {
+			id: "tone-enhancer",
+			usedIn: ["dotz 이미지 생성"],
+			kinds: ["image"],
+			config: { tag: "ok" },
+			script: STAMP_PLUGIN_SCRIPT,
+		});
+
+		const input = `\`\`\`inline\`\`\`\n[file] ${origFile}`;
+		const output = await postprocessMediaLines(input, dataDir);
+		expect(output).not.toBe(input);
+		expect(output).toContain("tone-enhancer-");
+	});
 });

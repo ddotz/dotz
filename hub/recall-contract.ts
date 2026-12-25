@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { featurePrompt } from "./featuredirs.ts";
 import { baseLanguage, detectLanguage, languageName } from "./language.ts";
 import { quickMode } from "./quick-chat.ts";
-import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderRecentCorrections, renderSetups, renderState, renderUrgentLedger, sessionRules } from "./recall-parts.ts";
+import { boundaryEntries, dropSection, keepSections, newestLines, renderExtraMemory, renderRecentCorrections, renderSetups, renderState, renderUrgentLedger, sessionRules } from "./recall-parts.ts";
+
+export const SETTINGS_MODE_SECTIONS = ["## Inputs", "## Message layout", "## Confirmation gates", "## Memory, rules, lessons"] as const;
+export const MAIL_MODE_SECTIONS = ["## Inputs", "## Finishing the mission", "## 미션 끝내기", "## Mail and calendar", "## Message layout", "## Confirmation gates", "## Memory, rules, lessons"] as const;
 
 export type RecallParts = { identity: string; mode: string; rules: string; features: string; lessons: string; owner: string; boundaries: string; setups: string; state: string };
 
@@ -76,7 +79,13 @@ export function recallContract(data: string, pkg: string, opts: { modeInSystem?:
 	const modeFile = chain.find(existsSync) ?? join(pkg, "MODE.md");
 	const modeText = file(modeFile, 30000);
 	const fullMode = zeleOn ? modeText : dropSection(modeText, "## Mail and calendar");
-	const mode = light ? quickMode(fullMode) : fullMode;
+	const mode = opts.conv?.startsWith("settings:")
+		? keepSections(fullMode, SETTINGS_MODE_SECTIONS)
+		: opts.conv?.startsWith("mail:")
+			? keepSections(fullMode, MAIL_MODE_SECTIONS)
+			: light
+				? quickMode(fullMode)
+				: fullMode;
 	const features = featurePrompt(data, "orchestrator", undefined, undefined, { off: !light && !scopedConv, recipes: !slimRecipes, compact: light || scopedConv });
 	const stateFile = join(data, "state.json");
 	const setupsFile = join(data, "channel-setups.json");

@@ -122,4 +122,37 @@ describe("buildProactiveContext", () => {
 		expect(out).toContain("hit-1");
 		expect(out).not.toContain("hit-2");
 	});
+
+	test("deduplicates urgent ledger and recent corrections per sessionStamp while preserving per-turn semantic recall", () => {
+		const db = openRecall(dir);
+		ingest(db, { roots: [], dataDir: dir });
+		db.close();
+		seedRecallDoc({
+			id: "hit-dedup",
+			project: "ch:900",
+			tsMs: NOW - 86_400_000,
+			owner: "redis cache invalidation strategy for billing webhook",
+			answer: "Use versioned keys with 5m TTL.",
+		});
+		writeFileSync(join(dir, "ledger.json"), JSON.stringify([{ id: "l1", what: "계약서 날인", due: "2026-12-15", state: "open", source: { kind: "conversation" }, created: "2026-12-10T00:00:00Z" }]));
+		writeFileSync(join(dir, "corrections.jsonl"), `${JSON.stringify({ ts: "2026-12-14T10:00:00+09:00", topic: "copy", conv: "main", text: "영어 쓰지 마" })}\n`);
+
+		const first = buildProactiveContext({ text: "Check redis cache invalidation for billing webhook", project: "ch:900", dataDir: dir, convKey: "main", sessionStamp: "s-1|", now: NOW });
+		expect(first).toContain("계약서 날인");
+		expect(first).toContain("영어 쓰지 마");
+		expect(first).toContain("hit-dedup");
+
+		const second = buildProactiveContext({ text: "Check redis cache invalidation for billing webhook", project: "ch:900", dataDir: dir, convKey: "main", sessionStamp: "s-1|", now: NOW });
+		expect(second).not.toContain("계약서 날인");
+		expect(second).not.toContain("영어 쓰지 마");
+		expect(second).toContain("hit-dedup");
+
+		const afterCompact = buildProactiveContext({ text: "Check redis cache invalidation for billing webhook", project: "ch:900", dataDir: dir, convKey: "main", sessionStamp: "s-1|2026-12-14T14:30:00Z", now: NOW });
+		expect(afterCompact).toContain("계약서 날인");
+		expect(afterCompact).toContain("영어 쓰지 마");
+
+		writeFileSync(join(dir, "ledger.json"), JSON.stringify([{ id: "l2", what: "세금 신고", due: "2026-12-15", state: "open", source: { kind: "conversation" }, created: "2026-12-10T00:00:00Z" }]));
+		const afterChange = buildProactiveContext({ text: "Check redis cache invalidation for billing webhook", project: "ch:900", dataDir: dir, convKey: "main", sessionStamp: "s-1|2026-12-14T14:30:00Z", now: NOW });
+		expect(afterChange).toContain("세금 신고");
+	});
 });

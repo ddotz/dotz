@@ -187,17 +187,21 @@ export async function editCommentBundle(
 		if (!m.ok) return m;
 		if (m.prevNotes?.length || m.notes?.length) mailNotes = { prev: m.prevNotes, next: m.notes };
 	}
-	const nextNotes = mailNotes ? syncMailNotes(d.notes, mailNotes.prev, mailNotes.next) : d.notes;
-	const notesChanged = nextNotes.length !== d.notes.length || nextNotes.some((n, i) => n !== d.notes[i]);
+	const fresh = ctx.store.drafts().find(x => x.code === draftCode);
+	if (!fresh) return { ok: false, reason: "그 초안을 찾지 못했어요", code: "gone", status: 404 };
+	if (fresh.status !== "pending") return { ok: false, reason: "이 초안은 이미 처리됐어요", code: "not_pending", status: 409 };
+	if (ctx.posting(fresh.commentId)) return { ok: false, reason: POSTING_REASON, code: "already_sending", status: 409 };
+	const nextNotes = mailNotes ? syncMailNotes(fresh.notes, mailNotes.prev, mailNotes.next) : fresh.notes;
+	const notesChanged = nextNotes.length !== fresh.notes.length || nextNotes.some((n, i) => n !== fresh.notes[i]);
 	if (replyBody !== undefined || notesChanged) {
 		ctx.store.putDraft({
-			...d,
-			...(replyBody !== undefined ? { text: replyBody, clean: false, ...(d.editedFrom === undefined ? { editedFrom: d.text } : {}) } : {}),
+			...fresh,
+			...(replyBody !== undefined ? { text: replyBody, clean: false, ...(fresh.editedFrom === undefined ? { editedFrom: fresh.text } : {}) } : {}),
 			...(notesChanged ? { notes: nextNotes } : {}),
 		});
-		ctx.emit({ kind: "comment_draft", source: d.source, thread: d.thread });
+		ctx.emit({ kind: "comment_draft", source: fresh.source, thread: fresh.thread });
 	}
-	ctx.paired(d.code);
+	ctx.paired(fresh.code);
 	return { ok: true };
 }
 

@@ -18,13 +18,13 @@ import { resolveItem, type WatchItem } from "./watchitem.ts";
 import type { Closing, Decision, DecisionOpt, Notice, NoticeKind, NoticeTone, OwnerSaid } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
 import { appBlocked, appOf, closedHooks, decisionHooks, repostHooks, orchestratorUp, stampApp, summarizeWatch, unreadHooks, watchLabelOf } from "./notices-wiring.ts";
-import { BACKFILL_DAYS, DAY_MS, FOLD_MS, LOUD, MESSAGE_PREVIEW, NOTICE_CAP, REASK_MS, REPEATS_MAX, REPEAT_TEXT, RESTART_PREFIX, answeredNow, authorOf, clean, closedInfo, repostNote, shownAsStored, unreadDraftRef, coveredByRead, hasChoice, hasExpired, isAsking, isOpenDecision, keepWatchNewest, laneTone, laterOn, needsAnswer, originOf, refOf, rewrittenDraft, systemTitle, twinOf, typedAnswer, waitKind, waitsOf, wordsClose, wordsOf } from "./notices-rules.ts";
+import { BACKFILL_DAYS, DAY_MS, FOLD_MS, LOUD, MESSAGE_PREVIEW, NOTICE_CAP, REASK_MS, REPEATS_MAX, REPEAT_TEXT, RESTART_PREFIX, answeredNow, authorOf, clean, closedInfo, repostNote, shownAsStored, unreadDraftRef, coveredByRead, hasChoice, hasExpired, hasExplicitTarget, isAsking, isOpenDecision, keepWatchNewest, laneTone, laterOn, needsAnswer, originOf, refOf, rewrittenDraft, systemTitle, twinOf, typedAnswer, waitKind, waitsOf, wordsClose, wordsOf } from "./notices-rules.ts";
 import { GENERIC_TITLES, channelLanes, channelTitle, laneExists, laneOfNotice, laneTitle, launchTitles, noteLaunch, readChannelMap, recordedCwd, stoppedSince } from "./notices-lanes.ts";
 import { snapshotResults } from "./files.ts";
 import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./result-refs.ts";
 import { broadcast, summary } from "./notices-read.ts";
 import { QUIET_MS, awaitingReply, isViewing, ownerWroteAt, quietReplies, viewers } from "./notices-viewing.ts";
-import { decisionsOf, expiresAtOf, fixLegacySendCards, holds, cardKindOf, noteDroppedIds, plainCard, sending } from "./notices-decisions.ts";
+import { clearHold, clearStaleJudging, decisionsOf, expiresAtOf, fixLegacySendCards, holds, cardKindOf, noteDroppedIds, plainCard, sending } from "./notices-decisions.ts";
 import { askedAgain, moreMatches, optionsOf, sameQuestion, withAskedLine } from "./notices-repeat.ts";
 import { worklogKind } from "./worklog-kind.ts";
 import { en } from "./i18n-en.ts";
@@ -440,8 +440,8 @@ export function putDecision(d: { key: string; title: string; detail: string; to:
 export function settleDecision(item: Notice, answer: string, at = now(), resolved = false, how?: Closing): void {
 	const d = item.decision;
 	if (!d || d.state !== "open") return;
+	clearHold(item);
 	d.state = "answered";
-	delete d.hold;
 	// A resolved matter was not answered: it is marked resolved and carries no answer text.
 	if (resolved) d.resolved = true;
 	else d.answer = (sending.get(item.id) ?? answer).slice(0, 200);
@@ -477,7 +477,7 @@ function ownerReplied(e: HubEvent): void {
 	const words: Closing | undefined = byButton ? undefined : { how: "words", words: wordsOf(text) };
 	// A typed message is not the answer to a waiting send-approval card (2026-10-31: "19번 카드는 위에 있어", "마지막 카드 어디?" closed it):
 	// the card stays open until its buttons answer it or the draft is handled elsewhere (settleHandledDrafts).
-	for (const i of answeredNow(items.filter(i => isOpenDecision(i) && !i.decision!.to.startsWith("auth:") && settles(i)), byButton)) settleDecision(i, text, e.ts, false, words);
+	for (const i of answeredNow(items.filter(i => isOpenDecision(i) && !i.decision!.to.startsWith("auth:") && settles(i)), hasExplicitTarget(e))) settleDecision(i, text, e.ts, false, words);
 }
 
 function readIds(ids: string[]): void {
@@ -638,7 +638,7 @@ function upgradeMessages(nowMs = Date.now()): number {
 export function reconcileStored(): void {
 	replaying = true;
 	try {
-		const redrawn = rerenderPending() + upgradeMessages() + fixLegacySendCards(items, i => settleDecision(i, "", now(), true));
+		const redrawn = rerenderPending() + upgradeMessages() + fixLegacySendCards(items, i => settleDecision(i, "", now(), true)) + clearStaleJudging(items);
 		// An open question stored without options (made before ask-options.ts) gets them by the same rule, in memory only: the file keeps what
 		// was stored until the item changes for another reason.
 		for (const i of items)

@@ -76,10 +76,13 @@ body { display: flow-root; }
   .app > .main { grid-row: 2; order: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .sfoot { display: none; }
   .side { grid-row: 3; order: 0; display: flex; min-width: 0; min-height: 0; padding: 0 var(--sp-1) max(var(--sp-05), calc(env(safe-area-inset-bottom) - var(--sp-2))); border-top: 1px solid var(--line); background: var(--card); }
-  .rail { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); min-width: 0; gap: 0; margin: 0; }
+  .rail { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); min-width: 0; gap: 0; margin: 0; }
   .ni { height: 56px; font-size: var(--fs-tag); line-height: var(--lh-tag); font-weight: 500; color: var(--fg-3); }
   .ni.on { color: var(--fg); font-weight: 600; }
   .ni.on::before { left: 16%; right: 16%; }
+  @media (max-width: 420px) {
+    .ni { padding: 0 var(--sp-05); gap: var(--sp-05); font-size: 0.6875rem; letter-spacing: -.025em; }
+  }
   .appbar h1, .appbar:not(.back) h1 { display: block; flex: 1; min-width: 0; max-width: none; margin: 0; font: 700 var(--fs-page-sm)/var(--lh-page-sm) var(--font); letter-spacing: -.015em; }
   .appbar .ib { width: 36px; height: 36px; }
   .ustrip { gap: var(--sp-1); padding: 0 var(--sp-1); font-size: var(--fs-meta); font-weight: 600; color: var(--fg-2); font-variant-numeric: tabular-nums; }

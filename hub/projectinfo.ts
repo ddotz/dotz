@@ -1,7 +1,7 @@
 // What a project stands at (docs/layers.md §4): summary, decisions, next steps, blockers, results, key files and the owner's preferences in that
 // project, keyed by `ch:<id>`, kept current by the project's own turns. A turn ends its answer with a <project-info> block (MODE.md); the gateway
 // takes the block out of the answer (hub/tone.ts) and merges it here, so no extra model call and no tool round trip, on every runtime.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR, log, now, writeAtomic } from "./config.ts";
@@ -47,17 +47,40 @@ function sanitizeGuardPattern(value: string): string {
 }
 const file = () => join(DATA_DIR, "project-info.json");
 
-export function loadProjectInfo(): Record<string, ProjectInfo> {
-	if (!existsSync(file())) return {};
+let projectInfoCache: { path: string; stamp: string; data: Record<string, ProjectInfo> } | undefined;
+
+function readProjectInfoCached(): Record<string, ProjectInfo> {
+	const p = file();
+	let stamp: string;
 	try {
-		const j = JSON.parse(readFileSync(file(), "utf8"));
-		return j && typeof j === "object" ? j : {};
+		const st = statSync(p, { bigint: true });
+		stamp = `${st.mtimeNs}:${st.size}`;
+	} catch {
+		projectInfoCache = undefined;
+		return {};
+	}
+	if (projectInfoCache && projectInfoCache.path === p && projectInfoCache.stamp === stamp) {
+		return projectInfoCache.data;
+	}
+	try {
+		const j = JSON.parse(readFileSync(p, "utf8"));
+		const data = j && typeof j === "object" ? (j as Record<string, ProjectInfo>) : {};
+		projectInfoCache = { path: p, stamp, data };
+		return data;
 	} catch (e) {
 		log(`project-info.json unreadable: ${(e as Error).message}`);
+		projectInfoCache = undefined;
 		return {};
 	}
 }
-const save = (all: Record<string, ProjectInfo>) => writeAtomic(file(), `${JSON.stringify(all, null, 2)}\n`);
+
+export function loadProjectInfo(): Record<string, ProjectInfo> {
+	return structuredClone(readProjectInfoCached());
+}
+const save = (all: Record<string, ProjectInfo>) => {
+	projectInfoCache = undefined;
+	writeAtomic(file(), `${JSON.stringify(all, null, 2)}\n`);
+};
 
 const DAY = 24 * 3600_000;
 export type Stalled = { key: string; line: string; days: number };
@@ -167,7 +190,7 @@ const fit = (lines: string[], max: number) => {
 // The lines every message of a project carries (hub/workchannels.ts channelContext): where it stands and what the owner wants, newest preference
 // first, then the reminder to keep it current. This is how a preference reaches the next session, a compaction or a restart included.
 export function projectInfoContext(key: string): string {
-	const info = loadProjectInfo()[key];
+	const info = readProjectInfoCached()[key];
 	const state = info ? fit([info.summary ? `now: ${info.summary}` : "", ...info.blocked.map(x => `blocked: ${x}`), ...info.next.map(x => `next: ${x}`)].filter(Boolean), CONTEXT_MAX.state) : [];
 	const prefs = info ? fit(info.prefs.map(x => x.text).toReversed(), CONTEXT_MAX.prefs) : [];
 	const guards = info
@@ -183,8 +206,7 @@ export function projectInfoContext(key: string): string {
 		state.length ? `Project info: ${state.join("; ")}.` : "",
 		prefs.length ? `Owner preferences here: ${prefs.join("; ")}.` : "",
 		guards.length ? `Write guards (enforced): ${guards.join("; ")}.` : "",
-		"If this turn settled something, end the answer with a <project-info> block.",
-		// blocked lines stay until a block names blocked again: a session that saw them unstuck must know the bare line clears them.
-		info?.blocked.length ? "Once nothing is blocked any more, put a bare `blocked:` line in it to clear the blocked list." : "",
+		"If settled, end with <project-info> (stripped; plain owner language): summary:|decided:|next:|blocked:|result:|file: name|path|pref:|forbid_write:|allow_write:|verify:|drop:.",
+		info?.blocked.length ? "Bare `blocked:` clears." : "",
 	].filter(Boolean).join(" ");
 }

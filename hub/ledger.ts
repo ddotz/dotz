@@ -96,7 +96,7 @@ export type MailDeadlineInput = { subject: string; summary?: string; body?: stri
 export type MailDeadline = { due: string; what: string; next?: string };
 
 const DEADLINE_CUE = /(?:까지|마감|기한|기일|납기|제출|회신|답변|송부|완료|검토|\bdue\b|\bdeadline\b|\bby\s+(?:\d|mon|tue|wed|thu|fri|sat|sun|today|tomorrow))/i;
-const NO_ACTION_LINE = /따로\s*할\s*일은\s*없|별도\s*(?:회신|조치|답변)\s*(?:불필요|필요\s*없)|회신\s*필요\s*없|참고만\s*하/;
+const NO_ACTION_LINE = /따로\s*할\s*일은\s*없|할\s*일\s*없음|별도\s*(?:회신|조치|답변)\s*(?:불필요|필요\s*없)|회신\s*필요\s*없|참고만\s*하/;
 const FULL_DATE = /(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?/;
 const MONTH_DAY_KO = /(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일/;
 const MONTH_DAY_SLASH = /(?<!\d)(\d{1,2})\/(\d{1,2})(?=\s*(?:\([월화수목금토일]\)|까지|마감|기한))/;

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { externalAction, sharedWriteBlock } from "./guard.ts";
 import { channelCommand } from "./guard-channels.ts";
@@ -32,26 +32,67 @@ export function workerGuard(pi: any): void {
 
 const PIN_ENV = "SENPI_CLAUDE_SDK_OAUTH_PINNED_ACCOUNT";
 const FALLBACK_ENV = "SENPI_CLAUDE_SDK_OAUTH_ACCOUNT_FALLBACK";
+const ACCOUNT_CHECK_TTL_MS = 30_000;
+
+const rulesScriptCache = new Map<string, { stamp: string; script: any }>();
+const accountCheckCache = new Map<string, { at: number; stamp: string; value: { account?: string; hard: boolean } }>();
+
+function fileStamp(file: string): string {
+	try {
+		const st = statSync(file, { bigint: true });
+		return `${st.mtimeNs}:${st.size}`;
+	} catch {
+		return "missing";
+	}
+}
+
+function readRulesScript(file: string): { stamp: string; script: any } {
+	const stamp = fileStamp(file);
+	const hit = rulesScriptCache.get(file);
+	if (hit && hit.stamp === stamp) return hit;
+	let script: any;
+	if (stamp !== "missing") {
+		try {
+			script = JSON.parse(readFileSync(file, "utf8")).script;
+		} catch {
+			script = undefined;
+		}
+	}
+	if (rulesScriptCache.size >= 16) rulesScriptCache.clear();
+	const entry = { stamp, script };
+	rulesScriptCache.set(file, entry);
+	return entry;
+}
 
 async function accountNow(data: string, call: HubCall): Promise<{ account?: string; hard: boolean }> {
-	const script = (() => {
-		try {
-			return JSON.parse(readFileSync(join(data, "accounts", "rules.json"), "utf8")).script;
-		} catch {
-			return undefined;
-		}
-	})();
+	const rulesFile = join(data, "accounts", "rules.json");
+	const accountFile = join(data, "account.json");
+	const { stamp: rulesStamp, script } = readRulesScript(rulesFile);
+	const combinedStamp = `${rulesStamp}|${fileStamp(accountFile)}`;
+	const now = Date.now();
+	const cached = accountCheckCache.get(data);
+	if (cached && cached.stamp === combinedStamp && now - cached.at < ACCOUNT_CHECK_TTL_MS) {
+		return cached.value;
+	}
 	const wait = (script ? (typeof script.timeout_ms === "number" && script.timeout_ms > 0 ? script.timeout_ms : 5000) : 0) + 1000;
+	let value: { account?: string; hard: boolean } | undefined;
 	try {
 		const r = await call("/api/accounts/check", { method: "POST", body: "{}", signal: AbortSignal.timeout(wait) });
-		if (typeof r?.account === "string" && r.account) return { account: r.account, hard: r.hard === true };
-	} catch {}
-	try {
-		const s = JSON.parse(readFileSync(join(data, "account.json"), "utf8"));
-		return { ...(typeof s.account === "string" && s.account ? { account: s.account } : {}), hard: s.hard === true };
+		if (typeof r?.account === "string" && r.account) value = { account: r.account, hard: r.hard === true };
 	} catch {
-		return { hard: false };
+		value = undefined;
 	}
+	if (!value) {
+		try {
+			const s = JSON.parse(readFileSync(accountFile, "utf8"));
+			value = { ...(typeof s.account === "string" && s.account ? { account: s.account } : {}), hard: s.hard === true };
+		} catch {
+			value = { hard: false };
+		}
+	}
+	if (accountCheckCache.size >= 16) accountCheckCache.clear();
+	accountCheckCache.set(data, { at: now, stamp: combinedStamp, value });
+	return value;
 }
 
 export function followAccount(pi: any, data: string, call: HubCall): void {

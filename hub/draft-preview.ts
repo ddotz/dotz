@@ -1,10 +1,10 @@
 // Zero-token automatic body preview for attached text drafts (`.md` / `.txt` in `[file]` lines).
 // Runs in the gateway's shared output path (outbound.ts and lanewire.ts) so web and messenger (Discord, etc.)
 // surfaces render the exact same masked, length-bounded preview when the message omitted the draft text.
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
-import { basename, extname, isAbsolute } from "node:path";
-import { expand } from "./config.ts";
-import { fileLinePaths, secretPath } from "./files.ts";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { basename, extname, isAbsolute, join } from "node:path";
+import { DATA_DIR, expand } from "./config.ts";
+import { allowedRoots, fileLinePaths, resolveAllowed } from "./files.ts";
 import { maskSecrets } from "./public-scrub.ts";
 
 export type DraftPreviewOpts = {
@@ -90,6 +90,20 @@ function sanitizePreview(raw: string, maxChars: number, truncatedByBytes: boolea
 	return clipped ? `${quoted}\n> _(앞부분 미리보기 · 전문은 첨부 파일 확인)_` : quoted;
 }
 
+function findFirstFileIndex(text: string): number {
+	let fence = false;
+	let offset = 0;
+	for (const line of text.split("\n")) {
+		if (!fence ? /^\s*```[^`]*$/.test(line) : /^\s*```\s*$/.test(line)) {
+			fence = !fence;
+		} else if (!fence && /^\s*\[file\]\s+/.test(line)) {
+			return offset;
+		}
+		offset += line.length + 1;
+	}
+	return -1;
+}
+
 /**
  * Automatically attaches a masked, bounded body preview block for attached `.md`/`.txt` draft `[file]` paths
  * when the message text omits the draft body. Pure local fs + string processing (0 LLM tokens).
@@ -107,6 +121,7 @@ export function attachDraftPreviews(text: string, opts: DraftPreviewOpts = {}): 
 	const maxFiles = Math.max(1, opts.maxFiles ?? DEFAULT_MAX_FILES);
 	const maxFileBytes = Math.max(512, opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
 	const prose = text.replace(FILE_LINE_RE, "").trim();
+	const roots = allowedRoots([join(DATA_DIR, "qa"), join(DATA_DIR, "projects")]);
 
 	const blocks: string[] = [];
 	const seen = new Set<string>();
@@ -117,8 +132,16 @@ export function attachDraftPreviews(text: string, opts: DraftPreviewOpts = {}): 
 		seen.add(resolved);
 		const ext = extname(resolved).toLowerCase();
 		if (!DRAFT_EXTS.has(ext)) continue;
-		if (secretPath(resolved) || !existsSync(resolved)) continue;
-		const loaded = readBoundedUtf8(resolved, maxFileBytes);
+		let safePath: string;
+		try {
+			safePath = resolveAllowed(resolved, roots);
+		} catch (err) {
+			void err;
+			continue;
+		}
+		if (!DRAFT_EXTS.has(extname(safePath).toLowerCase()) || (safePath !== resolved && seen.has(safePath))) continue;
+		seen.add(safePath);
+		const loaded = readBoundedUtf8(safePath, maxFileBytes);
 		if (!loaded) continue;
 		if (bodyAlreadyIncluded(prose, loaded.text)) continue;
 		const preview = sanitizePreview(loaded.text, maxChars, loaded.truncatedByBytes);
@@ -129,7 +152,7 @@ export function attachDraftPreviews(text: string, opts: DraftPreviewOpts = {}): 
 	if (!blocks.length) return text;
 
 	const previewBlock = blocks.join("\n\n");
-	const firstFileIdx = text.search(/^\s*\[file\]\s+/m);
+	const firstFileIdx = findFirstFileIndex(text);
 	if (firstFileIdx < 0) return `${text.trimEnd()}\n\n${previewBlock}`;
 	const before = text.slice(0, firstFileIdx).trimEnd();
 	const after = text.slice(firstFileIdx).trimStart();

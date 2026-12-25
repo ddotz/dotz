@@ -1,0 +1,761 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRelayHandler } from "../extras/cf-net-relay/worker.ts";
+import { loadOrCreateIdentity, sealEnvelope } from "./net-crypto.ts";
+import { routeNetworkOwner, routeNetworkPublic, type NetworkRouteDeps } from "./routes-network.ts";
+import { routeSpaces, type SpaceRouteDeps } from "./routes-spaces.ts";
+import { isPermanentPoisonError } from "./net-transport.ts";
+import { withSpaceLock } from "./spaces.ts";
+import { renderArchetypeSpace } from "./spaces-archetypes.ts";
+import {
+	broadcastLocalStateChange,
+	broadcastLocalUiChange,
+	macForSpaceOp,
+	mergeSharedStateData,
+	readSpaceSharing,
+	requestSpaceSync,
+	sha256Hex,
+	type KeyClock,
+} from "./spaces-sync.ts";
+import { canonicalJson, macFieldsForMembersUpdate, macFieldsForUiUpdate } from "./spaces-sync-core.ts";
+
+const OWNER_TOKEN = "test-owner-secret";
+
+function startNode(name: string) {
+	const dataDir = mkdtempSync(join(tmpdir(), `dotz-sp-node-${name}-`));
+	const events: any[] = [];
+	const netDeps: NetworkRouteDeps = {
+		dataDir,
+		broadcast: ev => events.push(ev),
+		defaultName: name,
+	};
+	const spaceDeps: SpaceRouteDeps = {
+		dataDir,
+		broadcast: ev => events.push(ev),
+		fileRoots: () => [],
+		listedFiles: () => new Set(),
+		actor: name,
+	};
+	const server = Bun.serve({
+		port: 0,
+		async fetch(req) {
+			const url = new URL(req.url);
+			const pub = await routeNetworkPublic(req, url, netDeps);
+			if (pub) return pub;
+			if (req.headers.get("x-dotz-token") !== OWNER_TOKEN) {
+				return new Response("forbidden", { status: 403 });
+			}
+			const netOwner = await routeNetworkOwner(req, url, netDeps);
+			if (netOwner) return netOwner;
+			const sp = await routeSpaces(req, url, spaceDeps);
+			if (sp) return sp;
+			return new Response("not found", { status: 404 });
+		},
+	});
+	const baseUrl = `http://127.0.0.1:${server.port}`;
+	const ownerCall = async (path: string, init?: RequestInit) => {
+		const res = await fetch(`${baseUrl}${path}`, {
+			...init,
+			headers: {
+				"content-type": "application/json",
+				"x-dotz-token": OWNER_TOKEN,
+				...(init?.headers ?? {}),
+			},
+			signal: AbortSignal.timeout(5000),
+		});
+		return { status: res.status, data: (await res.json().catch(() => null)) as any };
+	};
+	return {
+		dataDir,
+		events,
+		server,
+		baseUrl,
+		ownerCall,
+		cleanup: () => {
+			server.stop(true);
+			rmSync(dataDir, { recursive: true, force: true });
+		},
+	};
+}
+
+async function connectPair(
+	inviter: ReturnType<typeof startNode>,
+	joiner: ReturnType<typeof startNode>,
+	relayUrl: string,
+	joinerSharedSpaces = true,
+): Promise<{ inviterId: string; joinerId: string }> {
+	const invMe = await inviter.ownerCall("/api/network/me");
+	const inviterId: string = invMe.data.identity.userId;
+	const joinMe = await joiner.ownerCall("/api/network/me");
+	const joinerId: string = joinMe.data.identity.userId;
+
+	const inv = await inviter.ownerCall("/api/network/invites", {
+		method: "POST",
+		body: JSON.stringify({ note: "share-test", directUrl: inviter.baseUrl, relayUrl }),
+	});
+	expect(inv.status).toBe(201);
+
+	const acc = await joiner.ownerCall("/api/network/invites/accept", {
+		method: "POST",
+		body: JSON.stringify({ code: inv.data.code }),
+	});
+	expect(acc.status).toBe(201);
+	expect(acc.data.delivery.ok).toBe(true);
+
+	const apr = await inviter.ownerCall(`/api/network/contacts/${encodeURIComponent(joinerId)}/approve`, {
+		method: "POST",
+		body: JSON.stringify({ policy: { preset: "family" } }),
+	});
+	expect(apr.status).toBe(200);
+	expect(apr.data.delivery.ok).toBe(true);
+
+	if (joinerSharedSpaces) {
+		const pol = await joiner.ownerCall(`/api/network/contacts/${encodeURIComponent(inviterId)}/policy`, {
+			method: "PATCH",
+			body: JSON.stringify({ preset: "family", sharedSpaces: true }),
+		});
+		expect(pol.status).toBe(200);
+	}
+	return { inviterId, joinerId };
+}
+
+async function setContactEndpoints(
+	dataDir: string,
+	targetUserId: string,
+	endpoints: { directUrl?: string; relayUrl?: string },
+) {
+	const path = join(dataDir, "network", "contacts.json");
+	const contacts = (await Bun.file(path).json()) as any[];
+	for (const c of contacts) {
+		if (c.userId === targetUserId) c.endpoints = endpoints;
+	}
+	await Bun.write(path, JSON.stringify(contacts, null, 2));
+}
+
+test("mergeSharedStateData converges deterministically, preserves out-of-order tombstones, coordinates unset/itemClocks, and blocks prototype pollution", () => {
+	const base = {
+		title: "Trip",
+		items: [
+			{ id: "i2", text: "Tickets", done: false },
+			{ id: "i1", text: "Passport", done: false },
+		],
+	};
+	const c0: Record<string, KeyClock> = { title: { lamport: 1, authorId: "dotz:a" } };
+	const ic0: Record<string, Record<string, KeyClock>> = {
+		items: {
+			i1: { lamport: 1, authorId: "dotz:a" },
+			i2: { lamport: 1, authorId: "dotz:a" },
+		},
+	};
+
+	const opA = {
+		lamport: 2,
+		authorId: "dotz:a",
+		set: {
+			title: "Trip A",
+			items: [
+				{ id: "i1", text: "Passport", done: true },
+				{ id: "i2", text: "Tickets", done: false },
+			],
+		},
+		itemClocks: {
+			items: {
+				i1: { lamport: 2, authorId: "dotz:a" },
+				i2: { lamport: 1, authorId: "dotz:a" },
+			},
+		},
+	};
+	const opB = {
+		lamport: 2,
+		authorId: "dotz:b",
+		set: {
+			title: "Trip B",
+			items: [
+				{ id: "i3", text: "Hotel", done: false },
+				{ id: "i2", text: "Tickets", done: true },
+				{ id: "i1", text: "Passport", done: false },
+			],
+		},
+		itemClocks: {
+			items: {
+				i1: { lamport: 1, authorId: "dotz:a" },
+				i2: { lamport: 2, authorId: "dotz:b" },
+				i3: { lamport: 2, authorId: "dotz:b" },
+			},
+		},
+	};
+
+	const ab1 = mergeSharedStateData(base, { keyClocks: c0, itemClocks: ic0 }, opA);
+	const ab2 = mergeSharedStateData(ab1.data, { keyClocks: ab1.keyClocks, itemClocks: ab1.itemClocks }, opB);
+	const ba1 = mergeSharedStateData(base, { keyClocks: c0, itemClocks: ic0 }, opB);
+	const ba2 = mergeSharedStateData(ba1.data, { keyClocks: ba1.keyClocks, itemClocks: ba1.itemClocks }, opA);
+
+	expect(ab2.data).toEqual(ba2.data);
+	expect(ab2.data.title).toBe("Trip B");
+	expect(ab2.data.items).toEqual([
+		{ id: "i1", text: "Passport", done: true },
+		{ id: "i2", text: "Tickets", done: true },
+		{ id: "i3", text: "Hotel", done: false },
+	]);
+
+	const delFirst = mergeSharedStateData(
+		{ items: [] },
+		{ keyClocks: {}, itemClocks: {} },
+		{
+			lamport: 5,
+			authorId: "dotz:b",
+			set: { items: [] },
+			removedItems: { items: ["i9"] },
+			itemClocks: { items: { i9: { lamport: 5, authorId: "dotz:b" } } },
+		},
+	);
+	const addLate = mergeSharedStateData(
+		delFirst.data,
+		{ keyClocks: delFirst.keyClocks, itemClocks: delFirst.itemClocks },
+		{
+			lamport: 3,
+			authorId: "dotz:a",
+			set: { items: [{ id: "i9", text: "Ghost", done: false }] },
+			itemClocks: { items: { i9: { lamport: 3, authorId: "dotz:a" } } },
+		},
+	);
+	expect(addLate.data.items).toEqual([]);
+
+	const unsetNewer = mergeSharedStateData(
+		ab2.data,
+		{ keyClocks: ab2.keyClocks, itemClocks: ab2.itemClocks },
+		{ lamport: 5, authorId: "dotz:a", unset: ["items"] },
+	);
+	expect(unsetNewer.data.items).toBeUndefined();
+	const staleResurrect = mergeSharedStateData(
+		unsetNewer.data,
+		{ keyClocks: unsetNewer.keyClocks, itemClocks: unsetNewer.itemClocks },
+		{
+			lamport: 3,
+			authorId: "dotz:b",
+			set: { items: [{ id: "i1", text: "Old", done: false }] },
+			itemClocks: { items: { i1: { lamport: 3, authorId: "dotz:b" } } },
+		},
+	);
+	expect(staleResurrect.data.items).toBeUndefined();
+
+	const staleUnset = mergeSharedStateData(
+		ab2.data,
+		{ keyClocks: ab2.keyClocks, itemClocks: ab2.itemClocks },
+		{ lamport: 1, authorId: "dotz:a", unset: ["items"] },
+	);
+	expect((staleUnset.data.items as unknown[]).length).toBe(3);
+
+	const malicious = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"bad":1},"safe":"ok"}');
+	const protoRes = mergeSharedStateData({}, { keyClocks: {}, itemClocks: {} }, { lamport: 1, authorId: "dotz:a", set: malicious });
+	expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+	expect(Object.getPrototypeOf(protoRes.data)).toBeNull();
+	expect(protoRes.data.safe).toBe("ok");
+	expect(Object.keys(protoRes.data)).toEqual(["safe"]);
+});
+
+test("E2E shared spaces: policy gate, sync, offline convergence, demotion rotation, uiLamport, members omission, and snapshot catch-up", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("Alice");
+	const bob = startNode("Bob");
+	const carol = startNode("Carol");
+	const dave = startNode("Dave");
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+	const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ displayName: "Alice", directUrl: alice.baseUrl, relayUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ displayName: "Bob", directUrl: bob.baseUrl, relayUrl }) });
+		await carol.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ displayName: "Carol", directUrl: carol.baseUrl, relayUrl }) });
+		await dave.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ displayName: "Dave", directUrl: dave.baseUrl, relayUrl }) });
+
+		const { inviterId: aliceId, joinerId: bobId } = await connectPair(alice, bob, relayUrl, true);
+		const { joinerId: carolId } = await connectPair(alice, carol, relayUrl, true);
+		const { joinerId: daveId } = await connectPair(alice, dave, relayUrl, false);
+
+		const tracker = renderArchetypeSpace("tracker", {
+			title: "도쿄 여행",
+			subtitle: "준비물 체크리스트",
+			data: {
+				items: [
+					{ id: "i1", text: "여권 챙기기", done: false },
+					{ id: "i2", text: "항공권 확인", done: false },
+					{ id: "i3", text: "숙소 예약", done: false },
+				],
+			},
+		});
+		const created = await alice.ownerCall("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({
+				id: "tokyo-trip",
+				title: "도쿄 여행",
+				description: "준비물 체크리스트",
+				html: tracker.html,
+				state: tracker.state,
+			}),
+		});
+		expect(created.status).toBe(201);
+
+		const daveBlockedShare = await alice.ownerCall("/api/spaces/tokyo-trip/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: daveId, role: "editor" }),
+		});
+		expect(daveBlockedShare.data.delivery.ok).toBe(false);
+		expect(daveBlockedShare.data.delivery.error).toBe("HTTP 403");
+		expect((await dave.ownerCall("/api/spaces")).data.items.length).toBe(0);
+		await alice.ownerCall(`/api/spaces/tokyo-trip/share/${encodeURIComponent(daveId)}`, { method: "DELETE" });
+
+		const sharedRes = await alice.ownerCall("/api/spaces/tokyo-trip/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: bobId, role: "editor" }),
+		});
+		expect(sharedRes.status).toBe(200);
+		expect(sharedRes.data.delivery).toEqual({ ok: true, via: "direct" });
+		expect(sharedRes.data.sharing.spaceKey).toBeUndefined();
+		expect(sharedRes.data.sharing.members.length).toBe(2);
+
+		const bobList = await bob.ownerCall("/api/spaces");
+		expect(bobList.status).toBe(200);
+		expect(bobList.data.items.length).toBe(1);
+		const bobSpaceId: string = bobList.data.items[0].id;
+		expect(bobList.data.items[0].shared.role).toBe("editor");
+
+		const bobEdit1 = await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}/state`, {
+			method: "PATCH",
+			body: JSON.stringify({
+				set: {
+					items: [
+						{ id: "i1", text: "여권 챙기기", done: true },
+						{ id: "i2", text: "항공권 확인", done: false },
+						{ id: "i3", text: "숙소 예약", done: false },
+						{ id: "i4", text: "eSIM 구매", done: false },
+					],
+				},
+			}),
+		});
+		expect(bobEdit1.status).toBe(200);
+		expect(bobEdit1.data.sync.sent).toBe(1);
+
+		const aliceDetail1 = await alice.ownerCall("/api/spaces/tokyo-trip");
+		expect(aliceDetail1.data.state.data.items).toEqual([
+			{ id: "i1", text: "여권 챙기기", done: true },
+			{ id: "i2", text: "항공권 확인", done: false },
+			{ id: "i3", text: "숙소 예약", done: false },
+			{ id: "i4", text: "eSIM 구매", done: false },
+		]);
+
+		await setContactEndpoints(alice.dataDir, bobId, { directUrl: "http://127.0.0.1:1", relayUrl });
+		await setContactEndpoints(bob.dataDir, aliceId, { directUrl: "http://127.0.0.1:1", relayUrl });
+
+		await alice.ownerCall("/api/spaces/tokyo-trip/state", {
+			method: "PATCH",
+			body: JSON.stringify({
+				set: {
+					items: [
+						{ id: "i1", text: "여권 챙기기", done: true },
+						{ id: "i2", text: "항공권 확인", done: true },
+						{ id: "i3", text: "숙소 예약", done: false },
+						{ id: "i4", text: "eSIM 구매", done: false },
+					],
+				},
+			}),
+		});
+		await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}/state`, {
+			method: "PATCH",
+			body: JSON.stringify({
+				set: {
+					items: [
+						{ id: "i1", text: "여권 챙기기", done: true },
+						{ id: "i2", text: "항공권 확인", done: false },
+						{ id: "i3", text: "숙소 예약", done: true },
+						{ id: "i4", text: "eSIM 구매", done: false },
+					],
+				},
+			}),
+		});
+
+		const pullA = await alice.ownerCall("/api/network/relay/pull", { method: "POST", body: JSON.stringify({}) });
+		const pullB = await bob.ownerCall("/api/network/relay/pull", { method: "POST", body: JSON.stringify({}) });
+		expect(pullA.data.pulled).toBe(1);
+		expect(pullB.data.pulled).toBe(1);
+
+		const aliceAfterPull = await alice.ownerCall("/api/spaces/tokyo-trip");
+		const bobAfterPull = await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}`);
+		expect(aliceAfterPull.data.state.data.items).toEqual(bobAfterPull.data.state.data.items);
+		expect(aliceAfterPull.data.state.data.items.find((x: any) => x.id === "i2").done).toBe(true);
+		expect(aliceAfterPull.data.state.data.items.find((x: any) => x.id === "i3").done).toBe(true);
+
+		await setContactEndpoints(alice.dataDir, bobId, { directUrl: bob.baseUrl, relayUrl });
+		await setContactEndpoints(bob.dataDir, aliceId, { directUrl: alice.baseUrl, relayUrl });
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir, "Alice");
+		const bobIdent = loadOrCreateIdentity(bob.dataDir, "Bob");
+		const aliceSharingBefore = readSpaceSharing(alice.dataDir, "tokyo-trip")!;
+		const badInviteEnv = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_invite",
+			payload: {
+				sharedId: "sh_tampered",
+				title: "Tampered",
+				html: tracker.html,
+				htmlHash: "0000000000000000000000000000000000000000000000000000000000000000",
+				uiRev: 1,
+				state: {},
+				spaceKey: aliceSharingBefore.spaceKey,
+				keyVersion: 1,
+				members: aliceSharingBefore.members,
+				role: "editor",
+				ownerId: aliceIdent.userId,
+				ownerName: "Alice",
+			},
+		});
+		expect(
+			(
+				await fetch(`${bob.baseUrl}/api/net/inbox`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(badInviteEnv),
+				})
+			).status,
+		).toBe(400);
+
+		const downgradeInviteEnv = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_invite",
+			payload: {
+				sharedId: aliceSharingBefore.sharedId,
+				title: "Downgraded",
+				html: tracker.html,
+				htmlHash: sha256Hex(tracker.html),
+				uiRev: 1,
+				state: {},
+				spaceKey: aliceSharingBefore.spaceKey,
+				keyVersion: 1,
+				members: aliceSharingBefore.members,
+				role: "editor",
+				ownerId: aliceIdent.userId,
+				ownerName: "Alice",
+			},
+		});
+		expect(
+			(
+				await fetch(`${bob.baseUrl}/api/net/inbox`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(downgradeInviteEnv),
+				})
+			).status,
+		).toBe(409);
+
+		const newTracker = renderArchetypeSpace("tracker", {
+			title: "도쿄 여행 v2",
+			subtitle: "최신 화면",
+			data: { items: [] },
+		});
+		const uiPatch = await alice.ownerCall("/api/spaces/tokyo-trip", {
+			method: "PATCH",
+			body: JSON.stringify({ title: "도쿄 여행 v2", html: newTracker.html }),
+		});
+		expect(uiPatch.status).toBe(200);
+		expect((await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}`)).data.meta.title).toBe("도쿄 여행 v2");
+
+		const staleUiHash = sha256Hex(tracker.html);
+		const aliceSharingCur = readSpaceSharing(alice.dataDir, "tokyo-trip")!;
+		const staleUiEnv = sealEnvelope({
+			sender: bobIdent,
+			recipientUserId: aliceIdent.userId,
+			recipientKxPub: aliceIdent.kxPub,
+			kind: "space_ui_update",
+			payload: {
+				opId: "ui-stale-1",
+				sharedId: aliceSharingCur.sharedId,
+				keyVersion: aliceSharingCur.keyVersion,
+				lamport: 1,
+				title: "오래된 제목",
+				html: tracker.html,
+				htmlHash: staleUiHash,
+				uiRev: 1,
+				authorId: bobIdent.userId,
+				authorName: "Bob",
+				mac: macForSpaceOp(
+					aliceSharingCur.spaceKey,
+					macFieldsForUiUpdate({
+						sharedId: aliceSharingCur.sharedId,
+						keyVersion: aliceSharingCur.keyVersion,
+						lamport: 1,
+						title: "오래된 제목",
+						htmlHash: staleUiHash,
+						uiRev: 1,
+						authorId: bobIdent.userId,
+						opId: "ui-stale-1",
+					}),
+				),
+			},
+		});
+		await fetch(`${alice.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(staleUiEnv),
+		});
+		expect((await alice.ownerCall("/api/spaces/tokyo-trip")).data.meta.title).toBe("도쿄 여행 v2");
+
+		const shareCarol = await alice.ownerCall("/api/spaces/tokyo-trip/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: carolId, role: "editor" }),
+		});
+		expect(shareCarol.status).toBe(200);
+		const carolSpaceId: string = (await carol.ownerCall("/api/spaces")).data.items[0].id;
+
+		const kvBeforeDemote = readSpaceSharing(alice.dataDir, "tokyo-trip")!.keyVersion;
+		const keyBeforeDemote = readSpaceSharing(alice.dataDir, "tokyo-trip")!.spaceKey;
+		const demoteBob = await alice.ownerCall("/api/spaces/tokyo-trip/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: bobId, role: "viewer" }),
+		});
+		expect(demoteBob.status).toBe(200);
+		expect(demoteBob.data.sharing.keyVersion).toBe(kvBeforeDemote + 1);
+		expect(readSpaceSharing(alice.dataDir, "tokyo-trip")!.spaceKey).not.toBe(keyBeforeDemote);
+		expect(readSpaceSharing(bob.dataDir, bobSpaceId)!.role).toBe("viewer");
+		expect(readSpaceSharing(carol.dataDir, carolSpaceId)!.keyVersion).toBe(kvBeforeDemote + 1);
+
+		const bobLocalRoPatch = await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}/state`, {
+			method: "PATCH",
+			body: JSON.stringify({ set: { hacked: true } }),
+		});
+		expect(bobLocalRoPatch.status).toBe(403);
+
+		const oldSharedId = readSpaceSharing(alice.dataDir, "tokyo-trip")!.sharedId;
+		const oldKey = readSpaceSharing(alice.dataDir, "tokyo-trip")!.spaceKey;
+		const oldKv = readSpaceSharing(alice.dataDir, "tokyo-trip")!.keyVersion;
+
+		const forgedViewerOp = sealEnvelope({
+			sender: bobIdent,
+			recipientUserId: aliceIdent.userId,
+			recipientKxPub: aliceIdent.kxPub,
+			kind: "space_state_op",
+			payload: {
+				opId: "op-viewer-forge",
+				sharedId: oldSharedId,
+				keyVersion: oldKv,
+				lamport: 99,
+				authorId: bobIdent.userId,
+				set: { hacked: true },
+				mac: macForSpaceOp(oldKey, [
+					"space_state_op",
+					oldSharedId,
+					String(oldKv),
+					"op-viewer-forge",
+					"99",
+					bobIdent.userId,
+					sha256Hex(canonicalJson({ set: { hacked: true } })),
+				]),
+			},
+		});
+		expect(
+			(
+				await fetch(`${alice.baseUrl}/api/net/inbox`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(forgedViewerOp),
+				})
+			).status,
+		).toBe(403);
+
+		const omitBobMembers = readSpaceSharing(alice.dataDir, "tokyo-trip")!.members.filter(m => m.userId !== bobId);
+		const omitEnv = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_members_update",
+			payload: {
+				sharedId: oldSharedId,
+				keyVersion: oldKv,
+				members: omitBobMembers,
+				mac: macForSpaceOp(oldKey, macFieldsForMembersUpdate({ sharedId: oldSharedId, keyVersion: oldKv, members: omitBobMembers })),
+			},
+		});
+		await fetch(`${bob.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(omitEnv),
+		});
+		expect(readSpaceSharing(bob.dataDir, bobSpaceId)!.revoked).toBe(true);
+		expect(readSpaceSharing(bob.dataDir, bobSpaceId)!.spaceKey).toBe("");
+
+		await setContactEndpoints(alice.dataDir, carolId, { directUrl: "http://127.0.0.1:1" });
+		const removedRes = await alice.ownerCall(`/api/spaces/tokyo-trip/share/${encodeURIComponent(bobId)}`, { method: "DELETE" });
+		expect(removedRes.status).toBe(200);
+		const kvAfterRemove = removedRes.data.sharing.keyVersion;
+		expect(readSpaceSharing(carol.dataDir, carolSpaceId)!.keyVersion).toBeLessThan(kvAfterRemove);
+
+		await alice.ownerCall("/api/spaces/tokyo-trip/state", {
+			method: "PATCH",
+			body: JSON.stringify({ set: { catchupNote: "스냅샷으로 복구됨" } }),
+		});
+
+		await setContactEndpoints(alice.dataDir, carolId, { directUrl: carol.baseUrl, relayUrl });
+		const syncRes = await requestSpaceSync(carol.dataDir, carolSpaceId);
+		expect(syncRes.ok).toBe(true);
+
+		const carolAfterCatchup = readSpaceSharing(carol.dataDir, carolSpaceId)!;
+		expect(carolAfterCatchup.keyVersion).toBe(kvAfterRemove);
+		expect(carolAfterCatchup.spaceKey).toBe(readSpaceSharing(alice.dataDir, "tokyo-trip")!.spaceKey);
+		expect((await carol.ownerCall(`/api/spaces/${encodeURIComponent(carolSpaceId)}`)).data.state.data.catchupNote).toBe("스냅샷으로 복구됨");
+
+		const carolEdit = await carol.ownerCall(`/api/spaces/${encodeURIComponent(carolSpaceId)}/state`, {
+			method: "PATCH",
+			body: JSON.stringify({ set: { budgetNote: "환전 완료" } }),
+		});
+		expect(carolEdit.status).toBe(200);
+		expect(carolEdit.data.sync.sent).toBe(1);
+		expect((await alice.ownerCall("/api/spaces/tokyo-trip")).data.state.data.budgetNote).toBe("환전 완료");
+	} finally {
+		relayServer.stop(true);
+		alice.cleanup();
+		bob.cleanup();
+		carol.cleanup();
+		dave.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("spaces-sync releases withSpaceLock before remote HTTP delivery and returns 409 on future keyVersion", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("alice");
+	const bob = startNode("bob");
+
+	let releaseGate!: () => void;
+	let hitGate!: () => void;
+	const gateHit = new Promise<void>(resolve => {
+		hitGate = resolve;
+	});
+	const gateOpen = new Promise<void>(resolve => {
+		releaseGate = resolve;
+	});
+	const slowPeer = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(req) {
+			const url = new URL(req.url);
+			if (req.method === "POST" && url.pathname === "/api/net/inbox") {
+				hitGate();
+				await gateOpen;
+				return Response.json({ ok: true }, { headers: { "x-dotz-net": "1" } });
+			}
+			return new Response("not found", { status: 404 });
+		},
+	});
+
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const { joinerId: bobId } = await connectPair(alice, bob, bob.baseUrl, true);
+		const deck = renderArchetypeSpace("tracker", { title: "잠금 테스트", data: { items: [] } });
+		expect(
+			(
+				await alice.ownerCall("/api/spaces", {
+					method: "POST",
+					body: JSON.stringify({ id: "lock-test", title: "잠금 테스트", html: deck.html, state: deck.state }),
+				})
+			).status,
+		).toBe(201);
+
+		const shareRes = await alice.ownerCall("/api/spaces/lock-test/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: bobId, role: "editor" }),
+		});
+		expect(shareRes.status).toBe(200);
+		const bobSpaces = await bob.ownerCall("/api/spaces");
+		const bobSpaceId: string = bobSpaces.data.items[0].id;
+		const bobSharing = readSpaceSharing(bob.dataDir, bobSpaceId)!;
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir, "alice");
+		const bobIdent = loadOrCreateIdentity(bob.dataDir, "bob");
+		const futureKv = bobSharing.keyVersion + 1;
+		const futureStateOp = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_state_op",
+			payload: {
+				opId: "op-future-kv",
+				sharedId: bobSharing.sharedId,
+				keyVersion: futureKv,
+				lamport: 50,
+				authorId: aliceIdent.userId,
+				set: { x: 1 },
+				mac: "dummy",
+			},
+		});
+		const futureStateRes = await fetch(`${bob.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(futureStateOp),
+		});
+		expect(futureStateRes.status).toBe(409);
+
+		const futureUiOp = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_ui_update",
+			payload: {
+				opId: "ui-future-kv",
+				sharedId: bobSharing.sharedId,
+				keyVersion: futureKv,
+				lamport: 51,
+				title: "v2",
+				html: deck.html,
+				htmlHash: sha256Hex(deck.html),
+				uiRev: 2,
+				authorId: aliceIdent.userId,
+				mac: "dummy",
+			},
+		});
+		const futureUiRes = await fetch(`${bob.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(futureUiOp),
+		});
+		expect(futureUiRes.status).toBe(409);
+		expect(isPermanentPoisonError({ name: "SpaceError", status: 409 })).toEqual({ permanent: false, status: 409 });
+
+		await setContactEndpoints(alice.dataDir, bobId, { directUrl: slowPeer.url.origin });
+		const stateBroadcast = broadcastLocalStateChange(alice.dataDir, {
+			spaceId: "lock-test",
+			patch: { set: { step: 1 } },
+			prevData: deck.state,
+		});
+		await gateHit;
+		const lockRanWhileInFlight = await withSpaceLock(alice.dataDir, "lock-test", () => "acquired");
+		expect(lockRanWhileInFlight).toBe("acquired");
+		releaseGate();
+		const stateSent = await stateBroadcast;
+		expect(stateSent.sent).toBe(1);
+		expect(stateSent.opId).toBeTruthy();
+
+		const uiSent = await broadcastLocalUiChange(alice.dataDir, {
+			spaceId: "lock-test",
+			html: deck.html,
+			title: "잠금 테스트",
+			uiRev: 2,
+		});
+		expect(uiSent.sent).toBe(1);
+	} finally {
+		releaseGate();
+		slowPeer.stop(true);
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});

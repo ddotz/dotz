@@ -1,4 +1,4 @@
-import { NAME } from "./config.ts";
+import { cfg, NAME, TZ } from "./config.ts";
 
 // Message tone: an explicit marker the model writes at the very start of line 1 ([done] [run] [wait] [ask] [fail] and their
 // Korean/alias forms) becomes one leading status emoji. No marker, no emoji; nothing is inferred from the content.
@@ -250,6 +250,72 @@ export function plainChoice(text: string): string {
 		const run = lines.slice(i, j);
 		out.push(...(run.some(l => OPTION.test(l)) ? run.map(l => l.replace(/^>[ \t]?/, "")) : run));
 		i = j;
+	}
+	return out.join("\n");
+}
+
+const PROTECTED_SEGMENT = /(`[^`\n]+`|https?:\/\/[^\s<>)\]]+)/g;
+const PASS_ZERO_FAIL = /\b(\d+)\s+pass,\s+0\s+fail\b/gi;
+const ISO_UTC_TS = /\b(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d{1,3})?)?Z\b/g;
+const tzFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatLocalTimestamp(iso: string, timeZone: string): string {
+	const ms = Date.parse(iso);
+	if (Number.isNaN(ms)) return iso;
+	let fmt = tzFormatters.get(timeZone);
+	if (!fmt) {
+		try {
+			fmt = new Intl.DateTimeFormat("en-CA", {
+				timeZone,
+				year: "numeric",
+				month: "2-digit",
+				day: "2-digit",
+				hour: "2-digit",
+				minute: "2-digit",
+				hourCycle: "h23",
+			});
+			tzFormatters.set(timeZone, fmt);
+		} catch {
+			return iso;
+		}
+	}
+	const parts = Object.fromEntries(fmt.formatToParts(ms).map(p => [p.type, p.value]));
+	return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+function mapProseLine(line: string, transform: (segment: string) => string): string {
+	const parts = line.split(PROTECTED_SEGMENT);
+	for (let i = 0; i < parts.length; i += 2) {
+		if (parts[i]) parts[i] = transform(parts[i]!);
+	}
+	return parts.join("");
+}
+
+export function normalizeOwnerProse(text: string, opts: { language?: string; timeZone?: string } = {}): string {
+	if (!text) return text;
+	const language = opts.language ?? (typeof cfg.identity?.language === "string" ? cfg.identity.language : "");
+	const isKo = /^ko(?:[-_]|$)/i.test(language);
+	const timeZone = opts.timeZone ?? TZ;
+	let fence = false;
+	const out: string[] = [];
+	for (const line of text.split("\n")) {
+		if (FENCE.test(line)) {
+			fence = !fence;
+			out.push(line);
+			continue;
+		}
+		if (fence) {
+			out.push(line);
+			continue;
+		}
+		out.push(
+			mapProseLine(line, seg => {
+				let next = seg;
+				if (isKo) next = next.replace(PASS_ZERO_FAIL, "테스트 $1개 통과");
+				if (next.includes("Z")) next = next.replace(ISO_UTC_TS, m => formatLocalTimestamp(m, timeZone));
+				return next;
+			}),
+		);
 	}
 	return out.join("\n");
 }

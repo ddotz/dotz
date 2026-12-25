@@ -18,7 +18,7 @@ let tick = 0;
 
 beforeAll(() => {
 	mkdirSync(join(wordsFile(), ".."), { recursive: true });
-	writeFileSync(wordsFile(), JSON.stringify({ words: [{ word: "빨간 시험", use: "red test" }] }));
+	writeFileSync(wordsFile(), JSON.stringify({ words: [{ word: "빨간 시험", use: "red test" }, { word: "금지단어만" }] }));
 	onEmit(e => {
 		if (e.kind === "out") outs.push(e.target);
 	});
@@ -39,7 +39,7 @@ test("/api/send refuses a text with a listed word on every kind of target and po
 	expect(outs).toEqual([]);
 });
 
-test("a lane report with a listed word goes back to the session once, then passes unchanged", () => {
+test("a lane report auto-replaces words with a replacement without bouncing and bounces unreplaceable words once", () => {
 	const sent: string[] = [];
 	const reports: string[] = [];
 	hooks.report = (_lane, text) => void reports.push(text);
@@ -49,17 +49,22 @@ test("a lane report with a listed word goes back to the session once, then passe
 	lanes.set(name, lane);
 	try {
 		report(lane, "[run] 빨간 시험은 이제 통과해요");
-		expect(reports).toEqual([]);
+		expect(sent).toEqual([]);
+		expect(reports).toEqual(["[run] red test은 이제 통과해요"]);
+		expect(lane.bannedRefused).toBeUndefined();
+
+		report(lane, "[run] 금지단어만이 들어 있어요");
+		expect(reports).toHaveLength(1);
 		expect(sent).toHaveLength(1);
-		expect(sent[0]).toContain("빨간 시험");
+		expect(sent[0]).toContain("금지단어만");
 		expect(lane.bannedRefused).toBe(true);
 
-		report(lane, "[run] 빨간   시험은 이제 통과해요");
+		report(lane, "[run] 금지단어만이 또 들어 있어요");
 		expect(sent).toHaveLength(1);
-		expect(reports).toEqual(["[run] 빨간   시험은 이제 통과해요"]);
+		expect(reports).toHaveLength(2);
 
 		report(lane, "[run] 다 끝났어요");
-		expect(reports).toHaveLength(2);
+		expect(reports).toHaveLength(3);
 		expect(lane.bannedRefused).toBeUndefined();
 	} finally {
 		clearTimeout(lane.watchdog);

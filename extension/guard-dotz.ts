@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { codeLockReason, projectWriteBlock, scopeReaches, writeScopes, writtenPaths } from "../hub/codeguard.ts";
+import { codeLockReason, netSessionBlock, projectWriteBlock, scopeReaches, secretIn, writeScopes, writtenPaths } from "./guard-net.ts";
 import { dataDir, expensiveMatch, type GuardConfig, isMain, laneShareReason, payloadStateDir, statePath } from "./guard-config.ts";
 import { debug } from "./guard-debug.ts";
 import { grantedHere, ownerPickedHere, ownerPickedWorker } from "./guard-expensive.ts";
@@ -10,7 +10,7 @@ import { pipedStatusBlock } from "./guard-pipe.ts";
 import { expandShellVars, shellText } from "./guard-shell.ts";
 import { evalSpawnBlock, evalSpawnProblem } from "./guard-spawn.ts";
 import { assignRoutes, readRoutes, routeSpawn, sessionFileOf, takeDifficulty } from "./worker-route.ts";
-export { codeLockReason, projectWriteBlock };
+export { codeLockReason, netSessionBlock, projectWriteBlock, secretIn };
 
 /** Whether the guard knows worker `id` of the session `ctx` as running: a write to its agent:// steers it, where one to a finished worker would revive it. */
 export type WorkerRunning = (ctx: unknown, id: string) => boolean;
@@ -142,8 +142,62 @@ export function sharedWriteBlock(tool: string, input: any, data = dataDir(), con
 	return `orchestrator-guard: this session answers only its own conversation (${conv}); state.json, RULES.md, LESSONS.md and owner memory are written by the main session. Hand the change over with dotz_conv send main.`;
 }
 
-/** The reason a call breaks a rule only dotz has, or undefined: a lane that merges a PR itself, a piped push or test status, a write by a lane or conversation to a shared owner file, the quick chat's reach, workers started from an eval cell without a done-condition, a stop line tied to a usage limit. */
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "glob", "read_file", "list_dir", "grep_search", "find_by_name"]);
+const SETTINGS_WRITE_TOOLS = new Set([
+	"write",
+	"edit",
+	"patch",
+	"apply_patch",
+	"multiedit",
+	"multi_edit",
+	"notebookedit",
+	"notebook_edit",
+	"ast_edit",
+	"write_file",
+	"edit_file",
+	"write_to_file",
+	"replace_file_content",
+	"multi_replace_file_content",
+]);
+const SETTINGS_MUTATING_SHELL =
+	/(?:^|[\s;&|(`"'])(?:tee|cp|mv|rm|truncate|mkdir|touch|chmod|chown|install)\b|(?:^|[\s;&|(`"'])(?:sed|perl)\s+[^\n;&|]*-[a-zA-Z]*i|\b(?:write_text|write_bytes|unlink)\s*\(|\bcurl\b[^|;&\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)\b|--request\s+(?:POST|PUT|PATCH|DELETE)\b|--data(?:-\w+)?\b|\s-d\s|--json\b|--form\b|-F\s)|\b(?:fetch|axios)\s*\([^)\n]*(?:POST|PUT|PATCH|DELETE)\b|\bgit\s+(?:commit|checkout|reset|apply|stash|clean|revert|cherry-pick)\b/i;
+
+function shellMutatesFile(text: string): boolean {
+	if (SETTINGS_MUTATING_SHELL.test(text)) return true;
+	for (const m of text.matchAll(SHELL_REDIRECT)) {
+		const target = (m[1] ?? "").trim().replace(/^["'`]|["'`]$/g, "");
+		if (target && target !== "/dev/null" && !target.startsWith("&")) return true;
+	}
+	for (const m of text.matchAll(WRITE_CALLS)) {
+		const args = callArgs(text, m.index + m[0].length);
+		if (m[0].includes("open") && !/^\s*(?:mode\s*=\s*)?[rbfu]*["'][rbt]*[wax+]/i.test(args[1] ?? "")) continue;
+		return true;
+	}
+	return false;
+}
+
+export function settingsConvBlock(tool: string, input: unknown, conv = process.env.DOTZ_CONV): string | undefined {
+	if (!conv?.startsWith("settings:")) return undefined;
+	const lower = String(tool ?? "").toLowerCase();
+	if (SETTINGS_WRITE_TOOLS.has(lower)) {
+		return `orchestrator-guard: ${conv} conversations may not edit files directly (${tool}). Propose changes using the \`dotz-settings\` block from the turn's [settings] note.`;
+	}
+	if (lower === "bash" || lower === "eval" || lower === "run_command") {
+		const rec = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+		const text = lower === "run_command" ? String(rec.CommandLine ?? "") : shellText(input);
+		if (text && shellMutatesFile(expandShellVars(text))) {
+			return `orchestrator-guard: ${conv} conversations may not run mutating shell commands (${tool}). Propose changes using the \`dotz-settings\` block from the turn's [settings] note.`;
+		}
+	}
+	return undefined;
+}
+
 export function dotzCallBlock(tool: string, input: unknown, cwd?: string): string | undefined {
+	const netBlock = netSessionBlock(tool, input);
+	if (netBlock) return netBlock;
+	if (READ_ONLY_TOOLS.has(tool.toLowerCase())) return undefined;
+	const settingsBlock = settingsConvBlock(tool, input);
+	if (settingsBlock) return settingsBlock;
 	const shell = tool === "bash" || tool === "eval" ? shellText(input) : undefined;
 	const shellBlock = shell === undefined ? undefined : (laneMergeBlock(expandShellVars(shell)) ?? pipedStatusBlock(shell));
 	if (shellBlock) return shellBlock;
@@ -152,17 +206,15 @@ export function dotzCallBlock(tool: string, input: unknown, cwd?: string): strin
 		debug({ phase: "shared-write-block", tool });
 		return shared;
 	}
-	const projWrite = projectWriteBlock({ tool, input, cwd, dataDir: dataDir() });
-	if (projWrite) {
-		debug({ phase: "project-write-block", tool });
-		return projWrite;
-	}
 	return evalSpawnProblem(tool, input) ?? limitStopProblem(tool, input);
 }
 
-/** The reason a task subagent's call breaks a rule only dotz has, or undefined: the quick chat's reach, a project write guard, a stop line tied to a usage limit, workers started from an eval cell without a done-condition. */
-export const subagentCallBlock = (tool: string, input: unknown, cwd?: string): string | undefined =>
-	quickChatBlock(tool, input) ?? projectWriteBlock({ tool, input, cwd, dataDir: dataDir() }) ?? limitStopProblem(tool, input) ?? evalSpawnProblem(tool, input);
+export const subagentCallBlock = (tool: string, input: unknown, cwd?: string): string | undefined => {
+	const netBlock = netSessionBlock(tool, input);
+	if (netBlock) return netBlock;
+	if (READ_ONLY_TOOLS.has(tool.toLowerCase())) return undefined;
+	return settingsConvBlock(tool, input) ?? quickChatBlock(tool, input) ?? limitStopProblem(tool, input) ?? evalSpawnProblem(tool, input);
+};
 
 /** Registers what the full guard and a coding lane's dotz rules share: the `before_subagent_spawn` refusals (a writing worker started from an eval cell, a worker on an expensive model without the owner's ask). Returns the owner's expensive-model gate for the hooks that read it. */
 export function installDotzGate(pi: RuleHost, config: GuardConfig) {

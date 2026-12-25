@@ -93,8 +93,8 @@ export async function findMail(q: MailQuery, s: MailSearch, now: number): Promis
 		let answered: boolean | undefined;
 		try {
 			const msgs = await s.read(best.m.id);
-			const first = msgs.findIndex(m => !isOwnAddress(m.from, own));
-			answered = msgs.length ? first >= 0 && msgs.slice(first + 1).some(m => isOwnAddress(m.from, own)) : undefined;
+			const last = msgs.findLastIndex(m => !isOwnAddress(m.from, own));
+			answered = msgs.length ? last >= 0 && msgs.slice(last + 1).some(m => isOwnAddress(m.from, own)) : undefined;
 		} catch {
 			answered = undefined;
 		}

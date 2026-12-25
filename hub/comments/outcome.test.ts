@@ -133,7 +133,7 @@ function world(reply: CommentAdapter["reply"]) {
 	store.putDraft({ code: "D1", commentId: "cm:s:c1", source: "s", thread: "p1", text: "고마워요", status: "pending", created: NOW - 500, changes: [], clean: true, notes: [] });
 	const logged: string[] = [];
 	const adapter: CommentAdapter = { kind: "youtube", list: async () => ({ comments: [] }), reply };
-	const send = (): GateResult => dispatchReply({ code: "D1", approval: { by: "owner" } }, { store, adapters: { youtube: adapter }, now: () => NOW, collector: "t", inflight: new Set(), claimFile, log: l => logged.push(l) });
+	const send = (opts: { resend?: true } = {}): GateResult => dispatchReply({ code: "D1", approval: { by: "owner" }, ...opts }, { store, adapters: { youtube: adapter }, now: () => NOW, collector: "t", inflight: new Set(), claimFile, log: l => logged.push(l) });
 	return { send, logged, store };
 }
 
@@ -211,11 +211,21 @@ test("a claim another process holds refuses the send before any record is writte
 	expect(existsSync(claimFile("D1"))).toBe(false);
 });
 
-test("a claim left by a process that is gone, with no sending record behind it (it died before posting), does not block the next send, and a failed send frees the claim", async () => {
+test("dispatchReply refuses a dismissed comment without posting", () => {
+	let posts = 0;
+	const w = world(async () => (posts++, { ok: true, ref: "r1" }));
+	w.store.dismiss("cm:s:c1", NOW, true);
+	expect(w.send()).toMatchObject({ ok: false, code: "stale" });
+	expect(posts).toBe(0);
+});
+
+test("a claim left by a process that is gone refuses send without resend, and resend takes it over and frees the claim on failure", async () => {
 	const w = world(async () => ({ ok: false, reason: "이유", code: "rejected", sent: "no" }));
 	mkdirSync(join(dir, "sending"), { recursive: true });
 	writeFileSync(claimFile("D1"), `${process.pid} Mon Jan  1 00:00:00 2001`);
-	const r = w.send();
+	expect(w.send()).toMatchObject({ ok: false, code: "interrupted" });
+	expect(existsSync(claimFile("D1"))).toBe(true);
+	const r = w.send({ resend: true });
 	if (!r.ok) throw new Error(r.reason);
 	expect(await r.done).toMatchObject({ state: "failed" });
 	expect(existsSync(claimFile("D1"))).toBe(false);

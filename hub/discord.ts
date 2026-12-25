@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { askComponentsFor } from "./askbuttons.ts";
 import { boundedMap, boundedSet } from "./bounded.ts";
@@ -112,14 +112,56 @@ async function post(id: string, body: Body, reopen = false, files?: Attach[]): P
 	}
 }
 
+const NON_RETRYABLE_FS_CODES = new Set(["EDEADLK", "ENOENT", "EACCES", "EISDIR", "ENOTDIR"]);
+const NON_RETRYABLE_FS_RE = /\b(?:EDEADLK|ENOENT|EACCES|EISDIR|ENOTDIR)\b/;
+
+export function isLocalFsError(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (typeof code === "string" && NON_RETRYABLE_FS_CODES.has(code)) return true;
+	return NON_RETRYABLE_FS_RE.test(String(error));
+}
+
+function readableFiles(files: Attach[]): { ok: Attach[]; badNotes: string[] } {
+	const ok: Attach[] = [];
+	const badNotes: string[] = [];
+	const probe = Buffer.allocUnsafe(1);
+	for (const f of files) {
+		let fd: number | undefined;
+		try {
+			fd = openSync(f.path, "r");
+			if (f.size > 0) readSync(fd, probe, 0, 1, 0);
+			ok.push(f);
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			badNotes.push(`-# ${f.name}: 로컬 파일을 읽지 못했어요${code ? ` (${code})` : ""} (\`${f.path}\`)`);
+		} finally {
+			if (fd !== undefined) closeSync(fd);
+		}
+	}
+	return { ok, badNotes };
+}
+
 async function postWithFiles(id: string, body: Body, files: Attach[], notes: string[]): Promise<string> {
 	if (!files.length) return post(id, withNotes(body, notes));
+	const { ok, badNotes } = readableFiles(files);
+	const allNotes = [...badNotes, ...notes];
+	if (!ok.length) {
+		log(`discord: ${files.length} local attachment(s) unreadable for ${id}; sending message with notes only`);
+		return post(id, withNotes(body, allNotes));
+	}
 	try {
-		return await post(id, withNotes(body, notes), false, files);
+		return await post(id, withNotes(body, allNotes), false, ok);
 	} catch (error) {
-		if (!/: 413 /.test(String(error))) throw error;
-		log(`discord: ${files.length} attachment(s) too large for ${id}; sending download links`);
-		return post(id, withNotes(body, [...files.map(linkLine), ...notes]));
+		if (/: 413 /.test(String(error))) {
+			log(`discord: ${ok.length} attachment(s) too large for ${id}; sending download links`);
+			return post(id, withNotes(body, [...ok.map(linkLine), ...allNotes]));
+		}
+		if (isLocalFsError(error)) {
+			log(`discord: attachment read failed for ${id} (${String(error).slice(0, 160)}); sending message without attachments`);
+			const fallbackNotes = ok.map(f => `-# ${f.name}: 로컬 파일을 읽지 못했어요 (\`${f.path}\`)`);
+			return post(id, withNotes(body, [...fallbackNotes, ...allNotes]));
+		}
+		throw error;
 	}
 }
 
@@ -180,6 +222,7 @@ export const lastSendAt = (target: string): number => sentAt.get(target) ?? 0;
 const unplaced = boundedSet<string>(500);
 
 export function isRetryable(error: unknown): boolean {
+	if (isLocalFsError(error)) return false;
 	const m = /^Error: discord \S+ \S+: (\d{3})/.exec(String(error));
 	return !m || Number(m[1]) >= 500;
 }

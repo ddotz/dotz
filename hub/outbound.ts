@@ -8,13 +8,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createLedger } from "./open-ledger.ts";
 import { ledgerIn } from "./recall-parts.ts";
+import { boundedMap } from "./bounded.ts";
 import { DATA_DIR, log, NAME, now, paths, readJsonOrQuarantine, TZ, writeAtomic } from "./config.ts";
 import { directRelay } from "./direct-relay.ts";
 import { autoReplaceBanned } from "./word-ban.ts";
 import * as discord from "./discord.ts";
 import * as livestatus from "./livestatus.ts";
 import { updateNow } from "./update-now.ts";
-import { isNote, isOpenNudge, msg } from "./i18n.ts";
+import { isNote, isOpenNudge, lang, msg } from "./i18n.ts";
 import { stripSteerMark } from "./steer-mark.ts";
 import { normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { cardBlock, stripRecommendMark, unnumbered } from "./choices.ts";
@@ -38,7 +39,8 @@ import { laneWork } from "./lanework.ts";
 import { bindSubWork, subWork } from "./subwork.ts";
 import { digest } from "./convdigest.ts";
 import { createPrompts, type Pending, type Reply, type WorkLink } from "./prompts.ts";
-import { runSettled, scheduleRan } from "./schedule-fire.ts";
+import { runSettled, scheduleRan, setScheduleOut } from "./schedule-fire.ts";
+import { maskSecrets } from "./secret-scan.ts";
 import { answersStopped, recordHanded } from "./handed.ts";
 import { createAskFollowup } from "./ask-followup.ts";
 import { handBackToLane } from "./lane-handback.ts";
@@ -48,10 +50,11 @@ import { inOrder, localize } from "./outlang.ts";
 import { answerReview } from "./answer-words.ts";
 import { runtimeFor } from "./runtime/index.ts";
 import { agyWorkerName, agyWords, OMO_WORDS, ompWords, runName, type WorkerWords } from "./worker-words.ts";
-import { dropClaim, resolvesOf, splitTone, stripHandoff, stripLater, stripProjectInfo, stripResolves } from "./tone.ts";
+import { dropClaim, normalizeOwnerProse, resolvesOf, splitTone, stripHandoff, stripLater, stripProjectInfo, stripResolves } from "./tone.ts";
 import { isLate, isSnowflake, lateQuote, lateRequestId, replyRef, snowflakeTime, withQuote } from "./threads.ts";
 import { handMailKey, keepBrief } from "./draft-approval.ts";
 import { allNotices, draftCardsOf, keepOpen, markCardShown, markCardsPosted, markDraftPosted, markJudging, onDecision, onDecisionClosed, onDecisionReopened, onDraftCardRefreshed, openDraftCards, openDraftRefs, openDraftText, orchestratorAnswered, ownerOnlyCard, resolveNotices, reviseDraftCard, rewriteOpenDraft, SessionEnded, untouchedChoices } from "./notices.ts";
+import { hasNotice } from "./notices-bell.ts";
 import type { OwnerSaid } from "./notices-types.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import { askerLines, askerNotes } from "./asker-notes.ts";
@@ -71,17 +74,13 @@ import { attachDraftPreviews } from "./draft-preview.ts";
 import { postprocessMediaLines } from "./media-postprocess.ts";
 import { checkProjectPostVerify } from "./project-verify.ts";
 
-// Prompt queue: see prompts.ts. Unanswered prompts are kept on disk, so a restart mid-turn replays them on boot.
 const PENDING = join(DATA_DIR, "pending.json");
-// Read before anything in this process delivers (and rewrites the file); replayed once the orchestrator starts.
 const cleanBanned = (s: string): string => { const f = autoReplaceBanned(s); return f.replaced.length && !f.remaining.length ? f.text : s; };
+const scrubOutbound = (target: string, s: string): string => { const r = maskSecrets(s, { dataDir: DATA_DIR }); if (r.masked) log(`masked secret before external delivery to ${target}`); return r.text; };
+const laneRetargets = boundedMap<string, string>(200);
+export const allowLaneRetarget = (session: string, target: string, cross = "lane-retarget"): void => void laneRetargets.set(`${session}\0${target}`, cross);
 let unanswered: Pending[] = readJsonOrQuarantine<Pending[]>(PENDING, () => [], { keepGood: false });
-// Messages the owner must get go through the send ledger: kept on disk until Discord accepts them, retried through
-// network outages, sent again after a restart; an answer marks its message answered only once it was delivered.
 const UNSENT = join(DATA_DIR, "unsent.json");
-// A card that went to Discord as one message is edited there too, its buttons with its options (a [file] line would show raw in an edit, so such a card keeps its first text).
-// Only an edit Discord took moves what that message shows (`card`: the card's text then, notices-drafts.ts markCardShown); a skipped or failed one leaves
-// the old text there, and a pick from it is refused (hub/approval-wire.ts).
 function editCard(target: string, ids: string[] | undefined, ref: string, text: string, card?: { to: string; text: string }): void {
 	const id = ids?.length === 1 ? ids[0] : undefined;
 	if (!id || isLocal(target) || !route({ target }).messengers.discord || /^\s*\[file\]\s/m.test(text)) return;
@@ -135,7 +134,10 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		answering: orchestratorAnswered,
 		inProcess: () => runtimeFor("orchestrator").id === "omp" || runtimeFor("orchestrator").id === "agy",
 		nameOf: workerName(o),
-		post: (target, text, replyTo, opts) => out(target, text, replyTo, { auto: true, session: key, ...opts }),
+		post: (target, text, replyTo, opts) => {
+			const cross = laneRetargets.get(`${key}\0${target}`);
+			return out(target, text, replyTo, { auto: true, session: key, ...(cross ? { cross } : {}), ...opts });
+		},
 		// A quiet check's plain answer: one gateway line in the worklog. Its text opens the line, so no tone marker in the answer can make it a result that pushes.
 		quietNote: (_target, text) => void out("worklog", msg().scheduleCheckLine(text.replace(/\s+/g, " ").slice(0, 300)), undefined, { source: "gateway", wk: "check" }).catch(e => log(`quiet check line failed: ${e}`)),
 		// An answer no label explains lands in the session's own conversation; work another session handed over goes back to it, as that session's next prompt.
@@ -402,9 +404,10 @@ function handOver(j: OutJob, sent: string): Promise<{ delivered: boolean; reason
 }
 // Posts still in the output-language rewrite: the restart gate waits for them, shutdown lands what is left with the original text.
 export const replies = createInflight<OutJob>(j => {
-	emitOut(j, j.text);
-	void handOver(j, j.text).catch(e => log(`reply to ${j.target} failed at shutdown: ${e}`));
-	log(`reply to ${j.target} landed untranslated at shutdown (${j.text.length} chars)`);
+	const safe = scrubOutbound(j.target, j.text);
+	emitOut(j, safe);
+	void handOver(j, safe).catch(e => log(`reply to ${j.target} failed at shutdown: ${e}`));
+	log(`reply to ${j.target} landed untranslated at shutdown (${safe.length} chars)`);
 });
 // One send-approval card at a time per conversation, and no second post of an open card (hub/approval-queue.ts).
 const HELD = join(DATA_DIR, "approval-queue.json");
@@ -467,8 +470,17 @@ function closeDiscordCard(to: string, ref: string | undefined, c: { text: string
 export const cardMoved = (to: string, ref: string, c: { text: string; target: string; ids: string[] }): void => closeDiscordCard(to, ref, { ...c, how: "moved", label: "" });
 /** A send of draft `ref` changed state (hub/reply-wire.ts reportSend): its Discord card shows it in place, the buttons kept so a failed one can be sent again. */
 export function showSendOnCard(conv: string, ref: string, state: string, why = "", left = 0): void {
-	const target = approvals.targetOf(conv, ref), ids = approvals.idsOf(conv, ref), text = openDraftText(conv, ref);
-	if (text !== undefined) return target && text && state !== "sent" ? editCard(target, ids, ref, withSendState(text, state, why, left), { to: conv, text }) : undefined;
+	const openNotice = allNotices().findLast(n => n.decision?.state === "open" && n.decision.to === conv && n.decision.draft?.ref === ref);
+	const storedCard = openNotice?.decision?.card;
+	const target = approvals.targetOf(conv, ref) ?? storedCard?.target;
+	const ids = approvals.idsOf(conv, ref) ?? storedCard?.ids;
+	const text = openNotice?.text ?? openDraftText(conv, ref);
+	if (text !== undefined) {
+		if (!target || !text || state === "sent") return;
+		const body = text.startsWith("[ask]") ? text : `[ask] ${text}`;
+		editCard(target, ids, ref, withSendState(body, state, why, left), { to: conv, text });
+		return;
+	}
 	const closed = answeredDraftCard(conv, ref);
 	if (!closed || !["undo", "queued", "slow", "sending", "sent", "failed", "unsure"].includes(state) || isLocal(closed.target) || !route({ target: closed.target }).messengers.discord) return;
 	const base = closedCardText(closed.text, closed.how, closed.label);
@@ -485,7 +497,7 @@ onDraftCardRefreshed(n => {
 });
 // Any other card that closed with no press (ignored, answered on the web, expired, closed by the bot) turns its buttons off on Discord, its words kept: on its last message, once no open card shares it.
 // One that opens again (an ignore taken back, an answer put back) turns them on; a send-approval card (it has a ref) is drawn anew by its own path instead.
-const cardButtons = (target: string, ids: string[], on: boolean, last = ids.at(-1)!): void => void (!isLocal(target) && (on || !allNotices().some(n => n.decision?.state === "open" && n.decision.card?.ids.includes(last))) && (on ? discord.enableButtons : discord.disableButtons)(target, last).catch(e => log(`card buttons of ${last} not turned ${on ? "on" : "off"} on Discord: ${e}`)));
+const cardButtons = (target: string, ids: string[], on: boolean, last = ids.at(-1)!): void => void (!isLocal(target) && (on || !hasNotice(n => n.decision?.state === "open" && Boolean(n.decision.card?.ids.includes(last)))) && (on ? discord.enableButtons : discord.disableButtons)(target, last).catch(e => log(`card buttons of ${last} not turned ${on ? "on" : "off"} on Discord: ${e}`)));
 onDecisionClosed((to, ref, card) => {
 	if (card && ref) closeDiscordCard(to, ref, card);
 	else if (card?.target && card.ids?.length) cardButtons(card.target, card.ids, false);
@@ -585,7 +597,10 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	try {
 		sent = await inOrder(target, async () => {
 			let t = attachDraftPreviews(await postprocessMediaLines(withDoneLive(await localize(job.text, target, typeof extra.source === "string" ? extra.source : "orchestrator"))));
-			if (extra.source === undefined || extra.source === "orchestrator") t = cleanBanned(t);
+			if (extra.source === undefined || extra.source === "orchestrator") {
+				t = normalizeOwnerProse(cleanBanned(t), { language: lang(), timeZone: TZ });
+			}
+			t = scrubOutbound(target, t);
 			if (asksPersonalInChat(t)) (log(`personal-data ask in chat to ${target}: the form (dotz_auth) is the only way to ask`), steerOrchestrator(msg().personalAskNote));
 			if ((extra.source === undefined || extra.source === "orchestrator") && asksLimitStopInChat(t)) (log(`limit-stop ask in chat to ${target}: the gateway applies the owner's setting at a real limit`), steerOrchestrator(msg().limitStopAskNote));
 			const failedVerify = answersOwner && !extra.update_key ? await checkProjectPostVerify({ projectKey: convOfTarget(target), trigger: splitTone(t).tone === "done" ? "done" : cardDraft(t) ? "outbound" : undefined, reportText: t }) : undefined;
@@ -647,9 +662,10 @@ export function clearLeftWebProgress(): void {
 
 // The same alert again (hub/alert-gate.ts) is marked on its event (the bell rewrites the first one, no push) and not posted to Discord again.
 export function alert(text: string, kind: "alert" | "watch" = "alert"): void {
-	const repeat = kind === "alert" && repeatAlert(text);
-	emit("outbox", { ts: now(), kind: "out", source: "gateway", target: "alert", text, nk: kind, ...(repeat ? { repeat: true } : {}) });
-	if (route({ target: "alert", text }).messengers.discord && !repeat) void send("alert", text).catch(e => log(`alert send failed: ${e}`));
+	const safe = scrubOutbound("alert", text);
+	const repeat = kind === "alert" && repeatAlert(safe);
+	emit("outbox", { ts: now(), kind: "out", source: "gateway", target: "alert", text: safe, nk: kind, ...(repeat ? { repeat: true } : {}) });
+	if (route({ target: "alert", text: safe }).messengers.discord && !repeat) void send("alert", safe).catch(e => log(`alert send failed: ${e}`));
 }
 
 // Said once per conversation per pause (a pause is known by when it began being announced): the owner's 2nd and 3rd message
@@ -681,7 +697,7 @@ export async function progress(target: string, key: string, text: string, replyT
 	const inHome = guarded(session, target, cross);
 	if (inHome !== target) [target, replyTo] = [inHome, undefined];
 	const sent = await inOrder(target, async () => {
-		let t = withDoneLive(await localize(stripHandoff(text), target, "orchestrator"));
+		let t = scrubOutbound(target, withDoneLive(await localize(stripHandoff(text), target, "orchestrator")));
 		if (target === "worklog" && key.startsWith("lane:")) {
 			const prefix = claimPrefix(key.slice(5));
 			const { head, rest } = splitTone(t);
@@ -718,13 +734,8 @@ export function replayPending(): number {
 	return n;
 }
 
-// After an orchestrator restart (orchestrator.ts): the prompts still open in this process go in again, once, oldest first.
 export const replayOpen = () => queue.reopen(replayWrap);
 
-// Registrations main.ts makes at the same point of its start (kept out of import time).
-// The owner's 중단: the running request is closed with what it set going (owner 2026-10-28: "취소하면 바로 취소되어야하는데 일이 그대로
-// 넘어가서 진행"): the messages steered into it are not delivered again, its background workers are cancelled, and one short line
-// tells the conversation (it also takes the progress line away).
 export function cancelOwnerTurn(c: Conv = mainConv): string | undefined {
 	const target = c.queue.cancel();
 	if (!target) return undefined;
@@ -735,23 +746,18 @@ export function cancelOwnerTurn(c: Conv = mainConv): string | undefined {
 	return target;
 }
 
-// The handlers every instance gets; main's turn header is the what-runs-now line, a conversation session's alerts name the conversation.
 function wireAnswers(c: Conv): void {
 	c.o.setOwnerCancel(() => cancelOwnerTurn(c));
 	c.o.setWorkerHandlers(c.queue.workersSpawned, c.queue.workersDone, c.queue.workersSteered);
-	// A stuck turn (hub/stuck.ts) is told in the conversation whose request it holds, never elsewhere (313ab2cf, 7b95eed4).
 	c.o.setStuckHandler(minutes => {
 		const target = c.queue.current()?.target ?? (c.key === MAIN ? undefined : c.primary);
 		if (!target) return log(`stuck turn of ${c.key} (${minutes} min): no conversation to tell`);
 		void out(target, `작업이 ${minutes}분 동안 멈춰 있어서 끊고 다시 이어가요.`, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`stuck notice to ${target} failed: ${e}`));
 	});
-	// An open question to the owner (a decision notice, a dotz_auth wait) is a legitimate wait, not a stall.
-	c.o.setStuckGuard(() => allNotices().some(n => n.kind === "decision" && n.decision?.state === "open" && (n.decision.to === c.primary || (c.key === MAIN && (n.decision.to === "main" || n.decision.to.startsWith("auth:"))))) || pendingWaits().some(w => w.session === c.key));
-	// The final answer of a turn goes to every channel that asked and did not already get a dotz_send reply.
+	c.o.setStuckGuard(() => hasNotice(n => n.kind === "decision" && n.decision?.state === "open" && (n.decision.to === c.primary || (c.key === MAIN && (n.decision.to === "main" || n.decision.to.startsWith("auth:"))))) || pendingWaits().some(w => w.session === c.key));
 	c.o.setAnswerHandlers(
 		c.queue.onPrompt,
 		answer => {
-			// Read here too: an answer already sent with dotz_send drops this final text, and `[later]` must arrive bare.
 			noteProjectInfo(c.queue.current()?.target ?? c.primary, answer);
 			settleResolves(answer, c.key, c.queue.current()?.replyTo);
 			c.queue.onAnswer(cleanBanned(stripProjectInfo(answer) || stripResolves(answer)));
@@ -760,11 +766,9 @@ function wireAnswers(c: Conv): void {
 		failed => c.queue.settleTurn(failed),
 	);
 	if (c.key === MAIN) {
-		// Its next owner prompt carries what happened in the conversations main does not answer itself (hub/convdigest.ts).
 		c.o.setTurnHeader(() => [turnHeader(), digest.take(MAIN)].filter(Boolean).join("\n"));
 		c.o.setAlertHandler(alert);
 	} else {
-		// What main posted in this conversation reaches the session's next owner prompt (the header is added to owner prompts only: a handed-over prompt carries none, and its answer goes back to the sender anyway).
 		c.o.setTurnHeader(() => digest.takeInto(c.key));
 		c.o.setAlertHandler(text => {
 			const name = c.meta.name?.trim() || channelTitle(c.primary);
@@ -773,9 +777,6 @@ function wireAnswers(c: Conv): void {
 	}
 }
 
-// A conversation session is wired when the registry creates it: its own queue (pending.json in its folder) and background-work view,
-// the restart replay and idle hooks main.ts gives main, and its error [ask] posted into its own conversation.
-// Lane reports held for a conversation session go in when it goes idle (hub/lanewire.ts installs this).
 let convIdle: (key: string) => void = () => {};
 export const onConvIdle = (fn: (key: string) => void): void => void (convIdle = fn);
 
@@ -786,15 +787,10 @@ setWiring(c => {
 	Object.assign(c, { queue: q, bg });
 	wireAnswers(c);
 	c.o.setRestartedHandler(lead => q.reopen(leadWith(replayWrap, lead)));
-	c.o.setIdleHandler(() => {
-		q.redeliverSteered();
-		convIdle(c.key);
-	});
+	c.o.setIdleHandler(() => { q.redeliverSteered(); convIdle(c.key); });
 	c.o.setErrorHandler(e => void out(c.primary, errorAsk(NAME, e), undefined, { source: "gateway", nk: "decision" }).catch(err => log(`error ask to ${c.primary} failed: ${err}`)));
 	return { queue: q, bg };
 });
 
-export function installDelivery(): void {
-	livestatus.setWebProgress((target, text) => webNote(target, text, !!text));
-	wireAnswers(mainConv);
-}
+setScheduleOut(out);
+export function installDelivery(): void { setScheduleOut(out); livestatus.setWebProgress((target, text) => webNote(target, text, !!text)); wireAnswers(mainConv); }

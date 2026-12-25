@@ -36,10 +36,10 @@ export function createSendRecovery({ store, adapters, onState, now, inflight }: 
 
 	return {
 		/** On boot: the replies left sending have no sender in this process. */
-		leaveUnsure(sweep?: { live: (r: Reply) => boolean }): number {
-			const gone = (r: Reply): boolean => (sweep ? now() - r.at > STALE_SENDING_MS && !inflight.has(r.id) && !sweep.live(r) : true);
+		leaveUnsure(sweep?: { live: (r: Reply) => boolean; boot?: true }): number {
+			const gone = (r: Reply): boolean => (!sweep ? true : sweep.boot ? !inflight.has(r.id) && !sweep.live(r) : now() - r.at > STALE_SENDING_MS && !inflight.has(r.id) && !sweep.live(r));
 			for (const r of store.replies().filter(x => x.state === "sent" && x.mailWith && !x.mail && gone(x))) store.putReply({ ...r, mail: { state: "failed", text: MAIL_UNKNOWN, sent: "maybe" } });
-			const stuck = store.replies().filter(r => (sweep ? stale(r) && !sweep.live(r) : r.state === "sending"));
+			const stuck = store.replies().filter(r => (!sweep ? r.state === "sending" : sweep.boot ? r.state === "sending" && !inflight.has(r.id) && !sweep.live(r) : stale(r) && !sweep.live(r)));
 			for (const r of stuck) {
 				const left: Reply = { ...r, state: "unsure", reason: POST_UNKNOWN, code: "interrupted" };
 				store.putReply(left);

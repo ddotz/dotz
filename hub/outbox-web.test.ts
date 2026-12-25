@@ -6,20 +6,26 @@ import { advanceTimers, ev, fakeHub, inbox, json, on, run } from "./test-web.ts"
 type Mode = "ok" | "down" | "lose" | "refuse";
 let mode: Mode = "ok";
 const stored: { ts: string; kind: string; source: string; target: string; mid: string; text: string; cid: string }[] = [];
-const posts = inbox<{ cid: string; text: string; reply_to?: string }>();
+const queued: { id: string; target: string; text: string; ts: string; cid?: string }[] = [];
+const posts = inbox<{ cid: string; text: string; reply_to?: string; mode?: string }>();
 const checks = inbox<number>();
 
 const hub = fakeHub({
 	slowTimers: true,
 	api: async (req, url) => {
 		if (url.pathname === "/api/message" && req.method === "POST") {
-			const b = (await req.json()) as { cid: string; text: string; reply_to?: string };
+			const b = (await req.json()) as { cid: string; text: string; reply_to?: string; mode?: string };
 			posts.push(b);
 			if (mode === "down") return new Response("bad gateway", { status: 502 });
 			if (mode === "refuse") return json({ error: "text required" }, 400);
+			if (b.mode === "queue") {
+				if (!queued.some(i => i.cid === b.cid)) queued.push({ id: `q${queued.length}`, target: "main", text: b.text, ts: new Date().toISOString(), cid: b.cid });
+				return mode === "lose" ? new Response("bad gateway", { status: 502 }) : json({ ok: true, queued: true });
+			}
 			stored.push({ ts: new Date().toISOString(), kind: "message", source: "web", target: "web", mid: `m${stored.length}`, text: b.text, cid: b.cid });
 			return mode === "lose" ? new Response("bad gateway", { status: 502 }) : json({ ok: true });
 		}
+		if (url.pathname === "/api/queue" && req.method === "GET") return json({ items: queued });
 		if (url.pathname === "/api/history") {
 			if (url.searchParams.has("after")) checks.push(1);
 			return json({ target: "main", events: stored });
@@ -39,7 +45,7 @@ const look = () => ev<{ bubbles: string[]; toasts: number; box: string }>(view, 
 const send = (text: string) => run(view, `ta.value = ${JSON.stringify(text)}; sendChat()`);
 
 async function ready() {
-	mode = "ok"; stored.length = 0; posts.length = 0; checks.length = 0;
+	mode = "ok"; stored.length = 0; queued.length = 0; posts.length = 0; checks.length = 0;
 	await view.navigate(`${hub.origin}/`);
 	await run(view, `localStorage.removeItem("dotz.outbox")`);
 	await view.navigate(`${hub.origin}/`);
@@ -160,4 +166,18 @@ test("a flush the gateway refuses puts the text back into the draft of the conve
 	expect((await look()).box).toBe("");
 	expect(await ev(view, `ts("main").draft`)).toBe("다른 방에서 보낸 말");
 	expect(await ev(view, `localStorage.getItem(DRAFT_KEY("main"))`)).toBe("다른 방에서 보낸 말");
+}, 40_000);
+
+test("P2-12: outboxHas checks /api/queue when mode === queue so a lost-response queued send is not re-POSTed", async () => {
+	await ready();
+	mode = "lose";
+	await run(view, `sendMsgOut("main", "대기열 메시지", { text: "대기열 메시지", target: "main", mode: "queue", cid: "cid-q-1" })`);
+	await posts.until(a => a.length >= 1);
+	await waitFor(`OUTBOX.length === 1`);
+	expect(queued.map(i => i.cid)).toEqual(["cid-q-1"]);
+	mode = "ok";
+	await advanceTimers(view, 2_000);
+	await waitFor(`OUTBOX.length === 0`);
+	expect(posts.length).toBe(1);
+	expect(queued.map(i => i.cid)).toEqual(["cid-q-1"]);
 }, 40_000);

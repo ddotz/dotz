@@ -281,10 +281,10 @@ describe("screens", () => {
 		for (const h of got) expect(h).not.toContain("98번");
 	});
 
-	test("the tab bar has four tabs and none of them is a separate apps tab", async () => {
+	test("the tab bar has five tabs and none of them is a separate apps tab", async () => {
 		const v = await open();
 		const got = await q<{ apps: boolean; tabs: string[] }>(v, `return { tabs: [...document.querySelectorAll("#nav .ni")].map(b => b.dataset.view), apps: !!document.querySelector('#nav [data-view="apps"]') };`);
 		expect(got.apps).toBe(false);
-		expect(got.tabs).toEqual(["home", "chat", "monitoring", "settings"]);
+		expect(got.tabs).toEqual(["home", "chat", "spaces", "monitoring", "settings"]);
 	});
 });

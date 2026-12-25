@@ -2,8 +2,11 @@
 // The composer's files of the conversation open now; another conversation's wait in its ts(t).att (13-data.js setTarget swaps them).
 let ATT = [];   // [{id, name, type, size, url (local preview), file (server record once uploaded)}]
 const putAtt = v => { ATT = v; };
-const IMG_RE = /\.(png|jpe?g|gif|webp|avif|heic)$/i;
+const IMG_RE = /\.(png|jpe?g|gif|webp|avif|heic|svg)$/i;
 const VID_RE = /\.(mp4|webm|mov|m4v)$/i;
+const PPTX_RE = /\.pptx$/i;
+const PDF_RE = /\.pdf$/i;
+const MD_RE = /\.(md|markdown)$/i;
 // pc: the file is an upload of that other computer (a file sent to its conversation), read there through the peer proxy (hub/routes.ts /api/peer/file).
 const fileUrl = (p, dl, pc) => pc ? pqProxy(pc, `/api/peer/file?path=${enc(p)}${dl ? "&download=1" : ""}`) : `/api/file?path=${enc(p)}${dl ? "&download=1" : ""}`;
 // The small picture of a file in the timeline; the lightbox alone loads the original. A peer's file comes through the proxy as it is.
@@ -20,11 +23,18 @@ $("#c-attach").onclick = () => {
 for (const id of ["#c-file", "#c-photo"]) $(id).onchange = ev => { addFiles([...ev.target.files]); ev.target.value = ""; };
 async function addFiles(list) {
   if (!list.length) return;
-  for (const f of list) if (upTooBig(f.size)) toast(`${f.name}: ${upTooBig(f.size)}`, true);
-  list = list.filter(f => !upTooBig(f.size));
+  for (const f of list) {
+    if (!f.size) toast(`${f.name || TX("chat.att.file")}: ${TX("custom.empty")}`, true);
+    else if (upTooBig(f.size)) toast(`${f.name}: ${upTooBig(f.size)}`, true);
+  }
+  list = list.filter(f => f.size > 0 && !upTooBig(f.size));
   if (!list.length) return;
-  if (ATT.length + list.length > 10) { toast(TX("chat.att.max"), true); list = list.slice(0, Math.max(0, 10 - ATT.length)); }
-  const items = list.map(f => ({ id: Math.random().toString(36).slice(2), name: f.name || TX("chat.att.pasted"), type: f.type, size: f.size, url: /^image\//.test(f.type) ? URL.createObjectURL(f) : "", raw: f }));
+  const needsName = list.some(f => !/\.[A-Za-z0-9]{1,6}$/.test(f.name || ""));
+  const named = needsName && typeof upNamed === "function" ? await Promise.all(list.map(upNamed)) : list;
+  const room = Math.max(0, 10 - ATT.length);
+  const picked = named.length > room ? (toast(TX("chat.att.max"), true), named.slice(0, room)) : named;
+  if (!picked.length) return;
+  const items = picked.map(f => ({ id: Math.random().toString(36).slice(2), name: f.name || TX("chat.att.pasted"), type: f.type, size: f.size, url: /^image\//.test(f.type) ? URL.createObjectURL(f) : "", raw: f }));
   for (const a of items) { a.no = atkLabel(a, items); if (a.url) atkThumb(a); }
   ATT = ATT.concat(items); renderAtt(); ta.focus();
   atkInsert(items.map(a => `[${a.no}]`).join(" "));
@@ -141,9 +151,9 @@ function atkPaint() {
   if (!ATK.comp) ATK.v = v;
   const tok = ATT.length && v.includes("[") ? atkSpans(v) : [];
   if (!tok.length) { if (!atkLay.hidden) { atkLay.hidden = true; clear(atkLay); } return; }
-  const cs = getComputedStyle(ta), parts = [];
-  for (const k of ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "textIndent", "wordBreak"]) atkLay.style[k] = cs[k];   // longhands: WebKit computes the `font` shorthand empty
-  atkLay.style.width = `${ta.clientWidth}px`; atkLay.style.height = cs.height;
+  const cs = typeof taMetrics === "function" ? taMetrics() : getComputedStyle(ta), parts = [];
+  for (const k of ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "textIndent", "wordBreak"]) atkLay.style[k] = cs[k];
+  atkLay.style.width = `${ta.clientWidth}px`; atkLay.style.height = ta.style.height || `${typeof taFloor === "function" ? taFloor() : ta.clientHeight}px`;
   const seen = new Set();
   let at = 0;
   for (const [a, b, no] of tok) {
@@ -256,12 +266,75 @@ const offChip = (f, why) => fileChip(f.name, why, { cls: "off" });
 const imgNo = n => el("span", { class: "tag img-no", text: typeof n === "number" ? TX("chat.att.image_n", { n }) : n });
 // sibs: the images of the same message, the lightbox pages through them.
 // What a press on a file's chip opens, one rule for every chip of a made or attached file: the reader for a text file, the canvas for this computer's HTML page, else the file in a tab.
-const fileOpen = (f, name = f.name) => VID_RE.test(name) ? { onclick: () => lightbox(f.path, name, f.pc) } : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
+function openFlowDirector(path, name, pc) {
+  const run = () => {
+    if (typeof flowEditOpen === "function") flowEditOpen(path, name, pc);
+    else if (typeof flowDirectorOpen === "function") flowDirectorOpen(path, name, pc);
+  };
+  if (typeof flowEditOpen === "function" || typeof flowDirectorOpen === "function") { run(); return; }
+  loadChunk("flow-director").then(run, e => toast((e && e.message) || TX("chat.att.cant_open_short"), true));
+}
+function openReportViewer(path, name, pc, opts = {}) {
+  const fallback = () => {
+    if (opts && opts.kind === "md" && typeof opts.text === "string") viewerShow(path, name, pc, opts.text);
+    else window.open(fileUrl(path, false, pc), "_blank", "noopener");
+  };
+  if (typeof reportViewerOpen === "function") { reportViewerOpen(path, name, pc, opts); return; }
+  loadChunk("visual").then(() => (typeof reportViewerOpen === "function" ? reportViewerOpen(path, name, pc, opts) : fallback()), fallback);
+}
+function openDeckViewer(path, name, pc, opts = {}) {
+  const fallback = () => window.open(fileUrl(path, false, pc), "_blank", "noopener");
+  if (typeof deckViewerOpen === "function") { deckViewerOpen(path, name, pc, opts); return; }
+  loadChunk("visual").then(() => (typeof deckViewerOpen === "function" ? deckViewerOpen(path, name, pc, opts) : fallback()), fallback);
+}
+function fileSaveSpace(f, btn) {
+  return busy(btn, async () => {
+    const r = await api("/api/spaces/from-canvas", "POST", { path: f.path });
+    toast(TX("apps.canvas.saved_space", { title: r.meta.title }));
+    if (typeof spOpenBeside === "function") spOpenBeside(r.meta.id);
+    else go("space", r.meta.id);
+  });
+}
+function deckCardNode(f, name, dlLink) {
+  const badge = el("span", { class: "fdeck-badge", text: "PPTX" });
+  const cover = el("div", { class: "fdeck-cover" }, icon("slides", "fdeck-ph"));
+  cover.append(badge);
+  if (!f.pc) {
+    const fallbackThumb = `/api/deck/thumb?path=${enc(f.path)}&slide=1`;
+    const attachThumb = src => {
+      if (!src) return;
+      const img = el("img", { src, alt: name, loading: "lazy", decoding: "async" });
+      img.addEventListener("load", () => cover.classList.add("has-img"), { once: true });
+      img.addEventListener("error", () => img.remove(), { once: true });
+      cover.insertBefore(img, badge);
+    };
+    api(`/api/deck/preview?path=${enc(f.path)}&outline=1`).then(r => {
+      const n = r && (Number(r.slideCount) || (Array.isArray(r.slides) ? r.slides.length : 0));
+      if (n > 0) badge.textContent = TX("visual.dk.slides_n", { n });
+      const thumb = r && Array.isArray(r.slides) && r.slides[0] && r.slides[0].thumbUrl;
+      attachThumb(thumb || fallbackThumb);
+    }, () => {
+      attachThumb(fallbackThumb);
+    });
+  }
+  const openBtn = el("button", { class: "fdeck", type: "button", title: TX("chat.att.open", { name }), onclick: () => openDeckViewer(f.path, name, f.pc) },
+    cover,
+    el("div", { class: "fdeck-ft" },
+      el("span", { class: "fi-n", text: name }),
+      el("span", { class: "fi-m", text: fileMeta(name, f.size) })));
+  return el("div", { class: "fbox has-deck" }, openBtn, dlLink);
+}
+const fileOpen = (f, name = f.name, inChat = true) => VID_RE.test(name) ? { onclick: () => lightbox(f.path, name, f.pc) }
+  : PPTX_RE.test(name) ? { onclick: () => openDeckViewer(f.path, name, f.pc) }
+  : inChat && !f.pc && PDF_RE.test(name) ? { onclick: () => openReportViewer(f.path, name, f.pc, { kind: "pdf" }) }
+  : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) }
+  : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) }
+  : { href: fileUrl(f.path, false, f.pc) };
 function fileItem(f, n = 0, sibs = null) {
   const name = f.name || f.path;
-  const img = IMG_RE.test(name), vid = !img && VID_RE.test(name);
+  const img = IMG_RE.test(name), vid = !img && VID_RE.test(name), deck = !img && !vid && PPTX_RE.test(name);
   const editBtn = (img || vid)
-    ? el("button", { class: "fedit", type: "button", "aria-label": TX("chat.att.edit_media"), title: TX("chat.att.edit_media"), text: TX("chat.att.edit"), onclick: ev => { ev.stopPropagation(); if (typeof flowDirectorOpen === "function") flowDirectorOpen(f.path, f.name, f.pc); } })
+    ? el("button", { class: "fedit", type: "button", "aria-label": TX("chat.att.edit_media"), title: TX("chat.att.edit_media"), text: TX("chat.att.edit"), onclick: ev => { ev.stopPropagation(); openFlowDirector(f.path, f.name, f.pc); } })
     : null;
   const dlLink = el("a", { class: "fdl", href: fileUrl(f.path, true, f.pc), download: f.name, title: TX("chat.att.download_name", { name: f.name }), "aria-label": TX("chat.att.download_name", { name: f.name }) }, icon("download"));
   let fbox;
@@ -277,9 +350,15 @@ function fileItem(f, n = 0, sibs = null) {
     main = el("div", { class: "vwrap" }, vEl);
     const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, sibs); } }, icon("open"));
     fbox = el("div", { class: "fbox has-vid" }, main, el("div", { class: "vacts" }, editBtn, expBtn, dlLink));
+  } else if (deck) {
+    fbox = deckCardNode(f, name, dlLink);
+    main = fbox.firstElementChild;
   } else {
     main = fileChip(f.name, fileMeta(f.name, f.size), { row: f.row, ...fileOpen(f) });
-    fbox = el("div", { class: "fbox" }, main, dlLink);
+    const spBtn = !f.pc && canvasIsHtml(name)
+      ? el("button", { class: "fspace", type: "button", title: TX("apps.canvas.save_space"), "aria-label": TX("apps.canvas.save_space"), onclick: ev => { ev.stopPropagation(); fileSaveSpace(f, ev.currentTarget); } }, icon("spaces"))
+      : null;
+    fbox = el("div", { class: `fbox${spBtn ? " has-sp" : ""}` }, main, spBtn, dlLink);
   }
   const item = el("div", { class: "fitem" }, fbox, n ? imgNo(n) : null, img && f.label ? null : pathCopy(f.path));
   if (!f.check) return item;
@@ -320,13 +399,22 @@ function pathCopy(p, cls = "fpath") {
   return el("button", { class: cls, type: "button", title: p, "aria-label": TX("chat.att.copy_path", { path: p }), text: shortPath(p),
     onclick: async ev => { ev.stopPropagation(); const ok = await copyText(p); toast(ok ? TX("chat.att.path_copied") : TX("chat.att.copy_failed"), !ok); } });
 }
-// `numbered` (the owner's own message): a file carries its token's name; an older message with two or more images gets "이미지 N" in send order.
 function filesNode(files, numbered = false) {
   if (!files || !files.length) return null;
   const isImg = f => IMG_RE.test(f.name || f.path), isMedia = f => isImg(f) || VID_RE.test(f.name || f.path);
-  const imgs = files.filter(isImg), media = files.filter(isMedia), count = numbered ? imgs.length : 0;
+  const imgs = files.filter(isImg), media = files.filter(isMedia), multiImg = imgs.length >= 2;
   let n = 0;
-  return el("div", { class: "mfiles" }, ...files.map(f => fileItem(f, f.label || (count > 1 && isImg(f) ? ++n : 0), media.length > 1 ? media : null)));
+  const nodes = files.map(f => fileItem(f, f.label || (multiImg && isImg(f) ? ++n : 0), media.length > 1 ? media : null));
+  if (!multiImg) return el("div", { class: "mfiles" }, ...nodes);
+  const dc = imgs.length === 2 ? "2" : imgs.length === 3 ? "3" : imgs.length === 4 ? "4" : "many";
+  const cmpBtn = el("button", {
+    class: "btn tonal sm mfiles-cmp",
+    type: "button",
+    onclick: () => lightbox(imgs[0].path, imgs[0].name, imgs[0].pc, imgs, { compare: "split" }),
+  }, icon("compare"), el("span", { text: TX("visual.lb.compare") }));
+  return el("div", { class: "mfiles mfiles-grid", "data-count": dc },
+    el("div", { class: "mfiles-grid-hd" }, el("span", { class: "mfiles-cnt", text: TX("visual.lb.images_n", { n: imgs.length }) }), cmpBtn),
+    el("div", { class: "mfiles-grid-in" }, ...nodes));
 }
 // `[file] /abs/path` lines (outside a ``` block) leave the text and show as file chips, as they become attachments on
 // Discord (hub/discord.ts fileLines).
@@ -334,40 +422,56 @@ function fileLines(text) {
   const files = [], kept = [];
   let fence = false;
   for (const line of String(text ?? "").split("\n")) {
-    if (/^\s*```/.test(line)) fence = !fence;
+    const isFence = !fence ? /^\s*```[^`]*$/.test(line) : /^\s*```\s*$/.test(line);
+    if (isFence) { fence = !fence; kept.push(line); continue; }
     const m = fence ? null : /^\s*\[file\]\s+`?(.+?)`?\s*$/.exec(line);
     if (m) files.push(m[1]); else kept.push(line);
   }
-  return { text: kept.join("\n"), files: files.slice(0, 10).map(p => ({ path: p, name: p.split("/").pop() || p, check: true })) };
+  const sp = typeof spaceLines === "function" ? spaceLines(kept.join("\n")) : { text: kept.join("\n"), spaces: [] };
+  return { text: sp.text, files: files.slice(0, 10).map(p => ({ path: p, name: p.split("/").pop() || p, check: true })), spaces: sp.spaces };
 }
 // Markdown plus the file chips of its [file] lines (log rows).
 function mdFiles(src) {
-  const { text, files } = fileLines(src);
-  return [text.trim() ? mdNode(text) : null, filesNode(files)].filter(Boolean);
+  const { text, files, spaces } = fileLines(src);
+  return [text.trim() ? mdNode(text) : null, filesNode(files), typeof spaceCardsNode === "function" ? spaceCardsNode(spaces) : null].filter(Boolean);
 }
-// Markdown renders, other text shows as it is; a big file shows its first 200KB and offers the download. The reader is dialog()'s large card: one at a
-// time (a second open while it is up is ignored), the download beside ✕, and the text takes the focus so the keys scroll it.
-async function viewer(path, name, pc) {
+function viewerShow(path, name, pc, text, cut) {
   if (document.querySelector("dialog.tbox:not([data-leaving])")) return;
-  const body = el("div", { class: "tv-body md", tabindex: "-1" }, el("p", { class: "tv-st", text: TX("common.loading") }));
+  const body = el("div", { class: "tv-body md", tabindex: "-1" },
+    MD_RE.test(name) ? mdNode(text, "md") : el("pre", { text }),
+    cut ? el("p", { class: "tv-st", text: TX("chat.att.cut") }) : null);
   const d = dialog({ title: name, body }).node;
   d.classList.add("tbox", "tall"); d.setAttribute("aria-label", name);
   d.querySelector(".dtitle").classList.add("tv-n");
   d.querySelector(".fs-hb").prepend(el("a", { class: "btn text sm", href: fileUrl(path, true, pc), download: name }, TX("chat.att.download")));
   body.focus({ preventScroll: true });
+}
+const mdIsReport = (name, text) => MD_RE.test(name) && (text.split("\n").length > 15 || (text.match(/^#{1,6}\s+/gm) || []).length >= 2);
+async function viewer(path, name, pc) {
   try {
     const r = await fetch(fileUrl(path, false, pc));
     if (!r.ok) throw refusedNote(r);
     let t = await r.text();
     const cut = t.length > 200000;
     if (cut) t = t.slice(0, 200000);
-    clear(body).append(/\.(md|markdown)$/i.test(name) ? mdNode(t, "md") : el("pre", { text: t }));
-    if (cut) body.append(el("p", { class: "tv-st", text: TX("chat.att.cut") }));
-  } catch (e) { clear(body).append(el("p", { class: "tv-st", text: typeof e === "string" ? e : TX("chat.att.cant_open_short") })); }
+    if (mdIsReport(name, t)) { openReportViewer(path, name, pc, { kind: "md", text: t, cut }); return; }
+    viewerShow(path, name, pc, t, cut);
+  } catch (e) {
+    toast(typeof e === "string" ? e : TX("chat.att.cant_open_short"), true);
+  }
 }
-function lightbox(path, name, pc, list) {
+function lightbox(path, name, pc, list, opts) {
   const items = list || [{ path, name, pc }];
-  lightboxAt(items, Math.max(0, items.findIndex(f => f.path === path)));
+  const start = Math.max(0, items.findIndex(f => f.path === path));
+  const hasVisual = typeof lightboxProOpen === "function" || (typeof APP_CHUNK_META !== "undefined" && !!APP_CHUNK_META.visual);
+  if (hasVisual) {
+    loadChunk("visual").then(() => {
+      if (typeof lightboxProOpen === "function") lightboxProOpen(items, start, opts);
+      else lightboxAt(items, start);
+    }, () => lightboxAt(items, start));
+    return;
+  }
+  lightboxAt(items, start);
 }
 // items: {path, name, pc} or, for a file not uploaded yet, {raw, name}. Only the image on screen is loaded; the original of a raw File is mapped
 // only while it shows. Esc is the dialog's own, the back gesture is dialogHist's.
@@ -377,7 +481,7 @@ function lightboxAt(items, start) {
   let i = 0, blob = "", z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
   const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img, vid);
   const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
-  const editBtn = el("button", { class: "lb-edit", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path && typeof flowDirectorOpen === "function") flowDirectorOpen(cur.path, cur.name, cur.pc); } });
+  const editBtn = el("button", { class: "lb-edit", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path) openFlowDirector(cur.path, cur.name, cur.pc); } });
   const zoom = (nz, nx = 0, ny = 0) => { z = nz; x = z > 1 ? nx : 0; y = z > 1 ? ny : 0; img.style.transform = z > 1 ? `translate(${x}px, ${y}px) scale(${z})` : ""; box.classList.toggle("zoomed", z > 1); };
   const show = n => {
     i = (n + items.length) % items.length;
@@ -441,7 +545,12 @@ async function openPath(p, pc) {
   const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
   if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
   const name = p.split("/").pop();
-  if (IMG_RE.test(p) || VID_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
+  if (IMG_RE.test(p) || VID_RE.test(p)) lightbox(p, name, pc);
+  else if (PPTX_RE.test(name)) openDeckViewer(p, name, pc);
+  else if (!pc && PDF_RE.test(name)) openReportViewer(p, name, pc, { kind: "pdf" });
+  else if (VIEW_RE.test(name)) viewer(p, name, pc);
+  else if (!pc && canvasIsHtml(name)) canvasOpen(p, name);
+  else window.open(fileUrl(p, false, pc), "_blank", "noopener");
 }
 function pathFiles(md, pc) {
   const media = [];

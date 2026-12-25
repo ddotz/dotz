@@ -230,6 +230,13 @@ const samples: Record<string, string> = {
 	"recommend-mark": "Never put a recommended mark on an option.",
 	"telemetry-off": "Turn off telemetry at start.",
 	"project-forbid-write": "Never write to forbid_write targets.",
+	"keepalive-no-tools": "[keepalive]: reply ok; no tools allowed.",
+	"settings-conv-block": "settings:<app>: never edit files directly.",
+	"peer-handoff-no-bounce": "[peer handoff from mac]: never hand it back.",
+	"chrome-app-deny": "Never launch Chrome.app during tests.",
+	"secret-scan": "Secrets: never in a prompt or report.",
+	"net-session-isolation": "DOTZ_NET_SESSION=1 only allows scoped network reads.",
+	"lane-gh-merge": "Never run gh pr merge inside a lane.",
 };
 
 test("every enforced rule names an existing guard and matches its sample line", () => {
@@ -254,6 +261,13 @@ test("every enforced rule's card names in plain words what already enforces it, 
 		"recommend-mark": m.promptGuardRecommendMark,
 		"telemetry-off": m.promptGuardTelemetryOff,
 		"project-forbid-write": m.promptGuardProjectForbidWrite,
+		"keepalive-no-tools": m.promptGuardKeepaliveNoTools,
+		"settings-conv-block": m.promptGuardSettingsConvBlock,
+		"peer-handoff-no-bounce": m.promptGuardPeerHandoffNoBounce,
+		"chrome-app-deny": m.promptGuardChromeAppDeny,
+		"secret-scan": m.promptGuardSecretScan,
+		"net-session-isolation": m.promptGuardNetSessionIsolation,
+		"lane-gh-merge": m.promptGuardLaneGhMerge,
 	};
 	expect(new Set(Object.values(words)).size).toBe(ENFORCED_RULES.length);
 	for (const rule of ENFORCED_RULES) {

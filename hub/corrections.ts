@@ -9,7 +9,7 @@ const PREVIOUS_MAX = 300;
 
 // Tuned on a week of owner messages read and labeled by hand (hub/corrections.fixture.json, anonymized): recall 75%, precision 63%. Plain owner
 // corrections read "여전히 안되네", "너무 ~함", "이거 왜 이래", so a word list of refusals alone misses most of them.
-export const CORRECTION = /아니(?!냐)|말고|하지\s*마|^[^\n]{0,24}왜|틀렸|잘못|여전히|아직|안\s*(?:돼|되|된|됨|됐|뜨|떠|보|나오|나와|나옴|맞|오|왔|와|했|함|나가|고친|고쳐|고쳤)|이상(?:해|함|하|한)|너무|없애|맞(?:냐|음|아|나)|되었나|되었는|(?:적용|반영|구현|패치|수정)\s*(?:된거|됐|되었)|중복|깨지|깨져|어긋|멈(?:춰|췄|추|춤)|죽은|필요 없|합쳐|그대로|계속해|또\s*(?:그러|이러|저러|그래|안|나오|깨|틀|멈)|자꾸|부실(?:해|하|함|한)|별로|똑같|ai\s*티|ai 같|slop|no,|don't|\bstop\b|\bwrong\b|\bstill\b|not working|\bbroken\b|\bagain\b/i;
+export const CORRECTION = /아니(?!냐)|말고|하지\s*마|^[^\n]{0,24}왜|틀렸|잘못|여전히|아직|안\s*(?:돼|되|된|됨|됐|뜨|떠|보|나오|나와|나옴|맞|오|왔|와|했|함|나가|고친|고쳐|고쳤)|이상(?:해|함|하|한)|너무(?!\s*(?:좋|고마|감사|깔끔|완벽|잘|편[하해]|멋[지져]|예[쁘뻐]|맘에|마음에|훌륭|괜찮|만족|대박|최고|시원|친절|유용))|없애|맞(?:냐|음|나)|맞아\s*\?|(?:제외|삭제|수정|분리|정리|확인|추가)\s*해야지|(?:빼|고쳐|바꿔|지워|막아|줄여|넣어)야지|되었나|되었는|(?:적용|반영|구현|패치|수정)\s*(?:된거|됐|되었)|중복|깨지|깨져|어긋|멈(?:춰|췄|추|춤)|죽은|필요 없|합쳐|그대로|계속해|또\s*(?:그러|이러|저러|그래|안|나오|깨|틀|멈)|자꾸|부실(?:해|하|함|한)|별로|똑같|ai\s*티|ai 같|slop|no,|don't|\bstop\b|\bwrong\b|\bstill\b|not working|\bbroken\b|\bagain\b/i;
 // A gateway's handover (peer-monitor.ts) and other machine-written briefs open with a [tag]; they quote old complaints without being one.
 const HANDOVER = /^\s*\[[^\]\n]{1,60}\]|handoff|handover|인계/i;
 const COMMAND = /^\s*[/!]\S/;

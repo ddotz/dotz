@@ -15,7 +15,7 @@ flowchart LR
   subgraph a_chat["chat"]
     c_chat(["chat code"])
     o_chat_ask["ask (5)"]
-    o_chat_dialog["dialog (2)"]
+    o_chat_dialog["dialog (3)"]
     o_chat_float["float (1)"]
     o_chat_fsOpen["fsOpen (1)"]
     o_chat_menu["menu (7)"]
@@ -23,7 +23,7 @@ flowchart LR
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (4)"]
     o_chat_select["select (2)"]
-    o_chat_toast["toast (69)"]
+    o_chat_toast["toast (85)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -48,6 +48,7 @@ flowchart LR
     s_messengers["messengers: 메신저"]
     s_models["models: 모델 · 폴백"]
     s_monitoring["monitoring: 모니터링"]
+    s_network["network: 네트워크"]
     s_notices["notices: 알림"]
     s_notifications["notifications: 앱과 알림 설정"]
     s_plugins["plugins: 플러그인"]
@@ -58,15 +59,17 @@ flowchart LR
     s_settings["settings: 설정"]
     s_skills["skills: 스킬 팩"]
     s_slack["slack: Slack 연결"]
+    s_space["space: 스페이스 상세"]
+    s_spaces["spaces: 스페이스"]
     s_telegram["telegram: Telegram 연결"]
     s_update["update: 업데이트"]
     s_usage["usage: 사용량과 월 한도"]
     s_webaccess["webaccess: 웹 접속"]
     o_core_dialog["dialog (2)"]
-    o_core_float["float (1)"]
+    o_core_float["float (2)"]
     o_core_overlay["overlay (1)"]
     o_core_palette["palette (1)"]
-    o_core_toast["toast (7)"]
+    o_core_toast["toast (10)"]
   end
   subgraph a_custom["custom"]
     c_custom(["custom code"])
@@ -111,6 +114,12 @@ flowchart LR
     o_monitoring_select["select (1)"]
     o_monitoring_toast["toast (38)"]
   end
+  subgraph a_network["network"]
+    c_network(["network code"])
+    o_network_ask["ask (1)"]
+    o_network_dialog["dialog (5)"]
+    o_network_toast["toast (16)"]
+  end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
     o_notices_fsOpen["fsOpen (2)"]
@@ -144,7 +153,7 @@ flowchart LR
     o_reply_fsOpen["fsOpen (2)"]
     o_reply_overlay["overlay (1)"]
     o_reply_select["select (1)"]
-    o_reply_toast["toast (13)"]
+    o_reply_toast["toast (14)"]
   end
   subgraph a_settings["settings"]
     c_settings(["settings code"])
@@ -163,15 +172,24 @@ flowchart LR
     o_shell_menu["menu (1)"]
     o_shell_toast["toast (12)"]
   end
+  subgraph a_spaces["spaces"]
+    c_spaces(["spaces code"])
+    o_spaces_ask["ask (3)"]
+    o_spaces_dialog["dialog (4)"]
+    o_spaces_float["float (1)"]
+    o_spaces_menu["menu (1)"]
+    o_spaces_toast["toast (36)"]
+  end
   s_any["(computed screen)"]
   c_boot -->|"go (1)"| s_any
   c_boot -->|"go (1)"| s_home
   c_boot -->|"go (1)"| s_usage
   c_chat -->|"go (5)"| s_any
-  c_chat -->|"go (7)"| s_chat
+  c_chat -->|"go (9)"| s_chat
   c_chat -->|"go (1)"| s_context
   c_chat -->|"go (1)"| s_home
   c_chat -->|"go (4)"| s_monitoring
+  c_chat -->|"go (4)"| s_space
   c_chat -->|"go (1)"| s_usage
   c_comments -->|"go (2)"| s_monitoring
   c_core -->|"go (9)"| s_any
@@ -187,6 +205,9 @@ flowchart LR
   c_home -->|"go (3)"| s_chat
   c_home -->|"go (2)"| s_context
   c_home -->|"go (5)"| s_monitoring
+  c_home -->|"go (1)"| s_network
+  c_home -->|"go (1)"| s_space
+  c_home -->|"go (1)"| s_spaces
   c_home -->|"go (2)"| s_usage
   c_kakao -->|"go (4)"| s_any
   c_kakao -->|"go (1)"| s_monitoring
@@ -238,4 +259,8 @@ flowchart LR
   c_settings -->|"go (1)"| s_webaccess
   c_shell -->|"go (1)"| s_home
   c_shell -->|"go (1)"| s_settings
+  c_spaces -->|"go (1)"| s_chat
+  c_spaces -->|"go (2)"| s_network
+  c_spaces -->|"go (5)"| s_space
+  c_spaces -->|"go (3)"| s_spaces
 ```

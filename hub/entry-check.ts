@@ -43,7 +43,7 @@ export function ambientRefusal(req: Request, path: string): string | undefined {
 	if (site === null && !sameOrigin(req)) return "cross-origin";
 	if (!path.startsWith("/api/") || req.body === null || req.headers.get("content-length") === "0") return undefined;
 	const type = (req.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-	if (type === "application/json" || (type === "multipart/form-data" && path === "/api/upload")) return undefined;
+	if (type === "application/json" || (type === "multipart/form-data" && (path === "/api/upload" || /^\/api\/spaces\/[^/]+\/assets$/.test(path)))) return undefined;
 	return `content-type ${type || "none"}`;
 }
 

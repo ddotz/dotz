@@ -30,7 +30,7 @@ const TQ_KEYS = [[["Enter"], "common.send", "send"], [["E"], "decision.fix", "fi
 const tqCan = (it, k) => !it.send && it.draft.state === "pending" && (k === "fix" ? raCanFix(it) : it.can[k]);
 const tqKeysNode = it => el("div", { class: "tq-keys", "data-k": "keys", role: "note", "aria-label": TX("triage.keys") },
   ...TQ_KEYS.filter(([, , k]) => !k || tqCan(it, k)).map(([keys, label, k]) => el("span", { class: "tq-key", "data-key": k || null }, ...keys.map(c => el("kbd", { text: c })), el("span", { text: TX(label) }))));
-const tqItem = ref => RA.items.get(ref) || TQ.items.find(i => i.ref === ref);
+const tqItem = ref => RA.items.get(ref) || raPeerItems().find(i => i.ref === ref) || TQ.items.find(i => i.ref === ref);
 const TQ_ST = { undo: "reply.q.st.undo", queued: "reply.sending", slow: "reply.slow", sending: "reply.sending", sent: "reply.q.st.sent", failed: "reply.q.st.failed", unsure: "reply.q.st.unsure" };
 function tqStateOf(ref) {
   const it = tqItem(ref), s = it && it.send;
@@ -71,7 +71,21 @@ function tqKey(ev) {
 }
 const tqAfter = () => { if (TQ.h) tqStep(1); };
 // A live change draws the view again, except while he types in a field of it (the card's panel): the field under his keyboard is never replaced, and the next event repaints.
-function tqLive() { if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint(); }
+function tqLive(e) {
+  if (e && e.ref && e.next) {
+    const oldRef = e.ref, nextRef = e.next;
+    const nextItem = RA.items.get(nextRef) || raPeerItems().find(x => x.ref === nextRef);
+    TQ.items = TQ.items.map(x => (x.ref === oldRef ? (nextItem || { ...x, ref: nextRef }) : x));
+    if (TQ.picks[oldRef]) {
+      const prev = TQ.picks[oldRef];
+      delete TQ.picks[oldRef];
+      TQ.picks[nextRef] = { ...prev, it: nextItem || (prev.it ? { ...prev.it, ref: nextRef } : prev.it) };
+    }
+    if (TQ.press.delete(oldRef)) TQ.press.add(nextRef);
+    if (TQ.bad.delete(oldRef)) TQ.bad.add(nextRef);
+  }
+  if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint();
+}
 // 보내기 counts at once and moves on; the post goes behind, so a phone that loses the answer does not hold the view (issue #5). raAct reads the queue
 // again on a lost answer and the hub refuses a second send of the same item (already_sending), so nothing goes twice. A send the hub did not take
 // comes back as failed in the end view's 진행 with one toast, the card keeping its line and a live 보내기.
@@ -130,17 +144,17 @@ function tqDoneView() {
 // mail that rides along (who gets it, its subject, its files). 보내기 and 건너뛰기 are picks; 고치기 turns the row into the item's card with its panel open, and 반영 or
 // 닫기 turns it back (raPaint draws the row again through `make`). Nothing unpicked is sent.
 function tqRowNode(i) {
-  const it = tqItem(i.ref), d = it.draft, pick = (TQ.picks[i.ref] || {}).k || "", st = tqStateOf(i.ref), off = !!st || RA.busy.has(i.ref), fail = RA.fail.get(i.ref);
+  const it = tqItem(i.ref) || i, ref = it.ref, d = it.draft, pick = (TQ.picks[ref] || {}).k || "", st = tqStateOf(ref), off = !!st || RA.busy.has(ref), fail = RA.fail.get(ref);
   const b = (k, label, can = true) => el("button", { class: `btn ${pick === k ? "tonal" : "text"} sm`, type: "button", "aria-pressed": String(pick === k), "data-k": k, disabled: off || !can, text: label,
     onclick: async () => {
-      if (pick === k) delete TQ.picks[i.ref];
-      else { const args = k === "send" ? await tqSure(it) : {}; if (!args) return; TQ.picks[i.ref] = { k, it, args }; }
+      if (pick === k) delete TQ.picks[ref];
+      else { const args = k === "send" ? await tqSure(it) : {}; if (!args) return; TQ.picks[ref] = { k, it, args }; }
       tqPaint();
     } });
   const mailCc = d.mail ? (Array.isArray(d.mail.cc) ? d.mail.cc : drrSplit(d.mail.cc)).map(rqClean).filter(Boolean).join(", ") : "";
   const mailAcc = d.mail ? (d.mail.accountHeld ? TX("reply.rcpt.account_held") : d.mail.account || "") : "";
   const hasRcpt = it.kind === "mail" || it.kind === "webmail" || (Array.isArray(d.cc) ? d.cc.length > 0 : !!d.cc) || !!d.account || !!d.accountHeld;
-  const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
+  const row = RA.fix.has(ref) ? el("div", { class: "tq-row", "data-ref": ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": ref },
     el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }) : null),
     hasRcpt ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: it.kind === "mail" || it.kind === "webmail" }) : null,
     d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null,
@@ -156,7 +170,7 @@ function tqRowNode(i) {
     fail ? rqFailNode(fail) : null,
     el("div", { class: "dr-act dr-row rq-acts" }, b("send", TX("common.send"), it.can.send),
       el("button", { class: "btn text sm", type: "button", "data-k": "fix", disabled: off || !raCanFix(it), text: TX("decision.fix"), onclick: () => raFixOpen(it) }), b("skip", TX("reply.q.skip"))));
-  raReg(i.ref, { node: row, make: () => tqRowNode(i) });
+  raReg(ref, { node: row, make: next => tqRowNode(next) });
   return row;
 }
 function tqListView() {
@@ -173,7 +187,12 @@ async function tqGoPicked() {
       const p = TQ.picks[i.ref];
       if (!p || p.k !== "send") continue;
       delete TQ.picks[i.ref];
-      await raAct(p.it, "send", p.args);
+      TQ.bad.delete(i.ref);
+      const ok = await raAct(p.it, "send", p.args);
+      if (!ok) {
+        TQ.bad.add(i.ref);
+        toast((RA.fail.get(i.ref) || {}).text || TX("reply.act_fail"), true);
+      }
     }
   } finally { TQ.running = false; }
   tqPaint();

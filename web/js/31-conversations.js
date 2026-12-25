@@ -102,7 +102,10 @@ function convApply(items) {
     let unread = it.unread | 0;
     const local = READ[t], last = CONV.get(t);
     // Our own read post may be ahead of what the server has answered with.
-    if (local && (!it.read || local > it.read)) { if (last && last.ts <= local) unread = 0; }
+    if (local && (!it.read || local > it.read)) {
+      if (last && last.ts <= local) unread = 0;
+      else if (ts(t).hLoaded && (!last || ts(t).msgs.some(e => e.ts >= last.ts))) unread = Math.min(unread, ts(t).msgs.filter(e => e.ts > local && convIncoming(e)).length);
+    }
     else READ[t] = it.read || null;
     ts(t).unread = unread;
   }
@@ -265,16 +268,18 @@ function chatPlace() {
   $("#chat-jump").hidden = chatStick;
   convMaybeRead();   // what this placement put on screen is read now
 }
-new ResizeObserver(chatPlace).observe(timeline);
-// The timeline's own box changes when the composer grows a line, the todo strip or the keyboard resizes the page. A view that sat at the
-// bottom stays there (one write, before paint); any other view keeps its scrollTop, so what the owner reads never moves while typing.
 let followH = 0;
 new ResizeObserver(() => {
+  chatPlace();
   const h = timeline.clientHeight, grew = followH && h !== followH;
   followH = h;
   if (grew && !CV.pin && chatStick && timeline.scrollHeight - timeline.scrollTop - h > 1) timeline.scrollTop = timeline.scrollHeight;
+  convReadSoon();
 }).observe(timeline);
-new ResizeObserver(chatPlace).observe(tl);
+new ResizeObserver(() => {
+  chatPlace();
+  convReadSoon();
+}).observe(tl);
 // The owner takes over by touching the timeline: the anchor lets go, the normal stick-to-bottom rules apply from there.
 for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) timeline.addEventListener(ev, chatUnpin, { passive: true });
 
@@ -347,8 +352,6 @@ function convReadSoon() {
   }
   convReadF = requestAnimationFrame(() => { convReadF = 0; convReadAt = performance.now(); convMaybeRead(); });
 }
-const convReadRO = new ResizeObserver(convReadSoon);
-convReadRO.observe(timeline); convReadRO.observe(tl);
 
 // Which conversation this page shows ("" = hidden or not a chat), so the hub keeps that conversation's answers out of the notices (POST /api/viewing).
 // Sent when it changes and every 20 s while it stays (the hub counts a report older than 60 s as gone). A report that failed is tried again after 10 s, then 20, 40, 60 (a changed view goes at once).

@@ -29,7 +29,29 @@ import { settleHandledDrafts, readConversationNotices, reopenDraftNotices } from
 import { settleSoon } from "./notices-drafts.ts";
 import { out } from "./outbound.ts";
 import { convs } from "./convsessions.ts";
+import { useReplies } from "./reply-actions.ts";
+import { reasonOf } from "./reply-reasons.ts";
 import { json, body, BodyError } from "./routes-util.ts";
+
+const ownerOnly = () => json({ ok: false, code: "owner_only", error: reasonOf("owner_only").text }, 403);
+const alreadySending = () => json({ ok: false, code: "already_sending", error: reasonOf("already_sending").text }, 409);
+
+function stopMailSends(keys: Iterable<string>): Response | undefined {
+	const r = useReplies();
+	if (!r) return undefined;
+	const keySet = new Set(keys);
+	const refs = draftHeads().filter(d => keySet.has(d.ref) && (d.status === "pending" || d.status === "held")).map(d => d.id);
+	for (const ref of refs) {
+		const st = r.sendState(ref);
+		if (st === "queued" || st === "sending") return alreadySending();
+	}
+	for (const ref of refs) {
+		const st = r.sendState(ref);
+		if (st === "undo" && r.cancel(ref) === "late") return alreadySending();
+		if (st === "failed") r.forget(ref);
+	}
+	return undefined;
+}
 
 // The pending reply drafts of one mail are dropped (the same store step as 보내지 않기) and their approval cards settled at once.
 const dropMailDrafts = async (key: string) => {
@@ -142,9 +164,8 @@ const parseMailStates = (raw: unknown): { source: string; items: MailSourceState
 // The sent reply refs and the mails still waiting for a reply: the lists the apps routes (routes-apps.ts) and the conversation list both read.
 export const sentMailRefs = () => sentReplyRefs(draftHeads());
 export const unrepliedMailList = () => unrepliedMails(sentMailRefs());
-export type MailRouteDeps = { peer: string; mailDeps?: () => MailDeps; mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }> };
-// /api/conversations, a mail's files / marks / actions / delete / draft request / body, a draft's files, /api/followup and the routes that write mail in (compose, reconcile, state, post, move).
-export async function routeMail(req: Request, url: URL, { peer, mailDeps, mailReconcile }: MailRouteDeps): Promise<Response | undefined> {
+export type MailRouteDeps = { peer: string; isAgent?: boolean; mailDeps?: () => MailDeps; mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }> };
+export async function routeMail(req: Request, url: URL, { peer, isAgent = false, mailDeps, mailReconcile }: MailRouteDeps): Promise<Response | undefined> {
 	if (req.method === "GET" && url.pathname === "/api/conversations") {
 		const drafts = draftHeads();
 		settleMailDrafts(drafts);
@@ -166,18 +187,18 @@ export async function routeMail(req: Request, url: URL, { peer, mailDeps, mailRe
 	// One file a draft sends along (the `> 첨부:` lines of a send approval): only files staged for that draft (hub/draft-files.ts).
 	const draftFile = (req.method === "GET" || req.method === "HEAD") && /^\/api\/drafts\/([A-Za-z0-9._-]+)\/files\/(\d+)$/.exec(url.pathname);
 	if (draftFile) return draftFileRoute(req, url, draftFile[1]!, draftFile[2]!, undefined, askedFile);
-	// Add or remove a file of a mail reply draft, and the 첨부 파일 폴더 listing (hub/draft-attach.ts).
 	const draftAttach = /^\/api\/drafts\/([A-Za-z0-9._-]+)\/(files|library|original)$/.exec(url.pathname);
-	if (draftAttach) return draftAttachRoute(req, url, draftAttach[1]!, draftAttach[2]!);
-	// 답장 | 전체 답장 and the 받는 사람·참조 of a waiting mail draft (hub/draft-recipients.ts).
+	if (draftAttach) return draftAttachRoute(req, url, draftAttach[1]!, draftAttach[2]!, isAgent);
 	const draftRecipients = /^\/api\/drafts\/([A-Za-z0-9._-]+)\/recipients$/.exec(url.pathname);
-	if (draftRecipients) return draftRecipientsRoute(req, draftRecipients[1]!);
-	// 답장 안 함 (no-reply = skipped, fyi; one label to the owner) on a mail (POST) or 답장 필요로 표시 (DELETE): the owner's mark that this mail needs no reply (hub/mail-state.ts).
-	// Its reply draft waiting for approval is held in the drafts store (not dropped) and its card leaves 확인 대기 before the answer; taking the
-	// mark back restores the newest held draft and reopens its card. A peer's 되돌리기 arrives here too (hub/peer-monitor.ts act fyi / no-reply).
+	if (draftRecipients) return draftRecipientsRoute(req, draftRecipients[1]!, isAgent);
 	const mailNoReply = (req.method === "POST" || req.method === "DELETE") && /^\/api\/mail\/([a-z0-9._-]+)\/(no-reply|fyi)$/.exec(url.pathname);
 	if (mailNoReply) {
+		if (isAgent) return ownerOnly();
 		const key = mailNoReply[1]!;
+		if (req.method === "POST") {
+			const busy = stopMailSends([key]);
+			if (busy) return busy;
+		}
 		if (!(mailNoReply[2] === "fyi" ? setMailFyi : setMailNoReply)(key, req.method === "POST")) return json({ error: "이 메일을 찾지 못했어요" }, 404);
 		if (req.method === "POST") {
 			holdDrafts(key);
@@ -189,12 +210,17 @@ export async function routeMail(req: Request, url: URL, { peer, mailDeps, mailRe
 		broadcast({ kind: "mail_unreplied", target: mailTarget(key) });
 		return json({ ok: true });
 	}
-	// The same marks on many mails, {keys, on}: one write of each store and one broadcast (open pages only reload on it, the target is not read), however many mails.
 	if (req.method === "POST" && url.pathname === "/api/mail/fyi") {
 		const b = await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; }) as { keys?: unknown; on?: unknown };
+		if (isAgent) return ownerOnly();
 		if (typeof b.on !== "boolean") return json({ error: "on must be true or false" }, 400);
 		if (!Array.isArray(b.keys) || !b.keys.length || b.keys.length > mailKeep() || b.keys.some(k => typeof k !== "string" || !/^[a-z0-9._-]+$/.test(k))) return json({ error: "keys must be an array of mail keys" }, 400);
-		const keys = [...new Set(b.keys as string[])], found = new Set(setMailsFyi(keys, b.on));
+		const keys = [...new Set(b.keys as string[])];
+		if (b.on) {
+			const busy = stopMailSends(keys);
+			if (busy) return busy;
+		}
+		const found = new Set(setMailsFyi(keys, b.on));
 		if (b.on) {
 			holdDraftsOf(found);
 			await settleHandledDrafts().catch(e => log(`mail batch: handled-draft settle failed: ${(e as Error).message}`));
@@ -202,31 +228,45 @@ export async function routeMail(req: Request, url: URL, { peer, mailDeps, mailRe
 		if (found.size) broadcast({ kind: "mail_unreplied", target: mailTarget(found.values().next().value!) });
 		return json({ ok: true, results: keys.map(key => ({ key, ok: found.has(key) })) });
 	}
-	if (req.method === "POST" && url.pathname === "/api/mail/delete-original") return originalDeleteRoute(req, peer, await body(req), mailOriginal);   // the owner's 삭제 with the switch on
-	// 읽음 / 안 읽음 / 보관 / 별표 on a mail: dotz changes at once and the real mailbox follows; 휴지통 stays in dotz (hub/mail-sync.ts has the contract).
+	if (req.method === "POST" && url.pathname === "/api/mail/delete-original") return originalDeleteRoute(req, peer, await body(req), mailOriginal);
 	if (req.method === "POST" && url.pathname === "/api/mail/actions") {
 		const b = await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; }) as { keys?: unknown; action?: unknown; marks?: unknown };
+		if (isAgent) return ownerOnly();
 		if (!isMailAction(b.action)) return json({ error: "action must be read, unread, archive, unarchive, trash, star or unstar" }, 400);
 		if (!Array.isArray(b.keys) || b.keys.some(k => typeof k !== "string")) return json({ error: "keys must be an array of mail keys" }, 400);
 		const marks = markMap(b.marks);
 		if (!marks) return json({ error: "marks must map mail keys to the marks of their cards" }, 400);
-		const results = await mailActions((b.keys as string[]).slice(0, 200), b.action, mailSyncDeps, marks);
+		const targets = (b.keys as string[]).slice(0, 200);
+		if (b.action === "trash") {
+			const busy = stopMailSends(targets);
+			if (busy) return busy;
+		}
+		const results = await mailActions(targets, b.action, mailSyncDeps, marks);
 		if (b.action === "trash") log(deleteLine("bulk", results));
 		return json({ ok: true, results });
 	}
 	const mailActOne = req.method === "POST" && /^\/api\/mail\/([a-z0-9._-]+)\/action$/.exec(url.pathname);
 	if (mailActOne) {
 		const b = await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; }) as { action?: unknown; mark?: unknown };
+		if (isAgent) return ownerOnly();
 		if (!isMailAction(b.action)) return json({ error: "action must be read, unread, archive, unarchive, trash, star or unstar" }, 400);
 		if (b.mark !== undefined && typeof b.mark !== "string") return json({ error: "mark must be the mark of the mail's card" }, 400);
-		const key = mailActOne[1]!, res = await mailAction(key, b.action, mailSyncDeps, typeof b.mark === "string" ? { mark: b.mark } : {});
+		const key = mailActOne[1]!;
+		if (b.action === "trash") {
+			const busy = stopMailSends([key]);
+			if (busy) return busy;
+		}
+		const res = await mailAction(key, b.action, mailSyncDeps, typeof b.mark === "string" ? { mark: b.mark } : {});
 		if (b.action === "trash") log(deleteLine("one", [{ key, ok: res.ok }]));
 		return res.ok ? json(res) : json({ error: res.note, ...(res.gone ? { gone: true } : {}), ...(res.newer ? { newer: true } : {}) }, res.newer ? 409 : 404);
 	}
-	// 삭제 on a mail card: the mail leaves dotz (record, list entry, counts, its notices and pending drafts); the real mailbox is not touched.
 	const mailDelete = req.method === "DELETE" && /^\/api\/mail\/([a-z0-9._-]+)$/.exec(url.pathname);
 	if (mailDelete) {
-		const key = mailDelete[1]!, ok = await removeMailLocal(key);
+		if (isAgent) return ownerOnly();
+		const key = mailDelete[1]!;
+		const busy = stopMailSends([key]);
+		if (busy) return busy;
+		const ok = await removeMailLocal(key);
 		log(deleteLine("legacy", [{ key, ok }]));
 		return ok ? json({ ok: true }) : json({ error: "이 메일을 찾지 못했어요" }, 404);
 	}

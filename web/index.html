@@ -10,10 +10,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preload" as="style" href="https://cdn.jsdelivr.net/gh/sun-typeface/SUIT/fonts/variable/woff2/SUIT-Variable.css" onload="this.onload=null;this.rel='stylesheet'">
-<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" onload="this.onload=null;this.rel='stylesheet'">
 <noscript>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/sun-typeface/SUIT/fonts/variable/woff2/SUIT-Variable.css">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap">
 </noscript>
 <link rel="manifest" href="/manifest.webmanifest?v=6">
 <script>
@@ -111,6 +111,9 @@
       <section class="view" id="v-home" hidden><div id="home-now"></div><div id="home-cards"></div><div id="home-ended"></div></section>
       <section class="view" id="v-project" hidden></section>
       <section class="view" id="v-projects" hidden></section>
+      <section class="view" id="v-spaces" hidden></section>
+      <section class="view fill" id="v-space" hidden></section>
+      <section class="view" id="v-network" hidden></section>
       <section class="view" id="v-notices" hidden></section>
       <section class="view fill" id="v-monitoring" hidden>
         <aside class="cv-side" id="mon-side" aria-label="{{shell.aria.monitoring_list}}"></aside>
@@ -132,6 +135,8 @@
           <div class="pausenote" id="pausenote" role="status" hidden></div>
           <div class="relaynote" id="relaynote" role="note" hidden></div>
           <div class="runline runstate" id="runline" hidden><span class="dot pri"></span><span class="rs-tx" id="runline-tx"></span><button class="btn text rs-go rs-subs" id="runline-subs" type="button" hidden></button></div>
+          <div class="sp-promo" id="sp-promo" hidden></div>
+          <div class="sp-ctx" id="sp-ctx-pill" hidden></div>
           <form class="sendrow" id="send">
             <div class="atray" id="atray" hidden></div>
             <input type="file" id="c-file" multiple hidden>

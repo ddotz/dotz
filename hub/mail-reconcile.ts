@@ -76,8 +76,11 @@ export function answerIn(messages: readonly MailThreadMessage[], own: ReadonlySe
 		if (!isOwnAddress(m.from, own) && (Number.isNaN(t) || t <= limit)) incoming = i;
 	});
 	if (incoming < 0) return undefined;
-	const reply = messages.slice(incoming + 1).find(m => isOwnAddress(m.from, own));
-	if (!reply) return undefined;
+	const after = messages.slice(incoming + 1);
+	const replyIdx = after.findLastIndex(m => isOwnAddress(m.from, own));
+	if (replyIdx < 0) return undefined;
+	if (after.slice(replyIdx + 1).some(m => !isOwnAddress(m.from, own))) return undefined;
+	const reply = after[replyIdx]!;
 	const t = threadDate(reply.date, now);
 	return Number.isNaN(t) ? "" : new Date(t).toISOString();
 }

@@ -5,6 +5,7 @@ import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./runtime/types.t
 export const COMPACT_DEADLINE_MS = 5 * 60_000;
 export const COMPACT_ABORT_GRACE_MS = 60_000;
 export const WAIT_ONLY_OWNER_DEADLINE_MS = 45_000;
+export const COMPACT_SLEEP_GAP_MS = 30_000;
 
 export type CompactionHost = {
 	who: string;
@@ -18,24 +19,37 @@ export type CompactionHost = {
 	restart: (why: string) => void;
 	compacted: () => void;
 	liveWorkers?: () => number;
+	tickMs?: number;
+	sleepGapMs?: number;
 };
 
 type Stage = "running" | "asked" | "gaveUp";
 
 /** The compaction policy of one orchestrator session: how a compaction is asked for, how its end is read, and what happens to one that never ends. */
 export function createCompaction(h: CompactionHost) {
+	const expectedTickMs = Math.max(0, h.tickMs ?? 60_000);
+	const sleepGapMs = h.sleepGapMs ?? COMPACT_SLEEP_GAP_MS;
 	let retried = false;
 	let checkCompacted = false;
 	let stage: Stage = "running";
 	let startedAt = 0;
 	let askedAt = 0;
+	let lastTickAt = 0;
+	let waitDueAt = 0;
 	let waitOnlyTimer: ReturnType<typeof setTimeout> | undefined;
 	const clearWaitTimer = (): void => {
 		clearTimeout(waitOnlyTimer);
 		waitOnlyTimer = undefined;
+		waitDueAt = 0;
 	};
 	const ctx = (): Ctx => h.orch.ctx;
 	const active = (): boolean => ctx().compaction.state === "queued" || ctx().compaction.state === "compacting";
+	const shiftTimestamps = (nowMs: number, shiftMs: number): void => {
+		startedAt = Math.min(nowMs, startedAt + shiftMs);
+		if (askedAt > 0) askedAt = Math.min(nowMs, askedAt + shiftMs);
+		const ahead = ctx().ahead;
+		if (ahead?.ownerWaitingAt) ahead.ownerWaitingAt = Math.min(nowMs, ahead.ownerWaitingAt + shiftMs);
+	};
 	const recycleWaitOnly = (): void => {
 		clearWaitTimer();
 		if (!h.proc() || ctx().compaction.state !== "compacting" || !ctx().ahead || stage === "gaveUp") return;
@@ -44,12 +58,34 @@ export function createCompaction(h: CompactionHost) {
 		log(`${h.who} ahead-of-time compaction blocked owner prompt for ${secs}s; recycling process to resume`);
 		h.restart(`ahead-of-time compaction did not finish within ${secs}s after owner prompt`);
 	};
+	const armWaitTimer = (delayMs: number): void => {
+		clearWaitTimer();
+		const ms = Math.max(1, delayMs);
+		waitDueAt = Date.now() + ms;
+		waitOnlyTimer = setTimeout(() => {
+			const nowMs = Date.now();
+			const over = nowMs - waitDueAt;
+			if (over > sleepGapMs) {
+				lastTickAt = nowMs;
+				shiftTimestamps(nowMs, over);
+				const ahead = ctx().ahead;
+				if (ahead?.ownerWaitingAt) {
+					const rem = WAIT_ONLY_OWNER_DEADLINE_MS - (nowMs - ahead.ownerWaitingAt);
+					if (rem > 0) return armWaitTimer(rem);
+				}
+			}
+			recycleWaitOnly();
+		}, ms);
+	};
 	const port: CompactPort = {
 		idle: () => h.orch.status === "idle" && !(h.liveWorkers?.() ?? 0),
 		compact: () => {
 			clearWaitTimer();
+			const nowMs = Date.now();
 			stage = "running";
-			startedAt = Date.now();
+			startedAt = nowMs;
+			askedAt = 0;
+			lastTickAt = nowMs;
 			h.proc()?.compact(h.instructions());
 		},
 		refreshUsage: () => h.proc()?.refreshUsage(),
@@ -57,7 +93,7 @@ export function createCompaction(h: CompactionHost) {
 		get waitOnly() { return Boolean(h.adapter()?.caps.restCompact); },
 		onOwnerWait: () => {
 			if (!port.waitOnly || waitOnlyTimer || ctx().compaction.state !== "compacting" || !ctx().ahead) return;
-			waitOnlyTimer = setTimeout(recycleWaitOnly, WAIT_ONLY_OWNER_DEADLINE_MS);
+			armWaitTimer(WAIT_ONLY_OWNER_DEADLINE_MS);
 		},
 	};
 	const mustCompact = (): boolean => h.adapter()?.caps.contextLimit === "compact" && ctx().tokens > h.compactAt();
@@ -67,6 +103,8 @@ export function createCompaction(h: CompactionHost) {
 		active,
 		reset: (): void => {
 			retried = false;
+			askedAt = 0;
+			lastTickAt = 0;
 			clearWaitTimer();
 		},
 		limit(rotateInstead: boolean): void {
@@ -83,6 +121,8 @@ export function createCompaction(h: CompactionHost) {
 		},
 		onEnd(ev: Extract<AgentEvent, { type: "compaction" }>): void {
 			clearWaitTimer();
+			askedAt = 0;
+			lastTickAt = 0;
 			if (ev.state === "done") {
 				retried = false;
 				checkCompacted = true;
@@ -98,21 +138,30 @@ export function createCompaction(h: CompactionHost) {
 			}
 		},
 		tick(): void {
+			const nowMs = Date.now();
 			const p = h.proc();
-			if (!p || ctx().compaction.state !== "compacting" || stage === "gaveUp") return;
-			if (port.waitOnly && ctx().ahead?.ownerWaitingAt && Date.now() - ctx().ahead!.ownerWaitingAt! >= WAIT_ONLY_OWNER_DEADLINE_MS) {
+			if (!p || ctx().compaction.state !== "compacting" || stage === "gaveUp") {
+				lastTickAt = nowMs;
+				return;
+			}
+			if (lastTickAt > 0) {
+				const delta = nowMs - lastTickAt;
+				if (delta > expectedTickMs + sleepGapMs) shiftTimestamps(nowMs, delta);
+			}
+			lastTickAt = nowMs;
+			if (port.waitOnly && ctx().ahead?.ownerWaitingAt && nowMs - ctx().ahead!.ownerWaitingAt! >= WAIT_ONLY_OWNER_DEADLINE_MS) {
 				return recycleWaitOnly();
 			}
-			const ran = Date.now() - startedAt;
+			const ran = nowMs - startedAt;
 			if (ran < COMPACT_DEADLINE_MS) return;
 			const minutes = Math.round(ran / 60_000);
 			if (stage === "running" && p.abortCompaction) {
 				stage = "asked";
-				askedAt = Date.now();
+				askedAt = nowMs;
 				log(`${h.who} compaction has run ${minutes} min; asking the runtime to cancel it`);
 				return p.abortCompaction();
 			}
-			if (stage === "asked" && Date.now() - askedAt < COMPACT_ABORT_GRACE_MS) return;
+			if (stage === "asked" && nowMs - askedAt < COMPACT_ABORT_GRACE_MS) return;
 			stage = "gaveUp";
 			log(`${h.who} compaction has run ${minutes} min with no answer; starting over in a new process`);
 			if (ctx().tokens > h.compactAt()) h.rotate();

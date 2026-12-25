@@ -5,7 +5,7 @@ import { parseDraftApproval } from "./draft-approval.ts";
 import { draftRecipientsRoute } from "./draft-recipients.ts";
 import { emit, onBroadcast } from "./events.ts";
 import { postMail, type MailDeps } from "./mail.ts";
-import { setReplies } from "./reply-actions.ts";
+import { setReplies, useReplies } from "./reply-actions.ts";
 import { resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
 import { listNotices, resetNoticesForTest } from "./notices.ts";
 import { askText, draftLintFailures } from "../features/reply-drafts/lib/flow.ts";
@@ -132,6 +132,7 @@ describe("only a pending mail draft", () => {
 	test("while a revise of the draft runs, a 받는 사람 or 참조 edit is refused with a Korean reason and changes nothing", async () => {
 		const rec = draft();
 		addDraft(rec);
+		const prev = useReplies();
 		setReplies({ held: () => undefined, revising: (ref: string) => ref === rec.id } as never);
 		try {
 			for (const body of [{ to: ["lee@example.com"] }, { cc: ["park@example.com"] }, { mode: "all" }]) {
@@ -143,7 +144,7 @@ describe("only a pending mail draft", () => {
 			expect(getDraft(rec.id)!.cc ?? []).toEqual([]);
 			expect(getDraft(rec.id)!.mode).toBe("reply");
 		} finally {
-			setReplies(undefined);
+			setReplies(prev);
 		}
 		expect((await post(rec.id, { to: ["lee@example.com"] })).status).toBe(200);
 	});
@@ -153,6 +154,7 @@ describe("only a pending mail draft", () => {
 		addDraft(rec);
 		const code = `CM${rec.id}`;
 		createStore(commentsDir(dataDir())).putDraft({ code, commentId: `cm:x:${rec.id}`, source: "x", thread: "t", text: "답글", status: "pending", created: 1, changes: [], clean: true, notes: [], mail: rec.id });
+		const prev = useReplies();
 		setReplies({ held: () => undefined, revising: (ref: string) => ref === code } as never);
 		try {
 			const r = await post(rec.id, { to: ["lee@example.com"] });
@@ -160,7 +162,7 @@ describe("only a pending mail draft", () => {
 			expect(((await r.json()) as { error: string }).error).toBe("지금 고치는 중이에요");
 			expect(getDraft(rec.id)!.to).toBe("kim@example.com");
 		} finally {
-			setReplies(undefined);
+			setReplies(prev);
 		}
 	});
 

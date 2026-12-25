@@ -166,8 +166,23 @@ const rows = (list: string[]) => [...list.slice(0, 3), ...(list.length > 3 ? [`�
 // A changed line shaped "<kind>: <rest>" ("새 이슈: owner/repo#12 ..."), and the item it names: an "owner/repo#n" reference, else the text after the kind.
 const KIND = /^([^:\n]{1,20}?):\s+(\S.*)$/;
 const ITEM_REF = /(?:^|\s)([\w.-]+\/[\w.-]+#\d+)(?=\s|$)/;
-// The text after the kind names an item only when it is more than one word ("서버 A: 정상" and "서버 B: 정상" are two servers).
-const itemKey = (l: string): string => ITEM_REF.exec(l)?.[1] ?? KIND.exec(l)?.[2]?.match(/^\S+\s+\S.*$/)?.[0] ?? l;
+const TIME_PREFIX = /^(?:(?:곧|잠시\s*후|임박)\s*[:·-]?\s*|(?:(?:\d+\s*시간\s*)?\d+\s*분|\d+\s*시간)\s*(?:뒤|후|전)(?:\s*[:·-])?\s*|(?:\d{4}[-/.])?\d{1,2}\/\d{1,2}(?:\([월화수목금토일]\))?(?:\s*[:·-])?\s*|\d{1,2}월\s*\d{1,2}일(?:\([월화수목금토일]\))?(?:\s*[:·-])?\s*|(?:오늘|내일|모레)(?:\([월화수목금토일]\))?(?:\s*[:·-])?\s*)/;
+function stripTimePrefixes(s: string): string {
+	let cur = s.trim();
+	for (;;) {
+		const next = cur.replace(TIME_PREFIX, "").trim();
+		if (next === cur || next.length < 2) break;
+		cur = next;
+	}
+	return cur;
+}
+const itemKey = (l: string): string => {
+	const ref = ITEM_REF.exec(l)?.[1];
+	if (ref) return ref;
+	const bare = stripTimePrefixes(l);
+	const body = KIND.exec(bare)?.[2]?.match(/^\S+\s+\S.*$/)?.[0];
+	return stripTimePrefixes(body ?? bare);
+};
 const kindOf = (l: string): string => KIND.exec(l)?.[1]?.split(" → ").pop() ?? "";
 // A removed line whose item is still among the added ones changed, it did not go (새 이슈 -> 이슈 갱신): it leaves the removed list, and the added
 // line names the kind it had ("새 이슈 → 이슈 갱신: ...").

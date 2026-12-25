@@ -85,6 +85,8 @@ let failed = new Map<string, string>();
 let failuresFile = "";
 let note: (line: string) => void = () => undefined;
 let didLoad = false;
+const PLUGIN_FILES_TTL_MS = 2_000;
+let pluginFilesCache: { dir: string; dirMtimeMs: number; at: number; files: Map<string, number> } | undefined;
 export const pluginsLoaded = (): boolean => didLoad;
 /** Where every loading process writes `failed`, so the doctor's night pass (its own process) can tell the owner which plugin is not loaded. */
 export const pluginFailuresFile = (dataDir: string): string => join(dataDir, "plugin-failures.json");
@@ -186,6 +188,7 @@ export async function loadPlugins(dataDir: string, log: (line: string) => void =
 	dropped = new Set();
 	failed = new Map();
 	failuresFile = pluginFailuresFile(dataDir);
+	pluginFilesCache = undefined;
 	const files = pluginFiles();
 	for (const [file, mtime] of files) {
 		seen.set(file, mtime);
@@ -200,22 +203,48 @@ export async function loadPlugins(dataDir: string, log: (line: string) => void =
 	if (loaded.length) log(`plugins: ${loaded.map(l => l.name).join(", ")}`);
 }
 
-/** The plugin files in pluginDir with their mtimes, in name order; none when the dir is missing. */
 function pluginFiles(): Map<string, number> {
+	let dirMtimeMs: number;
+	try {
+		dirMtimeMs = statSync(pluginDir).mtimeMs;
+	} catch {
+		pluginFilesCache = undefined;
+		return new Map();
+	}
+	const now = Date.now();
+	if (pluginFilesCache && pluginFilesCache.dir === pluginDir && pluginFilesCache.dirMtimeMs === dirMtimeMs && now - pluginFilesCache.at < PLUGIN_FILES_TTL_MS) {
+		if (pluginFilesCache.files.size === 0) return pluginFilesCache.files;
+		let allSame = true;
+		const updated = new Map<string, number>();
+		for (const [name, prevMtime] of pluginFilesCache.files) {
+			try {
+				const m = statSync(join(pluginDir, name)).mtimeMs;
+				updated.set(name, m);
+				if (m !== prevMtime) allSame = false;
+			} catch {
+				allSame = false;
+			}
+		}
+		if (allSame) return pluginFilesCache.files;
+		pluginFilesCache = { dir: pluginDir, dirMtimeMs, at: now, files: updated };
+		return updated;
+	}
 	const files = new Map<string, number>();
 	let names: string[];
 	try {
 		names = readdirSync(pluginDir).filter(isPluginFile).sort();
 	} catch {
+		pluginFilesCache = undefined;
 		return files;
 	}
 	for (const name of names) {
 		try {
 			files.set(name, statSync(join(pluginDir, name)).mtimeMs);
 		} catch {
-			// removed between readdir and stat: treated as gone
+			continue;
 		}
 	}
+	pluginFilesCache = { dir: pluginDir, dirMtimeMs, at: now, files };
 	return files;
 }
 

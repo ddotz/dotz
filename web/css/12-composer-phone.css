@@ -6,4 +6,6 @@
 @media (max-width: 639px) {
   .app { height: calc(100dvh - var(--kb, 0px)); }
   .sendrow textarea { max-height: max(calc(2.5em + 2 * var(--ta-pad)), min(calc(7.5em + 2 * var(--ta-pad)), calc(var(--vvh, 100dvh) * .4 - 72px))); overflow-y: auto; }
+  #cbar, .pane-chat .cbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #cbar::-webkit-scrollbar, .pane-chat .cbar::-webkit-scrollbar { display: none; }
 }

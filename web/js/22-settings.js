@@ -5,14 +5,9 @@ const FB_LAYERS = [
   { id: "workers", title: () => TX("common.subagent"), sub: TX("settings.fb.workers_sub"), cur: () => M.workers },
 ];
 const FB_KEYS = ["model", "when", "cap", "revert", "key_file", "base_url", "api", "enabled", "workers"];
-const FB_WHEN = { quota: TX("settings.fb.when.quota"), error: TX("settings.fb.when.error") };
 const fbStored = e => { const o = {}; for (const k of FB_KEYS) if (e[k] != null) o[k] = e[k]; return Object.keys(o).length === 1 ? o.model : o; };
-const fbBase = s => String(s || "").replace(/:(off|minimal|low|medium|high|xhigh|max|auto)$/, "");
 // The id a running process reports for an entry: an API-key entry runs as its own "<provider>-apikey" provider.
 const fbRunId = e => { const m = fbBase(e.model); if (!e.key_file) return m; const i = m.indexOf("/"); return `${m.slice(0, i)}-apikey${m.slice(i)}`; };
-const fbMoney = n => `$${I18N_LANG === "ko" ? (Number.isInteger(n) ? n : n.toFixed(2)) : n.toLocaleString(TX_LOCALE, { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
-const fbCapText = c => c.usd ? TX(c.period === "day" ? "settings.fb.cap.day_usd" : "settings.fb.cap.month_usd", { amount: fbMoney(c.usd) }) : TX(c.period === "day" ? "settings.fb.cap.day_tokens" : "settings.fb.cap.month_tokens", { n: Number(c.tokens), tokens: num(c.tokens) });
-let fbDragging = false;
 // A long model id breaks after its separators, not inside a word; the text itself stays the same.
 const fbNameParts = nm => nm.split(/(?<=[-/])/).flatMap((p, i) => (i ? [el("wbr"), p] : [p]));
 // Which account a subscription step runs on: its provider's 자동 전환 (and the account in use now) or 고정 (the pinned one), from the 계정
@@ -82,11 +77,11 @@ function fbKeysDialog() {
 }
 // One fallback step edited in place (owner 2026-10-20: "클릭하면 설정하는 부분에 해당 부분 옵션 띄우고 바로 수정가능하게"): clicking a
 // step opens its options right under it, kept as a draft across re-renders until 저장 writes the chain once or 취소 drops it.
-let fbOpen = null, fbKeys = null;
+let fbKeys = null;
 const fbSplit = m => { const s = String(m || ""), b = fbBase(s); return { base: b, level: s.length > b.length ? s.slice(b.length + 1) : "" }; };
 const fbDraftOf = e => ({ ...e, _cap: { period: (e.cap && e.cap.period) || "month", usd: (e.cap && e.cap.usd) || "", tokens: (e.cap && e.cap.tokens) || "" } });
 function fbOpenStep(layer, list, i) {
-  fbOpen = fbOpen && fbOpen.layer === layer && fbOpen.i === i ? null : { layer, i, draft: fbDraftOf(list[i]) };
+  fbSetOpen(fbOpen && fbOpen.layer === layer && fbOpen.i === i ? null : { layer, i, draft: fbDraftOf(list[i]) });
   if (fbOpen) api("/api/apikeys").then(k => { fbKeys = k; if (current === "models") renderModels(); }, () => {});
   renderModels();
 }
@@ -111,11 +106,11 @@ function fbEditor(L, F, list, i, move) {
     e.cap = cond && (u > 0 || t > 0) ? { period: _cap.period, ...(u > 0 ? { usd: u } : {}), ...(t > 0 ? { tokens: t } : {}) } : undefined;
     if (!cond) for (const k of ["when", "revert"]) delete e[k];
     if (!hub) delete e.key_file;
-    if (await fbSave(L.id, list.map((x, j) => (j === i ? e : x)))) { fbOpen = null; renderModels(); }
+    if (await fbSave(L.id, list.map((x, j) => (j === i ? e : x)))) { fbSetOpen(null); renderModels(); }
   });
   const remove = btn => busy(btn, async () => {
     const undo = { text: TX("settings.fb.deleted", { name: modelChipText(fbBase(list[i].model)) }), run: () => fbSave(L.id, list) };
-    if (await fbSave(L.id, list.filter((_, j) => j !== i), undo)) { fbOpen = null; renderModels(); }
+    if (await fbSave(L.id, list.filter((_, j) => j !== i), undo)) { fbSetOpen(null); renderModels(); }
   });
   return el("li", { class: "fbe", "aria-label": TX("settings.fb.edit_aria", { name: nm }) },
     el("div", { class: "fbe-grid" },
@@ -138,7 +133,7 @@ function fbEditor(L, F, list, i, move) {
       list.length > 1 ? el("button", { type: "button", class: "ib up", title: TX("settings.fb.up"), "aria-label": TX("settings.fb.up_aria", { name: nm }), disabled: i === 0, onclick: () => move(i, i - 1) }, icon("down")) : null,
       list.length > 1 ? el("button", { type: "button", class: "ib", title: TX("settings.fb.down"), "aria-label": TX("settings.fb.down_aria", { name: nm }), disabled: i === list.length - 1, onclick: () => move(i, i + 1) }, icon("down")) : null,
       el("span", { class: "sp" }),
-      el("button", { type: "button", class: "btn text", onclick: () => { fbOpen = null; renderModels(); } }, TX("common.cancel")),
+      el("button", { type: "button", class: "btn text", onclick: () => { fbSetOpen(null); renderModels(); } }, TX("common.cancel")),
       el("button", { type: "button", class: "btn pri", onclick: ev => save(ev.currentTarget) }, TX("common.save"))));
 }
 // The API key of a fallback entry: the owner pastes the key (hub/apikey-store.ts checks it once with the provider and keeps it
@@ -183,7 +178,7 @@ function fbDrag(grip, item, i, move) {
       const dx = m.clientX - x0, dy = m.clientY - y0;
       if (!moving) {
         if (Math.hypot(dx, dy) < 6) return;
-        moving = true; fbDragging = true; item.classList.add("drag");
+        moving = true; fbSetDragging(true); item.classList.add("drag");
         try { grip.setPointerCapture(ev.pointerId); } catch {}
       }
       item.style.transform = `translate(${dx}px,${dy}px)`;
@@ -196,7 +191,7 @@ function fbDrag(grip, item, i, move) {
       grip.removeEventListener("pointermove", drag); grip.removeEventListener("pointerup", end); grip.removeEventListener("pointercancel", end);
       if (!moving) return;
       item.classList.remove("drag"); item.style.transform = ""; chips.forEach(c => c.classList.remove("over"));
-      setTimeout(() => { fbDragging = false; }, 0);
+      setTimeout(() => { fbSetDragging(false); }, 0);
       if (to !== i) move(i, to);
     };
     grip.addEventListener("pointermove", drag); grip.addEventListener("pointerup", end); grip.addEventListener("pointercancel", end);
@@ -214,9 +209,9 @@ function fbParts(L) {
   const move = async (i, to) => {
     const n = list.slice(), wasOpen = open(i);
     n.splice(to, 0, n.splice(i, 1)[0]);
-    if (wasOpen) fbOpen.i = to;
+    if (wasOpen) fbSetOpenIdx(to);
     const ok = await fbSave(L.id, n);
-    if (!ok && wasOpen) { fbOpen = null; renderModels(); }
+    if (!ok && wasOpen) { fbSetOpen(null); renderModels(); }
   };
   const itemFor = (e, i) => {
     const nm = modelChipText(fbBase(e.model)), inUse = used.has(fbRunId(e)), on = e.enabled !== false;
@@ -245,7 +240,7 @@ function fbParts(L) {
     node.addEventListener("click", ev => { if (!ev.target.closest(".fb-sw, .fb-grip, .fb-keyoff") && !fbDragging) fbOpenStep(L.id, list, i); });
     return node;
   };
-  if (fbOpen && fbOpen.layer === L.id && fbOpen.i >= list.length) fbOpen = null;
+  if (fbOpen && fbOpen.layer === L.id && fbOpen.i >= list.length) fbSetOpen(null);
   const full = list.length >= ((M.fallbacks || {}).max || 6);
   // The usual case first in the add menu: the subscription ran out, so the same model goes on through an API key (only after a usage limit).
   const keyStep = F.conditions && prim && !list.some(x => x.key_file && fbBase(x.model) === prim);
@@ -255,7 +250,7 @@ function fbParts(L) {
     showMenu(ev.currentTarget, items, { value: "", onPick: v => {
       if (v === FB_ADD_KEY) fbKeyDialog({ model: prim }, file => file && fbSave(L.id, [...list, { model: prim, key_file: file, when: "quota" }]));
       else if (list.some(x => x.model === v && !x.key_file) || fbBase(v) === prim) toast(TX("settings.fb.exists"), true);
-      else { fbOpen = { layer: L.id, i: list.length, draft: fbDraftOf({ model: v }) }; fbSave(L.id, [...list, { model: v }]); }
+      else { fbSetOpen({ layer: L.id, i: list.length, draft: fbDraftOf({ model: v }) }); fbSave(L.id, [...list, { model: v }]); }
     } });
   } }, icon("add"), full ? TX("settings.fb.full") : TX("settings.fb.add"));
   const how = L.id === "workers" ? TX("settings.fb.how_workers")

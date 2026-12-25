@@ -414,4 +414,28 @@ describe("zeleCategoryThread fallback for Gmail-backed category sources", () => 
 		expect(mails.find(m => m.key === `general-${HEX2}.1`)?.reply).toBe("replied");
 		expect(mails.find(m => m.key === `score-${HEX1}.3`)?.reply).toBe("replied");
 	});
+
+	test("multi-turn thread with a non-owner follow-up after owner reply is not marked answered until owner replies again", async () => {
+		const followUp = thread(
+			[KIM, "2026-10-30T00:59:00Z"],
+			[`Me <${ME}>`, "2026-10-30T02:00:00Z"],
+			[KIM, "2026-10-30T03:00:00Z"],
+		);
+		const answeredAgain = thread(
+			[KIM, "2026-10-30T00:59:00Z"],
+			[`Me <${ME}>`, "2026-10-30T02:00:00Z"],
+			[KIM, "2026-10-30T03:00:00Z"],
+			[`Me <${ME}>`, "2026-10-30T04:00:00Z"],
+		);
+		const m1 = mail("MT1"), m2 = mail("MT2");
+		const s = setup([m1, m2], { threads: { MT1: followUp, MT2: answeredAgain } });
+		expect(await reconcileMails(s.deps, { limit: 10 })).toEqual({ checked: 2, replied: 1, notChecked: 0, skipped: 0, skippedBySource: {} });
+		expect(m1.reply).toBe("needs");
+		expect(m2.reply).toBe("replied");
+		expect(movedOn(
+			[{ from: KIM, date: "2026-10-30T00:59:00Z" }, { from: `Me <${ME}>`, date: "2026-10-30T02:00:00Z" }, { from: KIM, date: "2026-10-30T03:00:00Z" }],
+			new Set([ME]),
+			"2026-10-30T01:00:00Z",
+		)).toBe("newer");
+	});
 });

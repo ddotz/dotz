@@ -80,6 +80,9 @@ addEventListener("unhandledrejection", e => __demoLog.errors.push(String(e.reaso
       <section class="view" id="v-home" hidden><div id="home-now"></div><div id="home-cards"></div><div id="home-ended"></div></section>
       <section class="view" id="v-project" hidden></section>
       <section class="view" id="v-projects" hidden></section>
+      <section class="view" id="v-spaces" hidden></section>
+      <section class="view fill" id="v-space" hidden></section>
+      <section class="view" id="v-network" hidden></section>
       <section class="view" id="v-notices" hidden></section>
       <section class="view fill" id="v-monitoring" hidden>
         <aside class="cv-side" id="mon-side" aria-label="{{shell.aria.monitoring_list}}"></aside>
@@ -102,6 +105,8 @@ addEventListener("unhandledrejection", e => __demoLog.errors.push(String(e.reaso
           <div class="pausenote" id="pausenote" role="status" hidden></div>
           <div class="relaynote" id="relaynote" role="note" hidden></div>
           <div class="runline runstate" id="runline" hidden><span class="dot pri"></span><span class="rs-tx" id="runline-tx"></span><button class="btn text rs-go rs-subs" id="runline-subs" type="button" hidden></button></div>
+          <div class="sp-promo" id="sp-promo" hidden></div>
+          <div class="sp-ctx" id="sp-ctx-pill" hidden></div>
           <form class="sendrow" id="send">
             <div class="atray" id="atray" hidden></div>
             <input type="file" id="c-file" multiple hidden>

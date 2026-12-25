@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { MAY_HAVE_GONE_OUT, type SendLook } from "../approval-send.ts";
 import { cfg, DATA_DIR, log } from "../config.ts";
 import { sentReplyRefs } from "../mail.ts";
-import { listDrafts, unlessUnreadable } from "../reply-mail.ts";
+import { claimHolder } from "../draft-claim.ts";
+import { claimFile, listDrafts, unlessUnreadable } from "../reply-mail.ts";
 import { broadcast } from "../events.ts";
 import { resolveName } from "../machine-name.ts";
 import { settleSoon } from "../notices-drafts.ts";
@@ -71,17 +72,15 @@ export const commentOriginalOf = (code: string) => commentOriginal(engine.store,
 export const commentNeeds = () => engine.needs();
 export const commentSentToday = (now?: number) => engine.sentToday(now);
 export const commentConnectionIssues = (timeZone?: string) => engine.connectionIssues(timeZone);
-/** On boot: a reply left `sending` by the run that stopped ends unsure (recover.ts): only proof read back from the platform or the owner's own pick ends it. */
-export const commentSettleSending = (): number => engine.leaveUnsure();
-/** Every sweep: a reply left `sending` by a sender that is gone (older than the send CLI's limit, no live claim) ends unsure too. */
+export const commentSettleSending = (): number => engine.leaveUnsure({ live: r => claimHolder(commentClaimFile(r.draft)) === "live" || (!!r.mailWith && claimHolder(claimFile(r.mailWith)) === "live"), boot: true });
 export const commentClaimFile = (draft: string): string => join(commentsDir(DATA_DIR), "sending", draft);
 export const commentSettleStale = (live: (draft: string) => boolean): number => engine.leaveUnsure({ live: r => live(r.draft) });
 export const commentProveSends = () => engine.proveSends();
-/** How the last send of comment draft `code` ended, when the store knows. */
 export function commentSendOutcome(code: string): Exclude<SendLook, { state: "alive" }> | undefined {
-	const reply = engine.store.replies().find(r => r.draft === code);
+	const reply = engine.store.replies().filter(r => r.draft === code).at(-1);
 	const draft = engine.store.drafts().find(d => d.code === code);
 	if ((reply?.state === "sent" || draft?.status === "sent") && !(draft && mailOwed(engine, draft))) return { state: "sent" };
+	if (reply?.state === "sent" && reply.mail?.state === "failed" && reply.mail.sent === "no") return { state: "failed", text: reply.mail.text || MAY_HAVE_GONE_OUT };
 	if (reply?.state === "unsure") return { state: "unsure", text: reply.reason ?? POST_UNKNOWN };
 	return reply?.state === "failed" ? { state: "failed", text: reply.reason ?? MAY_HAVE_GONE_OUT } : undefined;
 }

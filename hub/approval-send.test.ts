@@ -566,4 +566,88 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 			{ numRuns: 150 },
 		);
 	});
+
+	test("P0-2: partial comment+mail failure rewrites scheduled auto-retry action to send-mail / send-mail-as-is", async () => {
+		for (const [initial, expectedRetry] of [["send", "send-mail"], ["send-as-is", "send-mail-as-is"]] as const) {
+			const argvs: string[][] = [];
+			const marked: Array<{ action: string; mark: string }> = [];
+			const timers: Array<() => void> = [];
+			let attempt = 0;
+			const s = createApprovalSender({
+				kind: () => ({ kind: "comment", lane: "comment:yt" }),
+				run: async argv => {
+					argvs.push(argv);
+					attempt++;
+					if (attempt === 1) return { code: 1, out: `${said({ sent: "yes", part: "reply" })}\n${said({ sent: "no", part: "mail", code: "offline", detail: "네트워크 끊김" })}` };
+					return { code: 0, out: said({ sent: "yes", part: "mail" }) };
+				},
+				mark: (j, mark) => marked.push({ action: j.action, mark }),
+				after: (_ms, fn) => timers.push(fn),
+				report: () => {},
+				log: () => {},
+			});
+			s.enqueue({ ref: "DC01", conv: "comment:yt", action: initial, title: "이 답글 올릴까요? (DC01)" });
+			await s.idle();
+			expect(s.results()[0]).toMatchObject({ state: "failed", safeToAuto: true });
+			expect(timers).toHaveLength(1);
+			timers.shift()!();
+			await s.idle();
+			expect(s.results()[0]).toMatchObject({ state: "sent" });
+			expect(argvs[1]).toContain("--only");
+			expect(argvs[1]).toContain("mail");
+			if (initial === "send-as-is") expect(argvs[1]).toContain("--as-is");
+			expect(marked.filter(m => m.mark === "go").map(m => m.action)).toEqual([initial, expectedRetry]);
+		}
+	});
+
+	test("P1-6: file_pending auto-retry advances hash when a wanted file lands and still refuses changed on unrelated edits", async () => {
+		let fp = "hash-v1";
+		let wantedLanded = false;
+		const timers: Array<() => void> = [];
+		const goHashes: Array<string | undefined> = [];
+		let calls = 0;
+		const s = createApprovalSender({
+			kind: () => ({ kind: "mail", lane: "mail:zele" }),
+			fingerprint: () => fp,
+			wantedFiles: () => ["brief.pdf"],
+			hashWithWanted: (_ref, hash, wantFiles) => (wantedLanded && hash === "hash-v1" && wantFiles.includes("brief.pdf") ? "hash-v1-with-file" : undefined),
+			run: async () => {
+				calls++;
+				if (calls === 1) return { code: 1, out: said({ sent: "no", code: "file_pending" }) };
+				return { code: 0, out: said({ sent: "yes" }) };
+			},
+			mark: (j, mark) => { if (mark === "go") goHashes.push(j.hash); },
+			after: (_ms, fn) => timers.push(fn),
+			report: () => {},
+			log: () => {},
+		});
+		s.enqueue({ ref: "RFILE1", conv: "mail:k1", action: "send", title: "보낼까요? (RFILE1)", hash: "hash-v1" });
+		await s.idle();
+		expect(s.results()[0]).toMatchObject({ state: "failed", safeToAuto: true });
+		wantedLanded = true;
+		fp = "hash-v1-with-file";
+		timers.shift()!();
+		await s.idle();
+		expect(s.results()[0]).toMatchObject({ state: "sent" });
+		expect(goHashes).toEqual(["hash-v1", "hash-v1-with-file"]);
+
+		const timers2: Array<() => void> = [];
+		let fp2 = "hash-a";
+		const s2 = createApprovalSender({
+			kind: () => ({ kind: "mail", lane: "mail:zele" }),
+			fingerprint: () => fp2,
+			wantedFiles: () => ["brief.pdf"],
+			hashWithWanted: () => undefined,
+			run: async () => ({ code: 1, out: said({ sent: "no", code: "file_pending" }) }),
+			after: (_ms, fn) => timers2.push(fn),
+			report: () => {},
+			log: () => {},
+		});
+		s2.enqueue({ ref: "RFILE2", conv: "mail:k2", action: "send", title: "보낼까요? (RFILE2)", hash: "hash-a" });
+		await s2.idle();
+		fp2 = "hash-edited-body";
+		timers2.shift()!();
+		await s2.idle();
+		expect(s2.results()[0]).toMatchObject({ state: "failed", reason: { code: "changed" }, safeToAuto: false });
+	});
 });

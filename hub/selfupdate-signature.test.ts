@@ -246,3 +246,16 @@ for (const kind of ["git", "tarball"] as const) {
 		rmSync(s.root, { recursive: true, force: true });
 	});
 }
+
+test("git: autoCheck caches verified (tag, sha) signature so repeated checks do not re-verify 60x before nightly slot", async () => {
+	const s = scene("git");
+	const tag = release(s);
+	const o = s.opts({ signatures: "enforce", alert: undefined });
+	for (let i = 0; i < 4; i++) {
+		const c = await autoCheck(o, undefined, false);
+		expect(c.signature).toMatchObject({ tag, status: "verified", signer: "dotz-release" });
+	}
+	const sigLines = logs(s).split("\n").filter(l => l.includes(`signature: ${tag} signer=dotz-release result=verified`));
+	expect(sigLines).toHaveLength(1);
+	rmSync(s.root, { recursive: true, force: true });
+});

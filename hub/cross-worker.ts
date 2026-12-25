@@ -497,8 +497,9 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 		if (finalText && !run.output) run.output = capOutput(finalText);
 		if (resume && sessionKey && run.status !== "done") sessions.delete(sessionKey);
 		if (run.output && run.output.length > DEFAULT_INLINE_CHARS) formatCrossWorkerResult(run);
-		emitSubagent(run.status, capturedSession ? { transcript: capturedSession } : {});
-		log(`cross-worker ${run.id} ${run.status} (${runtimeId}, ${run.model})`);
+		const failIntent = (run.status === "failed" || run.status === "aborted") && run.error ? `error: ${run.error}` : undefined;
+		emitSubagent(run.status, { ...(capturedSession ? { transcript: capturedSession } : {}), ...(failIntent ? { intent: failIntent } : {}) });
+		log(`cross-worker ${run.id} ${run.status} (${runtimeId}, ${run.model})${run.error ? `: ${run.error}` : ""}`);
 		drainQueue();
 	}
 

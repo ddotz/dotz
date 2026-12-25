@@ -205,4 +205,22 @@ describe("upload chip", () => {
 			await waitFor(v, `!!(${snack})`, 3000);
 		});
 	});
+
+	test("0-byte files are rejected, pasted extensionless images get upNamed, upPct guards 0 size, drfKept matches stagedName, and fileLines handles inline fences", async () => {
+		const v = await fresh();
+		expect(await ev(v, `upPct({ sent: 0, size: 0 })`)).toBe(0);
+		expect(await ev(v, `drfKept("\\u202ereport\\u200b.pdf")`)).toBe("report.pdf");
+		expect(await ev(v, `drfKept("...")`)).toBe("file");
+		expect(await ev(v, `drfKept("a".repeat(120) + "." + "x".repeat(20)).length`)).toBe(116);
+		expect(await ev(v, `fileLines("\`\`\`inline\`\`\`\\n[file] /tmp/ok.png\\n\`\`\`\\n[file] /tmp/skip.png\\n\`\`\`").files.map(f => f.path)`)).toEqual(["/tmp/ok.png"]);
+
+		await run(v, `addFiles([new File([], "empty.txt", { type: "text/plain" })])`);
+		await waitFor(v, `document.querySelectorAll(".snack").length > 0`);
+		expect(await ev(v, `ATT.length`)).toBe(0);
+		expect(await ev(v, `XHRS.length`)).toBe(0);
+
+		await run(v, `addFiles([new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "", { type: "image/png" })])`);
+		await waitFor(v, `ATT.length === 1 && XHRS.length === 1`);
+		expect(await ev(v, `ATT[0].name.endsWith(".png")`)).toBe(true);
+	});
 });

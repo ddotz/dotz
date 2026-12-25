@@ -607,6 +607,8 @@ describe("sending one part of the card (send --only)", () => {
 		expect((await runComments(["send", d.code], t.engine, t.inbox)).code).toBe(1);
 		delete o.failSend;
 		const again = ["send", d.code, "--only", "mail", "--retry"];
+		expect((await runComments(again, t.engine, t.inbox)).code).toBe(1);
+		await pick(t, d.code, 1, NOW + 6000);
 		const r = await runComments(again, t.engine, t.inbox);
 		expect(r.code).toBe(0);
 		expect(t.log).toEqual(["compose M1", "reply", "send M1", "send M1 retry"]);
@@ -621,9 +623,19 @@ describe("sending one part of the card (send --only)", () => {
 		const d = await withMail(t);
 		appendSealed(t.inbox, { ts: new Date(NOW + 6000).toISOString(), kind: "message", source: "web", text: "4) 이대로 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 4, label: "이대로 보내기", hash: await shownHash(t.engine, d.code) }] });
 		expect((await runComments(["send", d.code, "--as-is"], t.engine, t.inbox)).code).toBe(1);
+		appendSealed(t.inbox, { ts: new Date(NOW + 7000).toISOString(), kind: "message", source: "web", text: "4) 이대로 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 4, label: "이대로 보내기", hash: await shownHash(t.engine, d.code) }] });
 		const r = await runComments(["send", d.code, "--only", "mail", "--retry"], t.engine, t.inbox);
 		expect(r.code).toBe(1);
 		expect(t.log).toEqual(["compose M1", "reply", "send M1 as-is", "send M1 as-is retry"]);
+	});
+
+	test("a posted reply picked as 메일만 이대로 보내기 sends only the mail with --as-is", async () => {
+		const t = setup({ issues: ["본문에 파일을 보낸다고 썼지만 첨부파일이 없어요"] });
+		const d = await withMail(t);
+		appendSealed(t.inbox, { ts: new Date(NOW + 6000).toISOString(), kind: "message", source: "web", text: "메일만 이대로 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 0, label: "메일만 이대로 보내기", hash: await shownHash(t.engine, d.code) }] });
+		const r = await runComments(["send", d.code, "--only", "mail", "--as-is"], t.engine, t.inbox);
+		expect(r.code).toBe(0);
+		expect(t.log).toEqual(["compose M1", "send M1 as-is"]);
 	});
 
 	test("a posted reply picked as plain 보내기 whose mail failed: the retry sends without as-is", async () => {
@@ -631,6 +643,7 @@ describe("sending one part of the card (send --only)", () => {
 		const d = await withMail(t);
 		await pick(t, d.code, 1);
 		expect((await runComments(["send", d.code], t.engine, t.inbox)).code).toBe(1);
+		await pick(t, d.code, 1, NOW + 6000);
 		expect((await runComments(["send", d.code, "--only", "mail", "--retry"], t.engine, t.inbox)).code).toBe(1);
 		expect(t.log).toEqual(["compose M1", "reply", "send M1", "send M1 retry"]);
 	});
@@ -659,6 +672,8 @@ describe("sending one part of the card (send --only)", () => {
 		delete o.failReply;
 		process.env.DOTZ_GATEWAY_SEND = "1";
 		try {
+			expect((await runComments(["send", d.code, "--retry"], t.engine, t.inbox)).code).toBe(1);
+			await pick(t, d.code, 1, NOW + 6000);
 			const retried = await runComments(["send", d.code, "--retry"], t.engine, t.inbox);
 			expect(retried.code).toBe(0);
 			expect(outcomeOf({ code: retried.code, out: retried.lines.join("\n") })).toEqual({ sent: "yes" });

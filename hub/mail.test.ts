@@ -564,4 +564,14 @@ describe("the sent folder and the reply state", () => {
 		expect(mailByKey(b.key)?.reply).toBeUndefined();
 		expect(offered).toContainEqual({ key: b.key, needs: false });
 	});
+
+	test("answeredBy normalizes Gmail/plus addresses, compares Date.parse across timezones, and ignores (제목 없음)", async () => {
+		const { deps } = fakes(false);
+		const a = uid("norm"), noSub = uid("nosub");
+		await postMail({ source: "zele", id: a, subject: "계약 확인", from: "Kim <k.im+billing@gmail.com>", at: "2026-10-24T10:00:00+09:00" }, deps);
+		await postMail({ source: "zele", id: noSub, subject: "(제목 없음)", from: "lee@example.com", at: "2026-10-24T01:00:00Z" }, deps);
+		expect(answeredBy({ subject: "Re: 계약 확인", to: "kim@googlemail.com", at: "2026-10-24T02:00:00Z" })).toContain(mailKey("zele", a));
+		expect(answeredBy({ subject: "Re: 계약 확인", to: "kim@gmail.com", at: "2026-10-24T00:30:00Z" })).not.toContain(mailKey("zele", a));
+		expect(answeredBy({ subject: "(제목 없음)", to: "lee@example.com", at: "2026-10-24T05:00:00Z" })).toEqual([]);
+	});
 });

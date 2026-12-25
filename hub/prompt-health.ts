@@ -277,6 +277,13 @@ export function ruleCard(c: { rule: string; guard: string; shown: string; change
 		"recommend-mark": m.promptGuardRecommendMark,
 		"telemetry-off": m.promptGuardTelemetryOff,
 		"project-forbid-write": m.promptGuardProjectForbidWrite,
+		"keepalive-no-tools": m.promptGuardKeepaliveNoTools,
+		"settings-conv-block": m.promptGuardSettingsConvBlock,
+		"peer-handoff-no-bounce": m.promptGuardPeerHandoffNoBounce,
+		"chrome-app-deny": m.promptGuardChromeAppDeny,
+		"secret-scan": m.promptGuardSecretScan,
+		"net-session-isolation": m.promptGuardNetSessionIsolation,
+		"lane-gh-merge": m.promptGuardLaneGhMerge,
 	};
 	return {
 		evidence: evidenceLines([...editLines(t.ruleKind, c.shown, c.change), m.promptGuard(words[c.rule] ?? c.guard, c.guard)], t.more),

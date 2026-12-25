@@ -376,5 +376,12 @@
   "home.hub.empty_chat": "Open chat",
   "home.hub.remove_att": "Remove attachment",
   "home.hub.orig_post": "Post",
-  "home.hub.linked_mail": "Linked email draft"
+  "home.hub.linked_mail": "Linked email draft",
+  "home.hub.network_pending": {
+    "one": "{n} pending network request",
+    "other": "{n} pending network requests"
+  },
+  "home.hub.next": "Next item",
+  "home.hub.prev": "Previous item",
+  "home.hub.space_followup": "Space follow-up · {title}"
 }

@@ -21,7 +21,7 @@ type FeatureDir = {
 	stage: string;
 	enabled: boolean;
 	appliesTo: Applies;
-	deny: { pattern: string; reason: string; line: number }[];
+	deny: { pattern: string; reason: string; line: number; re: RegExp }[];
 	body: string;
 	setup?: string;
 	/** Length of `setup:` before `{repo}` expansion so long checkout paths never collapse an inline setup. */
@@ -100,14 +100,14 @@ function loadOne(dir: string, id: string, origin: FeatureDir["origin"]): Feature
 	const applies = (meta.applies_to || "all") as Applies;
 	if (!APPLIES.includes(applies)) return `applies_to "${meta.applies_to}"은(는) ${APPLIES.join(" | ")} 중 하나여야 해요`;
 	if (meta.enabled !== undefined && !/^(true|false)$/.test(meta.enabled)) return `enabled는 true 또는 false여야 해요 (지금 "${meta.enabled}")`;
-	const deny = p.deny.filter(d => {
+	const deny: { pattern: string; reason: string; line: number; re: RegExp }[] = [];
+	for (const d of p.deny) {
 		try {
-			new RegExp(d.pattern, "i");
-			return true;
+			deny.push({ ...d, re: new RegExp(d.pattern, "i") });
 		} catch {
-			return false;
+			continue;
 		}
-	});
+	}
 	let watch: Record<string, any> | undefined;
 	let schedule: Record<string, any> | undefined;
 	try {
@@ -235,11 +235,10 @@ export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", w
 	return `## Features (shipped ones from ${SHIPPED_ROOT}, the owner's own from ${featuresRoot(dataDir)}; same weight as the owner rules above)\n\n${body.trim()}${recipes ? `\n\n${recipes}` : ""}`;
 }
 
-// Same matching as the RULES.md "- deny:" lines (case-insensitive regex on the whole command).
 export function blockedByFeatures(dataDir: string, command: string, warn?: (msg: string) => void): { reason: string; id: string } | undefined {
 	for (const f of loadFeatureDirs(dataDir, warn).features) {
 		if (!f.enabled) continue;
-		for (const d of f.deny) if (new RegExp(d.pattern, "i").test(command)) return { reason: d.reason, id: f.id };
+		for (const d of f.deny) if (d.re.test(command)) return { reason: d.reason, id: f.id };
 	}
 	return undefined;
 }

@@ -20,4 +20,21 @@ describe("systemDeny: the dotz command", () => {
 		expect(systemDeny("launchctl kickstart -k gui/501/dev.dotz.gateway")).toBeDefined();
 		expect(systemDeny("pkill -f hub/main")).toBeDefined();
 	});
+
+	test("launching Google Chrome.app is refused while headless Chromium and Aside stay allowed", () => {
+		for (const cmd of [
+			'open -a "Google Chrome" https://example.com',
+			'open -g -a "Google Chrome.app"',
+			"open /Applications/Google\\ Chrome.app",
+			'"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222',
+			`osascript -e 'tell application "Google Chrome" to activate'`,
+		]) expect(systemDeny(cmd)).toContain("Google Chrome.app");
+
+		for (const cmd of [
+			"chromium --headless --dump-dom https://example.com",
+			"/opt/cache/ms-playwright/chromium-1148/chrome-mac/Chromium.app/Contents/MacOS/Chromium --headless",
+			"open -g -j -a Aside",
+			'grep "Google Chrome" hub/systemdeny.ts',
+		]) expect(systemDeny(cmd)).toBeUndefined();
+	});
 });

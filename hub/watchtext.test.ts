@@ -246,3 +246,15 @@ test("a lost provider login is recognised with or without a channel tag or a nam
 	expect(loginLost("[ch:1570000000000000001] 샘플-2: 오늘 점검은 잘 끝났어요")).toBe(false);
 	expect(loginLost("로그인이 풀려서 일이 멈췄어요는 문구를 인용한 글이에요")).toBe(false);
 });
+
+test("calendar events transitioning from date prefix to countdown do not emit false 사라졌어요 alerts", () => {
+	const prev = "12/25(금) 14:00 팀 미팅\n12/25(금) 16:00 치과 예약";
+	const now = "곧: 45분 뒤 14:00 팀 미팅\n12/25(금) 16:00 치과 예약";
+	const d = describeOutput(now, { prev });
+	expect(d.text).not.toContain("사라졌어요");
+	expect(d.text).toContain("곧: 45분 뒤 14:00 팀 미팅");
+	expect(d.title).not.toContain("사라진 항목");
+
+	const d2 = describeOutput("45분 뒤 14:00 팀 미팅", { prev: "12/25(금) 14:00 팀 미팅" });
+	expect(d2.text).not.toContain("사라졌어요");
+});

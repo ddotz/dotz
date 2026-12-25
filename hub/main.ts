@@ -81,6 +81,7 @@ import { createWatchSummarizer } from "./watchsummary.ts";
 import { clearTrackedTimers, runShutdown, stopWorkBusy, trackTimer } from "./shutdown.ts";
 import { addWatch, allWatches, approveWatch, isWatchIssue, setHealedHandler, setHealHandler, setWatchGate, startWatches, stopWatches, type Watch, wakeTarget } from "./watch.ts";
 import { watchIssuePost } from "./watch-ask.ts";
+import { notifySpacesForWatch } from "./spaces-refresh.ts";
 import { watchOwner } from "./app-features.ts";
 import { blockedByOff, newsMuted, watchOff } from "./app-off.ts";
 import { loadPlugins, pluginClaim, pluginMailThread, pluginThread, startPlugins } from "./plugins.ts";
@@ -98,7 +99,7 @@ import { appAccountOf, readMailBody, webmailSite, zeleHistory } from "../feature
 import { installSentMail, realRunner, refreshPairs } from "../features/reply-drafts/lib/tone.ts";
 import { defaultCall } from "./reply-mail.ts";
 import { gatewayAnswerJudge, setAnswerJudge, triggerOutgoingCheck } from "./answered-by-new-mail.ts";
-import { checkOpenDraftExternal, notifyAnsweredDraft, notifyClosedMailDrafts } from "./reply-wire.ts";
+import { checkOpenDraftExternal, notifyAnsweredDraft, notifyClosedMailDrafts, sender } from "./reply-wire.ts";
 import { loadSettings } from "../features/reply-drafts/lib/settings.ts";
 import { setFollowupWake } from "./followup.ts";
 import { startHostSweep } from "./runtime/omo-hosts.ts";
@@ -115,7 +116,9 @@ import { inboxText, bursts, intake, flush, answerCommand, QUEUE_SWEEP_MS, flushQ
 import { laneRelay, installLaneHandlers } from "./lanewire.ts";
 import { mailAction } from "./mail-sync.ts";
 import { recoverOriginalDeletes } from "./mail-delete.ts";
-import { applyMailStates, deliverAnswer, mailOriginal, mailSyncDeps, makeRoute, startStallSweep, stateWaitlist, webAccess } from "./routes.ts";
+import { applyMailStates, deliverAnswer, mailOriginal, mailSyncDeps, makeRoute, netAutoReply, startStallSweep, stateWaitlist, webAccess } from "./routes.ts";
+import { startNetworkBackgroundSync } from "./net-transport.ts";
+import { createRelayEnvelopeHandler } from "./routes-network.ts";
 import { onHangUp } from "./routes-util.ts";
 import { waitlistSweep } from "./waitlist.ts";
 import { appProxySocket } from "./app-proxy.ts";
@@ -133,6 +136,10 @@ import { draftHandled } from "./draft-handled.ts";
 import { syncCardFiles } from "./draft-attach.ts";
 import { setManualReplyHook } from "./mail-manual.ts";
 import { useReplies } from "./reply-actions.ts";
+
+const pathDirs = (process.env.PATH ?? "").split(":").filter(Boolean);
+for (const d of ["/usr/sbin", "/sbin"]) if (!pathDirs.includes(d)) pathDirs.push(d);
+process.env.PATH = pathDirs.join(":");
 
 // 앱 기억 (hub/app-settings.ts applyMemory): a bot answer that keeps an app's attach folder or follow-up rule is stored at once, in whatever
 // conversation the owner said it; other setting changes stay a card the owner applies.
@@ -228,16 +235,19 @@ const unansweredWatch = createUnansweredWatch({
 	target: mailTarget,
 	log,
 }, { file: join(DATA_DIR, "mail-unanswered.json"), everyMs: MAIL_RECONCILE_EVERY_MS });
-let lastReconcileLine = "";
-const reconcileLog = (r: ReconcileResult | undefined) => {
-	const line = r && reconcileSummary(r);
-	if (!line) return;
-	const noop = r.replied === 0;
-	if (noop && line === lastReconcileLine) return;
-	lastReconcileLine = noop ? line : "";
-	log(line);
-};
-const reconcileMails = (limit: number) => withMailBatch(() => mailReconciler.run(limit)).then(r => (reconcileLog(r), r));
+function makeReconcileLog() {
+	let last = "";
+	return (r: ReconcileResult | undefined) => {
+		const line = r && reconcileSummary(r);
+		if (!line) return;
+		const noop = r.replied === 0;
+		if (noop && line === last) return;
+		last = noop ? line : "";
+		log(line);
+	};
+}
+const mailReconcileLog = makeReconcileLog(), openDraftReconcileLog = makeReconcileLog();
+const reconcileMails = (limit: number) => withMailBatch(() => mailReconciler.run(limit)).then(r => (mailReconcileLog(r), r));
 const settleSweep = () => {
 	settleSends();
 	// Questions past their answer time close here, in the pass that already settles handled drafts: no timer of their own.
@@ -249,7 +259,7 @@ const settleSweep = () => {
 const startupSettled = settleSweep();
 const HANDLED_SWEEP_MS = 30_000;
 const watchUnanswered = () => void unansweredWatch.tick()?.catch(e => log(`mail unanswered failed: ${(e as Error).message}`));
-trackTimer("mail and approval sweep", setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(reconcileLog).catch(e => log(`open draft reconcile failed: ${(e as Error).message}`)).then(() => withMailBatch(() => mailReconciler.tick())).then(reconcileLog).catch(e => log(`mail reconcile failed: ${(e as Error).message}`)).then(watchUnanswered).then(settleSweep).then(() => approvals.releaseAll()).catch(e => log(`approval queue sweep failed: ${(e as Error).message}`)), HANDLED_SWEEP_MS));
+trackTimer("mail and approval sweep", setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(openDraftReconcileLog).catch(e => log(`open draft reconcile failed: ${(e as Error).message}`)).then(() => withMailBatch(() => mailReconciler.tick())).then(mailReconcileLog).catch(e => log(`mail reconcile failed: ${(e as Error).message}`)).then(watchUnanswered).then(settleSweep).then(() => approvals.releaseAll()).catch(e => log(`approval queue sweep failed: ${(e as Error).message}`)), HANDLED_SWEEP_MS));
 // Start: once, after the sweep above settled what it can (the migration of replies sent from outside dotz).
 void startupSettled.then(() => reconcileMails(MAIL_RECONCILE_AT_START)).catch(e => log(`mail reconcile failed: ${(e as Error).message}`));
 installLaneHandlers();
@@ -588,7 +598,8 @@ startRunWatch(target => {
 	return o.status === "rate-limited" && o.pauseKind === "rate";
 }, scheduleChannel);
 syncRoutineSchedules();
-startReflection(process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createOrchestrator, () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock, alert);
+const stopReflection = startReflection(process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createOrchestrator, () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock, alert, text => out("worklog", msg().scheduleCheckLine(text.replace(/\s+/g, " ").slice(0, 300)), undefined, { source: "gateway", wk: "check" }));
+const netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply }), onError: err => log(`network sync: ${err}`) });
 startDayNote();
 for (const l of telemetryOff()) log(l);
 for (const l of installDotzCommand({ dir: DATA_DIR, pkg: join(import.meta.dir, ".."), bun: Bun.which("bun") ?? process.execPath, home: HOME, expose: DATA_DIR === join(HOME, ".dotz"), shell: process.env.SHELL })) log(l);
@@ -636,6 +647,7 @@ const watchRoute = (w: Watch) => {
 	return typeof own === "boolean" ? { discord_route: own } : {};
 };
 startWatches((w, reason, output, prev, info, down) => {
+	notifySpacesForWatch(DATA_DIR, w.name, broadcast);
 	if (w.to === "orchestrator") {
 		const event = watchWakeEvent(w, reason, output, prev);
 		const quiet = wakeOnly(w, reason, orchestratorAvailable());
@@ -686,17 +698,19 @@ function shutdown(): Promise<never> {
 				stopLaneResumeSweep();
 				shutdownCrossWorkers();
 				shutdownLanes();
+				for (const c of convs.conversations()) c.o.stop();
 				stopOrchestrator();
 			},
 		},
 		// A reply still in its rewrite is waited for, then lands with the original text in the outbox or the unsent ledger.
 		{ name: "remote desktop", run: () => desk.stop() },
 		{ name: "pending replies", run: async () => void (await replies.flush(outlangTimeoutMs() + 1000)) },
+		{ name: "active sends", run: async () => void (await Promise.race([sender.idle(), Bun.sleep(15_000)])) },
 		{ name: "discord connection", run: () => discord.disconnect() },
-		{ name: "watch and schedule timers", run: () => (stopWatches(), stopSchedules(), stopKakaoLive(), clearTrackedTimers()) },
+		{ name: "watch and schedule timers", run: () => (stopWatches(), stopSchedules(), stopKakaoLive(), stopReflection(), netSync.stop(), clearTrackedTimers()) },
 		{ name: "cloudflare tunnel", run: () => webAccess.stop() },
 		{ name: "notices", run: () => flushNotices() },
-	], 10_000 + (replies.size() ? outlangTimeoutMs() + 2000 : 0));
+	], 10_000 + (replies.size() ? outlangTimeoutMs() + 2000 : 0) + (sender.results().some(r => r.state === "queued" || r.state === "sending") ? 15_000 : 0));
 }
 
 // Restart the gateway the way the earlier secretary's herdr-restart does: wait until the orchestrator and every lane are idle, task
@@ -716,7 +730,7 @@ function busyNow(): string[] {
 	return [
 		...orchestrator,
 		...sessions,
-		replies.size() ? "reply" : "", ...stopWorkBusy(), ...activeEphemeralKeys(),
+		...sender.results().filter(r => r.state === "undo" || r.state === "queued" || r.state === "sending").map(r => `send ${r.ref}`), replies.size() ? "reply" : "", ...stopWorkBusy(), ...activeEphemeralKeys(),
 		...runningCrossWorkers().map(w => `cross-worker ${w.id}`),
 		...[...lanes.values()].flatMap(l => laneBusyLines(l.name, laneBusy(l), laneWorkers(l))),
 	].filter(Boolean);

@@ -1,6 +1,6 @@
 // Nightly self-review. The gateway pre-digests the last 24h (owner corrections, failures, alerts, token use) so the
 // model reviews a few hundred tokens of facts instead of reading logs, and skips the turn entirely on a quiet day.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, watch } from "node:fs";
 import { join } from "node:path";
 import { pushBackup, unstageSecrets } from "./backup.ts";
 import { fitSubject } from "./card-text.ts";
@@ -28,17 +28,64 @@ import { isSilent, laterParts } from "./tone.ts";
 const DAY = 24 * 3600_000;
 const WEEK = 7 * DAY;
 
-function jsonl<T = Record<string, any>>(file: string, since: number): T[] {
-	if (!existsSync(file)) return [];
-	return readFileSync(file, "utf8").split("\n").flatMap(l => {
-		try {
-			const e = JSON.parse(l);
-			return Date.parse(e.ts) >= since ? [e] : [];
-		} catch {
-			return [];
+const TAIL_CHUNK = 64 * 1024;
+const TAIL_MAX_CHUNK = 1024 * 1024;
+const TAIL_SKEW_MS = 60_000;
+
+function eachTailLine(file: string, visit: (line: string) => boolean): void {
+	if (!existsSync(file)) return;
+	const fd = openSync(file, "r");
+	try {
+		const size = fstatSync(fd).size;
+		if (size <= 0) return;
+		let end = size;
+		let chunk = TAIL_CHUNK;
+		let carry = Buffer.alloc(0);
+		while (end > 0) {
+			const start = Math.max(0, end - chunk);
+			const buf = Buffer.allocUnsafe(end - start);
+			const got = readSync(fd, buf, 0, buf.length, start);
+			const data = carry.length ? Buffer.concat([buf.subarray(0, got), carry]) : buf.subarray(0, got);
+			const cut = start === 0 ? -1 : data.indexOf(0x0a);
+			carry = cut < 0 ? Buffer.alloc(0) : Buffer.from(data.subarray(0, cut));
+			const parts = data.subarray(cut + 1).toString("utf8").split("\n");
+			for (let i = parts.length - 1; i >= 0; i--) {
+				const line = parts[i]!;
+				if (line && !visit(line)) return;
+			}
+			end = start;
+			chunk = Math.min(chunk * 2, TAIL_MAX_CHUNK);
 		}
-	});
+		if (carry.length) {
+			const line = carry.toString("utf8");
+			if (line) visit(line);
+		}
+	} finally {
+		closeSync(fd);
+	}
 }
+
+function jsonl<T = Record<string, any>>(file: string, since: number): T[] {
+	const out: T[] = [];
+	const stopBefore = since - TAIL_SKEW_MS;
+	eachTailLine(file, line => {
+		try {
+			const e = JSON.parse(line);
+			const t = Date.parse(e.ts);
+			if (Number.isFinite(t)) {
+				if (t < stopBefore) return false;
+				if (t >= since) out.push(e);
+			}
+		} catch (e) {
+			if (!(e instanceof SyntaxError)) throw e;
+		}
+		return true;
+	});
+	out.reverse();
+	return out;
+}
+
+const TS_FIELD = /"timestamp"\s*:\s*"([^"]+)"/;
 
 function usage(sessionFile: string, since: number): string {
 	if (!sessionFile || !existsSync(sessionFile)) return "n/a";
@@ -46,20 +93,31 @@ function usage(sessionFile: string, since: number): string {
 	let read = 0;
 	let write = 0;
 	let busts = 0;
-	for (const line of readFileSync(sessionFile, "utf8").split("\n")) {
-		if (!line.includes('"usage"')) continue;
+	const stopBefore = since - TAIL_SKEW_MS;
+	eachTailLine(sessionFile, line => {
+		if (!line.includes('"usage"')) {
+			const m = TS_FIELD.exec(line);
+			if (m) {
+				const t = Date.parse(m[1]!);
+				if (Number.isFinite(t) && t < stopBefore) return false;
+			}
+			return true;
+		}
 		try {
 			const j = JSON.parse(line);
+			const t = Date.parse(j.timestamp);
+			if (Number.isFinite(t) && t < stopBefore) return false;
 			const u = j.message?.usage;
-			if (!u || Date.parse(j.timestamp) < since) continue;
+			if (!u || !(t >= since)) return true;
 			requests++;
 			read += u.cacheRead ?? 0;
 			write += u.cacheWrite ?? 0;
 			if ((u.cacheWrite ?? 0) > 30_000 && (u.cacheRead ?? 0) < (u.cacheWrite ?? 0)) busts++;
-		} catch {
-			continue;
+		} catch (e) {
+			if (!(e instanceof SyntaxError)) throw e;
 		}
-	}
+		return true;
+	});
 	return `${requests} requests, cache read ${Math.round(read / 1000)}K, cache write ${Math.round(write / 1000)}K, full rewrites >30K: ${busts}`;
 }
 
@@ -522,6 +580,8 @@ export type EphemeralOpts = {
 	onDone?: () => void;
 	log?: (line: string) => void;
 	timeoutMs?: number;
+	maxWallMs?: number;
+	maxSleepGapMs?: number;
 	model?: () => string | undefined;
 };
 
@@ -571,12 +631,15 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 	};
 	const timeoutMs = opts.timeoutMs ?? 30 * 60_000;
 	const stepMs = Math.min(60_000, Math.max(250, Math.floor(timeoutMs / 4)));
+	const startedAt = Date.now();
 	let awakeMs = 0;
-	let lastTick = Date.now();
+	let lastTick = startedAt;
 	timer = setInterval(() => {
 		const t = Date.now();
 		const delta = Math.max(0, t - lastTick);
 		lastTick = t;
+		if (opts.maxSleepGapMs !== undefined && delta > opts.maxSleepGapMs) return dispose("sleep-gap timeout");
+		if (opts.maxWallMs !== undefined && t - startedAt >= opts.maxWallMs) return dispose("wall-clock timeout");
 		if (delta <= EPHEMERAL_SLEEP_GAP_FACTOR * stepMs) awakeMs += delta;
 		if (awakeMs >= timeoutMs) dispose("timeout");
 	}, stepMs);
@@ -619,6 +682,7 @@ export type ReflectRunDeps = {
 	make?: (o: OrchOpts) => Orchestrator;
 	sessionFile: () => string;
 	post: (text: string) => Promise<unknown>;
+	quietNote?: (text: string) => Promise<unknown> | unknown;
 	recipe: () => string;
 	alert?: (text: string) => void;
 	snapshot?: () => Promise<string | undefined>;
@@ -647,7 +711,9 @@ export async function runReflectionOnce(deps: ReflectRunDeps): Promise<Ephemeral
 			prompt: reflectPrompt(d, Date.now(), ownerCorrections(), deps.recipe()),
 			make: deps.make,
 			dataDir: deps.dataDir,
+			quiet: true,
 			post: deps.post,
+			quietNote: deps.quietNote ?? (text => log(`reflection note: ${text.replace(/\s+/g, " ").slice(0, 300)}`)),
 			onAlert: deps.alert,
 			onDone: () => deps.onActive?.(undefined, created),
 		});
@@ -664,9 +730,11 @@ export const DEFER_RETRY_MS = 10 * 60_000;
 export function isClamshellOnBattery(): boolean {
 	if (process.platform !== "darwin") return false;
 	try {
-		const lid = Bun.spawnSync(["ioreg", "-r", "-k", "AppleClamshellState", "-d", "4"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+		const ioreg = existsSync("/usr/sbin/ioreg") ? "/usr/sbin/ioreg" : "ioreg";
+		const pmset = existsSync("/usr/bin/pmset") ? "/usr/bin/pmset" : "pmset";
+		const lid = Bun.spawnSync([ioreg, "-r", "-k", "AppleClamshellState", "-d", "1"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
 		if (lid.exitCode !== 0 || !/"AppleClamshellState"\s*=\s*Yes\b/.test(lid.stdout.toString())) return false;
-		const batt = Bun.spawnSync(["pmset", "-g", "batt"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+		const batt = Bun.spawnSync([pmset, "-g", "batt"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
 		return batt.exitCode === 0 && /Battery Power/.test(batt.stdout.toString());
 	} catch {
 		return false;
@@ -684,7 +752,7 @@ export async function runReflectionTick(deps: ReflectRunDeps & { defer?: () => b
 }
 
 // `note` tells a running turn what the lessons gate refused (steers the active ephemeral reflect session first, not main). It starts no turn: the 7 turns the refusal started in 7 days (2026-11-05, 1.7M tokens) all answered "-".
-export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefined, sessionFile: () => string, post: (text: string) => Promise<unknown>, note: (text: string) => void, recipe: () => string, alert?: (text: string) => void): void {
+export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefined, sessionFile: () => string, post: (text: string) => Promise<unknown>, note: (text: string) => void, recipe: () => string, alert?: (text: string) => void, quietNote?: (text: string) => Promise<unknown> | unknown): () => void {
 	let active: EphemeralRun | undefined;
 	const gateNote = (text: string) => {
 		if (active?.steer(text)) return;
@@ -693,14 +761,16 @@ export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefine
 	gateLessons(gateNote, true);
 	let gate: ReturnType<typeof setTimeout> | undefined;
 	// The folder, not the file: an edit that replaces the file by rename ends a watch on the file itself.
-	watch(DATA_DIR, (_, name) => {
+	const watcher = watch(DATA_DIR, (_, name) => {
 		if (name !== "LESSONS.md") return;
 		clearTimeout(gate);
 		gate = setTimeout(() => gateLessons(gateNote), 500);
 		trackTimer("lessons-gate", gate);
 	});
+	watcher.unref?.();
+	const stop = () => { watcher.close(); active?.stop(); };
 	const at = String((cfg as { reflect_at?: string }).reflect_at ?? DEFAULTS.reflect_at);
-	if (at === "off") return;
+	if (at === "off") return stop;
 	const [h, m] = at.split(":").map(Number);
 	const next = () => {
 		const d = new Date();
@@ -713,18 +783,17 @@ export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefine
 			make,
 			sessionFile,
 			post,
+			quietNote,
 			recipe,
 			alert,
 			defer: isClamshellOnBattery,
 			onActive: (r, who) => {
-				if (r) {
-					active?.stop();
-					active = r;
-				} else if (active === who) active = undefined;
+				if (r) { active?.stop(); active = r; } else if (active === who) active = undefined;
 			},
 		});
 		const untilNext = next();
 		trackTimer("reflection", setTimeout(run, deferred ? Math.min(DEFER_RETRY_MS, untilNext) : untilNext));
 	};
 	trackTimer("reflection", setTimeout(run, next()));
+	return stop;
 }

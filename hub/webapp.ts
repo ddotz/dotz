@@ -29,6 +29,10 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	plugins: { js: ["25-settings-plugins.js"], css: [] },
 	"project-structure": { js: ["19-project-structure.js"], css: [] },
 	"new-project": { js: ["31-new-project.js"], css: [] },
+	spaces: { js: ["30-spaces.js", "30-spaces-side.js", "30-spaces-share.js"], css: ["27-spaces.css"] },
+	network: { js: ["30-network.js", "30-network-views.js"], css: ["28-network.css"] },
+	visual: { js: ["30-lightbox-pro.js", "30-report-viewer.js", "30-deck-viewer.js"], css: ["27-visual.css"] },
+	models: { js: ["22-settings.js"], css: [] },
 };
 const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
 	js: new Set(Object.values(APP_CHUNKS).flatMap(c => c.js)),

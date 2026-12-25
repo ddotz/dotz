@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
+import { withLock } from "../../../hub/file-lock.ts";
 import { addressesOf, gmailKey, untag } from "../../../hub/reply-draft.ts";
 import type { EditFiles, EditRecipients, ReasonCode } from "../../../hub/reply-types.ts";
 import { checkText } from "./check-draft.ts";
@@ -8,7 +9,7 @@ import { lintCode, ownerWarning } from "./lint-findings.ts";
 import { parseRecipients, recipientList, recipientText, replyRecipients, uniqAddresses, type Recipients, type ReplyMode } from "./recipients.ts";
 import { canAttach } from "./senders.ts";
 import { addStagedBytes, addStagedFile, cloudPlaceholder, type Download, EMPTY_FILE, removeStagedFile, requestDownload, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, TOTAL_LIMIT } from "./staged.ts";
-import { getDraft, patchDraft, type DraftRec } from "./store.ts";
+import { claimFile, getDraft, patchDraft, type DraftRec } from "./store.ts";
 import { LINT_REFUSED } from "../../../hub/draft-approval.ts";
 
 export type BundleCtx = {
@@ -76,7 +77,7 @@ type FilePlan = {
 	uploads: { name: string; path: string }[];
 };
 
-async function validateFiles(rec: DraftRec, input: EditFiles, ctx: BundleCtx): Promise<{ ok: true; plan: FilePlan } | Exclude<BundleResult, { ok: true }>> {
+function validateFiles(rec: DraftRec, input: EditFiles, ctx: BundleCtx, roots?: string[]): { ok: true; plan: FilePlan } | Exclude<BundleResult, { ok: true }> {
 	const remove = input.remove ?? [];
 	const library = input.library ?? [];
 	const uploadsIn = input.uploads ?? [];
@@ -94,9 +95,9 @@ async function validateFiles(rec: DraftRec, input: EditFiles, ctx: BundleCtx): P
 	}
 	const libraryPaths: string[] = [];
 	if (library.length) {
-		const roots = await ctx.attachFolders(rec);
+		const dirs = roots ?? [];
 		for (const rel of library) {
-			const f = roots.length ? libraryFile(roots, rel) : undefined;
+			const f = dirs.length ? libraryFile(dirs, rel) : undefined;
 			if (!f) return { ok: false, code: "attach_missing", status: 404, text: "첨부 파일 폴더에서 그 파일을 찾지 못했어요" };
 			if (!existsSync(f.path)) {
 				if (existsSync(cloudPlaceholder(f.path))) (ctx.download ?? requestDownload)(f.path);
@@ -138,53 +139,59 @@ function commitFiles(id: string, plan: FilePlan): { ok: true } | { ok: false; er
 }
 
 export async function editDraftBundle(id: string, input: MailBundleInput, ctx: BundleCtx): Promise<BundleResult> {
-	const d = getDraft(id);
-	if (!d) return { ok: false, code: "gone", status: 404, text: `초안 ${id}을(를) 찾지 못했어요` };
-	if (d.status !== "pending") return { ok: false, code: "not_pending", status: 409, text: `초안 ${id}은(는) 이미 ${d.status} 상태라 고칠 수 없어요` };
-	const accountRaw = input.account ?? input.recipients?.account;
-	let nextAccount: string | undefined;
-	if (accountRaw !== undefined) {
-		const trimmed = accountRaw.trim();
-		if (trimmed) {
-			const [addr] = addressesOf(trimmed);
-			if (!addr) return { ok: false, code: "bad_request", status: 400, text: `'${trimmed}'은(는) 메일 주소가 아니에요` };
-			nextAccount = addr;
-		} else nextAccount = "";
-	}
-	const rcpt = input.recipients ? validateRecipients(d, input.recipients, ctx) : undefined;
-	if (rcpt && !rcpt.ok) return rcpt;
-	const files = input.files ? await validateFiles(d, input.files, ctx) : undefined;
-	if (files && !files.ok) return files;
-	const body = input.text === undefined ? d.body : ctx.stripControl(input.text).replace(/\r\n?/g, "\n").trim();
-	const subj = input.subject === undefined ? d.subject : ctx.stripControl(input.subject).replace(/\s+/g, " ").trim();
-	const bodyChanged = input.text !== undefined && body !== d.body;
-	const subjChanged = input.subject !== undefined && subj !== d.subject;
-	const accountPatch = nextAccount === undefined ? undefined : nextAccount || undefined;
-	const proposed: DraftRec = {
-		...ctx.withRecipient(d),
-		body,
-		subject: subj,
-		...(subjChanged ? { subjectEdited: true as const } : {}),
-		...(bodyChanged || subjChanged ? { editedFrom: d.editedFrom ?? d.body } : {}),
-		...(nextAccount !== undefined ? { account: accountPatch } : {}),
-		...(rcpt ? { to: rcpt.to, cc: rcpt.cc, ...(rcpt.mode ? { mode: rcpt.mode } : {}), ...(rcpt.ownerRecipients ? { ownerRecipients: true as const } : rcpt.clearOwnerRecipients ? { ownerRecipients: undefined } : {}), ...(rcpt.ownerCc ? { ownerCc: true as const } : rcpt.clearOwnerCc ? { ownerCc: undefined } : {}), ...(rcpt.self ? { item: { ...d.item, self: rcpt.self } } : {}) } : {}),
-	};
-	const check = checkText(proposed, []);
-	if (check.refuse.length) {
-		const lint = check.refuse.map(ownerWarning);
-		return { ok: false, code: lintCode(check.refuse[0]!).code as ReasonCode, status: 422, text: `${LINT_REFUSED} ${lint.join(" · ")}`, lint };
-	}
-	if (files) {
-		const committed = commitFiles(id, files.plan);
-		if (!committed.ok) return { ok: false, code: "bad_request", status: 400, text: committed.error };
-	}
-	const patch: Parameters<typeof patchDraft>[1] = {
-		...(subjChanged ? { subject: subj, subjectEdited: true as const } : {}),
-		...(bodyChanged ? { body, questions: [], ...(d.editedFrom === undefined ? { editedFrom: d.body } : {}) } : {}),
-		...(nextAccount !== undefined ? { account: accountPatch } : {}),
-		...(rcpt ? { to: rcpt.to, cc: rcpt.cc, ...(rcpt.mode ? { mode: rcpt.mode } : {}), ...(rcpt.ownerRecipients ? { ownerRecipients: true as const } : rcpt.clearOwnerRecipients ? { ownerRecipients: undefined } : {}), ...(rcpt.ownerCc ? { ownerCc: true as const } : rcpt.clearOwnerCc ? { ownerCc: undefined } : {}), ...(rcpt.self ? { item: { ...d.item, self: rcpt.self } } : {}) } : {}),
-		...(bodyChanged || subjChanged || rcpt ? { check } : {}),
-	};
-	if (Object.keys(patch).length) patchDraft(id, patch);
-	return { ok: true };
+	const initial = getDraft(id);
+	if (!initial) return { ok: false, code: "gone", status: 404, text: `초안 ${id}을(를) 찾지 못했어요` };
+	if (initial.status !== "pending") return { ok: false, code: "not_pending", status: 409, text: `초안 ${id}은(는) 이미 ${initial.status} 상태라 고칠 수 없어요` };
+	const roots = input.files?.library?.length ? await ctx.attachFolders(initial) : undefined;
+	return withLock(`${claimFile(id)}.edit`, "초안 묶음 편집", (): BundleResult => {
+		const d = getDraft(id);
+		if (!d) return { ok: false, code: "gone", status: 404, text: `초안 ${id}을(를) 찾지 못했어요` };
+		if (d.status !== "pending") return { ok: false, code: "not_pending", status: 409, text: `초안 ${id}은(는) 이미 ${d.status} 상태라 고칠 수 없어요` };
+		const accountRaw = input.account ?? input.recipients?.account;
+		let nextAccount: string | undefined;
+		if (accountRaw !== undefined) {
+			const trimmed = accountRaw.trim();
+			if (trimmed) {
+				const [addr] = addressesOf(trimmed);
+				if (!addr) return { ok: false, code: "bad_request", status: 400, text: `'${trimmed}'은(는) 메일 주소가 아니에요` };
+				nextAccount = addr;
+			} else nextAccount = "";
+		}
+		const rcpt = input.recipients ? validateRecipients(d, input.recipients, ctx) : undefined;
+		if (rcpt && !rcpt.ok) return rcpt;
+		const files = input.files ? validateFiles(d, input.files, ctx, roots) : undefined;
+		if (files && !files.ok) return files;
+		const body = input.text === undefined ? d.body : ctx.stripControl(input.text).replace(/\r\n?/g, "\n").trim();
+		const subj = input.subject === undefined ? d.subject : ctx.stripControl(input.subject).replace(/\s+/g, " ").trim();
+		const bodyChanged = input.text !== undefined && body !== d.body;
+		const subjChanged = input.subject !== undefined && subj !== d.subject;
+		const accountPatch = nextAccount === undefined ? undefined : nextAccount || undefined;
+		const proposed: DraftRec = {
+			...ctx.withRecipient(d),
+			body,
+			subject: subj,
+			...(subjChanged ? { subjectEdited: true as const } : {}),
+			...(bodyChanged || subjChanged ? { editedFrom: d.editedFrom ?? d.body } : {}),
+			...(nextAccount !== undefined ? { account: accountPatch } : {}),
+			...(rcpt ? { to: rcpt.to, cc: rcpt.cc, ...(rcpt.mode ? { mode: rcpt.mode } : {}), ...(rcpt.ownerRecipients ? { ownerRecipients: true as const } : rcpt.clearOwnerRecipients ? { ownerRecipients: undefined } : {}), ...(rcpt.ownerCc ? { ownerCc: true as const } : rcpt.clearOwnerCc ? { ownerCc: undefined } : {}), ...(rcpt.self ? { item: { ...d.item, self: rcpt.self } } : {}) } : {}),
+		};
+		const check = checkText(proposed, []);
+		if (check.refuse.length) {
+			const lint = check.refuse.map(ownerWarning);
+			return { ok: false, code: lintCode(check.refuse[0]!).code as ReasonCode, status: 422, text: `${LINT_REFUSED} ${lint.join(" · ")}`, lint };
+		}
+		if (files) {
+			const committed = commitFiles(id, files.plan);
+			if (!committed.ok) return { ok: false, code: "bad_request", status: 400, text: committed.error };
+		}
+		const patch: Parameters<typeof patchDraft>[1] = {
+			...(subjChanged ? { subject: subj, subjectEdited: true as const } : {}),
+			...(bodyChanged ? { body, questions: [], ...(d.editedFrom === undefined ? { editedFrom: d.body } : {}) } : {}),
+			...(nextAccount !== undefined ? { account: accountPatch } : {}),
+			...(rcpt ? { to: rcpt.to, cc: rcpt.cc, ...(rcpt.mode ? { mode: rcpt.mode } : {}), ...(rcpt.ownerRecipients ? { ownerRecipients: true as const } : rcpt.clearOwnerRecipients ? { ownerRecipients: undefined } : {}), ...(rcpt.ownerCc ? { ownerCc: true as const } : rcpt.clearOwnerCc ? { ownerCc: undefined } : {}), ...(rcpt.self ? { item: { ...d.item, self: rcpt.self } } : {}) } : {}),
+			...(bodyChanged || subjChanged || rcpt ? { check } : {}),
+		};
+		if (Object.keys(patch).length) patchDraft(id, patch);
+		return { ok: true };
+	});
 }

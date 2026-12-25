@@ -66,7 +66,13 @@ test("relevance gate recognizes numbers, option labels, subject keywords and ski
 	expect(isCardRelevant("분리와 창 순서로 해보자, 나머지는 나중에 볼게", card, labels)).toBe(true);
 	expect(isCardRelevant("dotz에 가져오는 건 이번 주 안으로 끝내자", card, labels)).toBe(true);
 	expect(isCardRelevant("오늘 날씨 어때?", card, labels)).toBe(false);
+	expect(isCardRelevant("오늘 날씨", card, labels)).toBe(false);
+	expect(isCardRelevant("점심 메뉴 추천", card, labels)).toBe(false);
+	expect(isCardRelevant("내일 일정 정리해줘", card, labels)).toBe(false);
 	expect(isCardRelevant("이번 주 법인카드 영수증 정리해서 엑셀로 만들어줘", card, labels)).toBe(false);
+	for (const ack of ["고마워", "고마워요", "감사", "감사합니다", "알겠어", "알겠어요", "확인", "확인했어", "ㅇㅇ", "ok", "OK!", "thanks", "thx"]) {
+		expect(isCardRelevant(ack, card, labels)).toBe(false);
+	}
 });
 
 test("per-(cardId, msgId) dedup prevents firing duplicate follow-up turns for the same message", () => {
@@ -120,4 +126,32 @@ test("a structured card button pick on a multi-card [ask] does not trigger openQ
 	queue.settleTurn();
 	expect(queue.queued().filter(q => q.text.startsWith("[dotz gateway]"))).toHaveLength(0);
 	expect(allNotices().filter(n => n.kind === "decision" && n.title === SIBLING && n.decision?.state === "open")).toHaveLength(1);
+});
+
+test("overwriting pending/following or calling forget settles every prior entry so judging is never stranded", () => {
+	let waiting = ["m-1", "m-2"];
+	const settled: { ids: string[]; at: string }[] = [];
+	const af = createAskFollowup({
+		untouched: listed => [...listed],
+		waiting: () => waiting,
+		followUp: (_k, _t, titles) => `fu:${titles.join(",")}`,
+		judging: () => {},
+		keptOpen: (listed, at) => settled.push({ ids: listed.map(q => q.id), at }),
+		log: () => {},
+	});
+	const c1 = [{ id: "c1", title: "첫째 질문", updated: "u1" }];
+	const c2 = [{ id: "c2", title: "둘째 질문", updated: "u2" }];
+	af.asked("web", { key: "main", refs: ["m-1"], listed: c1, said: { ts: "t1", text: "1번으로" } });
+	af.asked("web", { key: "main", refs: ["m-2"], listed: c2, said: { ts: "t2", text: "2번으로" } });
+	expect(settled).toEqual([{ ids: ["c1"], at: "t1" }]);
+	waiting = [];
+	af.turnEnded("main");
+	waiting = ["m-3"];
+	af.asked("web", { key: "main", refs: ["m-3"], listed: c1, said: { ts: "t3", text: "1번으로" } });
+	af.forget("web");
+	expect(settled).toEqual([
+		{ ids: ["c1"], at: "t1" },
+		{ ids: ["c1"], at: "t3" },
+		{ ids: ["c2"], at: "t2" },
+	]);
 });

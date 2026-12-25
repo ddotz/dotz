@@ -930,5 +930,5 @@ test("send action honors input.asIs when retrying a mailLeft draft", async () =>
 	});
 	const res = await replies.act({ ref: "RAAAAAA", action: "send", part: "mail", asIs: true, hash: w.seen("RAAAAAA") }, owner);
 	expect(res.status).toBe(200);
-	expect(queued).toEqual(["send-as-is"]);
+	expect(queued).toEqual(["send-mail-as-is"]);
 });

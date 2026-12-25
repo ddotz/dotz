@@ -1,16 +1,19 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { addDraft, getDraft, listDrafts, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { DATA_DIR, HUB_TOKEN } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
+import { ownerForward } from "./entry-check.ts";
 import { emit } from "./events.ts";
 import { mailDraftHandled } from "./draft-handled.ts";
 import { emit } from "./events.ts";
 import { listNotices, setDraftHandled } from "./notices.ts";
 import { deleteMail, mailByKey, mailCard, mailTargets, postMail, recordMail, setMailReply, unrepliedMails, type MailDeps } from "./mail.ts";
 import { createPeerMonitor } from "./peer-monitor.ts";
+import { setReplies, useReplies } from "./reply-actions.ts";
+import { replies } from "./reply-wire.ts";
 import { makeRoute } from "./routes.ts";
 
 // The ⋯ of a mail card: 답장 안 해도 돼요 (fyi) and its undo, and 삭제 (the mail leaves dotz, never the real mailbox), on the hub that holds the mail
@@ -20,7 +23,7 @@ afterAll(env.cleanup);
 const wiredHandled = setDraftHandled(() => false);
 afterAll(() => setDraftHandled(wiredHandled));
 const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "" });
-const call = (method: string, path: string) => route(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(method === "POST" ? { body: "{}" } : {}) }));
+const call = (method: string, path: string) => route(ownerForward(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(method === "POST" ? { body: "{}" } : {}) })));
 
 let seq = 0;
 const uid = (p: string) => `${p}${Date.now().toString(36)}${++seq}`;
@@ -66,7 +69,7 @@ describe("답장 안 해도 돼요", () => {
 	});
 
 	test("POST /api/mail/fyi marks many mails, holds and restores their drafts, says which key it did not find, and refuses bad input", async () => {
-		const post = (b: unknown) => route(new Request("http://hub.test/api/mail/fyi", { method: "POST", headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, body: JSON.stringify(b) }));
+		const post = (b: unknown) => route(ownerForward(new Request("http://hub.test/api/mail/fyi", { method: "POST", headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, body: JSON.stringify(b) })));
 		const a = await incoming(uid("ba"), "m1"), b = await incoming(uid("bb"), "m1");
 		addDraft(draft("RBAAAA2", a));
 		addDraft(draft("RBBBBB2", b));
@@ -192,5 +195,35 @@ describe("from another computer (/api/peer/act)", () => {
 		await act("mail-delete", { key: "acme-1" });
 		expect(seen).toEqual([["POST", "/api/mail/acme-1/fyi"], ["DELETE", "/api/mail/acme-1/fyi"], ["DELETE", "/api/mail/acme-1"]]);
 		expect((await act("mail-delete", {}))!.status).toBe(400);
+	});
+});
+
+describe("P1-8: mail no-reply/fyi/delete cancels undo send and refuses already_sending", () => {
+	test("refuses 409 already_sending when queued/sending and cancels undo send before closing", async () => {
+		const key = await incoming(uid("stop"), "m1");
+		const draftId = "RSTOP01";
+		addDraft(draft(draftId, key));
+		let curState: "undo" | "sending" | undefined = "sending";
+		const cancelled: string[] = [];
+		const prev = useReplies();
+		setReplies(replies);
+		const s1 = spyOn(replies, "sendState").mockImplementation(ref => (ref === draftId ? curState : undefined));
+		const s2 = spyOn(replies, "cancel").mockImplementation(ref => (cancelled.push(ref), "cancelled"));
+		try {
+			for (const [method, path] of [["POST", `/api/mail/${key}/no-reply`], ["POST", `/api/mail/${key}/fyi`], ["DELETE", `/api/mail/${key}`]] as const) {
+				const blocked = await call(method, path);
+				expect(blocked.status).toBe(409);
+				expect(await blocked.json()).toMatchObject({ ok: false, code: "already_sending" });
+			}
+			curState = "undo";
+			const ok = await call("POST", `/api/mail/${key}/no-reply`);
+			expect(ok.status).toBe(200);
+			expect(cancelled).toEqual([draftId]);
+			expect(mailByKey(key)?.reply).toBe("skipped");
+		} finally {
+			s1.mockRestore();
+			s2.mockRestore();
+			setReplies(prev);
+		}
 	});
 });

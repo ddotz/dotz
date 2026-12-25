@@ -68,7 +68,8 @@ function senderOf(rec: { to: string; item: { from: string } }): string {
 	return addressesOf(rec.item.from)[0] ?? recipientList(rec.to)[0] ?? rec.to;
 }
 
-export async function draftRecipientsRoute(req: Request, ref: string): Promise<Response> {
+export async function draftRecipientsRoute(req: Request, ref: string, isAgent = false): Promise<Response> {
+	if (req.method === "POST" && isAgent) return json({ ok: false, code: "owner_only", error: reasonOf("owner_only").text }, 403);
 	const initial = getDraft(ref);
 	const mailFor = (rec: typeof initial) => (rec && rec.kind === "mail" && !rec.compose ? mailByKey(rec.ref) : undefined);
 	// 전체 답장 needs the original mail's headers; a new mail has no answer to answer, and a record that fell away leaves the reply alone.

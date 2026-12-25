@@ -45,10 +45,8 @@ import { runLimited } from "./run-limited.ts";
 export type SendKind = "comment" | "mail" | "kakao";
 /** What the gateway knows of a ref: which CLI sends it, and the place it goes to (sends to one place stay in order). */
 export type SendTarget = { kind: SendKind; lane: string };
-export type SendAction = "send" | "send-main" | "send-main-as-is" | "send-mail" | "send-as-is";
-/** `retry`: the owner pressed 다시 보내기 on a failed send (no cancel window). `force`: his 다시 보내기 after 확인 필요: it may send an unsure one again and the mail CLI takes over a claim a dead sender left (features/reply-drafts/lib/flow.ts sendDraft). */
-/** `hash`: the approvalHash of the version the owner approved. `by`: his own act, or code's retry of one; nothing else may queue a send. */
-export type SendJob = { ref: string; conv: string; action: SendAction; title: string; retry?: true; force?: true; hash?: string; by?: "owner" | "auto" };
+export type SendAction = "send" | "send-main" | "send-main-as-is" | "send-mail" | "send-mail-as-is" | "send-as-is";
+export type SendJob = { ref: string; conv: string; action: SendAction; title: string; retry?: true; force?: true; hash?: string; by?: "owner" | "auto"; wantFiles?: string[] };
 /** What is known of a job that was sending when the gateway stopped. */
 export type SendLook = { state: "sent" } | { state: "alive" } | { state: "failed" | "unsure"; text: string };
 type Hold = { approvedAt: number; wait: number };
@@ -71,7 +69,7 @@ const ROOT = join(import.meta.dir, "..");
 /** The send action a picked label asks the gateway for, or undefined when the bot has to read it (고치기, 보내지 않기, 직접 입력). */
 export function sendActionOf(label: string): SendAction | undefined {
 	const a = draftActionOf(label);
-	return a === "send" || a === "send-main" || a === "send-main-as-is" || a === "send-mail" || a === "send-as-is" ? a : undefined;
+	return a === "send" || a === "send-main" || a === "send-main-as-is" || a === "send-mail" || a === "send-mail-as-is" || a === "send-as-is" ? a : undefined;
 }
 
 /** The one fingerprint (hub/draft-approval.ts approvalHash), for the gateway's modules that read it with the queue. */
@@ -84,8 +82,7 @@ const NO_LEARN = "--no-learn";
 
 /** The command that sends draft `ref` (a comment reply draft, a mail draft of features/reply-drafts), or undefined. It always carries `--no-learn`: what the owner's edit teaches is learned by this process once the send went out (SenderDeps.learn), never by the CLI. */
 export function sendArgv(kind: SendKind, ref: string, action: SendAction, bun = process.execPath, retry = false): string[] | undefined {
-	if (kind === "comment") return [bun, join(ROOT, "features/comments/bin/comments.ts"), "send", ref, ...(action === "send-main" ? ["--only", "reply"] : action === "send-main-as-is" ? ["--only", "reply", "--as-is"] : action === "send-mail" ? ["--only", "mail"] : action === "send-as-is" ? ["--as-is"] : []), ...(retry ? ["--retry"] : []), NO_LEARN];
-	// A mail draft has one body; 답글만 / 메일만 belong to a comment card. Both 보내기 and 이대로 보내기 run the same send: it reads the owner's pick.
+	if (kind === "comment") return [bun, join(ROOT, "features/comments/bin/comments.ts"), "send", ref, ...(action === "send-main" ? ["--only", "reply"] : action === "send-main-as-is" ? ["--only", "reply", "--as-is"] : action === "send-mail" ? ["--only", "mail"] : action === "send-mail-as-is" ? ["--only", "mail", "--as-is"] : action === "send-as-is" ? ["--as-is"] : []), ...(retry ? ["--retry"] : []), NO_LEARN];
 	return action === "send" || action === "send-as-is" ? [bun, join(ROOT, "features/reply-drafts/bin/draft.ts"), "send", ref, ...(retry ? ["--retry"] : []), NO_LEARN] : undefined;
 }
 
@@ -98,6 +95,8 @@ export type SenderDeps = {
 	sent?: (job: SendJob) => void;
 	/** The approvalHash of draft `ref` as its store holds it now (undefined: no store knows it). Absent: no approval gate (tests of the queue alone). */
 	fingerprint?: (ref: string) => Promise<string | undefined>;
+	wantedFiles?: (ref: string) => string[];
+	hashWithWanted?: (ref: string, approvedHash: string, wantNames: readonly string[]) => Promise<string | undefined>;
 	/** Code repair before an automatic retry whose policy asks for one (a background re-login). Absent: such a reason is never retried by code. */
 	repair?: (job: SendJob, code: ReasonCode) => Promise<"fixed" | "needs_owner" | "failed">;
 	/** Proof read back for an unsure send: it can say "sent", never "not sent". */
@@ -154,18 +153,15 @@ export function createApprovalSender(deps: SenderDeps) {
 	};
 	// Jobs left sending by an earlier run whose sender may still be running: checked again by `recheck`.
 	const orphans = new Map<string, SendJob>();
-	// `gone`: the draft is no longer pending, so there is nothing left to resolve and the file does not keep it.
 	const set = (j: SendJob, state: SendResult["state"], text = "", hold?: Hold, ended: Ended = {}, quiet = false) => {
 		endMarks(deps, j, state, kept.get(j.ref)?.state);
-		const keep = state === "queued" || state === "sending" || state === "undo" || ((state === "failed" || state === "unsure") && ended.reason?.code !== "gone");
-		if (keep) kept.set(j.ref, { ref: j.ref, conv: j.conv, action: j.action, title: j.title, ...(j.retry ? { retry: true as const } : {}), ...(j.force ? { force: true as const } : {}), ...(j.hash ? { hash: j.hash } : {}), ...(j.by ? { by: j.by } : {}), state, ...(hold ?? {}), ...ended });
+		if (shouldKeep(state, ended)) kept.set(j.ref, toKept(j, state as Kept["state"], hold, ended));
 		else kept.delete(j.ref);
 		persist();
 		const r: SendResult = { ref: j.ref, conv: j.conv, title: j.title, action: j.action, state, text, at: now(), ...(hold ? { until: hold.approvedAt + hold.wait } : {}), ...ended };
 		results.delete(j.ref);
 		results.set(j.ref, r);
-		// The oldest finished result goes: one the file still keeps (waiting, sending, failed, unsure) is what a second approval is checked against, so it stays however many wait.
-		if (results.size > KEEP) for (const [ref, old] of results) if (!kept.has(ref)) { results.delete(ref); break; }
+		if (results.size > KEEP) for (const [ref] of results) if (!kept.has(ref)) { results.delete(ref); break; }
 		if (!quiet) tell(deps, r);
 	};
 	const attempts = (ref: string): number => kept.get(ref)?.attempts ?? 0;
@@ -190,16 +186,18 @@ export function createApprovalSender(deps: SenderDeps) {
 			return true;
 		}
 		autoAt.delete(j.ref);
-		const wait = o.hold === false || j.retry || j.force ? 0 : Math.max(0, deps.undoMs?.() ?? 0);
+		const wantFiles = j.wantFiles?.length ? j.wantFiles : deps.wantedFiles?.(j.ref);
+		const job: SendJob = wantFiles?.length ? { ...j, wantFiles } : j;
+		const wait = o.hold === false || job.retry || job.force ? 0 : Math.max(0, deps.undoMs?.() ?? 0);
 		const approvedAt = now();
 		approved?.(approvedAt + wait);
 		if (wait > 0) {
-			pending.set(j.ref, { j, t, until: approvedAt + wait });
-			set(j, "undo", "", { approvedAt, wait });
+			pending.set(job.ref, { j: job, t, until: approvedAt + wait });
+			set(job, "undo", "", { approvedAt, wait });
 			(deps.after ?? timerAfter)(wait, tick);
 			return true;
 		}
-		start(j, t);
+		start(job, t);
 		return true;
 	}
 
@@ -247,7 +245,7 @@ export function createApprovalSender(deps: SenderDeps) {
 	const RATE_REST_MS = policyOf("rate_limited").auto?.waits[0] ?? 60_000;
 	const wake = new Map<string, () => void>();
 	function park(w: LaneJob, key: string): void {
-		if (w.kind !== "comment" || w.action === "send-mail" || w.force || w.parked) return;
+		if (w.kind !== "comment" || isMailOnly(w.action) || w.force || w.parked) return;
 		const reason = reasonOf("rate_limited");
 		set(w, "failed", reason.text, undefined, { reason, safeToAuto: true, auto: { attempt: kept.get(w.ref)?.auto?.attempt ?? 0, max: SLOW_RETRY.max, nextAt: restUntil.get(key) ?? now(), slow: true }, attempts: attempts(w.ref) });
 		w.parked = kept.get(w.ref);
@@ -266,11 +264,12 @@ export function createApprovalSender(deps: SenderDeps) {
 				}
 				continue;
 			}
-			const refusal = deps.fingerprint ? await unapproved(deps, j) : undefined;
 			if (j.parked && kept.get(j.ref) !== j.parked) continue;
-			if (refusal) {
-				refuse(j, refusal, attempts(j.ref));
-				continue;
+			if (deps.fingerprint) {
+				const checked = await checkBeforeRun(deps, j);
+				j = checked.job;
+				if (j.parked && kept.get(j.ref) !== j.parked) continue;
+				if (checked.refusal) { refuse(j, checked.refusal, attempts(j.ref)); continue; }
 			}
 			const tries = attempts(j.ref) + 1;
 			const auto = kept.get(j.ref)?.auto;
@@ -308,13 +307,11 @@ export function createApprovalSender(deps: SenderDeps) {
 
 	function ended(j: SendJob, o: SendOutcome | MailLeft, tries: number, slow?: SlowTurn): void {
 		const e = endOf({ j, o, tries, prior: kept.get(j.ref)?.auto?.attempt ?? 0, canRepair: !!deps.repair, at: now(), slow });
-		set(j, e.state, e.text, undefined, e.ended);
-		if (e.ended.auto && !slow) schedule(j, e.ended.auto);
+		const nextJob = nextJobAfter(deps, j, o, e.ended.reason?.code);
+		set(nextJob, e.state, e.text, undefined, e.ended);
+		if (e.ended.auto && !slow) schedule(nextJob, e.ended.auto);
 	}
-	// An automatic attempt: after its wait, the repair its reason asks for (a failed repair ends it for the owner), then the whole send again
-	// with no cancel window and no new approval. The lane is not held while it waits.
 	const autoAt = new Map<string, number>();
-	// A channel is read back for an unsure send at most once in PROVE_EVERY_MS (the sweep runs far more often).
 	const provedAt = new Map<string, number>();
 	function schedule(j: SendJob, next: AutoRetry): void {
 		autoAt.set(j.ref, next.nextAt);
@@ -434,8 +431,47 @@ export function createApprovalSender(deps: SenderDeps) {
 	};
 }
 
-const offSite = (w: LaneJob): boolean => w.kind === "comment" && w.action === "send-mail";
-const blocked = (j: LaneJob, o: SendOutcome | MailLeft): boolean => j.kind === "comment" && j.action !== "send-mail" && !j.force && o.sent === "no" && (o.code === "rate_limited" || (o.code === "rejected" && !o.vars?.said));
+const shouldKeep = (state: SendResult["state"], ended: Ended): boolean =>
+	state === "queued" || state === "sending" || state === "undo" || ((state === "failed" || state === "unsure") && ended.reason?.code !== "gone");
+
+const toKept = (j: SendJob, state: Kept["state"], hold: Hold | undefined, ended: Ended): Kept => ({
+	ref: j.ref, conv: j.conv, action: j.action, title: j.title,
+	...(j.retry ? { retry: true as const } : {}), ...(j.force ? { force: true as const } : {}),
+	...(j.hash ? { hash: j.hash } : {}), ...(j.by ? { by: j.by } : {}),
+	...(j.wantFiles?.length ? { wantFiles: j.wantFiles } : {}),
+	state, ...(hold ?? {}), ...ended,
+});
+
+function nextJobAfter(deps: Pick<SenderDeps, "wantedFiles">, j: SendJob, o: SendOutcome | MailLeft, code: ReasonCode | undefined): SendJob {
+	const wantFiles = j.wantFiles?.length ? j.wantFiles : code === "file_pending" ? deps.wantedFiles?.(j.ref) : undefined;
+	return {
+		...j,
+		...(o.sent === "partial" && "mail" in o ? { action: j.action === "send-as-is" ? "send-mail-as-is" : "send-mail" } : {}),
+		...(wantFiles?.length ? { wantFiles } : {}),
+	};
+}
+
+async function advanceWantedHash(deps: Pick<SenderDeps, "hashWithWanted" | "log">, ref: string, hash: string | undefined, wantFiles: readonly string[] | undefined): Promise<string | undefined> {
+	if (!hash || !wantFiles?.length || !deps.hashWithWanted) return undefined;
+	try {
+		return await deps.hashWithWanted(ref, hash, wantFiles);
+	} catch (e) {
+		deps.log(`approved send ${ref}: wanted-file hash check failed: ${(e as Error).message}`);
+		return undefined;
+	}
+}
+
+async function checkBeforeRun(deps: Pick<SenderDeps, "fingerprint" | "hashWithWanted" | "log">, j: LaneJob): Promise<{ job: LaneJob; refusal?: ReasonCode }> {
+	if (!deps.fingerprint) return { job: j };
+	const refusal = await unapproved(deps, j);
+	if (refusal !== "changed") return { job: j, refusal };
+	const advanced = await advanceWantedHash(deps, j.ref, j.hash, j.wantFiles);
+	return advanced ? { job: { ...j, hash: advanced } } : { job: j, refusal };
+}
+
+const isMailOnly = (a: SendAction): boolean => a === "send-mail" || a === "send-mail-as-is";
+const offSite = (w: LaneJob): boolean => w.kind === "comment" && isMailOnly(w.action);
+const blocked = (j: LaneJob, o: SendOutcome | MailLeft): boolean => j.kind === "comment" && !isMailOnly(j.action) && !j.force && o.sent === "no" && (o.code === "rate_limited" || (o.code === "rejected" && !o.vars?.said));
 async function runOne(deps: Pick<SenderDeps, "runJob" | "run" | "log">, j: SendJob & { kind: SendKind }): Promise<SendOutcome | MailLeft> {
 	const inProcess = deps.runJob?.(j);
 	if (inProcess) return inProcess;
@@ -487,7 +523,7 @@ async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "lo
 }
 function loadKept(store: NonNullable<SenderDeps["store"]>, log: SenderDeps["log"]): Kept[] | undefined {
 	try {
-		return store.load().filter((x): x is Kept => !!x && typeof x === "object" && typeof (x as Kept).ref === "string" && typeof (x as Kept).conv === "string" && typeof (x as Kept).title === "string" && ["send", "send-main", "send-main-as-is", "send-mail", "send-as-is"].includes((x as Kept).action) && ["queued", "sending", "undo", "failed", "unsure"].includes((x as Kept).state));
+		return store.load().filter((x): x is Kept => !!x && typeof x === "object" && typeof (x as Kept).ref === "string" && typeof (x as Kept).conv === "string" && typeof (x as Kept).title === "string" && ["send", "send-main", "send-main-as-is", "send-mail", "send-mail-as-is", "send-as-is"].includes((x as Kept).action) && ["queued", "sending", "undo", "failed", "unsure"].includes((x as Kept).state));
 	} catch (e) {
 		log(`approved sends: the job file is unreadable: ${(e as Error).message}`);
 		return undefined;

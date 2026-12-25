@@ -56,7 +56,7 @@ test("a pending reply + mail whose comment is answered on the platform ends with
 	expect(mailCards(answered)).toHaveLength(1);
 	expect(store.drafts().find(d => d.code === "DKEPTLIVE2")).toMatchObject({ status: "answered", closedReason: "dismissed" });
 	expect(mailCards(quiet)).toEqual([]);
-	expect(getDraft(quiet)?.status).toBe("pending");
+	expect(getDraft(quiet)?.status).toBe("dropped");
 });
 
 test("the watch's closes reach the gateway as mails owed: each still-pending one gets one card", async () => {

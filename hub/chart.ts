@@ -162,11 +162,22 @@ const webWidth = (w: unknown): number => (typeof w === "number" && Number.isFini
 
 /** POST /api/chart {spec, width?}: the web's drawing in both themes, or the note to show under the JSON. */
 export async function chartRoute(req: Request): Promise<Response> {
-	const b = (await req.json().catch(() => ({}))) as { spec?: unknown; width?: unknown };
+	const b = (await req.json().catch(() => ({}))) as { spec?: unknown; width?: unknown; format?: unknown; theme?: unknown };
 	if (typeof b.spec !== "string" || b.spec.length > 20_000) return Response.json({ ok: false, note: note("spec") }, { status: 400 });
 	try {
 		const c = await checkChart(b.spec);
-		if (!c.ok) return Response.json(c);
+		if (!c.ok) return Response.json(c, b.format === "png" ? { status: 400 } : undefined);
+		if (b.format === "png") {
+			const theme: Theme = b.theme === "light" ? "light" : "dark";
+			const pngPath = await chartPng(b.spec, c.spec, theme);
+			return new Response(Bun.file(pngPath), {
+				headers: {
+					"Content-Type": "image/png",
+					"Cache-Control": "private, max-age=3600",
+					"X-Content-Type-Options": "nosniff",
+				},
+			});
+		}
 		const [light, dark] = await Promise.all([chartSvg(b.spec, c.spec, "light", webWidth(b.width)), chartSvg(b.spec, c.spec, "dark", webWidth(b.width))]);
 		return Response.json({ ok: true, light, dark });
 	} catch (error) {

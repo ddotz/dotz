@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as Lanes from "./lanes.ts";
 import { cfg } from "./config.ts";
+import { wordsFile } from "./word-ban.ts";
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { flush } from "./runtime/test-clock.ts";
@@ -92,4 +93,39 @@ test("[done] is bounced back once when unread owner messages sit in lane.held, d
 	expect(reports).toEqual(["[done] 추가 요청까지 반영했어요."]);
 	l.stopLane("rep-held-done");
 	await flush();
+});
+
+test("lanereport auto-replaces banned words before bouncing and skips full-lane bounce when only non-owner language differs", async () => {
+	const savedLang = cfg.identity?.language;
+	cfg.identity = { ...cfg.identity, language: "ko" };
+	mkdirSync(join(wordsFile(), ".."), { recursive: true });
+	writeFileSync(wordsFile(), JSON.stringify({ words: [{ word: "빨간 시험", use: "red test" }] }));
+	try {
+		reports.length = 0;
+		const lane = l.launch("rep-opt", CWD, "Ship it.\nDone when: tests pass");
+		const proc = lane.proc as unknown as FakeAgent;
+		proc.sent.length = 0;
+
+		lane.lastText = "[run] 빨간 시험이 통과했어요";
+		lane.unreported = true;
+		scheduleReport(lane);
+		expect(proc.sent).toEqual([]);
+		expect(reports.at(-1)).toBe("[run] red test이 통과했어요");
+
+		lane.lastText = "[run] The prototype build passes now and all tests are green.";
+		lane.unreported = true;
+		scheduleReport(lane);
+		expect(proc.sent).toEqual([]);
+		expect(reports.at(-1)).toBe("[run] The prototype build passes now and all tests are green.");
+
+		lane.lastText = "Summary before status line.\n[run] 진행 중이에요";
+		lane.unreported = true;
+		scheduleReport(lane);
+		expect(proc.sent).toHaveLength(1);
+		l.stopLane("rep-opt");
+		await flush();
+	} finally {
+		rmSync(wordsFile(), { force: true });
+		cfg.identity = { ...cfg.identity, language: savedLang };
+	}
 });

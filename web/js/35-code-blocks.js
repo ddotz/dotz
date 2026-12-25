@@ -22,12 +22,15 @@ function isShellBlock(lang, text) {
 // What the terminal gets: the block without "$ " prompts and trailing blank space (comments stay: the owner reads them there).
 const shellCommand = text => String(text ?? "").split("\n").map(l => l.replace(/^(\s*)\$\s+/, "$1").replace(/\s+$/, "")).join("\n").replace(/^\n+|\n+$/g, "");
 
+const CB_FOLD_LINES = 24;
 function codeBlockHtml(lang, code) {
   const text = String(code ?? "").replace(/\n$/, ""), l = String(lang ?? "").trim().split(/\s+/)[0].toLowerCase().replace(/[^\w.+#-]/g, "").slice(0, 16);
   const pre = `<pre><code>${esc(text)}</code></pre>`;
   if (!text.trim()) return pre;
+  const lines = text.split("\n").length, fold = lines > CB_FOLD_LINES;
   const run = isShellBlock(l, text) ? `<button type="button" class="cb-btn run" data-cb="run" data-label="${esc(TX("misc.cb.run"))}" aria-label="${esc(TX("misc.cb.run"))}"></button>` : "";
-  return `<div class="cb"><div class="cb-bar"${l ? ` data-lang="${esc(l)}"` : ""}><button type="button" class="cb-btn" data-cb="copy" data-label="${esc(TX("connect.copy"))}" aria-label="${esc(TX("misc.cb.copy_code"))}"></button>${run}</div>${pre}</div>`;
+  const foldBtn = fold ? `<button type="button" class="cb-fold-btn" data-cb="fold" aria-expanded="false" data-label-more="${esc(TX("misc.cb.expand", { n: lines }))}" data-label-less="${esc(TX("misc.cb.collapse"))}" data-label="${esc(TX("misc.cb.expand", { n: lines }))}"></button>` : "";
+  return `<div class="cb${fold ? " cb-fold" : ""}"><div class="cb-bar"${l ? ` data-lang="${esc(l)}"` : ""}><button type="button" class="cb-btn" data-cb="copy" data-label="${esc(TX("connect.copy"))}" aria-label="${esc(TX("misc.cb.copy_code"))}"></button>${run}</div>${pre}${foldBtn}</div>`;
 }
 
 /* ---------- clipboard ---------- */
@@ -55,10 +58,17 @@ function cbFlash(btn, label) {
   btn._cbT = setTimeout(() => { btn.dataset.label = btn.dataset.label0; delete btn.dataset.label0; btn.classList.remove("done"); }, CB_FLASH_MS);
 }
 function cbClick(ev) {
-  const btn = ev.target.closest && ev.target.closest(".cb-btn");
-  const code = btn && btn.closest(".cb") && btn.closest(".cb").querySelector("pre code");
+  const btn = ev.target.closest && ev.target.closest(".cb-btn, .cb-fold-btn");
+  const cb = btn && btn.closest(".cb");
+  const code = cb && cb.querySelector("pre code");
   if (!code) return;
   ev.preventDefault(); ev.stopPropagation();
+  if (btn.dataset.cb === "fold") {
+    const folded = cb.classList.toggle("cb-fold");
+    btn.setAttribute("aria-expanded", String(!folded));
+    btn.dataset.label = folded ? btn.dataset.labelMore : btn.dataset.labelLess;
+    return;
+  }
   const text = code.textContent;
   if (btn.dataset.cb === "run") openShell({ command: shellCommand(text) });
   else copyText(text).then(ok => cbFlash(btn, ok ? TX("connect.copied") : TX("chat.att.copy_failed")));

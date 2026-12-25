@@ -15,7 +15,7 @@ const KIND_LABEL: Record<FileKind, string> = { audio: "음원", document: "문�
 const KIND_EXT: [FileKind, RegExp][] = [
 	["audio", /\.(?:mp3|wav|m4a|aac|flac|ogg|aiff?)$/i],
 	["document", /\.(?:pdf|hwpx?|docx?|xlsx?|pptx?|txt|csv|zip|numbers|key|pages|rtf|odt|rar|7z)$/i],
-	["image", /\.(?:png|jpe?g|gif|heic|webp)$/i],
+	["image", /\.(?:png|jpe?g|gif|heic|webp|svg|avif)$/i],
 	["video", /\.(?:mp4|mov|m4v|webm|avi)$/i],
 ];
 const KIND_WORD: [FileKind, RegExp][] = [

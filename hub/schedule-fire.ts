@@ -4,23 +4,67 @@ import { msg } from "./i18n.ts";
 import { items, putDecision, upsert } from "./notices-store.ts";
 import { RUN_DECISION, runKey } from "./notices-schedule.ts";
 import { REPLAY_MAX_AGE_MS, type Reply, type RunLabel, type RunOutcome } from "./prompts-model.ts";
-import { listScheduleRuns, markScheduleRun, runNow, type Schedule, type ScheduleNaming, type ScheduleRun, scheduleKind, scheduleTarget } from "./schedule.ts";
+import { hardTask, listScheduleRuns, markScheduleRun, runNow, type Schedule, type ScheduleNaming, type ScheduleRun, scheduleKind, scheduleTarget } from "./schedule.ts";
+import { allWatches } from "./watch.ts";
+import { listSetups } from "./workchannels.ts";
 
-/** What a fire needs from the running gateway: the inbox event out, the prompt in, and the default channel ("chat" with Discord, else "web"). */
-export type FireDeps = { emit: (box: "inbox", e: HubEvent) => void; deliver: (text: string, reply: Reply) => unknown; inboxText: (e: HubEvent) => string; fallback: () => string };
-/** How long a run held by a usage limit may stay without a result after the limit lifted before it is a failure the owner decides on. */
+export type DirectOut = (target: string, text: string, replyTo?: string, extra?: Record<string, unknown>) => Promise<unknown>;
+export type FireDeps = {
+	emit: (box: "inbox", e: HubEvent) => void;
+	deliver: (text: string, reply: Reply) => unknown;
+	inboxText: (e: HubEvent) => string;
+	fallback: () => string;
+	out?: DirectOut;
+	unhealthyLogins?: (project: string) => string[];
+};
 export const FAIL_AFTER_MS = 30 * 60_000;
-/** How often the held and lifted runs are looked at. */
 export const RUN_SWEEP_MS = 60_000;
+
+let directOut: DirectOut | undefined;
+export function setScheduleOut(fn: DirectOut): void {
+	directOut = fn;
+}
 
 const runOf = (run: string): ScheduleRun | undefined => listScheduleRuns().findLast(r => r.run === run);
 
-/** One fire: the inbox event (`run`, `name`, `sk`; a check group keeps `ids` and `runs`) and the prompt, labelled with its runs so the answer knows them. */
+function failingLoginsFor(project: string): string[] {
+	const bare = project.replace(/^ch:/, "");
+	const chKey = `ch:${bare}`;
+	const watches = allWatches();
+	const byName = new Map(watches.map(w => [w.name, w]));
+	const bad = new Set<string>();
+	const setup = listSetups().find(s => s.channel === bare);
+	if (setup) {
+		for (const loginName of setup.logins) {
+			const w = byName.get(loginName);
+			if (!w || w.state.fails > 0) bad.add(loginName);
+		}
+	}
+	for (const w of watches) {
+		if (!w.session || w.state.fails <= 0) continue;
+		if (w.owner?.project === project || w.owner?.project === chKey || w.conv === project || w.conv === chKey || w.channels?.includes(bare)) bad.add(w.name);
+	}
+	return [...bad];
+}
+
 export function fireSchedule(s: Schedule, group: Schedule[] | undefined, runs: string[], d: FireDeps): void {
 	const channel = scheduleTarget(s, d.fallback());
 	const sk = scheduleKind(s);
 	const name = s.name ?? runOf(runs[0] ?? "")?.name;
 	const run: RunLabel = { ids: runs, sk };
+	const outFn = d.out ?? directOut;
+	const project = (s as Schedule & { project?: string }).project ?? (s.conv?.startsWith("ch:") ? s.conv : undefined);
+	if (sk !== "check" && project) {
+		const bad = (d.unhealthyLogins ?? failingLoginsFor)(project);
+		if (bad.length) {
+			const event = { ts: now(), kind: "schedule", source: "schedule", channel, id: s.id, run: runs[0], name, sk, every: s.every_minutes, text: s.text, skipped: "unhealthy_login" };
+			d.emit("inbox", event);
+			if (runs[0]) markScheduleRun(runs[0], "answered");
+			const skipMsg = `로그인 상태가 정상적이지 않아 예약 작업(${name ?? s.id})을 건너뛰었어요: ${bad.join(", ")}. 로그인을 복구한 뒤 다시 실행해 주세요.`;
+			if (outFn) void outFn(channel, skipMsg, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`schedule login-gate notice failed: ${e}`));
+			return;
+		}
+	}
 	if (sk === "check") {
 		const all = group ?? [s];
 		const text = all.length > 1 ? all.map((x, i) => `${i + 1}) [${x.id}] ${x.text}`).join("\n") : s.text;
@@ -30,6 +74,13 @@ export function fireSchedule(s: Schedule, group: Schedule[] | undefined, runs: s
 	}
 	const event = { ts: now(), kind: "schedule", source: "schedule", channel, id: s.id, run: runs[0], name, sk, every: s.every_minutes, text: s.text };
 	d.emit("inbox", event);
+	if (sk === "owner" && !hardTask(s) && outFn) {
+		if (runs[0]) markScheduleRun(runs[0], "answered");
+		const trimmed = s.text.trim();
+		const body = name && !trimmed.startsWith(name) ? `⏰ **${name}**\n${trimmed}` : `⏰ ${trimmed}`;
+		void outFn(channel, body, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`owner schedule direct delivery failed: ${e}`));
+		return;
+	}
 	d.deliver(d.inboxText(event), { target: channel, run });
 }
 

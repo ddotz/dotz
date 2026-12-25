@@ -90,9 +90,10 @@ function noticeLive(e) {
   if (e.kind === "notice" && e.item && e.item.id != null) {
     ntClean(e.item);
     raCardNotice(e.item);
-    const i = NT.items.findIndex(x => x.id === e.item.id);
+    const i = NT.items.findIndex(x => x.id === e.item.id), wasOpen = i >= 0 && ntOpenDec(NT.items[i]);
     if (e.item.dismissed) { if (i >= 0) NT.items.splice(i, 1); }
     else if (i < 0) NT.items.push(e.item); else NT.items[i] = e.item;
+    if (ntOpenDec(e.item) && !wasOpen) dcForget(e.item.decision.to, e.item.id);
     if (i < 0 && ntOpenDec(e.item) && NT.loaded && dkFollowOn(e.item)) { /* opened as the next card */ }
     else if (i < 0 && ntOpenDec(e.item) && NT.loaded) {
       toast(TX("decision.needs_reply"), false, { label: TX("decision.open"), onclick: () => noticeOpenId(e.item.id) }, 8000);
@@ -120,6 +121,7 @@ function noticeLive(e) {
   if (typeof e.unread === "number") NT.unread = e.unread;
   ntPaint();
   ntSheetPaint();
+  if (current === "home" && typeof hubSync === "function") hubSync();
   homeSoon();
   syncInlineChoices();
 }
@@ -474,29 +476,26 @@ function ntFor(t, at, opt) {
 
 // The x (무시) on a question that waits: off the badge and 답변 필요, kept in the history as 무시함, nothing is sent to the bot. The toast undoes it.
 async function ntIgnore(n, btn) {
-  if (!n || !n.id || !(ntNeeds(n) || ntLater(n))) return;
+  if (!n || !n.id || !(ntNeeds(n) || ntLater(n))) return false;
   const id = String(n.id), undo = pressWait(btn);
   try {
     if (n.pc) await pqNotice(n, "notice", { op: "ignore", id });
     else {
       const r = await api(`/api/notices/${enc(id)}/ignore`, "POST", {});
-      await Promise.all([...document.querySelectorAll(`.hr[data-nid="${CSS.escape(id)}"]`)].map(row => motionGone(row)));   // the ignored row folds away once the hub said yes; the lists redraw after it
-      ntApply(r.item, r.unread);
-      if (r.ids && r.ids.length > 1) loadNotices();   // its alert / message twins changed too; their live frames follow, the refetch makes sure
-    }
-  } catch (err) { undo(); toast(err.message, true); return; }
-  if (NS.node && NS.id === id) ntSheetClose(false);
-  if (DK.node && DK.ign === id) dkClose(false);
-  toast(TX("misc.nsc.d_ignored"), false, { label: TX("common.undo"), onclick: () => ntUnignore(id, n) }, 6000);
-}
-async function ntUnignore(id, n) {
-  try {
-    if (n && n.pc) await pqNotice(n, "notice", { op: "unignore", id: String(id) });
-    else {
-      const r = await api(`/api/notices/${enc(id)}/unignore`, "POST", {});
+      await Promise.all([...document.querySelectorAll(`.hr[data-nid="${CSS.escape(id)}"]`)].map(row => motionGone(row)));
       ntApply(r.item, r.unread);
       if (r.ids && r.ids.length > 1) loadNotices();
     }
+  } catch (err) { undo(); toast(err.message, true); return false; }
+  if (NS.node && NS.id === id) ntSheetClose(false);
+  if (DK.node && DK.ign === id) dkClose(false);
+  toast(TX("misc.nsc.d_ignored"), false, { label: TX("common.undo"), onclick: () => ntUnignore(id, n) }, 6000);
+  return true;
+}
+async function ntUnignore(id, n) {
+  try {
+    if (n && n.pc) { await pqNotice(n, "notice", { op: "unignore", id: String(id) }); if (n.decision) dcForget(n.decision.to, id); }
+    else { const r = await api(`/api/notices/${enc(id)}/unignore`, "POST", {}), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
     toast(TX("conv.nt.unignored"));
   } catch (err) { toast(err.message, true); }
 }
@@ -602,7 +601,7 @@ function ntSheetGo(id) {
 function ntGiveBack(n, back) {
   const id = String(n.id), opt = back.n === undefined ? null : (n.decision.options || []).find(o => o.n === back.n) || null;
   if (!back.note || (back.n !== undefined && !opt)) return;
-  const ed = { id, opt, text: back.note, fresh: true };
+  const fv = parseFieldsNote(opt, back.note), ed = { id, opt, text: back.note, ...(fv ? { fv } : {}), fresh: true };
   if (NS.node && NS.id === id) { NS.edit = ed; NS.h.box.dataset.sig = ""; } else NS.stash.set(id, ed);
   if (opt) dcGiveBack(n, opt, back.note);
 }
@@ -631,7 +630,7 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: n.pc ? fl.files.map(f => ({ ...f, pc: n.pc })) : fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: n.pc ? fl.files.map(f => ({ ...f, pc: n.pc })) : fl.files, spaces: fl.spaces }, { cls: "md ds-md", lead: false });
   const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
   if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
   return parts;
@@ -697,7 +696,7 @@ function ntFold(text) {
     last = end;
     if (empty || ++seen < NT_HEAD_SENTENCES) continue;
     const cut = m[0].length === 1 ? end : m.index, fl = fileLines(text.slice(cut).trim()), rest = fl.text.trim();
-    return rest.length >= NT_FOLD_REST ? { head: [text.slice(0, cut).trim(), ...fl.files.map(f => `[file] ${f.path}`)].filter(Boolean).join("\n"), rest } : { head: text, rest: "" };
+    return rest.length >= NT_FOLD_REST ? { head: [text.slice(0, cut).trim(), ...fl.files.map(f => `[file] ${f.path}`), ...(fl.spaces || []).map(s => `[space:${s}]`)].filter(Boolean).join("\n"), rest } : { head: text, rest: "" };
   }
   return { head: text, rest: "" };
 }

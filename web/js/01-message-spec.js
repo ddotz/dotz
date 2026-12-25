@@ -281,8 +281,9 @@ function isDraft(text) {
   return quoted && head && text.split(`
 `).some((l) => D_OPT.test(l.replace(/^\s*>\s?/, "")));
 }
+const CHOICE_HEAD = /^결정: (\S.*)$/;
 function choiceOf(p) {
-  const h = /^결정: (\S.*)$/.exec(p[0]), options = [];
+  const h = CHOICE_HEAD.exec(p[0]), options = [];
   if (!h)
     return null;
   const OPT = /^\*\*([1-9]\d{0,2})\) (\S[^*]*)\*\*$/;
@@ -370,7 +371,7 @@ function blocks(text, last, shape, meta) {
     table = null;
   };
   const choiceBullet = (at) => {
-    if (!shape || list || !para.length || !/^결정: \S/.test(para[0]))
+    if (!shape || list || !para.length || !CHOICE_HEAD.test(para[0]))
       return false;
     const probe = para.slice();
     for (let k = at;k < src.length; k++) {

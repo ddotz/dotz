@@ -11,7 +11,7 @@ const paneTl = (i: number) => `document.querySelectorAll("#split .pane")[${i}].q
 
 const phone = async (width: number): Promise<View> => {
 	const v = await hub.view({ width, height: 844 }, "/#chat");
-	await waitFor(v, `target === "main" && CV.placed && tl.querySelectorAll("${FILLED}").length >= 6`);
+	await waitFor(v, `document.readyState === "complete" && document.fonts.status === "loaded" && target === "main" && CV.placed && tl.querySelectorAll("${FILLED}").length >= 6`);
 	return v;
 };
 // Two panes on a 1280px window with the left pane `w` wide; `active` says which pane holds the real conversation, the other is the mirror.

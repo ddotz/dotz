@@ -105,6 +105,7 @@ export const MESSAGE_PREVIEW = 120;
 // Created from an [ask] of the assistant or a session (one notice per "결정:" block of the message, one for a plain question), a
 // login request (authRequested) or a budget question. Stays unread and cannot be dismissed until answered: by a button
 // (answerDecision), by the owner replying in that chat or session (ownerReplied), or by the login request finishing.
+export const JUDGING_MS = 30 * 60_000;
 export const REASK_MS = 30 * 60_000;
 // How long a question waits on the owner before its own state closes it (settleExpiredQuestions): a plain or choice question 72 h, the
 // gateway's alert question 24 h. A send-approval card (its draft being handled) and a login request (the request finishing) carry no expiry.
@@ -154,17 +155,37 @@ export function authorOf(e: HubEvent): string | undefined {
 	return src.startsWith("lane:") || src === "orchestrator" || src === "gateway" ? src : undefined;
 }
 /** Which open decisions in conversation `to` message `e` answers by its words. An answer that names its card (a web button's `decision`, the card id a Discord button's one pick carries) answers that card only. An agent's post (AGENT_AUTHOR, the owner's terminal included) answers only an option of a card with options, never a send-approval card or a card of an edit chain (editChainCard), and naming the card or quoting its question gives it no more. */
+export const hasExplicitTarget = (e: HubEvent): boolean => {
+	const picks = Array.isArray(e.picks) ? e.picks : [];
+	const [only] = picks.length === 1 ? picks : [];
+	const pickId = typeof only === "object" && only && "decision" in only && typeof (only as { decision?: unknown }).decision === "string" ? (only as { decision: string }).decision : "";
+	return Boolean((typeof e.decision === "string" && e.decision) || pickId || (typeof e.reply_to === "string" && e.reply_to && picks.length > 0));
+};
 export const typedAnswer = (e: HubEvent, to: string) => {
 	const agent = e.author === AGENT_AUTHOR;
-	const [only] = Array.isArray(e.picks) && e.picks.length === 1 ? e.picks : [], pick: unknown = typeof only === "object" && only && "decision" in only ? only.decision : undefined;
+	const picks = Array.isArray(e.picks) ? (e.picks as Array<{ q?: unknown; n?: unknown; decision?: unknown }>) : [];
+	const [only] = picks.length === 1 ? picks : [], pick: unknown = typeof only === "object" && only && "decision" in only ? only.decision : undefined;
 	const id = typeof e.decision === "string" ? e.decision : typeof pick === "string" ? pick : "";
+	const replyTo = typeof e.reply_to === "string" && e.reply_to ? e.reply_to : "";
+	const pickTitles = picks.map(p => (typeof p?.q === "string" ? p.q.trim() : "")).filter(Boolean);
 	const text = String(e.text ?? "").trim();
 	const quoted = (e.reply as { id?: unknown } | undefined)?.id;
 	const quotesAsk = (i: Notice) => typeof quoted === "string" && quoted !== "" && i.decision!.reply_to === quoted && i.decision!.group === 1;
 	const answers = (i: Notice) => answersOption(i.decision!.options, text);
+	const answersPick = (i: Notice) => picks.some(p => (!p?.q || p.q === i.title || (!!replyTo && i.decision!.group === 1)) && i.decision!.options.some(o => o.n === Number(p?.n)));
+	const pickScope = (i: Notice): boolean => {
+		if (!picks.length) return true;
+		if (replyTo && i.decision!.reply_to !== replyTo) return false;
+		if (pickTitles.length) return pickTitles.includes(i.title) || (!!replyTo && i.decision!.group === 1);
+		return Boolean(replyTo) || !hasChoice(i) || answers(i);
+	};
 	if (!agent && !id && isDoctorLook(text)) return () => false;
 	return (i: Notice): boolean =>
-		agent ? i.decision!.to === to && !i.decision!.draft && !editChainCard(i) && hasChoice(i) && answers(i) && (!id || i.id === id) : id ? i.id === id : i.decision!.to === to && !i.decision!.draft && (!hasChoice(i) || answers(i) || quotesAsk(i));
+		agent
+			? i.decision!.to === to && !i.decision!.draft && !editChainCard(i) && hasChoice(i) && pickScope(i) && answers(i) && (!id || i.id === id)
+			: id
+				? i.id === id
+				: i.decision!.to === to && !i.decision!.draft && pickScope(i) && (!hasChoice(i) || answers(i) || (Boolean(replyTo) && picks.length > 0 && answersPick(i)) || quotesAsk(i));
 };
 /** Of the cards a message answers (`hit`), the ones it closes: all of them for a button's pick, which names its card. Words that name no card ("1") answer the newest question
  * that has that option, so an older card with the same number waits for its own answer; a card without options is answered by any words. */

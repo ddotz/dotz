@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { sampleProcessTreeCpu } from "./agy-final-guard.ts";
 
 export const AGY_BG_TASK_STALL_MS = 5 * 60_000;
+export const BG_TASK_SLEEP_GAP_MS = 3 * 60_000;
 const CPU_SAMPLE_MIN_MS = 10_000;
 const CPU_GROWTH_S = 2;
 const MAX_DECLARED_TIMEOUT_MS = 3_600_000;
@@ -53,6 +54,7 @@ export type BgTaskGuardDeps = {
 	pid: () => number | undefined;
 	now?: () => number;
 	stallMs?: () => number;
+	sleepGapMs?: number;
 	sampleCpu?: (pid: number) => Promise<number | undefined>;
 	onStalled: (tasks: StalledBgTask[]) => void;
 };
@@ -60,15 +62,22 @@ export type BgTaskGuardDeps = {
 export function createBgTaskGuard(deps: BgTaskGuardDeps) {
 	const tracked = new Map<string, TrackedBgTask>();
 	let checking = false;
+	let lastTickAt: number | undefined;
 	const configuredStallMs = envMs("DOTZ_AGY_BG_TASK_STALL_MS", AGY_BG_TASK_STALL_MS);
 	const stallMs = () => deps.stallMs?.() ?? configuredStallMs;
+	const sleepGapMs = deps.sleepGapMs ?? BG_TASK_SLEEP_GAP_MS;
 	const now = () => deps.now?.() ?? Date.now();
 	const sampleCpu = deps.sampleCpu ?? sampleProcessTreeCpu;
 
 	function sync(activeIds: Iterable<string>, meta: ReadonlyMap<string, BgTaskMeta>): void {
 		const active = new Set(activeIds);
 		for (const id of [...tracked.keys()]) if (!active.has(id)) tracked.delete(id);
+		if (tracked.size === 0 && active.size === 0) {
+			lastTickAt = undefined;
+			return;
+		}
 		const t = now();
+		if (lastTickAt === undefined) lastTickAt = t;
 		const tx = deps.transcriptFile();
 		for (const id of active) {
 			const existing = tracked.get(id);
@@ -95,6 +104,17 @@ export function createBgTaskGuard(deps: BgTaskGuardDeps) {
 		checking = true;
 		try {
 			const t = now();
+			if (lastTickAt !== undefined) {
+				const gap = t - lastTickAt;
+				if (gap > sleepGapMs) {
+					for (const entry of tracked.values()) {
+						entry.lastActivityAt = Math.min(t, entry.lastActivityAt + gap);
+						if (entry.deadlineAt !== undefined) entry.deadlineAt += gap;
+						if (entry.cpuSampledAt !== undefined) entry.cpuSampledAt = Math.min(t, entry.cpuSampledAt + gap);
+					}
+				}
+			}
+			lastTickAt = t;
 			const threshold = stallMs();
 			const tx = deps.transcriptFile();
 			const pid = deps.pid();
@@ -163,6 +183,9 @@ export function createBgTaskGuard(deps: BgTaskGuardDeps) {
 	return {
 		sync,
 		check,
-		clear: (): void => void tracked.clear(),
+		clear: (): void => {
+			tracked.clear();
+			lastTickAt = undefined;
+		},
 	};
 }

@@ -10,7 +10,7 @@ import { replaceFileLinks } from "./spec-inline.ts";
 import { parseTone, stripHandoff } from "./tone.ts";
 import type { CardEdit, CardKind, DecisionOpt, Notice } from "./notices-types.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
-import { ALERT_ANSWER_WINDOW_MS, ANSWER_WINDOW_MS, DRAFT_TEXT_MAX, TEXT_MAX, authorOf, laneTone, refOf } from "./notices-rules.ts";
+import { ALERT_ANSWER_WINDOW_MS, ANSWER_WINDOW_MS, DRAFT_TEXT_MAX, JUDGING_MS, TEXT_MAX, authorOf, isOpenDecision, laneTone, refOf } from "./notices-rules.ts";
 import { say } from "./notices-read.ts";
 
 const BUDGET_OPTIONS: DecisionOpt[] = [
@@ -45,12 +45,16 @@ function threadDraft(conv: string, before: string): string | undefined {
 // (2+ options), split by its decision blocks.
 // The `[file]` lines of a message, wherever it put them (parseTone drops them from the body): every question of the message carries all of them,
 // so the question sheet can show the pictures whichever question it opens.
+const SPACE_LINE = /^\s*\[space:[a-z0-9][a-z0-9-]{0,39}\]\s*$/;
 function messageFiles(raw: string): string {
 	let fence = false;
 	const out: string[] = [];
 	for (const l of raw.split("\n")) {
 		if (/^\s*```/.test(l)) fence = !fence;
-		else if (!fence && /^\s*\[file\]\s+\S/.test(l)) out.push(l.trim());
+		else if (!fence && (/^\s*\[file\]\s+\S/.test(l) || SPACE_LINE.test(l))) {
+			const trimmed = l.trim();
+			if (!out.includes(trimmed)) out.push(trimmed);
+		}
 	}
 	return out.slice(0, 10).map(l => `\n${l}`).join("");
 }
@@ -178,3 +182,30 @@ export function fixLegacySendCards(items: Notice[], settle: (n: Notice) => void)
 export const sending = new Map<string, string>();
 /** The answers the gateway holds for their undo window by notice id (hub/notices-answers.ts holdDecision), and `on`: false once an orderly stop sent them, so a later answer goes out at once. */
 export const holds = { on: true, by: new Map<string, { timer: Timer; go: () => Promise<void> }>() };
+
+export function clearHold(item: Notice): void {
+	delete item.decision?.hold;
+	const h = holds.by.get(item.id);
+	if (!h) return;
+	clearTimeout(h.timer);
+	holds.by.delete(item.id);
+}
+
+export function clearStaleJudging(list: Notice[], at = now()): number {
+	const nowMs = Date.parse(at);
+	let n = 0;
+	for (const i of list) {
+		const d = i.decision;
+		if (!d?.judging) continue;
+		const atMs = Date.parse(d.judging.at);
+		if (!isOpenDecision(i, at)) {
+			delete d.judging;
+			n++;
+		} else if (Number.isNaN(atMs) || nowMs - atMs >= JUDGING_MS) {
+			if (!Number.isNaN(atMs)) d.kept_open = { at: d.judging.at };
+			delete d.judging;
+			n++;
+		}
+	}
+	return n;
+}

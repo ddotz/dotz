@@ -98,7 +98,7 @@ function resultCard(opts) {
   if (title) kids.push(el("div", { class: "rc-title", text: title }));
   for (const s of rcSections(body)) {
     // [file] lines become file chips (as in a chat bubble and on Discord), and a path in the text opens like one
-    const fl = fileLines(s.body), rows = rcRowsNode(fl.text), [md, ...rest] = !rows && fl.text.trim() ? answerParts(fl, { lead: false }) : [null, ...ansFiles(fl.files)];
+    const fl = fileLines(s.body), rows = rcRowsNode(fl.text), [md, ...rest] = !rows && fl.text.trim() ? answerParts(fl, { lead: false }) : [null, ...ansFiles(fl.files), typeof spaceCardsNode === "function" ? spaceCardsNode(fl.spaces) : null];
     kids.push(el("div", { class: "rc-sec" }, s.h ? el("div", { class: "rc-sh", text: s.h }) : null, rows || md, md ? pathFiles(md) : null, rest));
   }
   if (raw || opts.rawNode) kids.push(rcRawFold(raw, opts));

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { cardBlock } from "./choices.ts";
 import { cfg, DATA_DIR, DEFAULTS, HOME, writeAtomic } from "./config.ts";
@@ -17,19 +18,62 @@ import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { promptHealth, runPromptHealth } from "./prompt-health.ts";
 import { promptReviewCheck } from "./prompt-review.ts";
 import { DEFER_RETRY_MS, type EphemeralRun, isClamshellOnBattery, runEphemeral } from "./reflect.ts";
+import { lockedCodeDir } from "./selfupdate-local.ts";
 import { trackTimer } from "./shutdown.ts";
 import { watchSubject } from "./watch-ask.ts";
 import { HARNESS_RETRY_TITLE, SELF_UPDATE_CARD_TITLE } from "./worklog-kind.ts";
 
 const DAY = 86400e3;
 const FRESH_MS = 20 * 3600e3;
-// Prompt health first: the review reads the growth it just measured to decide whether to run early.
+export const DOCTOR_FIX_TIMEOUT_MS = 15 * 60_000;
+export const DOCTOR_FIX_LOCKED_TIMEOUT_MS = 10 * 60_000;
+export const DOCTOR_FIX_MAX_WALL_MS = 45 * 60_000;
+export const DOCTOR_FIX_MAX_SLEEP_GAP_MS = 15 * 60_000;
 const CHECKS: DoctorCheck[] = [...HEALTH, promptHealth, promptReviewCheck];
 
 export type Told = { at: number; level: number };
+export type AddressedFinding = { fingerprint: string; version: string; at: number; locked?: true };
 /** `from`: the `lastRun` the last full run started from, so the morning re-look covers the same window as the night run. */
-export type DoctorStore = { version: 1; lastRun: number; from?: number; memo: Record<string, unknown>; findings: Record<string, Finding>; told: Record<string, Told> };
+export type DoctorStore = { version: 1; lastRun: number; from?: number; memo: Record<string, unknown>; findings: Record<string, Finding>; told: Record<string, Told>; addressed?: Record<string, AddressedFinding> };
 export const storeFile = (dataDir: string): string => join(dataDir, "doctor.json");
+
+export function findingFingerprint(f: Pick<Finding, "key" | "area" | "what" | "evidence">): string {
+	return createHash("sha256").update([f.key, f.area, f.what, ...f.evidence.slice(0, 3)].join("\0")).digest("hex").slice(0, 16);
+}
+
+export function readCodeVersion(codeDir = join(import.meta.dir, "..")): string {
+	const readSafe = (p: string): string | undefined => {
+		if (!existsSync(p)) return undefined;
+		try {
+			return readFileSync(p, "utf8");
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return undefined;
+			throw e;
+		}
+	};
+	const head = readSafe(join(codeDir, ".git", "HEAD"))?.trim();
+	if (head) {
+		if (head.startsWith("ref: ")) {
+			const ref = head.slice(5).trim();
+			const refVal = readSafe(join(codeDir, ".git", ref))?.trim();
+			if (refVal) return refVal.slice(0, 12);
+			const packed = readSafe(join(codeDir, ".git", "packed-refs"));
+			const hit = packed?.split("\n").find(l => l.endsWith(` ${ref}`));
+			if (hit) return hit.split(" ")[0]!.slice(0, 12);
+		} else return head.slice(0, 12);
+	}
+	const pkgText = readSafe(join(codeDir, "package.json"));
+	if (pkgText) {
+		try {
+			const pkg = JSON.parse(pkgText) as { version?: string };
+			if (pkg.version) return pkg.version;
+		} catch (e) {
+			if (!(e instanceof SyntaxError)) throw e;
+		}
+	}
+	return "unknown";
+}
 
 const emptyStore = (): DoctorStore => ({ version: 1, lastRun: 0, memo: {}, findings: {}, told: {} });
 const OLD_RULE = [/^(?<where>.+?)의 '(?<line>.*)' 줄을 지울까요\? 같은 규칙을 (?<guard>.+)가 이미 막아요\.$/s, /^Delete the line '(?<line>.*)' at (?<where>.+?)\? (?<guard>.+) already blocks the same rule\.$/s];
@@ -96,9 +140,10 @@ export type Deps = {
 	fix?: (text: string) => void;
 	/** When true in `doctor_mode: "fix"`, defers starting the assistant session until the next retry (e.g. closed laptop lid on battery where DarkWake cuts TCP streams after ~45s). */
 	deferFix?: () => boolean;
+	lockedCodeDir?: (dataDir: string) => string | undefined;
+	codeVersion?: () => string;
 };
 
-// Runs the checks; a check that throws keeps its previous findings (named `<check name>:...`) so a broken check never reads as a fixed problem.
 export async function runChecks(checks: DoctorCheck[], d: Pick<Deps, "dataDir" | "home" | "log">, prev: DoctorStore, now: number, dry = false): Promise<DoctorStore> {
 	const memo = dry ? structuredClone(prev.memo) : { ...prev.memo };
 	const found: Finding[] = [];
@@ -113,7 +158,8 @@ export async function runChecks(checks: DoctorCheck[], d: Pick<Deps, "dataDir" |
 	const findings: Record<string, Finding> = {};
 	for (const f of found) findings[f.key] = { ...f, since: prev.findings[f.key]?.since ?? f.since };
 	const told = Object.fromEntries(Object.entries(prev.told).filter(([k]) => k in findings));
-	return { version: 1, lastRun: now, from: prev.lastRun, memo, findings, told };
+	const addressed = prev.addressed ? Object.fromEntries(Object.entries(prev.addressed).filter(([k]) => k in findings)) : undefined;
+	return { version: 1, lastRun: now, from: prev.lastRun, memo, findings, told, ...(addressed && Object.keys(addressed).length ? { addressed } : {}) };
 }
 
 const CRASHES = "gateway:crashes", OLD_NIGHT = "oldNightCrashes", REVIEW = "prompt:review:", REVIEWED = /^prompt:(?:review:|unplaced$)/;
@@ -156,7 +202,8 @@ export async function recheck(checks: DoctorCheck[], d: Pick<Deps, "dataDir" | "
 		const level = night + (added?.level ?? 0), base = added ?? before;
 		if (base && level) findings[CRASHES] = { ...base, since: before?.since ?? base.since, level, what: msg().doctor.crashes(level) };
 	}
-	return { ...store, memo: fresh.memo, findings, told: Object.fromEntries(Object.entries(store.told).filter(([k]) => k in findings)) };
+	const addressed = store.addressed ? Object.fromEntries(Object.entries(store.addressed).filter(([k]) => k in findings)) : undefined;
+	return { ...store, memo: fresh.memo, findings, told: Object.fromEntries(Object.entries(store.told).filter(([k]) => k in findings)), ...(addressed && Object.keys(addressed).length ? { addressed } : { addressed: undefined }) };
 }
 
 /** How cardCovers names a matter's card: a watch by its label (from the watch name in the finding's key, `watches:<name>`), a harness by the label its card text starts with. */
@@ -403,8 +450,27 @@ export async function runMorning(d: Deps): Promise<boolean> {
 		d.log("doctor: deferring doctor-fix while MacBook lid is closed on battery");
 		return true;
 	}
-	if (fix) fix(notice.text);
-	else {
+	if (fix) {
+		const locked = (d.lockedCodeDir ?? lockedCodeDir)(d.dataDir);
+		const version = (d.codeVersion ?? readCodeVersion)();
+		const allAddressed = locked !== undefined && notice.keys.every(k => {
+			const f = store.findings[k];
+			const prev = store.addressed?.[k];
+			return Boolean(f && prev && prev.version === version && prev.fingerprint === findingFingerprint(f));
+		});
+		if (allAddressed) {
+			for (const k of notice.keys) store.told[k] = { at: now, level: store.findings[k]!.level };
+			save();
+			d.log(`doctor: skipped doctor-fix (code locked; ${notice.keys.length} finding(s) already addressed on ${version})`);
+			return false;
+		}
+		fix(notice.text);
+		store.addressed ??= {};
+		for (const k of notice.keys) {
+			const f = store.findings[k];
+			if (f) store.addressed[k] = { fingerprint: findingFingerprint(f), version, at: now, ...(locked ? { locked: true } : {}) };
+		}
+	} else {
 		const sent = await d.send(notice.text, notice.decision, notice.open, notice.ids);
 		if (sent && !sent.delivered) throw new Error(sent.reason ?? "not delivered");
 	}
@@ -468,6 +534,10 @@ export type DoctorFixOpts = {
 	dataDir?: string;
 	log?: (line: string) => void;
 	model?: () => string | undefined;
+	lockedCodeDir?: (dataDir: string) => string | undefined;
+	timeoutMs?: number;
+	maxWallMs?: number;
+	maxSleepGapMs?: number;
 };
 
 /** Runs morning doctor-fix in an isolated ephemeral session (not `main`), keeping the quiet contract (routine fixes -> `quietNote`, `[ask]`/`[fail]` -> `post`). */
@@ -475,9 +545,14 @@ export function createDoctorFix(opts: DoctorFixOpts): (findings: string) => Ephe
 	let active: EphemeralRun | undefined;
 	return findings => {
 		active?.stop();
+		const dataDir = opts.dataDir ?? DATA_DIR;
+		const locked = (opts.lockedCodeDir ?? lockedCodeDir)(dataDir);
+		const lockedNote = locked
+			? `\n\n[code-locked: ${locked}] This install cannot edit dotz source code. Do NOT modify files under ${locked}, and do NOT spawn code-edit worktrees or git commits there. Switch to diagnose-and-report mode: apply only safe fixes inside ${dataDir} if applicable, otherwise report root cause and impact concisely in one plain line.`
+			: "";
 		const run = runEphemeral({
 			key: "doctor-fix",
-			prompt: msg().doctorFix(findings),
+			prompt: `${msg().doctorFix(findings)}${lockedNote}`,
 			make: opts.make,
 			quiet: true,
 			post: opts.post,
@@ -486,6 +561,9 @@ export function createDoctorFix(opts: DoctorFixOpts): (findings: string) => Ephe
 			dataDir: opts.dataDir,
 			log: opts.log,
 			model: opts.model,
+			timeoutMs: opts.timeoutMs ?? (locked ? DOCTOR_FIX_LOCKED_TIMEOUT_MS : DOCTOR_FIX_TIMEOUT_MS),
+			maxWallMs: opts.maxWallMs ?? DOCTOR_FIX_MAX_WALL_MS,
+			maxSleepGapMs: opts.maxSleepGapMs ?? DOCTOR_FIX_MAX_SLEEP_GAP_MS,
 			onDone: () => { if (active === run) active = undefined; },
 		});
 		active = run;

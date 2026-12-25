@@ -336,7 +336,7 @@ function monDecisionNode(n) {
   if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n, { split: true });   // the rewritten draft replaces the one that was sent back
   // The buttons show the options and the card's head the question (10-decision-card.js choiceBody).
   const fl0 = fileLines(n.text);
-  const fl = { text: d.options.length ? choiceBody(fl0.text, ntPlain(n.title)) : fl0.text, files: n.pc ? fl0.files.map(f => ({ ...f, pc: n.pc })) : fl0.files };
+  const fl = { text: d.options.length ? choiceBody(fl0.text, ntPlain(n.title)) : fl0.text, files: n.pc ? fl0.files.map(f => ({ ...f, pc: n.pc })) : fl0.files, spaces: fl0.spaces };
   const rows = d.options.map(o => el("button", { class: `dcm-row${said.startsWith(`${o.n})`) ? " on" : ""}`, type: "button", disabled: !open || dcSending.has(n.id), "data-n": o.n,
     onclick: () => (d.draft || o.action === "form" ? noticeSheetOpen(n.pc ? n : n.id) : answerInline(n, o)) },
     el("span", { class: "dc-key", text: String(o.n) }),

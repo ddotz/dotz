@@ -195,7 +195,7 @@ export function createEngine(deps: EngineDeps) {
 	};
 	// A comment needs the owner's reply when it starts a stream, is not his own, and nobody of his (or a sent reply) answered it yet.
 	const needsReply = (c: Comment): boolean =>
-		!c.mine && !c.gone && !c.parent && !stream(c).some(x => x.mine && x.parent === c.native) && !replyIds(store.replies()).active.has(c.id) && !pendingCommentIds(store.drafts()).has(c.id) && !answeredOnPlatform(c);
+		!c.mine && !c.gone && !c.parent && !store.dismissed()[c.id] && !stream(c).some(x => x.mine && x.parent === c.native) && !replyIds(store.replies()).active.has(c.id) && !pendingCommentIds(store.drafts()).has(c.id) && !answeredOnPlatform(c);
 
 	// 미답장 (hub/unreplied.ts): someone else's comment stays open until a reply was sent for it, a comment of his own came after it in the same
 	// stream (he answered on the platform), or he tapped 답장 안 함. Reading it changes nothing.
@@ -320,18 +320,17 @@ export function createEngine(deps: EngineDeps) {
 	// sends no mail. A failed mail leaves the reply posted and says so in the send record (Reply.mail) and the event.
 	// `only: "reply"` posts the reply and leaves the mail draft on its own (no longer linked once the reply draft is sent, so it is asked and sent
 	// by itself: hub/mail-cli.ts ask/send).
-	function send(codeOrId: string, opts: { text?: string; by: "owner" | "rule"; only?: "reply"; asIs?: true; resend?: true }): GateResult {
+	function send(codeOrId: string, opts: { text?: string; by: "owner" | "rule"; only?: "reply"; asIs?: true; resend?: true; token?: string }): GateResult {
 		if (mailRevising(codeOrId)) return { ok: false, code: "already_sending", reason: MAIL_REVISING_REASON };
 		const linked = opts.by === "owner" && opts.only !== "reply" ? store.drafts().find(d => d.code === codeOrId) : undefined;
 		if (linked?.status === "pending" && linked.mail && !mailView(linked)) return refuseGoneMail(store, linked);
 		const mailId = linked?.mail;
 		const d = store.drafts().find(x => x.code === codeOrId && x.status === "pending");
-		// A mail that does not go with this send but still waits for the same comment: the reply may not say it went out unless the owner picked 이대로 보내기.
 		const owed = d && !mailId ? (d.mail && mailView(d) ? d.mail : deps.mail?.pendingFor?.(d.commentId)) : undefined;
 		const held = d && (opts.by === "rule" || !opts.asIs) ? refuseUnsentMailClaim(opts.text ?? d.text, owed) : undefined;
 		if (held) return held;
 		if (d && !mailCovered(d) && (opts.by === "rule" || !opts.asIs) && promisesMail(opts.text ?? d.text)) return opts.by === "rule" ? { ok: false, code: "not_approved", reason: `${NO_MAIL_REFUSED}. 자동으로는 올리지 않아요` } : { ok: false, code: "attach_mismatch", reason: `${ATTACH_REFUSED} ${NO_MAIL_REFUSED}. 답글도 올리지 않았어요. ${ATTACH_AS_IS_HINT}` };
-		const r = (mailId ? mailLintRefusal(deps.mail, mailId, opts.asIs) : undefined) ?? (mailId && !opts.asIs ? mailRefusal(deps.mail, mailId) : undefined) ?? dispatchReply({ code: codeOrId, approval: { by: opts.by }, ...(opts.text !== undefined ? { text: opts.text } : {}), ...(opts.resend ? { resend: true as const } : {}), ...(mailId ? { mail: mailId } : {}) }, gate);
+		const r = (mailId ? mailLintRefusal(deps.mail, mailId, opts.asIs) : undefined) ?? (mailId && !opts.asIs ? mailRefusal(deps.mail, mailId) : undefined) ?? dispatchReply({ code: codeOrId, approval: { by: opts.by }, ...(opts.text !== undefined ? { text: opts.text } : {}), ...(opts.resend ? { resend: true as const } : {}), ...(mailId ? { mail: mailId } : {}), ...(opts.token ? { token: opts.token } : {}) }, gate);
 		if (!r.ok) return r;
 		const done = mailId ? r.done.then(rep => sendMail(rep, mailId, opts.asIs)) : r.done;
 		track(done);
@@ -400,9 +399,13 @@ export function createEngine(deps: EngineDeps) {
 
 	function closeDraft(d: Draft, reason: ClosedReason, replies: Reply[]): SettledDraft | undefined {
 		const pendingMail = d.mail && mailView(d) ? d.mail : undefined;
-		if (reason === "deleted" && pendingMail) deps.mail?.drop(pendingMail);
+		if ((reason === "deleted" || reason === "dismissed") && pendingMail) deps.mail?.drop(pendingMail);
 		const external = reason === "answered-on-platform" && !replyIds(replies).sent.has(d.commentId);
-		store.putDraft(buildClosedDraft(d, reason, { now: deps.now(), external, pendingMail, keptNote: MAIL_KEPT_NOTE }));
+		const closed = buildClosedDraft(d, reason, { now: deps.now(), external, pendingMail, keptNote: MAIL_KEPT_NOTE });
+		if (reason === "dismissed" && pendingMail) {
+			const { mailKept: _k, ...withoutKept } = closed;
+			store.putDraft({ ...withoutKept, notes: d.notes });
+		} else store.putDraft(closed);
 		if (pendingMail && reason === "answered-on-platform") deps.mailOwed?.(pendingMail);
 		emit({ kind: "comment_draft", source: d.source, thread: d.thread });
 		if (!external) return undefined;
@@ -783,6 +786,6 @@ export function createEngine(deps: EngineDeps) {
 		while (pending.size) await Promise.all([...pending]);
 	};
 	const editBundle = (draftCode: string, bundle: EditBundle) => editCommentBundle({ store, mail: deps.mail, find, sourceOf, styleOf, posting, emit, paired }, draftCode, bundle);
-	return { store, ownerOf, ...createSendRecovery({ store, adapters: deps.adapters, onState: gate.onState, now: deps.now, inflight }), collect, refreshPast: createPastRefresh(store, deps, ownerOf), reconcile, recheckComment, onExternalMailSent, makeDraft, revise, edit, editBundle, drop, dropMail, restore, retrySend, dismissSend, pendingDrafts, send, sendMailOnly, update, templateWarnings: templateWarned, threads, threadView, markRead, addDraft, linkMail, mailView, mailRecord, mailMarkOf, mailState: (id: string) => deps.mail?.state?.(id), markMailSent: (id: string) => deps.mail?.markSent?.(id), needs, sentToday: (now = deps.now()) => sentTodayOf(store, ownerOf, now), connectionIssues: (timeZone?: string) => connectionIssuesOf(store, ownerOf, timeZone), noReply, unreplied, tokenStats: () => tokenStats(store), posts, ownReplies, idle, learnSent, needsReply };
+	return { store, claimFile: gate.claimFile, ownerOf, ...createSendRecovery({ store, adapters: deps.adapters, onState: gate.onState, now: deps.now, inflight }), collect, refreshPast: createPastRefresh(store, deps, ownerOf), reconcile, recheckComment, onExternalMailSent, makeDraft, revise, edit, editBundle, drop, dropMail, restore, retrySend, dismissSend, pendingDrafts, send, sendMailOnly, update, templateWarnings: templateWarned, threads, threadView, markRead, addDraft, linkMail, mailView, mailRecord, mailMarkOf, mailState: (id: string) => deps.mail?.state?.(id), markMailSent: (id: string) => deps.mail?.markSent?.(id), needs, sentToday: (now = deps.now()) => sentTodayOf(store, ownerOf, now), connectionIssues: (timeZone?: string) => connectionIssuesOf(store, ownerOf, timeZone), noReply, unreplied, tokenStats: () => tokenStats(store), posts, ownReplies, idle, learnSent, needsReply };
 }
 export type Engine = ReturnType<typeof createEngine>;

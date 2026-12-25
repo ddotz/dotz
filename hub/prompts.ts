@@ -90,7 +90,7 @@ export function createPrompts(deps: PromptDeps) {
 	const answered = new Set<string>(deps.answered ?? []);
 	// Owner messages and dotz_send texts of the last half hour: who an answer without a prompt goes to, and what it may not repeat.
 	const owners: OwnerMessage[] = (deps.recent?.() ?? []).slice(-MAX_RECENT);
-	const recentSent: { target: string; text: string; at: number }[] = [];
+	const recentSent: { target: string; text: string; at: number; orphan?: boolean }[] = [];
 	// Prompts whose turn ended with [later], oldest first, until a later run answers them.
 	const deferred: Prompt[] = [];
 	// Deferral receipts already announced, one per (conversation, worker id); the key with an empty id is the plain note sent while no
@@ -531,7 +531,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
 		if (recentSent.some(s => sameConv(s.target, to.target) && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && (s.text.includes(t) || (head(t).length >= NEAR_MIN && head(s.text) === head(t))))) return;
 		deps.log(result ? `worker ${result.id} answered its request${to.replyTo ? ` ${to.replyTo}` : ""} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
-		remember(recentSent, to.target, t);
+		remember(recentSent, to.target, t, true);
 		// The message this answers is settled wherever it is still listed (the owner's list, a deferred wait, a steered note), so its
 		// working / waiting state ends with the answer and a restart does not replay it.
 		if (to.prompt) to.prompt.done = true;
@@ -568,9 +568,11 @@ export function createPrompts(deps: PromptDeps) {
 	function answerUnasked(p: Prompt, t: string): void {
 		const to = home().target;
 		if (ASK_ITEM.test(p.text) && (parseTone(t).tone === "ask" || parseDecisions(t).blocks.length)) return void deps.log(`an answer that repeats the session's open question was not posted (${t.length} chars)`);
+		if (p.sent.length && !isLoud(t) && !parseDecisions(t).blocks.length) return void deps.log(`trailing confirmation after dotz_send was not posted to ${to} (${t.length} chars)`);
 		if (p.sent.some(s => sameConv(s.target, to) && s.text.includes(t))) return;
 		if (holdForRewrite(deps, prompts, deliver, { ...p, target: to }, t, undefined, undefined, true)) return;
 		p.sent.push({ target: to, text: t });
+		remember(recentSent, to, t);
 		deps.log(`the answer of a turn no one waits on goes to ${to} (${t.length} chars): ${t.slice(0, 80)}`);
 		void deps.post(to, t, undefined, postedRun(p.run)).catch(e => deps.log(`reply to ${to} failed: ${e}`));
 	}
@@ -694,14 +696,16 @@ export function createPrompts(deps: PromptDeps) {
 		// vs "chat", both the main web one). Handed work counts its held parts only: its session is still owed the answer that went there.
 		const key = head(t);
 		const prior = [...p.sent.filter(s => sameConv(s.target, target)).map(s => s.text), ...held];
-		const repeat = hush || !t || (p.from && deps.handBack ? held : prior).some(h => h.includes(t) || (key.length >= NEAR_MIN && head(h) === key));
+		const recentDup = !p.from && recentSent.some(s => s.orphan && sameConv(s.target, target) && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && s.text === t.trim());
+		const repeat = hush || !t || recentDup || (p.from && deps.handBack ? held : prior).some(h => h.includes(t) || (key.length >= NEAR_MIN && head(h) === key));
 		if (repeat && !held.length) {
 			if (p.run && !hush) deps.ran?.(p.run, t || sentHere ? "answered" : "silent", owned);
-			if (sentHere) deps.clearProgress(target);
+			if (sentHere || recentDup) deps.clearProgress(target);
 			return burst.close(target, ids);
 		}
 		const body = [...held, ...(repeat ? [] : [t])].join("\n\n");
 		p.sent.push({ target, text: body });
+		if (!p.from || !deps.handBack) remember(recentSent, target, body);
 		// Work another session handed over is answered to that session, never posted in the conversation it names; quiet bookkeeping gets no reply.
 		if (p.from && deps.handBack) {
 			if (p.bookkeeping && !isLoud(body)) deps.log(`main's answer to bookkeeping from ${p.from} stays with main; it starts no turn there`); else deps.handBack(p.from, body, p.replyTo);

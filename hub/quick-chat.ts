@@ -12,7 +12,7 @@ export const quickMode = (mode: string): string => keepSections(mode, QUICK_MODE
 
 // A lone quick message waits this long before it becomes a turn (the default is gateway.coalesce_ms, 2 s): a light chat is waited on, and
 // over 14 days 0.1% of owner messages were followed within 2 s (hub/config.ts DEFAULTS). A lower configured value, and 0, win.
-export const QUICK_COALESCE_MS = 600;
+export const QUICK_COALESCE_MS = 200;
 export const coalesceFor = (target: string, base: number): number => (target === primaryTarget(QUICK) ? Math.min(base, QUICK_COALESCE_MS) : base);
 
 export const quickScope = (name: string): string =>

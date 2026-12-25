@@ -137,6 +137,7 @@ function raLive(e) {
     const regs = RA.nodes.get(e.ref);
     RA.nodes.delete(e.ref);
     RA.nodes.set(e.next, new Set([...(RA.nodes.get(e.next) || []), ...regs]));
+    if (typeof tqLive === "function") tqLive(e);
     if (RA.items.has(e.next)) raPaint(e.next, e.ref); else raSoon();
     raSyncUi();
     return;
@@ -144,7 +145,7 @@ function raLive(e) {
   if (!it && !e.item) raSoon();
   raPaint(e.ref, undefined, true);
   if (fresh) paintDecision();   // a draft the queue did not hold yet: its question leaves the dock (10-decision-card.js dcQueued)
-  tqLive();
+  if (typeof tqLive === "function") tqLive(e);
   if (typeof crvSchedule === "function") crvSchedule();
   raSyncUi();
 }

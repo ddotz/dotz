@@ -488,3 +488,76 @@ test("runReflectionTick defers while clamshell-on-battery is true and runs once 
 	expect(await runReflectionTick(deps)).toBe(false);
 	expect(digestCalls).toBe(1);
 });
+
+test("runReflectionOnce routes routine clean reflections to quietNote and escalates loud replies to post", async () => {
+	const posted: string[] = [];
+	const quieted: string[] = [];
+	let handlers: { prompt: (t: string) => void; answer: (t: string) => void; end: (f: boolean) => void } | undefined;
+	const make = () =>
+		({
+			setAnswerHandlers: (p: (t: string) => void, a: (t: string) => void, _t: () => void, e: (f: boolean) => void) => {
+				handlers = { prompt: p, answer: a, end: e };
+			},
+			setErrorHandler: () => {},
+			setAlertHandler: () => {},
+			deliver: () => {},
+			steer: () => false,
+			stop: () => {},
+			liveWorkers: () => 0,
+		}) as unknown as Orchestrator;
+	const run1 = await runReflectionOnce({
+		make,
+		sessionFile: () => "",
+		post: async text => void posted.push(text),
+		quietNote: text => void quieted.push(text),
+		recipe: () => "",
+		snapshot: async () => undefined,
+		digest: () => "owner messages: 2",
+		sendRepeatAlerts: async () => [],
+	});
+	handlers!.prompt("reflect");
+	handlers!.answer("오늘 특이사항 없어요.");
+	handlers!.end(false);
+	await run1!.done;
+	expect(posted).toEqual([]);
+	expect(quieted).toEqual(["오늘 특이사항 없어요."]);
+
+	const run2 = await runReflectionOnce({
+		make,
+		sessionFile: () => "",
+		post: async text => void posted.push(text),
+		quietNote: text => void quieted.push(text),
+		recipe: () => "",
+		snapshot: async () => undefined,
+		digest: () => "owner messages: 2",
+		sendRepeatAlerts: async () => [],
+	});
+	handlers!.prompt("reflect");
+	handlers!.answer("[fail] 점검 중 오류가 났어요.");
+	handlers!.end(false);
+	await run2!.done;
+	expect(posted).toEqual(["[fail] 점검 중 오류가 났어요."]);
+});
+
+test("digest reverse-chunked tail reader skips old entries and counts recent usage accurately", () => {
+	const hadInbox = existsSync(paths.inbox) ? readFileSync(paths.inbox, "utf8") : undefined;
+	const sessionFile = join(DATA_DIR, "tail-usage-test.jsonl");
+	const oldTs = new Date(now - 3 * DAY).toISOString();
+	const newTs = new Date(now - 2 * 3600_000).toISOString();
+	const padding = "x".repeat(2048);
+	const oldLines = Array.from({ length: 45 }, (_, i) => JSON.stringify({ ts: oldTs, kind: "message", channel: "chat", text: `old-${i}-${padding}` }));
+	const recentLine = JSON.stringify({ ts: newTs, kind: "message", channel: "chat", text: "recent message" });
+	writeFileSync(paths.inbox, `${[...oldLines, recentLine].join("\n")}\n`);
+	const oldUsage = Array.from({ length: 45 }, (_, i) => JSON.stringify({ timestamp: oldTs, pad: padding, message: { usage: { cacheRead: 1000 * i, cacheWrite: 500 } } }));
+	const newUsage = JSON.stringify({ timestamp: newTs, message: { usage: { cacheRead: 10_000, cacheWrite: 40_000 } } });
+	writeFileSync(sessionFile, `${[...oldUsage, newUsage].join("\n")}\n`);
+	try {
+		const out = digest(sessionFile, now);
+		expect(out).toContain("owner messages: 1 (chat)");
+		expect(out).toContain("orchestrator tokens: 1 requests, cache read 10K, cache write 40K, full rewrites >30K: 1");
+	} finally {
+		rmSync(sessionFile, { force: true });
+		if (hadInbox === undefined) rmSync(paths.inbox, { force: true });
+		else writeFileSync(paths.inbox, hadInbox);
+	}
+});

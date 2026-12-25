@@ -276,10 +276,10 @@ test("seedText strips subagent launch noise and head-tail clips oversized entrie
 test("the quick chat waits less than the default before it starts a turn, and no other target does", () => {
 	const coalesceFor = (quick as unknown as { coalesceFor: (target: string, base: number) => number }).coalesceFor;
 	const wait = (quick as unknown as { QUICK_COALESCE_MS: number }).QUICK_COALESCE_MS;
-	expect(wait).toBeLessThan(2000);
+	expect(wait).toBe(200);
 	expect(coalesceFor("web:quick", 2000)).toBe(wait);
-	expect(coalesceFor("web:quick", 300)).toBe(300); // an owner who set less keeps it
-	expect(coalesceFor("web:quick", 0)).toBe(0); // and 0 stays off
+	expect(coalesceFor("web:quick", 100)).toBe(100);
+	expect(coalesceFor("web:quick", 0)).toBe(0);
 	for (const target of ["web", "web:alert", "web:worklog", "mail:acme-1", "ch:1", "terminal"]) expect(coalesceFor(target, 2000)).toBe(2000);
 });
 

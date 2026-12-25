@@ -44,7 +44,7 @@
     raLoad();   // the one reply queue (10-reply-actions.js): what waits may have changed while the stream was away
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
     const reread = opened || ts(target).hLoaded;
-    if (opened) { refreshState(); loadNotices(); loadUpdate(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
+    if (opened) { refreshState(); loadNotices(); loadUpdate(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); if (typeof spListLoad === "function" && current === "spaces") spListLoad(); if (typeof netLoadAll === "function" && current === "network") netLoadAll(true); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;
   });
@@ -75,12 +75,21 @@
     else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") { if (typeof kkLive === "function") kkLive(e); }
     else if (e.kind === "mail_unreplied") mailLive();
     else if (e.kind === "project_info") pmLive(e);
+    else if (e.kind === "space_changed" || e.kind === "space_state" || e.kind === "space_state_rev") {
+      if (typeof spChatLive === "function") spChatLive(e);
+      else {
+        if (typeof spLive === "function") spLive(e);
+        if (typeof spSideLive === "function") spSideLive(e);
+      }
+    }
+    else if (e.kind === "net_event") { if (typeof netLive === "function") netLive(e); }
     else if (e.kind === "runtime_check") { if (rtLive) rtLive(); }
     else if (e.kind === "update_available") loadUpdate();   // the top update bar (24-settings-update.js) offers it
     // 구성 (lanes node, 프로젝트) is drawn from /api/harness, not the state: reload it too when a lane starts or ends.
     else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness" && typeof loadHarness === "function") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
     else {
       ingestMsg(e); scheduleState();
+      if (e.kind === "out" && !e.update_key && current === "chat" && eventTarget(e) === target && typeof spProactiveSoon === "function") spProactiveSoon(target);
       // Live notices only (not the replay after a reconnect): alert / worklog posts, the gateway's own notes (sent to the web
       // when Discord is off) and lane reports float in the corner.
       const fresh = !e.ts || Date.now() - Date.parse(e.ts) < 60_000 || (parkedAt && Date.parse(e.ts) > parkedAt);   // parkedAt: what came while the page was hidden is new to its owner, also when a frozen page gets it as a replay

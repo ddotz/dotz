@@ -294,6 +294,65 @@ describe("doctor_mode fix: the assistant fixes quietly instead of telling the ow
 		expect(escalated).toEqual(["[ask] Should I delete the external cache?"]);
 		expect(worklogs).toEqual(["Fixed stale lock file."]);
 	});
+
+	test("locked install switches doctor-fix to diagnose-and-report mode, skips re-spawning same fingerprint/version, and re-runs on version change", async () => {
+		const r = fixRig("fix");
+		let version = "abc1234";
+		r.deps.lockedCodeDir = () => "/opt/locked/dotz";
+		r.deps.codeVersion = () => version;
+		await runNight(r.deps);
+		expect(await runMorning(r.deps)).toBe(false);
+		expect(r.handed).toHaveLength(1);
+		const saved = loadStore(dir);
+		expect(saved.addressed?.["gateway:restarts"]?.version).toBe("abc1234");
+		expect(saved.addressed?.["gateway:restarts"]?.locked).toBe(true);
+
+		const st = loadStore(dir);
+		st.told = {};
+		writeFileSync(storeFile(dir), `${JSON.stringify(st, null, 2)}\n`);
+		expect(await runMorning(r.deps)).toBe(false);
+		expect(r.handed).toHaveLength(1);
+
+		const st2 = loadStore(dir);
+		st2.told = {};
+		writeFileSync(storeFile(dir), `${JSON.stringify(st2, null, 2)}\n`);
+		version = "def5678";
+		expect(await runMorning(r.deps)).toBe(false);
+		expect(r.handed).toHaveLength(2);
+	});
+
+	test("createDoctorFix adds code-locked directive and aborts on sleep-gap or wall-clock cap", async () => {
+		const delivered: string[] = [];
+		let stopped = 0;
+		const fix = createDoctorFix({
+			make: () =>
+				({
+					setAnswerHandlers: () => {},
+					setErrorHandler: () => {},
+					setAlertHandler: () => {},
+					deliver: (text: string) => void delivered.push(text),
+					steer: () => false,
+					stop: () => { stopped++; },
+					liveWorkers: () => 0,
+				}) as unknown as Orchestrator,
+			post: () => {},
+			quietNote: () => {},
+			dataDir: dir,
+			lockedCodeDir: () => "/opt/locked/dotz",
+			timeoutMs: 10 * 60_000,
+			maxWallMs: 45 * 60_000,
+			maxSleepGapMs: 15 * 60_000,
+			log: () => {},
+		});
+		const run = fix("finding locked");
+		expect(delivered[0]).toContain("[code-locked: /opt/locked/dotz]");
+		expect(delivered[0]).toContain("diagnose-and-report mode");
+		const { advance, clock } = await import("./runtime/test-clock.ts");
+		clock.now += 20 * 60_000;
+		await advance(60_000);
+		await run.done;
+		expect(stopped).toBe(1);
+	});
 });
 
 describe("doctor_at off and the old timers", () => {

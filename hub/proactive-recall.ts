@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { indexPath, openRecall, tokenize } from "./recall-index.ts";
@@ -11,6 +12,7 @@ export interface ProactiveOpts {
 	readonly project?: string;
 	readonly dataDir: string;
 	readonly convKey?: string;
+	readonly sessionStamp?: string;
 	readonly now?: number;
 	readonly maxChars?: number;
 }
@@ -199,6 +201,8 @@ function matchRecallFts(queryTokens: readonly string[], project: string | undefi
 	return lines.length > 1 ? lines.join("\n") : "";
 }
 
+const sentStaticHash = new Map<string, string>();
+
 export function buildProactiveContext(opts: ProactiveOpts): string {
 	const maxChars = opts.maxChars ?? PROACTIVE_MAX_CHARS;
 	if (!opts.dataDir || maxChars < 60 || isTrivial(opts.text)) return "";
@@ -217,8 +221,25 @@ export function buildProactiveContext(opts: ProactiveOpts): string {
 	};
 
 	push(matchRecipes(queryTokens, opts.dataDir, Math.min(240, budget)));
-	push(renderRecentCorrections(opts.dataDir, nowMs, Math.min(240, budget), { convKey: opts.convKey }));
-	push(renderUrgentLedger(opts.dataDir, nowMs, Math.min(220, budget), { project: opts.project }));
+	const corrections = renderRecentCorrections(opts.dataDir, nowMs, Math.min(240, budget), { convKey: opts.convKey });
+	const urgent = renderUrgentLedger(opts.dataDir, nowMs, Math.min(220, budget), { project: opts.project });
+	if (corrections || urgent) {
+		let includeStatic = true;
+		if (opts.sessionStamp) {
+			const key = `${opts.sessionStamp}|${opts.convKey ?? ""}|${opts.project ?? ""}`;
+			const hash = createHash("sha1").update(`${corrections}\0${urgent}`).digest("hex");
+			if (sentStaticHash.get(key) === hash) {
+				includeStatic = false;
+			} else {
+				if (sentStaticHash.size >= 64) sentStaticHash.clear();
+				sentStaticHash.set(key, hash);
+			}
+		}
+		if (includeStatic) {
+			push(corrections);
+			push(urgent);
+		}
+	}
 	if (budget > 80) push(matchRecallFts(queryTokens, opts.project, opts.dataDir, nowMs, budget));
 
 	if (!blocks.length) return "";

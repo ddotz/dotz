@@ -1,12 +1,12 @@
 // One session per conversation (hub/convsessions.ts): a message goes to the session of its own conversation, never into another
 // conversation's turn; a session over the live cap or idle past the stop time is parked and resumed by its next message. The
 // orchestrator is a fake: this file tests the registry's routing and lifecycle, not the agent.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cfg } from "./config.ts";
-import { convWorkers, createConvSessions, scopeText, type BgWork, type Conv, type ConvDeps, type Prompts } from "./convsessions.ts";
+import { capacity, convWorkers, createConvSessions, scopeText, type BgWork, type Conv, type ConvDeps, type Prompts } from "./convsessions.ts";
 import type { HubEvent } from "./events.ts";
 import { createPrompts } from "./prompts.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
@@ -396,5 +396,35 @@ test("on omp a conversation on its own model follows main's workers: its session
 		expect(t.fakes.get("ch:2")!.applied).toBe(3);
 	} finally {
 		cfg.runtime = was;
+	}
+});
+
+test("startIdleSweep skips capacity.sample() timer when fixedMaxLive is configured", () => {
+	const dir = tmp();
+	const sampleSpy = spyOn(capacity, "sample").mockImplementation(async () => ({ max: 4, reason: "test" }));
+	try {
+		const reg = createConvSessions({
+			on: () => true,
+			kinds: () => undefined,
+			maxLive: () => 4,
+			fixedMaxLive: () => 4,
+			idleMin: () => 20,
+			mailOf: () => undefined,
+			make: () => {
+				throw new Error("unused");
+			},
+			wire: () => {
+				throw new Error("unused");
+			},
+			dataDir: dir,
+			history: () => [],
+			workers: () => 0,
+			workerPin: () => "m",
+			log: () => {},
+		});
+		reg.startIdleSweep();
+		expect(sampleSpy).not.toHaveBeenCalled();
+	} finally {
+		sampleSpy.mockRestore();
 	}
 });

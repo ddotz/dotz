@@ -13,7 +13,7 @@
 //   config key `guard`, see docs/reference.md. Each skips itself when the owner's original ~/.omp extension of that name is installed.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { FIELD_TYPES } from "../hub/authfields.ts";
@@ -31,7 +31,7 @@ import { connectText, type ConnectView } from "./connect-view.ts";
 import { staysInTerminal } from "./terminal-input.ts";
 import { installCompactKept } from "./compact-kept.ts";
 import { defaultDataDir, dryRun, hubPid, liveDataDir, liveWrite, throwawayReason } from "../hub/live-guard.ts";
-import { codeLockReason, installGuard, installSubagentGuard, projectWriteBlock } from "./guard.ts";
+import { codeLockReason, installGuard, installSubagentGuard, netSessionBlock, projectWriteBlock } from "./guard.ts";
 import { replySendDeny } from "./guard-send.ts";
 import { installHarnessTools } from "./harness-tools.ts";
 import { installOutputCap } from "./output-cap.ts";
@@ -47,6 +47,8 @@ import { recallTool } from "./recall-tool.ts";
 import { scheduleAddRefusal } from "./schedule-tool.ts";
 import { type Host, ompHosts, refuseInSubagents } from "./omp-host.ts";
 import { followAccount, installCrossWorkerSession, shellText, workerGuard, workerTool } from "./worker-tool.ts";
+import { spaceTool } from "./space-tool.ts";
+import { networkTool } from "./network-tool.ts";
 
 // The claude.ai connectors (Gmail/Calendar/Drive/Docs) arrive after turn 1, adding 48 tools mid-conversation and busting the prompt cache; keep off unless owner overrides.
 const keepClaudeAiConnectorsOff = (): void => void (process.env.ENABLE_CLAUDEAI_MCP_SERVERS ??= "false");
@@ -70,11 +72,42 @@ export { shellText };
 // A test, probe or hand-started copy (hub/live-guard.ts): read once per call, since hub.pid changes with the gateway.
 const throwaway = () => throwawayReason({ hubPid: hubPid(DATA) });
 
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "glob", "read_file", "list_dir", "grep_search", "find_by_name"]);
+const PEER_HANDOFF_RE = /\[peer handoff from [^\]]+\]/i;
+
+export function installTurnLocks(pi: any): void {
+	let keepaliveTurn = false, peerHandoffTurn = false;
+	pi.on("input", (event: any) => {
+		const raw = String(event?.text ?? "");
+		keepaliveTurn = raw.trim() === "[keepalive]";
+		if (PEER_HANDOFF_RE.test(raw)) peerHandoffTurn = true;
+	});
+	pi.on("agent_end", () => { keepaliveTurn = false; peerHandoffTurn = false; });
+	pi.on("tool_call", (event: any) => {
+		if (keepaliveTurn) return { block: true, reason: "Blocked by dotz: [keepalive] turn allows no tool calls; reply `ok` only." };
+		const tool = String(event?.toolName ?? "").toLowerCase().replace(/^mcp_+dotz_+/, "");
+		if (peerHandoffTurn && tool === "dotz_peer" && String(event?.input?.action ?? "").trim().toLowerCase() === "handoff") {
+			return { block: true, reason: "Blocked by dotz: incoming [peer handoff from ...] turn cannot bounce work back via dotz_peer action=handoff; continue the work here." };
+		}
+	});
+}
+
+function hasConfiguredPeers(dir = dataDir()): boolean {
+	const readOpt = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
+	try {
+		const cfg = JSON.parse(readOpt(join(dir, "config.json")) || "{}");
+		if ((Array.isArray(cfg?.web?.peers) && cfg.web.peers.length > 0) || cfg?.jandi?.self_chat) return true;
+		const bound = JSON.parse(readOpt(join(dir, "secrets", "peer-pairs", "bound.json")) || "{}");
+		if (bound && typeof bound === "object" && Object.keys(bound).length > 0) return true;
+	} catch { return false; }
+	return readOpt(join(dir, "secrets", "peer-token")).trim().length > 0;
+}
+
 function enforceRules(pi: any): void {
 	let ready = false;
 	const refusals = createRefusals();
+	installTurnLocks(pi);
 	installMailTurn(pi, MAIL_TURN_MARK, mailTurnDeny);
-	// Plugin load and reload lines (a failed reload keeps the old guard) go to hub.log, where the owner reads the gateway's.
 	const pluginLog = (line: string) => {
 		try {
 			appendFileSync(join(DATA, "hub.log"), `${new Date().toISOString()} agent ${process.pid}: ${line}\n`);
@@ -84,29 +117,30 @@ function enforceRules(pi: any): void {
 	};
 	const loading = loadPlugins(DATA, pluginLog).then(() => void (ready = true));
 	const check = (event: any) => {
+		const toolName = String(event?.toolName ?? "");
+		if (READ_ONLY_TOOLS.has(toolName.toLowerCase())) return;
 		const copy = throwaway();
 		const live = copy ? liveWrite(event, [...new Set([liveDataDir(DATA), defaultDataDir()].filter((d): d is string => Boolean(d)))]) : undefined;
 		if (live) return { block: true, reason: `Blocked by dotz: this session is a throwaway (${copy}) and may not change the owner's live state: ${live}. Set DOTZ_ALLOW_LIVE=1 for a deliberate live run.` };
-		// Orchestrator, lanes and their workers never change the code of an install that is not a developer checkout.
 		if (process.env.DOTZ_ORCHESTRATOR === "1" || process.env.DOTZ_LANE || process.env.DOTZ_CROSS_WORKER) {
 			const locked = lockedCodeDir(DATA);
-			const refused = locked && codeLockReason(String(event?.toolName ?? ""), event?.input, process.cwd(), locked);
+			const refused = locked && codeLockReason(toolName, event?.input, process.cwd(), locked);
 			if (refused) return { block: true, reason: refused };
 		}
-		const projWrite = projectWriteBlock({ tool: String(event?.toolName ?? ""), input: event?.input, cwd: process.cwd(), dataDir: DATA });
+		const projWrite = projectWriteBlock({ tool: toolName, input: event?.input, cwd: process.cwd(), dataDir: DATA });
 		if (projWrite) return { block: true, reason: refusals.say(projWrite) };
 		const command = shellText(event);
 		if (command === undefined) return;
 		const system = systemDeny(command);
 		if (system) return { block: true, reason: `Blocked by dotz: ${system}.` };
-		const send = replySendDeny(String(event?.toolName ?? ""), event?.input);
+		const send = replySendDeny(toolName, event?.input);
 		if (send) return { block: true, reason: refusals.say(send) };
 		const post = publicPostDeny(command, DATA, process.cwd());
 		if (post) return { block: true, reason: refusals.say(`Blocked by dotz: ${post}.`) };
 		const plugin = pluginDeny(command, DATA);
 		if (plugin) return { block: true, reason: refusals.say(plugin) };
 		const file = join(DATA, "RULES.md");
-		const reason = existsSync(file) ? blockedBy(command, readFileSync(file, "utf8")) : undefined;
+		const reason = blockedByRulesFile(command, file);
 		if (reason) return { block: true, reason: refusals.say(`Blocked by the owner's rule (${file}): ${reason}. Do not work around it; report it if the task needs it.`) };
 		const feature = blockedByFeatures(DATA, command);
 		if (feature) return { block: true, reason: refusals.say(`Blocked by the owner's feature (${join(DATA, "features", feature.id, "feature.md")}): ${feature.reason}. Do not work around it; report it if the task needs it.`) };
@@ -397,10 +431,13 @@ function orchestratorTools(pi: any, withCompact = true): void {
 			return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 3000) }] };
 		},
 	});
+	if (process.env.DOTZ_CONV === "quick") spaceTool(pi, call);
 	if (slimConv) return;
 	pi.registerTool({
 		name: "dotz_channel",
 		label: "Dotz work channel",
+		exposure: "search",
+		searchText: "discord channel thread work channel setup login monitor standing project create delete",
 		description: "Discord channels. setup {channel ch:<id>,purpose,logins?,monitors?,standing?,basis?,scope?,hours?} (standing needs verbatim basis+scope once|task<=24h|hours<=720; never covers mail or personal data); list; clear {channel}; create {name}; thread {channel,name,text}->th:<id>; thread_status {channel th:<id>,status}; delete {channel,archive?} (owner only).",
 		parameters: z.object({ action: z.enum(["setup", "list", "clear", "create", "delete", "thread", "thread_status"]), archive: z.boolean().optional(), status: z.enum(["working", "waiting", "done"]).optional(), channel: z.string().optional(), name: z.string().optional(), kind: z.string().optional(), text: z.string().optional(), purpose: z.string().optional(), standing: z.string().optional(), basis: z.string().optional(), scope: z.enum(["once", "task", "hours"]).optional(), hours: z.number().optional(), logins: z.array(z.object({ session_url: z.string(), expect: z.string().optional(), login_url: z.string().optional(), secret: z.string().optional(), host: z.string().optional(), profile: z.string().optional() })).optional(), monitors: z.array(z.object({ command: z.string(), every_minutes: z.number().optional(), on: z.enum(["change", "match", "fail"]).optional(), pattern: z.string().optional(), label: z.string().optional() })).optional() }),
 		async execute(_id: string, p: any) {
@@ -415,9 +452,11 @@ function orchestratorTools(pi: any, withCompact = true): void {
 			return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 4000) }] };
 		},
 	});
-	pi.registerTool({
+	if (hasConfiguredPeers()) pi.registerTool({
 		name: "dotz_peer",
 		label: "Dotz peer",
+		exposure: "search",
+		searchText: "peer tailnet computer remote machine handoff fleet send",
 		description: `Tailnet dotz peers. list; send {computer, text, target? def chat}; handoff {computer, owner_words (verbatim), note (work/repo/branch/paths/next)} (explicit owner request only). No secrets; never hand back incoming \`[peer handoff ...]\`.`,
 		parameters: z.object({ action: z.enum(["list", "send", "handoff"]), computer: z.string().optional(), text: z.string().optional(), owner_words: z.string().optional(), note: z.string().optional(), target: z.string().optional() }),
 		async execute(_id: string, p: any) {
@@ -466,9 +505,13 @@ function orchestratorTools(pi: any, withCompact = true): void {
 		},
 	});
 	workerTool(pi, call);
+	spaceTool(pi, call);
+	networkTool(pi, call);
 	pi.registerTool({
 		name: "dotz_watch",
 		label: "Dotz watch",
+		exposure: "search",
+		searchText: "watch monitor cron poll script alert check login session refresh approve",
 		description: "0-LLM watch (Korean label; prefer abs script; state in $DOTZ_WATCH_STATE_DIR; fail=`DOTZ_FAIL <kind>`, items=`DOTZ_ITEM <app>:<id>`, DOTZ_APPROVED=1). add {name,label,script|command,every_minutes?,on?,pattern?,to?,cwd?,once?,timeout_seconds?,retry?,approval_minutes?,app?|project?|internal?} or login {name,session_url,expect?,refresh_hours?,host?,profile?}; list; remove {name}; approve {name}.",
 		parameters: z.object({ action: z.enum(["add", "list", "remove", "approve"]), timeout_seconds: z.number().optional(), retry: z.record(z.string(), z.array(z.number())).optional(), approval_minutes: z.number().optional(), once: z.boolean().optional(), name: z.string().optional(), label: z.string().optional(), command: z.string().optional(), script: z.string().optional(), every_minutes: z.number().optional(), on: z.enum(["change", "match", "fail"]).optional(), pattern: z.string().optional(), to: z.string().optional(), cwd: z.string().optional(), session_url: z.string().optional(), expect: z.string().optional(), refresh_hours: z.number().optional(), host: z.string().optional(), profile: z.string().optional(), app: z.string().optional(), project: z.string().optional(), internal: z.boolean().optional() }),
 		async execute(_id: string, p: any) {
@@ -537,6 +580,8 @@ function laneSession(pi: any, withCompact = true): void {
 	escalateTool(pi);
 	mainTool(pi);
 	workerTool(pi, call);
+	spaceTool(pi, call);
+	networkTool(pi, call);
 	recallTool(pi, DATA);
 	shortCache(pi);
 	if (withCompact) registerCompact(pi, true);
@@ -662,7 +707,7 @@ function reportKeySpend(pi: any, file: string): void {
 	});
 }
 
-import { blockedBy, isMain } from "./guard-config.ts";
+import { blockedBy, blockedByRulesFile, dataDir, isMain } from "./guard-config.ts";
 import { holdWorkOnApiKey, laneHeld } from "./apikey-hold.ts";
 import { holdOnRestart, restartHeld } from "./restart-hold.ts";
 
@@ -686,25 +731,15 @@ export function sessionTools(host: any): void {
 function ompSession(pi: Host): void {
 	const lane = process.env.DOTZ_LANE;
 	const { main, workers, gateway } = ompHosts(pi, { topLevel: true });
-	keepClaudeAiConnectorsOff();
-	refuseInSubagents(pi, gateway);
-	keyProvider(pi, !process.env.DOTZ_KEY_VALUE);
-	installTaskCap(workers);
-	registerCompact(main, Boolean(lane));
+	keepClaudeAiConnectorsOff(); refuseInSubagents(pi, gateway); keyProvider(pi, !process.env.DOTZ_KEY_VALUE);
+	installTaskCap(workers); registerCompact(main, Boolean(lane));
 	const running = installGuard(main);
 	if (!isSlimConv()) installHarnessTools(main);
 	installOwnerValues(main);
 	if (!lane) main.on("session_start", () => pi.setSessionName?.("Dotz mode"));
-	holdOnRestart(pi, DATA, lane, running);
-	enforceRules(pi);
-	workerGuard(workers);
-	installSubagentGuard(workers);
-	installSubagentBrief(workers);
+	holdOnRestart(pi, DATA, lane, running); enforceRules(pi); workerGuard(workers); installSubagentGuard(workers); installSubagentBrief(workers);
 	if (lane) installOutputCap(pi, process.env, true);
-	else {
-		installOutputCap(main, process.env, false);
-		installOutputCap(workers, process.env, true);
-	}
+	else { installOutputCap(main, process.env, false); installOutputCap(workers, process.env, true); }
 	installCompactKept(pi);
 	if (lane) laneSession(main, false);
 	else { installEffortBound(main, join(DATA, "effort-bound.json")); orchestratorTools(main, false); }
@@ -714,55 +749,33 @@ function ompSession(pi: Host): void {
 export default function dotz(host: any) {
 	const pi = compatHost(host);
 	followAccount(pi, DATA, call);
-	if (process.env.DOTZ_CROSS_WORKER) {
-		installCrossWorkerSession(pi, { enforceRules, workerGuard, installOutputCap, installTaskCap, installCompactKept, shortCache, keepClaudeAiConnectorsOff, keyProvider });
-		return;
-	}
+	if (process.env.DOTZ_CROSS_WORKER) return installCrossWorkerSession(pi, { enforceRules, workerGuard, installOutputCap, installTaskCap, installCompactKept, shortCache, keepClaudeAiConnectorsOff, keyProvider });
 	if (process.env.DOTZ_RUNTIME === "omp" && (process.env.DOTZ_LANE || process.env.DOTZ_ORCHESTRATOR === "1")) return ompSession(pi);
-	// An OmO task worker of a lane or of the orchestrator (a child process with its parent's environment, hub/runtime/omo.ts
-	// WORKER_TASK; OmO sets OMO_SENPI_TASK_DEPTH): the owner's rules, the output caps and the 5-minute cache, none of the
-	// parent's tools or commands except the deferred dotz_recall (no prompt growth: no schema until tool search finds it).
 	if ((process.env.DOTZ_LANE || process.env.DOTZ_ORCHESTRATOR === "1") && process.env.OMO_SENPI_TASK_DEPTH) {
-		keepClaudeAiConnectorsOff();
-		keyProvider(pi, true);
-		recallTool(pi, DATA);
-		installTaskCap(pi);
-		installBgGuard(pi);
-		enforceRules(pi);
-		workerGuard(pi);
-		installOutputCap(pi);
-		installCompactKept(pi);
+		keepClaudeAiConnectorsOff(); keyProvider(pi, true); recallTool(pi, DATA); installTaskCap(pi); installBgGuard(pi);
+		if (process.env.DOTZ_NET_SESSION === "1") {
+			pi.on("tool_call", (event: any) => {
+				const reason = netSessionBlock(String(event?.toolName ?? ""), event?.input);
+				return reason ? { block: true, reason } : undefined;
+			});
+		}
+		enforceRules(pi); workerGuard(pi); installOutputCap(pi); installCompactKept(pi);
 		return shortCache(pi, "sub");
 	}
 	keyProvider(pi);
 	if (process.env.DOTZ_LANE || process.env.DOTZ_ORCHESTRATOR === "1") registerCompact(pi, Boolean(process.env.DOTZ_LANE));
-	// Worker guard and harness commands run in every session (interactive, orchestrator, lane), each skipping itself when the
-	// owner's original ~/.omp extension of the same name is installed (guard-config.ts installedOriginal).
 	const running = installGuard(pi);
 	const terminal = process.env.DOTZ_LANE || process.env.DOTZ_ORCHESTRATOR === "1" ? undefined : ompHosts(pi);
 	if (terminal) refuseInSubagents(pi, terminal.gateway);
 	if (!isSlimConv()) installHarnessTools(terminal?.main ?? pi);
 	installOwnerValues(pi);
 	if (process.env.DOTZ_LANE) {
-		keepClaudeAiConnectorsOff();
-		holdOnRestart(pi, DATA, process.env.DOTZ_LANE, running);
-		enforceRules(pi);
-		installOutputCap(pi);
-		installCompactKept(pi);
+		keepClaudeAiConnectorsOff(); holdOnRestart(pi, DATA, process.env.DOTZ_LANE, running); enforceRules(pi); installOutputCap(pi); installCompactKept(pi);
 		return laneSession(pi, false);
 	}
-	// Action methods such as setLabel only work once the session is bound (OmO throws during extension loading).
-	// OmO's setLabel(entryId, label) labels a transcript entry, so the one-argument call failed there on every start
-	// ("Entry Dotz mode not found" in the terminal view); OmO names the session with setSessionName instead.
 	pi.on("session_start", () => (process.env.DOTZ_RUNTIME === "omo" ? pi.setSessionName?.("Dotz mode") : pi.setLabel?.("Dotz mode")));
 	if (process.env.DOTZ_ORCHESTRATOR === "1") {
-		keepClaudeAiConnectorsOff();
-		holdOnRestart(pi, DATA, undefined, running);
-		enforceRules(pi);
-		installOutputCap(pi);
-		installCompactKept(pi);
-		installEffortBound(pi, join(DATA, "effort-bound.json"));
-		orchestratorTools(pi, false);
-	}
-	else if (terminal) terminalClient(terminal.main);
+		keepClaudeAiConnectorsOff(); holdOnRestart(pi, DATA, undefined, running); enforceRules(pi); installOutputCap(pi); installCompactKept(pi);
+		installEffortBound(pi, join(DATA, "effort-bound.json")); orchestratorTools(pi, false);
+	} else if (terminal) terminalClient(terminal.main);
 }

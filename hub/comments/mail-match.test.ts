@@ -119,3 +119,28 @@ test("the engine adds the lines to the draft only when the source turned mailMat
 	expect(on.prompt).toContain("메일 대조: 못 찾음");
 	expect((await run(false)).notes).toEqual([]);
 });
+
+test("multi-turn mail thread with a new customer follow-up after an older owner reply is marked unanswered", async () => {
+	const followUp = await findMail(
+		q,
+		mailbox(
+			[{ id: "t1", from: "Alice <a@example.com>", subject: "Moonlight score", snippet: "" }],
+			{ t1: ["Alice <a@example.com>", `Owner <${OWN}>`, "Alice <a@example.com>"] },
+		),
+		NOW,
+	);
+	expect(followUp.found).toBe(true);
+	if (followUp.found) expect(followUp.answered).toBe(false);
+	expect(matchLines(followUp)[0]).toContain("(답장: 안 보냄)");
+
+	const reAnswered = await findMail(
+		q,
+		mailbox(
+			[{ id: "t2", from: "Alice <a@example.com>", subject: "Moonlight score", snippet: "" }],
+			{ t2: ["Alice <a@example.com>", `Owner <${OWN}>`, "Alice <a@example.com>", `Owner <${OWN}>`] },
+		),
+		NOW,
+	);
+	expect(reAnswered.found).toBe(true);
+	if (reAnswered.found) expect(reAnswered.answered).toBe(true);
+});

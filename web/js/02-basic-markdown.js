@@ -92,7 +92,11 @@ function mdHtml(src, relayed = false, answer = false) {
   if (spec) return specHtml(spec, { shaped: !!answer.shaped, lead: answer.lead !== false });
   return specHtml(deriveBasicSpec(text, relayed, botName), { basic: true, relayed, shaped: !!(answer && answer.shaped), lead: !answer || answer.lead !== false });
 }
-const mdNode = (src, cls = "md", relayed = false, answer = false) => el("div", { class: cls, safeHtml: mdHtml(src, relayed, answer) });
+function mdNode(src, cls = "md", relayed = false, answer = false) {
+  const html = mdHtml(src, relayed, answer), n = el("div", { class: cls, safeHtml: html });
+  if (html.includes("ans-chart")) ensureCharts(n);
+  return n;
+}
 
 /* ---------- message status (only an explicit line-1 marker sets it; it becomes one leading emoji) ---------- */
 const TONE_TAGS = new Map(Object.entries({ done: "done", "완료": "done", run: "run", "진행": "run", wait: "wait", "대기": "wait", ask: "ask", "결정": "ask", fail: "fail", "실패": "fail", warn: "fail", "경고": "fail" }));
@@ -243,21 +247,47 @@ const latestOut = key => FLIGHTS.get(key)?.p;   // the run of key on its way (to
 // Names this page's event stream to the gateway: every request carries it, so a stream whose page stopped asking (a phone asleep, the network gone) is closed by the gateway (hub/events.ts noteLive).
 const LIVE_TOK = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
 const CARD_WAIT_MS = 15000;
-async function api(path, method = "GET", body, limit = 0, keep = false) {
-  [path, method, body] = pqRoute(path, method, body);   // a peer's item is read and acted on through /api/peer/proxy (34-peer-monitoring.js)
+async function api(path, method = "GET", body, limit = 0, keep = false, opts = null) {
+  [path, method, body] = pqRoute(path, method, body);
   const stop = limit ? new AbortController() : null, t = stop ? setTimeout(() => stop.abort(new TypeError(TX("chat.upload.lost"))), limit) : 0;
-  const go = () => fetch(path, { method, cache: "no-store", headers: { ...(!keep && { "x-dotz-live": LIVE_TOK }), ...(body !== undefined && { "Content-Type": "application/json" }) }, body: body !== undefined ? JSON.stringify(body) : undefined, ...(stop ? { signal: stop.signal } : {}), ...(keep && { keepalive: true }) });
-  const read = async r => ({ ok: r.ok, status: r.status, text: await r.text() });
-  const got = method === "GET" ? latest(path, () => {
+  const rawMode = opts && opts.raw ? opts.raw : "";
+  const etagIn = opts && opts.etag ? String(opts.etag) : "";
+  const go = () => fetch(path, { method, cache: "no-store", headers: { ...(!keep && { "x-dotz-live": LIVE_TOK }), ...(body !== undefined && { "Content-Type": "application/json" }), ...(etagIn && { "If-None-Match": etagIn }) }, body: body !== undefined ? JSON.stringify(body) : undefined, ...(stop ? { signal: stop.signal } : {}), ...(keep && { keepalive: true }) });
+  const read = async r => {
+    const etag = r.headers.get("etag") || "";
+    const note = r.headers.get("x-file-note") || "";
+    const len = Number(r.headers.get("content-length") || 0);
+    if (r.status === 304) return { ok: true, status: 304, text: "", blob: null, etag, note, len };
+    if (rawMode === "head") return { ok: r.ok, status: r.status, text: "", blob: null, etag, note, len };
+    if (rawMode === "blob") return { ok: r.ok, status: r.status, text: "", blob: r.ok ? await r.blob() : null, etag, note, len };
+    return { ok: r.ok, status: r.status, text: await r.text(), blob: null, etag, note, len };
+  };
+  const useLatest = method === "GET" && !rawMode && !etagIn;
+  const got = useLatest ? latest(path, () => {
     const early = window.__early && window.__early[path];
     if (early) delete window.__early[path];
     return (early ? early.catch(go) : go()).then(read);
-  }) : go().then(read);
+  }) : (() => {
+    const early = method === "GET" && !rawMode && window.__early && window.__early[path];
+    if (early) delete window.__early[path];
+    return (early ? early.catch(go) : go()).then(read);
+  })();
   let res;
   try { res = await new Promise((ok, no) => { got.then(ok, no); if (stop) stop.signal.addEventListener("abort", () => no(stop.signal.reason)); }); } finally { clearTimeout(t); }
+  if (res.status === 304) return { notModified: true, etag: res.etag || etagIn, data: null };
+  if (rawMode === "head") return res;
+  if (rawMode === "blob") {
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    return res.blob;
+  }
+  if (rawMode === "text") {
+    if (!res.ok) throw Object.assign(new Error(res.note ? decodeURIComponent(res.note) : `HTTP ${res.status}`), { status: res.status });
+    return res.text;
+  }
   let data = null;
   try { data = JSON.parse(res.text); } catch {}
   if (!res.ok) throw Object.assign(new Error(res.status === 503 && path.startsWith("/api/peer/proxy") ? (data && data.reason) || TX("base.peer.read_only") : (data && data.error) || `HTTP ${res.status}`), { data, status: res.status });
+  if (opts && opts.withMeta) return { data, etag: res.etag, notModified: false };
   return data;
 }
 async function busy(btn, fn) {

@@ -196,3 +196,24 @@ describe("rule judging answers (RC-20)", () => {
 		expect(prompt.endsWith("MESSAGE>>>")).toBe(true);
 	});
 });
+
+describe("P1-8: fresh mailByKey check guards auto-drafting", () => {
+	test("skips storing draft when mail becomes fyi/skipped during model call", async () => {
+		let state: { reply?: string } | undefined = { reply: "needs" };
+		const cards: string[] = [];
+		const r = await offerMailDraft(
+			{ ...mailFixture, key: "race-fyi-1", id: "race-fyi-1", thread: "t-race-1" },
+			{
+				send: (_t, text) => void cards.push(text),
+				call: async () => {
+					state = { reply: "fyi" };
+					return j(goodReply);
+				},
+				mailByKey: () => state,
+				log: () => {},
+			},
+		);
+		expect(r).toBe("skipped");
+		expect(cards).toEqual([]);
+	});
+});

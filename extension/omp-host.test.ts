@@ -158,7 +158,7 @@ test("omp orchestrator: the main agent (the first factory run) has the gateway t
 	expect(r.refusedForMain).toEqual([]);
 	expect(r.refusedBeforeStart).toEqual(r.gateway);
 	expect(workerGuards(r.subProbe!)).toEqual([true, true, true, true]);
-	expect(workerGuards(r.mainProbe!)).toEqual([false, false, false, false]);
+	expect(workerGuards(r.mainProbe!)).toEqual([false, true, false, false]);
 	expect(r.subProbe!.cap).toContain("token cap");
 	expect(r.subProbe!.steers).toBe(0);
 });
@@ -170,7 +170,7 @@ const topLevel = (v: View) => Object.entries(v.modes).filter(([, mode]) => mode 
 test("omp orchestrator: the dotz_ gateway tools are top-level tools, not xd:// devices; dotz_recall and the harness tools stay devices, and a main agent that is not the first run gets the same placement", () => {
 	const r = host({ ...omp, TEST_PROBE: "", DOTZ_ORCHESTRATOR: "1" });
 	const gateway = r.gateway.filter(name => name.startsWith("dotz_")).sort();
-	expect(gateway).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_peer", "dotz_lane", "dotz_channel", "dotz_watch", "dotz_schedule", "dotz_ledger", "dotz_merge", "dotz_verify", "dotz_connect", "dotz_auth", "dotz_escalate"]));
+	expect(gateway).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_lane", "dotz_channel", "dotz_watch", "dotz_schedule", "dotz_ledger", "dotz_merge", "dotz_verify", "dotz_connect", "dotz_auth", "dotz_escalate", "dotz_space", "dotz_network", "dotz_worker"]));
 	const common = gateway.filter(name => !RARE.includes(name));
 	expect(common).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv"]));
 	expect(topLevel(r.main)).toEqual(common);
@@ -181,7 +181,7 @@ test("omp orchestrator: the dotz_ gateway tools are top-level tools, not xd:// d
 
 test("omp lane: the lane's dotz_ tools are top-level tools too; dotz_recall stays a device", () => {
 	const r = host({ ...omp, TEST_PROBE: "", DOTZ_LANE: "alpha" });
-	expect(topLevel(r.main)).toEqual(["dotz_main", "dotz_verify", "dotz_worker"]);
+	expect(topLevel(r.main)).toEqual(["dotz_main", "dotz_network", "dotz_space", "dotz_verify", "dotz_worker"]);
 	expect(r.main.modes.dotz_recall).toBeNull();
 });
 

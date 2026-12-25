@@ -37,8 +37,11 @@ test("commentSendOutcome uses imported mailOwed(engine, draft) and does not invo
 	store.putDraft({ code: draftCode, commentId: commentKey, source: "youtube", thread: "p1", text: "메일로 보내드렸어요", status: "sent", created: Date.now(), changes: [], clean: false, notes: [], mail: mailId, mailAt: Date.now() });
 	store.putReply({ id: `send:${commentKey}`, commentId: commentKey, source: "youtube", thread: "p1", text: "메일로 보내드렸어요", state: "sent", at: Date.now(), draft: draftCode, via: "owner", collector: "m", mail: { state: "failed", text: "SMTP 거부", sent: "no" } });
 
-	expect(commentSendOutcome(draftCode)).toBeUndefined();
+	expect(commentSendOutcome(draftCode)).toEqual({ state: "failed", text: "SMTP 거부" });
 	expect(owedCalls).toEqual([]);
+
+	store.putReply({ id: `send:${commentKey}`, commentId: commentKey, source: "youtube", thread: "p1", text: "메일로 보내드렸어요", state: "sent", at: Date.now(), draft: draftCode, via: "owner", collector: "m", mail: { state: "failed", text: "연결 끊김", sent: "maybe" } });
+	expect(commentSendOutcome(draftCode)).toBeUndefined();
 
 	setStatus(mailId, "sent");
 	expect(commentSendOutcome(draftCode)).toEqual({ state: "sent" });

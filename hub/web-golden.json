@@ -16,6 +16,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -144,6 +145,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -257,6 +259,7 @@
 	},
 	"screen-activity@1280": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -272,6 +275,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -605,6 +609,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -650,6 +656,7 @@
 	},
 	"screen-activity@390": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -667,6 +674,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -1000,6 +1008,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -1060,6 +1070,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -1091,6 +1102,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -1109,6 +1121,7 @@
 	},
 	"screen-chat@1280": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -1124,6 +1137,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -1457,6 +1471,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -1502,6 +1518,7 @@
 	},
 	"screen-chat@390": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -1519,6 +1536,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -1852,6 +1870,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -1914,6 +1934,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -1977,6 +1998,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2040,6 +2062,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2125,6 +2148,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2210,6 +2234,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2274,6 +2299,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2339,6 +2365,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2443,6 +2470,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2544,6 +2572,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2618,6 +2647,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2696,6 +2726,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -2978,6 +3009,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -3256,6 +3288,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -3297,7 +3330,14 @@
 			"      div.hub-head-top",
 			"       span.hub-badge.pri",
 			"        span.hub-dot.pri",
-			"       span.hub-head-time",
+			"       span.hub-head-end",
+			"        div.hub-nav-mob",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"         span.hub-nav-cnt",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"        span.hub-head-time",
 			"      h2.hub-title",
 			"      div.hub-meta",
 			"     span#hub-toast.hub-toast",
@@ -3534,6 +3574,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -3575,7 +3616,14 @@
 			"      div.hub-head-top",
 			"       span.hub-badge.pri",
 			"        span.hub-dot.pri",
-			"       span.hub-head-time",
+			"       span.hub-head-end",
+			"        div.hub-nav-mob",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"         span.hub-nav-cnt",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"        span.hub-head-time",
 			"      h2.hub-title",
 			"      div.hub-meta",
 			"     span#hub-toast.hub-toast",
@@ -3814,6 +3862,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -3937,6 +3986,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4060,6 +4110,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4119,6 +4170,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4178,6 +4230,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4275,6 +4328,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4372,6 +4426,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4564,6 +4619,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4711,6 +4767,114 @@
 			]
 		}
 	},
+	"screen-network@1280": {
+		"requests": [
+			"GET /api/network/me | GET /api/network/contacts | GET /api/network/threads"
+		],
+		"hash": "#network",
+		"historyDelta": 2,
+		"c": [
+			"home",
+			"spaces",
+			"network"
+		],
+		"w": [
+			"home",
+			"spaces",
+			"network"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"spaces",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-network.view",
+			" div.net-top",
+			"  div.net-tabs",
+			"   button.net-tab.on",
+			"    span",
+			"   button.net-tab",
+			"    span",
+			"  div.net-top-acts",
+			"   button.btn.tonal.sm",
+			"    svg.ic",
+			"    span",
+			"   button.btn.tonal.sm",
+			"   button.btn.text.sm",
+			" div.card.empty",
+			"  div",
+			"  div.sup",
+			"   span.wph"
+		],
+		"back": {
+			"hash": "#spaces",
+			"c": [
+				"home",
+				"spaces"
+			],
+			"w": [
+				"home",
+				"spaces"
+			]
+		}
+	},
+	"screen-network@390": {
+		"requests": [
+			"GET /api/network/me | GET /api/network/contacts | GET /api/network/threads"
+		],
+		"hash": "#network",
+		"historyDelta": 2,
+		"c": [
+			"home",
+			"spaces",
+			"network"
+		],
+		"w": [
+			"home",
+			"spaces",
+			"network"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"spaces",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-network.view",
+			" div.net-top",
+			"  div.net-tabs",
+			"   button.net-tab.on",
+			"    span",
+			"   button.net-tab",
+			"    span",
+			"  div.net-top-acts",
+			"   button.btn.tonal.sm",
+			"    svg.ic",
+			"    span",
+			"   button.btn.tonal.sm",
+			"   button.btn.text.sm",
+			" div.card.empty",
+			"  div",
+			"  div.sup",
+			"   span.wph"
+		],
+		"back": {
+			"hash": "#spaces",
+			"c": [
+				"home",
+				"spaces"
+			],
+			"w": [
+				"home",
+				"spaces"
+			]
+		}
+	},
 	"screen-notices@1280": {
 		"requests": [],
 		"hash": "#notices",
@@ -4726,6 +4890,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4857,6 +5022,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -4990,6 +5156,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5094,6 +5261,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5198,6 +5366,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5245,6 +5414,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5293,6 +5463,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5452,6 +5623,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5532,6 +5704,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5634,6 +5807,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5736,6 +5910,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5798,6 +5973,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5861,6 +6037,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5898,6 +6075,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -5934,6 +6112,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6178,6 +6357,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6370,6 +6550,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6437,6 +6618,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6504,6 +6686,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6553,6 +6736,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6585,6 +6769,200 @@
 			]
 		}
 	},
+	"screen-space@1280": {
+		"requests": [
+			"GET /api/spaces/demo"
+		],
+		"hash": "#space/demo",
+		"historyDelta": 3,
+		"c": [
+			"home",
+			"spaces",
+			"space",
+			"space/demo"
+		],
+		"w": [
+			"home",
+			"spaces",
+			"space/demo"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"spaces",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-space.view.fill",
+			" div.card.empty"
+		],
+		"back": {
+			"hash": "#space",
+			"c": [
+				"home",
+				"spaces",
+				"space"
+			],
+			"w": [
+				"home",
+				"spaces",
+				"space"
+			]
+		}
+	},
+	"screen-space@390": {
+		"requests": [
+			"GET /api/spaces/demo"
+		],
+		"hash": "#space/demo",
+		"historyDelta": 3,
+		"c": [
+			"home",
+			"spaces",
+			"space",
+			"space/demo"
+		],
+		"w": [
+			"home",
+			"spaces",
+			"space/demo"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"spaces",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-space.view.fill",
+			" div.card.empty"
+		],
+		"back": {
+			"hash": "#space",
+			"c": [
+				"home",
+				"spaces",
+				"space"
+			],
+			"w": [
+				"home",
+				"spaces",
+				"space"
+			]
+		}
+	},
+	"screen-spaces@1280": {
+		"requests": [
+			"GET /api/spaces/proactive?all=1 | GET /api/spaces"
+		],
+		"hash": "#spaces",
+		"historyDelta": 1,
+		"c": [
+			"home",
+			"spaces"
+		],
+		"w": [
+			"home",
+			"spaces"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"spaces",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-spaces.view",
+			" div.sp-shell",
+			"  div.sp-fu-wrap",
+			"  form.sp-create",
+			"   div.sp-create-box",
+			"    input.sp-create-in",
+			"    span.tag.sp-auto-pill",
+			"   button.btn.fill.sp-create-btn",
+			"  div.chips.sp-archs",
+			"   button.chip *7",
+			"  div.sp-bar",
+			"   div.chips.sp-filters",
+			"    button.chip.on",
+			"    button.chip *3",
+			"   button.btn.tonal.sm.sp-net-btn",
+			"    svg.ic",
+			"    span",
+			"  div.sp-list-body",
+			"   div.card.empty",
+			"    div",
+			"    div.sup",
+			"     span.wph"
+		],
+		"back": {
+			"hash": "#home",
+			"c": [
+				"home"
+			],
+			"w": [
+				"home"
+			]
+		}
+	},
+	"screen-spaces@390": {
+		"requests": [
+			"GET /api/spaces/proactive?all=1 | GET /api/spaces"
+		],
+		"hash": "#spaces",
+		"historyDelta": 1,
+		"c": [
+			"home",
+			"spaces"
+		],
+		"w": [
+			"home",
+			"spaces"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"spaces",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-spaces.view",
+			" div.sp-shell",
+			"  div.sp-fu-wrap",
+			"  form.sp-create",
+			"   div.sp-create-box",
+			"    input.sp-create-in",
+			"    span.tag.sp-auto-pill",
+			"   button.btn.fill.sp-create-btn",
+			"  div.chips.sp-archs",
+			"   button.chip *7",
+			"  div.sp-bar",
+			"   div.chips.sp-filters",
+			"    button.chip.on",
+			"    button.chip *3",
+			"   button.btn.tonal.sm.sp-net-btn",
+			"    svg.ic",
+			"    span",
+			"  div.sp-list-body",
+			"   div.card.empty",
+			"    div",
+			"    div.sup",
+			"     span.wph"
+		],
+		"back": {
+			"hash": "#home",
+			"c": [
+				"home"
+			],
+			"w": [
+				"home"
+			]
+		}
+	},
 	"screen-telegram@1280": {
 		"requests": [
 			"GET /api/messengers | GET /api/messengers/telegram | GET /api/onboarding/telegram"
@@ -6602,6 +6980,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6721,6 +7100,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6840,6 +7220,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6907,6 +7288,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -6974,6 +7356,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7089,6 +7472,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7204,6 +7588,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7276,6 +7661,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7348,6 +7734,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7476,6 +7863,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7611,6 +7999,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -7819,6 +8208,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -7890,6 +8281,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -8162,6 +8554,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -8233,6 +8627,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -8441,6 +8836,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -8512,6 +8909,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -8784,6 +9182,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -8855,6 +9255,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -9063,6 +9464,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -9134,6 +9537,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -9406,6 +9810,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -9455,6 +9861,7 @@
 	},
 	"sub-chat-list@1280": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -9470,6 +9877,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -9803,6 +10211,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -9847,7 +10257,9 @@
 		}
 	},
 	"sub-chat-list@390": {
-		"requests": [],
+		"requests": [
+			"GET /api/spaces/proactive?target=main"
+		],
 		"hash": "#chat/list",
 		"historyDelta": 1,
 		"c": [
@@ -9861,6 +10273,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -10069,6 +10482,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -10114,6 +10529,7 @@
 	},
 	"sub-chat-open@1280": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -10129,6 +10545,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -10462,6 +10879,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -10507,6 +10926,7 @@
 	},
 	"sub-chat-open@390": {
 		"requests": [
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -10524,6 +10944,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -10857,6 +11278,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -10923,6 +11346,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -11165,6 +11589,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -11380,6 +11805,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -11600,6 +12026,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -11805,6 +12232,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -12040,6 +12468,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -12236,6 +12665,7 @@
 	"sub-custom-ask@1280": {
 		"requests": [
 			"GET /api/custom/project?key=builtin%3Acustom",
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -12252,6 +12682,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -12585,6 +13016,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -12633,6 +13066,7 @@
 	"sub-custom-ask@390": {
 		"requests": [
 			"GET /api/custom/project?key=builtin%3Acustom",
+			"GET /api/spaces/proactive?target=main",
 			"POST /api/read"
 		],
 		"hash": "#chat/main",
@@ -12651,6 +13085,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -12984,6 +13419,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -13045,6 +13482,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -13086,7 +13524,14 @@
 			"      div.hub-head-top",
 			"       span.hub-badge.pri",
 			"        span.hub-dot.pri",
-			"       span.hub-head-time",
+			"       span.hub-head-end",
+			"        div.hub-nav-mob",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"         span.hub-nav-cnt",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"        span.hub-head-time",
 			"      h2.hub-title",
 			"      div.hub-meta",
 			"     span#hub-toast.hub-toast",
@@ -13323,6 +13768,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -13364,7 +13810,14 @@
 			"      div.hub-head-top",
 			"       span.hub-badge.pri",
 			"        span.hub-dot.pri",
-			"       span.hub-head-time",
+			"       span.hub-head-end",
+			"        div.hub-nav-mob",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"         span.hub-nav-cnt",
+			"         button.hub-nav-btn",
+			"          svg.ic",
+			"        span.hub-head-time",
 			"      h2.hub-title",
 			"      div.hub-meta",
 			"     span#hub-toast.hub-toast",
@@ -13607,6 +14060,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -13892,6 +14346,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -14150,6 +14605,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -14358,6 +14814,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -14429,6 +14887,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -14701,6 +15160,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -14767,6 +15228,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -15205,6 +15667,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -15577,6 +16040,7 @@
 	"sub-project-open@1280": {
 		"requests": [
 			"GET /api/history?target=ch%3A5&limit=150 | GET /api/activity?source=orchestrator&limit=300 | GET /api/todo?target=ch%3A5 | GET /api/custom | GET /api/custom/project?key=ch%3A5",
+			"GET /api/spaces/proactive?target=ch%3A5",
 			"GET /api/target?target=ch%3A5"
 		],
 		"hash": "#project/ch%3A5",
@@ -15592,6 +16056,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -15805,6 +16270,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -15935,6 +16402,7 @@
 	"sub-project-open@390": {
 		"requests": [
 			"GET /api/history?target=ch%3A5&limit=150 | GET /api/activity?source=orchestrator&limit=300 | GET /api/todo?target=ch%3A5 | GET /api/custom | GET /api/custom/project?key=ch%3A5",
+			"GET /api/spaces/proactive?target=ch%3A5",
 			"GET /api/target?target=ch%3A5"
 		],
 		"hash": "#project/ch%3A5",
@@ -15954,6 +16422,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -16166,6 +16635,8 @@
 			"   span.dot.pri",
 			"   span#runline-tx.rs-tx",
 			"   button#runline-subs.btn.text.rs-go.rs-subs",
+			"  div#sp-promo.sp-promo",
+			"  div#sp-ctx-pill.sp-ctx",
 			"  div#chat-review-sheet.crv-sheet-wrap",
 			"  form#send.sendrow",
 			"   div#atray.atray",
@@ -16316,6 +16787,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],
@@ -16512,6 +16984,7 @@
 		"nav": [
 			"home",
 			"chat",
+			"spaces",
 			"monitoring",
 			"settings"
 		],

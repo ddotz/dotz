@@ -184,7 +184,7 @@ function go(name, tgt) {
     }).catch(e => { toast(e.message, true); });
   } else SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
   // No screen is empty on its first frame: one whose loader has not drawn yet (사용량, 컨텍스트, 구성 ...) says so, and the loader replaces this line.
-  const body = $(`#v-${name} > #${name}`);
+  const body = $(`#v-${name} > #${name}`) || (screenChunk ? $(`#v-${name}`) : null);
   if (body && !body.firstChild) body.append(emptyNode(TX("common.loading")));
   // A different view rises in; the same view drawn again, and the first paint, do not move. Moving inside 모니터링 (a list to its item) is one screen,
   // and a mail opening is plain content: neither replays the rise (owner 2026-11-04).

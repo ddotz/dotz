@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { cfg } from "./config.ts";
 import { convs } from "./convsessions.ts";
 import * as discord from "./discord.ts";
+import { onEmit, type HubEvent } from "./events.ts";
 import { queue } from "./outbound.ts";
 import { routeLanes } from "./routes-lanes.ts";
 import { adapters } from "./runtime/index.ts";
@@ -115,4 +116,28 @@ test("a lane a conversation session starts moves that session's owner turn, neve
 	expect((await startLane("usage-conv", conv.key)).status).toBe(200);
 	expect(conv.queue.current()?.target).toBe("lane:usage-conv");
 	expect(queue.current()?.target).toBe(`ch:${WORK}`);
+});
+
+test("retargeted lane answer delivers to lane:<name> with cross=lane-retarget instead of self-refusing back to the channel", async () => {
+	const conv = convs.ensure(`ch:${OTHER}`);
+	let done: ((e: HubEvent) => void) | undefined;
+	const postedPromise = new Promise<HubEvent>(resolve => {
+		done = resolve;
+	});
+	onEmit(e => {
+		if (done && e.kind === "out" && e.text === "세션을 시작했어요.") {
+			const cb = done;
+			done = undefined;
+			cb(e);
+		}
+	});
+	const convText = "owner message 1000000000000091009";
+	conv.queue.deliver(convText, { target: `ch:${OTHER}`, replyTo: "1000000000000091009", owner: true });
+	conv.queue.onPrompt(convText);
+	expect((await startLane("usage-retarget-ok", conv.key)).status).toBe(200);
+	expect(conv.queue.current()?.target).toBe("lane:usage-retarget-ok");
+	conv.queue.onAnswer("세션을 시작했어요.");
+	const posted = await postedPromise;
+	expect(posted.target).toBe("lane:usage-retarget-ok");
+	expect(posted.cross).toBe("lane-retarget");
 });

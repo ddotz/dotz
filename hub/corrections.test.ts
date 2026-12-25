@@ -164,3 +164,12 @@ test("the entry names its message and the answer before it, also a lane's report
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("positive expressions are not corrections while implicit Korean corrections are caught", () => {
+	for (const ok of ["이거 너무 좋아", "너무 고마워요", "너무 깔끔하네", "맞아", "응 맞아요", "그래 맞아 진행해"]) {
+		expect(isCorrectionText(ok)).toBe(false);
+	}
+	for (const fix of ["이 항목은 제외해야지", "저건 빼야지", "여기 고쳐야지", "이게 맞아?", "너무 길어"]) {
+		expect(isCorrectionText(fix)).toBe(true);
+	}
+});

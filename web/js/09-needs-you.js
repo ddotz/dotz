@@ -176,9 +176,21 @@ function nyMonFails() {
   return out;
 }
 // Only this computer's: another computer's question is listed in 모니터링, and here only the computer chip's dot says it waits (owner 2026-10-31).
+function nyAskSettled(t) {
+  const info = targetInfo(t), askAt = (info.ask || {}).at || "";
+  if (askAt) return ntLaterAt(t, askAt) || (typeof dcSettledAt === "function" && dcSettledAt(t, askAt));
+  const l = S && S.lanes && S.lanes.find(x => x.name === laneOf(t)), repAt = (l && l.last_report_at) || "";
+  if (repAt && (ntLaterAt(t, repAt) || (typeof dcSettledAt === "function" && dcSettledAt(t, repAt)))) return true;
+  const decs = NT.items.filter(n => ntIsDec(n) && !n.pc && n.decision.to === t);
+  if (!decs.length) return false;
+  const newest = decs.reduce((a, b) => (String(b.decision.reply_to || b.at || b.ts) > String(a.decision.reply_to || a.at || a.ts) ? b : a));
+  const at = newest.decision.reply_to || "";
+  if (!at || (repAt && msOf(at) < msOf(repAt) - 5000)) return false;
+  return ntLaterAt(t, at) || (typeof dcSettledAt === "function" && dcSettledAt(t, at));
+}
 function nyList() {
   const lanes = ((S && S.lanes) || []).filter(laneAlive).map(l => `lane:${l.name}`);
-  const asks = lanes.filter(t => (askOf(t) || attnKind(t) === "ask") && !ntHasDecision(t) && !ntLaterAt(t, (targetInfo(t).ask || {}).at)).map(t => ({ t, rank: 3, crit: false, act: TX("home.ny.reply"), at: (targetInfo(t).ask || {}).at || "" }));
+  const asks = lanes.filter(t => (askOf(t) || attnKind(t) === "ask") && !ntHasDecision(t) && !nyAskSettled(t)).map(t => ({ t, rank: 3, crit: false, act: TX("home.ny.reply"), at: (targetInfo(t).ask || {}).at || "" }));
   const loose = ntLooseAsks().filter(n => !asks.some(x => x.t === (n.src || n.open)));
   const items = [...ntDecisions(), ...loose].map(nyOf).filter(Boolean).concat(asks, nyMonFails());
   const when = x => x.n ? ntAt(x.n) : Date.parse(x.at) || 0;

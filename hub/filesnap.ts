@@ -66,16 +66,55 @@ const fileName = (real: string): string => {
 
 const seen = new Map<string, string>(); // original -> "mtime:size" of the last copy, so a repeated [file] line costs one stat
 let chain: Promise<void> = Promise.resolve();
+const SNAP_FILE_TIMEOUT_MS = 15_000;
+const RECENT_DIR_MS = 60_000;
+const realTimers = (globalThis as Record<symbol, { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout } | undefined>)[Symbol.for("dotz.realTimers")];
+const wallSetTimeout = realTimers?.setTimeout ?? setTimeout;
+const wallClearTimeout = realTimers?.clearTimeout ?? clearTimeout;
 
-async function snapOne(original: string, real: string): Promise<void> {
+export const isDataless = (st: { size: number; blocks?: number }): boolean =>
+	process.platform !== "win32" && st.size > 0 && st.blocks === 0;
+
+async function withTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout?: () => void): Promise<T> {
+	let timer: ReturnType<typeof wallSetTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = wallSetTimeout(() => {
+			onTimeout?.();
+			reject(new Error(`snapshot timed out after ${timeoutMs}ms`));
+		}, timeoutMs);
+	});
+	try {
+		return await Promise.race([work, timeout]);
+	} finally {
+		if (timer) wallClearTimeout(timer);
+	}
+}
+
+async function snapOne(original: string, real: string, timeoutMs = SNAP_FILE_TIMEOUT_MS): Promise<void> {
 	const st = statSync(real);
+	if (isDataless(st)) return;
 	const stamp = `${st.mtimeMs}:${st.size}`;
 	if (seen.get(original) === stamp) return;
 	let entry: Entry;
 	if (st.size > SNAP_MAX_BYTES) entry = { p: original, size: st.size, over: true };
 	else {
 		const hash = new Bun.CryptoHasher("sha256");
-		for await (const chunk of Bun.file(real).stream()) hash.update(chunk);
+		const reader = Bun.file(real).stream().getReader();
+		const readHash = (async () => {
+			try {
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (value) hash.update(value);
+				}
+			} finally {
+				reader.releaseLock();
+			}
+		})();
+		void readHash.catch(err => { void err; });
+		await withTimeout(readHash, timeoutMs, () => {
+			void reader.cancel().catch(err => { void err; });
+		});
 		entry = { p: original, sha: hash.digest("hex"), name: fileName(real), size: st.size };
 		const dest = copyPath(entry);
 		if (existsSync(dest)) touch(dest);
@@ -83,7 +122,9 @@ async function snapOne(original: string, real: string): Promise<void> {
 			mkdirSync(join(FILES, entry.sha!.slice(0, 24)), { recursive: true });
 			const tmp = `${dest}.${process.pid}.part`;
 			try {
-				await Bun.write(tmp, Bun.file(real));
+				const writeJob = Bun.write(tmp, Bun.file(real));
+				void writeJob.catch(err => { void err; });
+				await withTimeout(writeJob, timeoutMs);
 				if (statSync(tmp).size !== st.size) throw new Error("the file changed while it was copied");
 				renameSync(tmp, dest);
 				storeBytes += st.size;
@@ -114,22 +155,34 @@ export function sweepSnapshots(now = Date.now(), opts: { keepDays?: number; maxB
 	if (sweeping) return sweeping;
 	const run = async (): Promise<number> => {
 		const keepMs = (opts.keepDays ?? KEEP_DAYS()) * DAY_MS, cap = opts.maxBytes ?? TOTAL_BYTES();
-		const copies: { dir: string; used: number; size: number }[] = [];
+		const copies: { dir: string; used: number; size: number; protect: boolean }[] = [];
 		for (const d of await readdir(FILES, { withFileTypes: true }).catch(() => [])) {
 			if (!d.isDirectory() || !COPY_DIR.test(d.name)) continue; // a symlink is not isDirectory(), so it is skipped too
 			const dir = join(FILES, d.name);
-			let used = 0, size = 0;
+			let dirSt: { mtimeMs: number } | undefined;
+			try {
+				dirSt = await stat(dir);
+			} catch (err) {
+				void err;
+			}
+			let used = 0, size = 0, hasPart = false;
 			for (const f of await readdir(dir).catch(() => [])) {
+				if (f.endsWith(".part")) {
+					hasPart = true;
+					continue;
+				}
 				const st = await stat(join(dir, f)).catch(() => undefined);
 				if (!st?.isFile()) continue;
 				size += st.size;
 				used = Math.max(used, st.mtimeMs);
 			}
-			copies.push({ dir, used, size });
+			const recent = !!dirSt && now - dirSt.mtimeMs < RECENT_DIR_MS;
+			copies.push({ dir, used, size, protect: hasPart || used === 0 || recent });
 		}
 		copies.sort((a, b) => a.used - b.used);
 		let total = copies.reduce((n, c) => n + c.size, 0), removed = 0, freed = 0;
 		for (const [i, c] of copies.entries()) {
+			if (c.protect) continue;
 			const old = now - c.used > keepMs;
 			if (!old && (total <= cap || i === copies.length - 1)) continue;
 			rmSync(c.dir, { recursive: true, force: true });

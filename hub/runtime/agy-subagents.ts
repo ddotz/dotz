@@ -43,6 +43,7 @@ const SUBAGENT_CALL_PREFIX_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const CREATED_SUBAGENT_RE = /^(?:(?:Created|Completed) At:[^\n]*\n)*Created the following subagent:/;
 const SUBAGENTS_STOPPED_RE = /All your subagents and background tasks have been stopped\b/i;
 const INCOMING_WAKE_RE = /\[Message\][^\n]*\bsender=(?!system\b)/;
+export const TASK_ID_RE = /task id:\s*([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)/;
 
 export function subagentToolConvId(toolCallId: unknown, sessionId?: string, known?: ReadonlyMap<string, string>): string | undefined {
 	if (typeof toolCallId !== "string") return undefined;
@@ -105,7 +106,7 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean,
 				else if (c.name === "schedule") pendingSchedule++;
 			}
 		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
-			const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
+			const tid = TASK_ID_RE.exec(content)?.[1];
 			if (tid) {
 				openTasks.add(tid);
 				if (pendingSchedule > 0 && lastCallNames.has("schedule") && !lastCallNames.has("run_command")) pendingSchedule--;
@@ -224,7 +225,7 @@ export function scanParentTranscript(file: string, prevStamp?: string): ParentSc
 				}
 			}
 		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
-			const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
+			const tid = TASK_ID_RE.exec(content)?.[1];
 			if (tid) bgTasks.set(tid, endBytes);
 		} else if (step.type === "SYSTEM_MESSAGE") {
 			const sender = /\bsender=([0-9a-f-]{36})\b/.exec(content)?.[1];

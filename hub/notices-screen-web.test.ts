@@ -276,4 +276,21 @@ describe("the 알림 screen", () => {
 		const v = await shown(await open(390));
 		expect(await on(v).ev(`(() => { const old = NT.items.find(n => nscGroup(n) === "past"), out = nscList(Array.from({ length: 51 }, (_, i) => ({ ...old, id: "x" + i }))), last = out.find(n => n.dataset.g === "past").lastElementChild; return last.dataset.k + ":" + last.textContent; })()`)).toBe("more:1개 더 보기");
 	});
+
+	test("nscUnreadIn excludes held and expired open decisions matching server unreadCount", async () => {
+		const v = await shown(await open(390));
+		const res = await on(v).ev<{ all: number; ask: number }>(`(() => {
+			const pastIso = new Date(Date.now() - 60000).toISOString();
+			const futureIso = new Date(Date.now() + 60000).toISOString();
+			NT.items = [
+				{ id: "u1", cls: "ask", read: false, decision: { state: "open", expires_at: futureIso } },
+				{ id: "u2", cls: "ask", read: false, decision: { state: "open", hold: { state: "held" } } },
+				{ id: "u3", cls: "ask", read: false, decision: { state: "open", expires_at: pastIso } },
+				{ id: "u4", cls: "ask", read: false, decision: { state: "open", expired: true } },
+				{ id: "u5", cls: "news", read: false },
+			];
+			return { all: nscUnreadIn("all"), ask: nscUnreadIn("ask") };
+		})()`);
+		expect(res).toEqual({ all: 2, ask: 1 });
+	});
 });

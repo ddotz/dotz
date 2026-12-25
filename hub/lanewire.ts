@@ -3,23 +3,26 @@ import { join } from "node:path";
 import { log, now, paths } from "./config.ts";
 import * as discord from "./discord.ts";
 import { msg } from "./i18n.ts";
-import { emit, emitDelivery, eventTarget, type HubEvent, onEmit } from "./events.ts";
+import { AGENT_AUTHOR } from "./agent-author.ts";
+import { emit, emitDelivery, eventTarget, isPeerMessage, onBroadcast, onEmit, type HubEvent } from "./events.ts";
 import { escalations } from "./escalate.ts";
 import { lanes, sendToLane, setNoticeHandler as setLaneNoticeHandler, setOpenCardCheck, setOwnerNoteHandlers, setProgressHandler, setReportHandler, setVerifiedHandler } from "./lanes.ts";
-import { allNotices, decisionsOf, laneHasOpenCard, laneVerified, onDraftRepost, readNoticesByOwner } from "./notices.ts";
+import { allNotices, decisionsOf, laneHasOpenCard, laneVerified, onDecisionClosed, onDraftRepost, ownerOnlyCard, readNoticesByOwner, resolveNotices } from "./notices.ts";
+import { laneEndedWithoutReport } from "./notices-judging.ts";
+import type { OwnerSaid } from "./notices-types.ts";
 import { orch, steer as steerOrchestrator } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { ASK_ITEM, createLaneRelay, ownerAlone } from "./lanerelay.ts";
 import { canDirectRelay, directRelay } from "./direct-relay.ts";
 import { workersOf } from "./lanevis.ts";
 import { inOrder, localize, localizeOrSkip, noteHandoffLeak } from "./outlang.ts";
-import { parkedTone, parseTone, splitTone, stripHandoff } from "./tone.ts";
+import { parkedTone, parseTone, resolvesOf, splitTone, stripHandoff } from "./tone.ts";
 import { send, deliver, onConvIdle, out, queue } from "./outbound.ts";
 import { MAIN, primaryTarget } from "./session-key.ts";
 import { dropForLine, forLines, waitsOnMain } from "./forline.ts";
 import { recordHanded } from "./handed.ts";
-import { type Lane, setMainWroteHandler } from "./lanestate.ts";
-import { askedMainThisTurn } from "./lanereport.ts";
+import { type Lane, persist, setMainWroteHandler } from "./lanestate.ts";
+import { askedMainThisTurn, clearAsk, REPORT_DEBOUNCE_MS } from "./lanereport.ts";
 import { useKeptHooks } from "./agent-tree.ts";
 import { clipKeepingAsk, normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { withDoneLive } from "./done-live-wire.ts";
@@ -115,20 +118,58 @@ export function relayedResultsRead(e: HubEvent, taken: (key: string) => string[]
 	return ids;
 }
 
+const laneSaid = new Map<string, OwnerSaid>();
+let laneGlobalHooks = false;
+function settleLaneResolves(channel: string, raw: string, said?: OwnerSaid): void {
+	for (const words of resolvesOf(raw)) {
+		const r = resolveNotices(words === "*" ? { all: true } : { match: words }, conv => conv === channel, ownerOnlyCard, said);
+		if (!r.resolved) log(`resolves line of ${channel} matched no open question: ${words.slice(0, 80)}`);
+	}
+}
+
 export function installLaneHandlers(): void {
-	onEmit(e => void relayedResultsRead(e));
-	onConvIdle(key => void laneRelay.flush(key));
-	// Main wrote to the lane: the same [wait] after that is a new wait, handed or relayed again (review-a G7).
+	if (!laneGlobalHooks) {
+		laneGlobalHooks = true;
+		onEmit(e => {
+			void relayedResultsRead(e);
+			if (e.kind === "lane_message" && !isPeerMessage(e) && e.author !== AGENT_AUTHOR && typeof e.lane === "string" && e.lane && typeof e.ts === "string") {
+				laneSaid.set(`lane:${e.lane}`, { ts: e.ts, text: String(e.text ?? "") });
+			}
+		});
+		onConvIdle(key => void laneRelay.flush(key));
+		onDraftRepost((n, note) => deliverToSession(n.by?.startsWith("lane:") ? n.by : convs.keyOf(n.decision!.to), note));
+		onDecisionClosed(to => {
+			if (!to.startsWith("lane:")) return;
+			const name = to.slice(5);
+			const lane = lanes.get(name);
+			if (!lane?.pendingAsk || laneHasOpenCard(name)) return;
+			clearAsk(lane);
+			persist(lane);
+		});
+		onBroadcast(e => {
+			if (e.kind !== "lanes" || typeof e.lane !== "string" || !e.lane) return;
+			const name = e.lane;
+			if (e.status === "exited" || e.status === "rate-limited") return void laneEndedWithoutReport(name);
+			if (e.status !== "idle") return;
+			const lane = lanes.get(name);
+			if (!lane || !lane.unreported || lane.silent || !lane.lastText) return void laneEndedWithoutReport(name);
+			const idleAt = now();
+			setTimeout(() => {
+				const cur = lanes.get(name);
+				if (!cur || (cur.status !== "working" && cur.status !== "starting" && !cur.timer && !cur.unreported)) laneEndedWithoutReport(name, idleAt);
+			}, REPORT_DEBOUNCE_MS + 50);
+		});
+	}
 	setMainWroteHandler(name => {
 		handedWaits.delete(name);
 		laneRelay.forget(name);
 	});
-	// A send card closed for not being its draft as printed: the session that posted it is told to post it again (hub/notices-rules.ts repostNote).
-	onDraftRepost((n, note) => deliverToSession(n.by?.startsWith("lane:") ? n.by : convs.keyOf(n.decision!.to), note));
 	setVerifiedHandler((name, text) => laneVerified(name, text));
 	setOpenCardCheck(laneHasOpenCard);
 	setReportHandler((lane, raw, answering, pause) => {
-		noteHandoffLeak(`lane:${lane.name}`, raw);
+		const channel = `lane:${lane.name}`;
+		settleLaneResolves(channel, raw, laneSaid.get(channel));
+		noteHandoffLeak(channel, raw);
 		const answeringMain = lane.handedBack === true;
 		lane.handedBack = undefined;
 		const text = stripHandoff(raw);
@@ -149,7 +190,6 @@ export function installLaneHandlers(): void {
 		else if (how === "relayed") log(`lane ${lane.name} report relayed to the orchestrator`);
 		else if (how === "held") log(`lane ${lane.name} report held for the orchestrator's next idle point`);
 		else log(`lane ${lane.name} report ${how === "disk" ? "kept on disk (routine progress)" : how === "owner" ? "kept on disk (answer to the owner in the lane channel)" : "dropped (same as the last one)"}`);
-		const channel = `lane:${lane.name}`;
 		// A [run] or [wait] report is progress: it edits the lane's one progress message (on the web the newest one takes the older one's place, chatPush). Results, questions and failures are real messages.
 		// A [run] text that is the answer to an owner message is that answer, not progress to edit away.
 		const running = parkedTone(tone) && !answering;
@@ -189,8 +229,9 @@ export function installLaneHandlers(): void {
 	// session's chat and Discord channel at once, with the progress line it replaces cleared; the owner's messages become "answered".
 	setOwnerNoteHandlers({
 		note: (lane, raw, refs) => {
-			noteHandoffLeak(`lane:${lane}`, raw);
 			const channel = `lane:${lane}`;
+			settleLaneResolves(channel, raw, laneSaid.get(channel));
+			noteHandoffLeak(channel, raw);
 			void inOrder(channel, async () => {
 				const shown = await localize(clipKeepingAsk(dropForLine(plainBareAsk(normalizeAsk(stripHandoff(raw)))), 900), channel, "lane");
 				emit("outbox", { ts: now(), kind: "out", source: channel, target: channel, text: shown, answers: refs });
@@ -201,8 +242,14 @@ export function installLaneHandlers(): void {
 				.catch(e => log(`lane answer note failed: ${e}`));
 		},
 		answered: (lane, refs) => refs.forEach(ref => emitDelivery(`lane:${lane}`, ref, "answered")),
-		refused: (lane, refs) => refs.forEach(ref => emitDelivery(`lane:${lane}`, ref, "failed", "세션이 이 메시지를 따르지 않았어요. 다시 보내 주세요")),
-		lost: (lane, refs) => refs.forEach(ref => emitDelivery(`lane:${lane}`, ref, "failed", "세션이 끝났어요")),
+		refused: (lane, refs) => {
+			laneEndedWithoutReport(lane);
+			refs.forEach(ref => emitDelivery(`lane:${lane}`, ref, "failed", "세션이 이 메시지를 따르지 않았어요. 다시 보내 주세요"));
+		},
+		lost: (lane, refs) => {
+			laneEndedWithoutReport(lane);
+			refs.forEach(ref => emitDelivery(`lane:${lane}`, ref, "failed", "세션이 끝났어요"));
+		},
 	});
 
 	// Mid-turn lane text: an [ask], [fail] or [done] line is something the owner must see and keep, so it is a real message;

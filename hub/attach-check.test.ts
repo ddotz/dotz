@@ -291,3 +291,8 @@ test("property: the card's warning and the gate's missing file are one reading, 
 		expect(subjectOutrunsBody(subject, body)).toBe(found.length > 0 && !promisesAttachment(undefined, body) && body.split("\n").some(l => l !== "" && !NEUTRAL_LINES.has(l)));
 	}), { numRuns: 200 });
 });
+
+test("svg and avif files count as image attachments", () => {
+	expect(attachIssues({ body: "로고 이미지 보내드립니다.", files: ["로고.svg"] })).toEqual([]);
+	expect(attachIssues({ body: "로고 사진 첨부합니다.", files: ["로고.avif"] })).toEqual([]);
+});

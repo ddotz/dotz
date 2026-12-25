@@ -1,24 +1,4 @@
-// Self-update of the dotz checkout the gateway runs from (settings → 업데이트). Only released versions are installed: the newest
-// tag v<YYMMDD.N>[.<M>] of the remote (docs/releases.md, hub/release.ts), never a bare commit on main. The check reads the disk VERSION
-// and lists the commits between it and that release tag (origin/main by default); a checkout already at the newest release says
-// 업데이트 없음 even when main moved ahead. Local commits upstream already has are dropped, the rest are re-applied on the new
-// version in a temporary worktree (hub/selfupdate-local.ts) with the same checks; what cannot be carried over (conflict, failing checks,
-// uncommitted changes) is saved first (branch dotz-local/<stamp> + patch files in the logs dir) and waits for the owner's button, or is
-// moved aside automatically by auto_apply on a non-developer install. The update then fast-forwards, runs `bun install`
-// when package.json or the lockfile changed, runs the update gate (hub/update-gate.json of the new version: a smoke start of its gateway)
-// and goes back to the old commit if it fails. An applied update leaves <data>/update-pending.json and, from the gateway, a detached
-// watchdog (hub/update-watchdog.ts) that rolls it back when the restarted gateway never comes up healthy (updateBoot clears it). The
-// restart itself is main.ts's restart gate (waits for running turns) or, on the owner's word, an immediate restart.
-// The checks run every 10 minutes (CHECK_EVERY_MS, one timer); a check with nothing new only logs. self_update.auto_apply (default on) sends a new release through the same apply()
-// (ff-only, bun install, tests, revert on failure) and the idle restart gate, once a night at omp_update.at (nightSlot; until then it is only announced); a refusal or failure goes to alert.
-// Every check and update leaves lines in ~/.dotz/logs/update-YYYYMMDD.log.
-// A tarball install (install.sh without --git: no .git, a .dotz-install stamp with repo, ref, commit sha, source kind and
-// auth) updates the same way: the check asks GitHub for the newest release tag of the stamped repo (an install with no version, or an
-// old stamp without one, is older than any tag) and apply downloads that tag's tarball, records its version in the stamp,
-// runs bun install and the tests there, then swaps the dirs (the old one stays as <dir>.prev, one copy) and leaves the restart to
-// the same gate. A failed step removes the staging dir and keeps the old code. GitHub auth order: GITHUB_TOKEN/GH_TOKEN,
-// <data dir>/secrets/github-token (0600, saved by install.sh), `gh api` when gh is signed in, then none (public repos).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { installGitHooks } from "./git-hooks.ts";
@@ -144,12 +124,8 @@ export function updateAvailable(c: CheckResult): boolean {
 	return c.incomingTotal > 0;
 }
 
-// The check line: "업데이트 없음 (261103.1)" or "261103.1 → 261103.2". Commits stay beside it.
-// Each install checks every 10 minutes while auto_check is on; the owner cuts releases (docs/releases.md), so a new tag reaches
-// users within 10 minutes. A check with nothing new only logs; a new version is announced once (state.notified).
 export const CHECK_EVERY_MS = 10 * 60_000;
 
-// Why a fetch failed, in the owner's words, and what fixes it.
 export function fetchError(out: string, remote: string): CheckError {
 	const detail = lastLine(out);
 	if (/could not read Username|terminal prompts disabled|Authentication failed|Invalid username or password|Repository not found|returned error: 40[13]|Write access to repository not granted/i.test(out))
@@ -270,7 +246,26 @@ function markPending(o: Options, p: Pick<Pending, "kind" | "dir" | "from" | "to"
 	}
 }
 
-// The helpers hub/selfupdate-tarball.ts needs from this file (it cannot import them back: that would be an import cycle).
+const verifiedSigCache = new Map<string, Signature>();
+function signersStamp(dir: string): string {
+	const file = join(dir, "release-signers");
+	if (!existsSync(file)) return "none";
+	const st = statSync(file);
+	return `${st.mtimeMs}:${st.size}`;
+}
+async function cachedGitSignature(exec: Exec, dir: string, tag: string, tagRef: string, sha: string, o: Options, logDir: string): Promise<Signature> {
+	const mode = sigMode(o);
+	const key = `${dir}\0${tag}\0${sha}\0${mode}\0${signersStamp(dir)}\0${o.sshKeygen ?? ""}`;
+	const hit = verifiedSigCache.get(key);
+	if (hit) return hit;
+	const sig = signed(tag, await verifyGitTag(exec, dir, tagRef, wantOf(dir, tag, sha, o.sshKeygen)), mode, t => record(logDir, t));
+	if (sig.status === "verified") {
+		if (verifiedSigCache.size >= 32) verifiedSigCache.delete(verifiedSigCache.keys().next().value!);
+		verifiedSigCache.set(key, sig);
+	}
+	return sig;
+}
+
 const tarballKit: Kit = { resolve, record, scrub, lastLine, readStamp, stampText, sigMode, markPending };
 
 // Fetch the tracked branch and compare. Never changes the working tree.
@@ -338,7 +333,7 @@ export async function check(o: Options): Promise<CheckResult> {
 		dirty: dirty.out.split("\n").filter(Boolean).map(l => (/^\S /.test(l) ? ` ${l}` : l)).slice(0, 40),
 		...(old ? { ahead: old.local, incoming: [], incomingTotal: 0, rewrite: old.local.length ? { saved: await saveLocal(exec, dir, logDir, old.local, false).catch(e => (record(logDir, `check: save failed: ${e}`), undefined)) } : {} } : {}),
 	};
-	r.signature = signed(newest.tag, await verifyGitTag(exec, dir, tagRef, wantOf(dir, newest.tag, r.remoteHead ?? "", o.sshKeygen)), sigMode(o), t => record(logDir, t));
+	r.signature = await cachedGitSignature(exec, dir, newest.tag, tagRef, r.remoteHead ?? "", o, logDir);
 	if (v.branch !== branch) r.blocked.push(`지금 브랜치가 ${v.branch}이에요. ${branch}에서만 업데이트해요.`);
 	if (r.remoteHead && (r.ahead.length || r.dirty.length)) {
 		let why: string | undefined;

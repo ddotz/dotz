@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { collectSessions } from "./session-sources.ts";
-import { analyze, type Decisions, fallbackAfterCapacity, findingsOf, fixesOf, material, projectLabel, readDecisions, topSessions, useOf, usualDay } from "./token-audit.ts";
+import { analyze, type Decisions, fallbackAfterCapacity, findingsOf, fixesOf, material, projectLabel, readDecisions, runAudit, spikeFinding, topSessions, useOf, usualDay } from "./token-audit.ts";
 
 const T0 = Date.UTC(2026, 9, 19, 12);
 const at = (min: number) => new Date(T0 + min * 60e3).toISOString();
@@ -489,4 +489,65 @@ test("findingsOf recommends run_workflow(parallel) when agy:subagent-msg is the 
 	const omoWakeFinding = findingsOf([analyze(omoSrc, T0 - 1)]).find(x => x.kind === "헛깨움");
 	expect(omoWakeFinding?.tip).toBe("알림을 소스에서 거르기");
 	expect(omoWakeFinding?.fix).toContain("모니터링 라인·완료 알림 중복");
+});
+
+test("runAudit --dry implies readOnly and never overwrites token-audit-YYYYMMDD.md", () => {
+	const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
+	const reportPath = join(DATA_DIR, "logs", `token-audit-${today}.md`);
+	mkdirSync(join(DATA_DIR, "logs"), { recursive: true });
+	const sentinel = "# PRODUCTION REPORT DO NOT OVERWRITE\n";
+	writeFileSync(reportPath, sentinel);
+	try {
+		runAudit({ dry: true, hours: 1 });
+		expect(readFileSync(reportPath, "utf8")).toBe(sentinel);
+	} finally {
+		rmSync(reportPath, { force: true });
+	}
+});
+
+test("spikeFinding bases [급증] on usualDay(prior) active non-zero days >= 3 instead of raw 0-token median", () => {
+	const day = (date: string, tokens: number, cost: number) => ({ date, tokens, cost, use: { at: Date.parse(`${date}T04:30:00+09:00`), hours: 24 } });
+	const mostlyIdle = [day("2026-11-17", 0, 0), day("2026-11-18", 0, 0), day("2026-11-19", 0, 0), day("2026-11-20", 0, 0), day("2026-11-21", 50e6, 5), day("2026-11-22", 60e6, 6)];
+	expect(spikeFinding(55e6, 5.5, mostlyIdle, [])).toBeUndefined();
+	const activeThree = [day("2026-11-17", 0, 0), day("2026-11-18", 0, 0), day("2026-11-19", 0, 0), day("2026-11-20", 40e6, 4), day("2026-11-21", 50e6, 5), day("2026-11-22", 60e6, 6)];
+	expect(spikeFinding(80e6, 8, activeThree, [])).toBeUndefined();
+	const spiked = spikeFinding(120e6, 12, activeThree, [{ src: { file: "a", label: "오케스트레이터 a [agy]", child: false, runtime: "agy" }, tokens: 120e6, cost: 12 }]);
+	expect(spiked).toBeDefined();
+	expect(spiked?.kind).toBe("급증");
+	expect(spiked?.what).toContain("최근 3일 중앙값의 2.4배");
+});
+
+test("peekAgyTranscript scans beyond line-1 SessionStart hook to detect sender= subagents and distinguishes doctor-fix and reflect from orchestrator", () => {
+	const root = mkdtempSync(join(tmpdir(), "dotz-agy-peek-"));
+	try {
+		const home = join(root, "home");
+		const data = join(home, ".dotz");
+		const parentId = "01a1a03d-89dd-74a5-a67c-02759cfe1bde";
+		const subId = "11b1b03d-89dd-74a5-a67c-02759cfe1bde";
+		const docId = "22c2c03d-89dd-74a5-a67c-02759cfe1bde";
+		const refId = "33d3d03d-89dd-74a5-a67c-02759cfe1bde";
+		const subFile = join(home, ".gemini", "antigravity-cli", "brain", subId, ".system_generated", "logs", "transcript.jsonl");
+		const docFile = join(home, ".gemini", "antigravity-cli", "brain", docId, ".system_generated", "logs", "transcript.jsonl");
+		const refFile = join(home, ".gemini", "antigravity-cli", "brain", refId, ".system_generated", "logs", "transcript.jsonl");
+		for (const f of [subFile, docFile, refFile]) mkdirSync(join(f, ".."), { recursive: true });
+		mkdirSync(data, { recursive: true });
+		writeFileSync(
+			subFile,
+			`${JSON.stringify({ type: "SYSTEM_MESSAGE", content: "SessionStart hook: dotz-core sync" })}\n${JSON.stringify({ type: "SYSTEM_MESSAGE", content: `[Message] timestamp=2026-12-25 sender=${parentId} content=work` })}\n`,
+		);
+		writeFileSync(
+			docFile,
+			`${JSON.stringify({ type: "SYSTEM_MESSAGE", content: "SessionStart hook" })}\n${JSON.stringify({ type: "USER_INPUT", content: "[dotz 닥터] 오늘 아침 닥터 점검 결과예요." })}\n`,
+		);
+		writeFileSync(
+			refFile,
+			`${JSON.stringify({ type: "SYSTEM_MESSAGE", content: "SessionStart hook" })}\n${JSON.stringify({ type: "USER_INPUT", content: "[dotz reflect] 지난 24시간의 야간 자기 점검이에요." })}\n`,
+		);
+		const srcs = collectSessions(0, { home, dataDir: data, roots: [{ dir: join(home, ".gemini"), runtime: "agy" }], omoStores: false });
+		expect(srcs.find(s => s.file === subFile)).toMatchObject({ child: true, parent: parentId });
+		expect(srcs.find(s => s.file === docFile)).toMatchObject({ child: false, target: "ephemeral:doctor-fix", label: `doctor-fix ${docId.slice(0, 8)} [agy]` });
+		expect(srcs.find(s => s.file === refFile)).toMatchObject({ child: false, target: "ephemeral:reflect", label: `reflect ${refId.slice(0, 8)} [agy]` });
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

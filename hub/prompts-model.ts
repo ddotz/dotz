@@ -127,8 +127,8 @@ export const MAX_RECENT = 20;
 // How long the same dotz_send text to the same conversation counts as a second copy of one post (2026-11-30: two identical calls in one model message, 14 ms apart, both posted).
 export const RESEND_MS = 2 * 60_000;
 /** Notes a text that already went to the owner (a dotz_send, a held early send): an answer with no prompt may not restate it. */
-export const remember = (list: { target: string; text: string; at: number }[], target: string, text: string): void => {
-	list.push({ target, text, at: Date.now() });
+export const remember = (list: { target: string; text: string; at: number; orphan?: boolean }[], target: string, text: string, orphan?: boolean): void => {
+	list.push({ target, text, at: Date.now(), ...(orphan ? { orphan: true } : {}) });
 	if (list.length > MAX_RECENT) list.shift();
 };
 export const DEFER_MAX_AGE_MS = 3 * 3600_000;

@@ -12,7 +12,7 @@ const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn
 const AGY_QUOTA_BANNER_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached\b/i;
 const AGY_QUOTA_LINE1_MULTI_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached(?:\.|!|:|\s+for\b|$)/i;
 const AGY_QUOTA_LINE2_RE = /^(?:please\s+upgrade|resets?\s+in\b|try\s+again\b|upgrade\s+your\b|your\s+(?:quota|limit)\b)/i;
-export const BG_TASK_RE = /(?:Tool is running as a background task with task id:|background task with task id:)\s*([^\s\n]+)/i;
+export const BG_TASK_RE = /(?:Tool is running as a background task with task id:|background task with task id:)\s*([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)/i;
 const SUBAGENT_CONV_RE = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
 
 export function isQuotaBanner(text: string): boolean {

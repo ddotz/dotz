@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { broadcast, emit, emitDelivery, historyEvents, historyPage, lastEventId, locateMessage, recentEvents, replayAfter, workAnswer } from "./events.ts";
+import { broadcast, emit, emitDelivery, historyEvents, historyPage, lastEventId, locateMessage, recentEvents, replayAfter, sseResponse, workAnswer } from "./events.ts";
 
 test("a reconnect replays exactly the frames after the last seen id", () => {
 	const seen = lastEventId();
@@ -79,4 +79,37 @@ test("a page around a message is centred on it, tells its neighbours, and a mess
 	expect(after.events.map(e => e.text)).toEqual(["m16", "m17", "m18"]);
 	expect(after.next).toBe(at(19));
 	expect(historyPage(t, 3, { after: at(19) }).events).toEqual([]);
+});
+
+test("broadcast serialization throw does not create a seq hole in replayAfter", () => {
+	const seen = lastEventId();
+	const circular: Record<string, unknown> = { kind: "bad" };
+	circular.self = circular;
+	expect(() => broadcast(circular)).toThrow();
+	expect(lastEventId()).toBe(seen);
+	broadcast({ kind: "out", ok: "after-throw" });
+	const missed = replayAfter(seen);
+	expect(missed).toHaveLength(1);
+	expect(JSON.parse(missed![0]!.split("data: ")[1]!).ok).toBe("after-throw");
+});
+
+test("oversized SSE frames deliver full payload live while storing slim summary in replay ring without evicting prior frames", async () => {
+	const beforeId = lastEventId();
+	broadcast({ kind: "out", marker: "keep-me" });
+	const reader = sseResponse().body!.getReader();
+	await reader.read();
+	const huge = "z".repeat(80_000);
+	broadcast({ kind: "net_event", event: "thread_updated", thread: { id: "thr_big", status: "active", blob: huge } });
+	const liveChunk = String((await reader.read()).value);
+	await reader.cancel();
+	expect(liveChunk).toContain(huge);
+	const replayed = replayAfter(beforeId);
+	expect(replayed).toHaveLength(2);
+	expect(JSON.parse(replayed![0]!.split("data: ")[1]!).marker).toBe("keep-me");
+	const slim = JSON.parse(replayed![1]!.split("data: ")[1]!) as Record<string, unknown>;
+	expect(slim.kind).toBe("net_event");
+	expect(slim.event).toBe("thread_updated");
+	expect(slim.threadId).toBe("thr_big");
+	expect(slim.trimmed).toBe(true);
+	expect(replayed![1]!.length).toBeLessThan(1024);
 });

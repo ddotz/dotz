@@ -3,7 +3,7 @@
 // behaviour. The two owner-only rules (an expensive-model gate and its /fable-ok override) are off unless configured.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CODING_HARNESS_ENV } from "./harness-gate.ts";
@@ -124,7 +124,16 @@ export function guardConfigFrom(raw: unknown): GuardConfig {
 // names a thinking level (":max" matches "model:max" and a JSON `"thinking":"max"`, not ":maximum"). The list only counts
 // while `ask_before_expensive` is on, so a default install has no expensive model. The one definition the extension and the hub share.
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const expensivePattern = (entry: string) => (entry.startsWith(":") ? new RegExp(`[:"']${escapeRe(entry.slice(1))}\\b`, "i") : new RegExp(escapeRe(entry), "i"));
+const expensivePatternCache = new Map<string, RegExp>();
+const expensivePattern = (entry: string): RegExp => {
+	let re = expensivePatternCache.get(entry);
+	if (!re) {
+		re = entry.startsWith(":") ? new RegExp(`[:"']${escapeRe(entry.slice(1))}\\b`, "i") : new RegExp(escapeRe(entry), "i");
+		if (expensivePatternCache.size >= 64) expensivePatternCache.clear();
+		expensivePatternCache.set(entry, re);
+	}
+	return re;
+};
 export function expensiveMatch(value: unknown, g: GuardConfig): string | undefined {
 	const patterns = (g.ask_before_expensive ? g.expensive_models : []).map(expensivePattern);
 	if (!patterns.length) return undefined;
@@ -248,15 +257,57 @@ export function logOnce(pi: any, key: string, message: string): void {
 	} catch {}
 }
 
-// The reason of the first `- deny: <regex> | <reason>` line under "## Blocked commands" in the owner's RULES.md that matches `command`.
-export function blockedBy(command: string, rulesText: string): string | undefined {
+type CompiledDeny = { re: RegExp; reason: string };
+const rulesTextCache = new Map<string, CompiledDeny[]>();
+const rulesFileCache = new Map<string, { stamp: string; compiled: CompiledDeny[] }>();
+
+function compileDenyRules(rulesText: string): CompiledDeny[] {
+	const hit = rulesTextCache.get(rulesText);
+	if (hit) return hit;
 	const section = rulesText.split(/^## Blocked commands\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+	const compiled: CompiledDeny[] = [];
 	for (const m of section.matchAll(/^- deny:\s*(.+)\s+\|\s+(.+?)\s*$/gm)) {
 		try {
-			if (new RegExp(m[1], "i").test(command)) return m[2].trim();
+			compiled.push({ re: new RegExp(m[1]!, "i"), reason: m[2]!.trim() });
 		} catch {
 			continue;
 		}
+	}
+	if (rulesTextCache.size >= 16) rulesTextCache.clear();
+	rulesTextCache.set(rulesText, compiled);
+	return compiled;
+}
+
+export function blockedBy(command: string, rulesText: string): string | undefined {
+	for (const { re, reason } of compileDenyRules(rulesText)) {
+		if (re.test(command)) return reason;
+	}
+	return undefined;
+}
+
+export function blockedByRulesFile(command: string, file: string): string | undefined {
+	let stamp: string;
+	try {
+		const st = statSync(file, { bigint: true });
+		stamp = `${st.mtimeNs}:${st.size}`;
+	} catch {
+		rulesFileCache.delete(file);
+		return undefined;
+	}
+	let entry = rulesFileCache.get(file);
+	if (!entry || entry.stamp !== stamp) {
+		try {
+			const compiled = compileDenyRules(readFileSync(file, "utf8"));
+			if (rulesFileCache.size >= 16) rulesFileCache.clear();
+			entry = { stamp, compiled };
+			rulesFileCache.set(file, entry);
+		} catch {
+			rulesFileCache.delete(file);
+			return undefined;
+		}
+	}
+	for (const { re, reason } of entry.compiled) {
+		if (re.test(command)) return reason;
 	}
 	return undefined;
 }

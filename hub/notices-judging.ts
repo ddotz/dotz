@@ -1,7 +1,8 @@
 import { now } from "./config.ts";
 import type { HubEvent } from "./events.ts";
 import { broadcast } from "./notices-read.ts";
-import { hasChoice, isOpenDecision, laterOn, wordsOf } from "./notices-rules.ts";
+import { JUDGING_MS, hasChoice, isOpenDecision, laterOn, wordsOf } from "./notices-rules.ts";
+export { JUDGING_MS };
 import { items, save, unreadCount } from "./notices-store.ts";
 import type { Notice, OwnerSaid } from "./notices-types.ts";
 
@@ -18,9 +19,6 @@ export function openChoices(target: string, max = 3): ListedChoice[] {
 }
 /** Of `listed`, the questions still open and untouched since: nothing answered, resolved, ignored or asked them again. */
 export const untouchedChoices = (listed: readonly ListedChoice[]): ListedChoice[] => listed.filter(q => items.some(i => i.id === q.id && i.updated === q.updated && isOpenDecision(i)));
-
-/** The longest an owner message shows as being judged: its turn and the one follow-up turn (hub/ask-followup.ts) end well within it, and one that never ends is cut here (sweepJudging). */
-export const JUDGING_MS = 30 * 60_000;
 
 function announce(hit: Notice[]): void {
 	if (!hit.length) return;
@@ -59,4 +57,9 @@ export function laneTurnEnded(e: HubEvent): void {
 	if (e.kind !== "lane_report" || typeof e.lane !== "string" || !e.lane) return;
 	const to = `lane:${e.lane}`;
 	keepOpen(n => n.decision!.to === to && n.decision!.judging!.at < e.ts);
+}
+
+export function laneEndedWithoutReport(lane: string, upTo?: string): number {
+	const to = `lane:${lane}`;
+	return keepOpen(n => n.decision!.to === to && (!upTo || n.decision!.judging!.at <= upTo));
 }

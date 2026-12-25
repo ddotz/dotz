@@ -25,6 +25,8 @@ const HOW = /어떻게/;
 const HOW_PROCEED = /어떻게\s*(?:(?:진행|처리|반영|결정|마무리|정리)\s*)?(?:할|하면|하시겠|하실|하죠|해요)/;
 // Lines that may follow the list: attachments and role lines, then, after a blank line, a short "label: value" (대조표: `/tmp/...`).
 const META = /^\s*(?:-#\s*)?(?:[-*]\s+)?(?:\[file\]\s|근거:|출처:|Evidence:|Source:|For\s+\S+:|\S+\s몫:)/i;
+const SPACE_LINE = /^\s*\[space:[a-z0-9][a-z0-9-]{0,39}\]\s*$/;
+const isMeta = (line: string): boolean => META.test(line) || SPACE_LINE.test(line);
 const LABELED = /^\s*[^\s:：|]{1,12}\s?[:：]\s/;
 const CLOSING = /^(?:[^|]{0,60}(?:골라|알려|말씀|답해)\s*주(?:세요|시면|면)|\s*(?:please\s+)?(?:reply|answer|respond|pick)\b[^|:]{0,30}\bnumbers?\b[^|:]{0,20}$)/i;
 const NUMBERED = /^\s*(?:\*\*)?\s*(\d)[.)]\s*(.+)$/;
@@ -47,6 +49,7 @@ const flat = (s: string) => s.replace(/\s+/g, "");
 
 function optionOf(body: string, headed = false): Option | undefined {
 	let s = body.replace(/\*\*/g, "").trim();
+	if (/^[:：]/.test(s)) return undefined;
 	const rec = REC.test(s);
 	s = s.replace(REC, "").trim();
 	let detail = DETAIL_MARK.test(s);
@@ -70,7 +73,7 @@ function optionOf(body: string, headed = false): Option | undefined {
 	return !s || (!headed && ([...s].length > MAX_LABEL || NOT_LABEL.test(s))) ? undefined : { label: s, desc, rec, detail };
 }
 
-const isTail = (line: string) => META.test(line) || D_CLOSE.test(line) || CLOSING.test(line) || LABELED.test(line);
+const isTail = (line: string) => isMeta(line) || D_CLOSE.test(line) || CLOSING.test(line) || LABELED.test(line);
 
 // The options from line `from` to the message's end (or `limit`): nothing but options, one description line each, and closing lines.
 // In an [ask] (`marked`) a numbered list under the question is its options however long they run (split-panes 2026-11-09): a long name is cut
@@ -83,7 +86,7 @@ function readOptions(lines: string[], fenced: boolean[], from: number, limit: nu
 		const line = lines[i]!;
 		if (fenced[i]) return undefined;
 		if (!line.trim()) continue;
-		if (META.test(line) || BOLD_NOTE.test(line)) break;
+		if (isMeta(line) || BOLD_NOTE.test(line)) break;
 		const n = NUMBERED.exec(line), b = BULLET.exec(line);
 		const bold = !n && !b && (!style || style === "bold") && BOLD_LEAD.test(line) ? boldOption(line) : undefined;
 		if (bold) {
@@ -273,7 +276,7 @@ function readInlineRow(lines: string[], fenced: boolean[], from: number): { list
 			if (lead.length) break;
 			continue;
 		}
-		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || META.test(line) || RECOMMEND_LINE.test(line)) break;
+		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || isMeta(line) || RECOMMEND_LINE.test(line)) break;
 		const options = splitInlineOptions(line.trim());
 		if (options) return { list: options.map(option => ({ option, raw: "", sameLine: !!option.desc })), lead, end: i + 1 };
 		if (lead.length >= MAX_LEAD) break;
@@ -319,14 +322,14 @@ function readHeaded(lines: string[], fenced: boolean[], from: number, allowBulle
 			if (lead.length && !list.length) break;
 			continue;
 		}
-		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || META.test(line) || RECOMMEND_LINE.test(line)) break;
+		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || isMeta(line) || RECOMMEND_LINE.test(line)) break;
 		const at = line.length - line.trimStart().length;
 		const rawN = headedMatch(line, allowBullet && (!list.length || !numbered || at <= indent));
 		if (rawN?.bullet && !numbered && list.length && rawN.num === 1) {
 			const after = readHeaded(lines, fenced, i, true);
 			if (after?.numbered) return { ...after, lead: [...lines.slice(from, end).filter(l => l.trim()).map(l => l.trim()), ...after.lead] };
 		}
-		const n = rawN && (!rawN.bullet || (numbered ? rawN.num === list.length + 1 : !list.length && rawN.num === 1)) ? rawN : undefined;
+		const n: ReturnType<typeof headedMatch> = rawN && (!rawN.bullet || (numbered ? rawN.num === list.length + 1 : !list.length && rawN.num === 1)) ? rawN : undefined;
 		const b = n ? null : BULLET.exec(line);
 		const num = n ? n.num : 0;
 		const isNext = list.length ? (numbered ? num === list.length + 1 : !!b && at <= indent) : !!n ? num === 1 : !!b;
@@ -347,7 +350,7 @@ function readHeaded(lines: string[], fenced: boolean[], from: number, allowBulle
 		if (!prev || !lines[i - 1]!.trim() || n) break;
 		if (prev.option.desc) {
 			if (!numbered || (!b && !/^[ \t]{2,}\S/.test(line))) break;
-			prev.option.desc += `\n${line.trim()}`;
+			prev.option.desc += `\n${b ? line.trim() : line.trimEnd()}`;
 			end = i + 1;
 			continue;
 		}
@@ -459,7 +462,7 @@ export function proseAsk(text: string): string | undefined {
 	if (parseDecisions(p.text).blocks.length || askedDraft(p.text) || /\/budget-ok/.test(text) || orchestratorOnlyAsk(p.text)) return undefined;
 	const lines = p.text.split("\n");
 	const fenced = fenceMap(lines);
-	const at = lines.findLastIndex((l, i) => !fenced[i] && l.trim() && !QUOTED.test(l) && !META.test(l) && !/^\s*-#\s/.test(l) && !isForLine(l));
+	const at = lines.findLastIndex((l, i) => !fenced[i] && l.trim() && !QUOTED.test(l) && !isMeta(l) && !/^\s*-#\s/.test(l) && !isForLine(l));
 	const rawLine = at < 0 ? "" : lines[at]!.trim();
 	if (DECIDED_LINE.test(rawLine)) return undefined;
 	const last = at < 0 ? "" : (sentences(plain(rawLine).replace(/`[^`]*`|"[^"]*"|“[^”]*”|‘[^’]*’|「[^」]*」/g, "")).at(-1) ?? "");
@@ -508,9 +511,9 @@ export function sharedLeadCards(text: string): number {
 		else if (!fenced[i] && at !== "lead" && D_OPT.test(line)) {
 			at = "options";
 			const next = lines[i + 1];
-			if (next?.trim() && !fenced[i + 1] && !D_OPT.test(next) && !DECISION_HEAD.test(next) && !D_CLOSE.test(next)) i++;
-		} else if (at === "head" && line.trim()) return 0;
-		else if (at === "options" && line.trim() && !isForLine(line) && (!isTail(line) || (i < lastHead && !META.test(line) && !D_CLOSE.test(line) && !CLOSING.test(line)))) return 0;
+			if (next?.trim() && !fenced[i + 1] && !isMeta(next) && !D_OPT.test(next) && !DECISION_HEAD.test(next) && !D_CLOSE.test(next)) i++;
+		} else if (at === "head" && line.trim() && !isMeta(line)) return 0;
+		else if (at === "options" && line.trim() && !isForLine(line) && (!isTail(line) || (i < lastHead && !isMeta(line) && !D_CLOSE.test(line) && !CLOSING.test(line)))) return 0;
 	}
 	return cards;
 }

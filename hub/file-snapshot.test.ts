@@ -1,12 +1,12 @@
 // A [file] chip must always open: a message's files are copied into <data dir>/files/ when it is sent (so a deleted /tmp file still opens),
 // an old path outside the roots is served from the home folder or /tmp, secrets and traversal stay refused, a gone file says so.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emit } from "./events.ts";
 import { allowedRoots, fileRoute, LOST } from "./files.ts";
-import { FILES, snapshotsIdle, sweepSnapshots } from "./filesnap.ts";
+import { FILES, isDataless, queueSnapshots, snapshotFor, snapshotsIdle, sweepSnapshots } from "./filesnap.ts";
 
 const DATA = process.env.DOTZ_DIR!;
 const work = mkdtempSync(join(tmpdir(), "snap-"));
@@ -198,4 +198,43 @@ test("the sweep never touches anything outside files/<sha>/ folders", async () =
 	for (const path of [join(DATA, "uploads", "u1", "old.txt"), join(DATA, "outside.txt"), join(FILES, "index.jsonl"), join(FILES, "not-a-copy", "x.txt"), join(target, "x.txt")]) expect(existsSync(path)).toBe(true);
 	rmSync(join(FILES, "f".repeat(24)), { force: true });
 	rmSync(join(FILES, "not-a-copy"), { recursive: true, force: true });
+});
+
+test("sweepSnapshots never deletes empty dirs, recent dirs under 60s, or dirs with .part files", async () => {
+	clearCopies();
+	const emptyDir = join(FILES, "e1".padEnd(24, "0"));
+	mkdirSync(emptyDir, { recursive: true });
+	const oldSec = (Date.now() - 400 * DAY) / 1000;
+	utimesSync(emptyDir, oldSec, oldSec);
+
+	const partDir = join(FILES, "e2".padEnd(24, "0"));
+	mkdirSync(partDir, { recursive: true });
+	writeFileSync(join(partDir, "f.bin.123.part"), Buffer.alloc(10));
+	utimesSync(join(partDir, "f.bin.123.part"), oldSec, oldSec);
+	utimesSync(partDir, oldSec, oldSec);
+
+	const recentDir = join(FILES, "e3".padEnd(24, "0"));
+	mkdirSync(recentDir, { recursive: true });
+	writeFileSync(join(recentDir, "f.bin"), Buffer.alloc(10));
+	utimesSync(join(recentDir, "f.bin"), oldSec, oldSec);
+	const recentNow = statSync(recentDir).mtimeMs + 5_000;
+
+	expect(await sweepSnapshots(recentNow, { keepDays: 1, maxBytes: 1 })).toBe(0);
+	expect([existsSync(emptyDir), existsSync(partDir), existsSync(recentDir)]).toEqual([true, true, true]);
+	clearCopies();
+});
+
+test("isDataless detects zero-block non-empty files and snapOne skips sparse dataless files", async () => {
+	expect(isDataless({ size: 1024, blocks: 0 })).toBe(process.platform !== "win32");
+	expect(isDataless({ size: 0, blocks: 0 })).toBe(false);
+	expect(isDataless({ size: 1024, blocks: 8 })).toBe(false);
+	const sparse = join(work, "icloud-evicted.bin");
+	writeFileSync(sparse, "");
+	truncateSync(sparse, 1024 * 1024);
+	const st = statSync(sparse);
+	if (isDataless(st)) {
+		queueSnapshots([sparse], p => p);
+		await snapshotsIdle();
+		expect(snapshotFor(sparse)).toEqual({});
+	}
 });

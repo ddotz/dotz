@@ -1,0 +1,192 @@
+import { expect, test } from "bun:test";
+import { parseMarkdownToReport } from "./spaces-arch-report.ts";
+import {
+	ARCHETYPE_CATALOG,
+	buildArchetypeSpace,
+	isSpaceArchetype,
+	renderArchetypeSpace,
+	SPACE_ARCHETYPES,
+} from "./spaces-archetypes.ts";
+import { verifySpaceHtml } from "./spaces-verify.ts";
+
+test("ARCHETYPE_CATALOG lists all 7 archetypes and isSpaceArchetype validates values", () => {
+	expect(ARCHETYPE_CATALOG.map(x => x.id)).toEqual([...SPACE_ARCHETYPES]);
+	expect(SPACE_ARCHETYPES).toContain("report");
+	expect(SPACE_ARCHETYPES).toContain("deck");
+	for (const id of SPACE_ARCHETYPES) expect(isSpaceArchetype(id)).toBe(true);
+	expect(isSpaceArchetype("unknown")).toBe(false);
+	expect(isSpaceArchetype(null)).toBe(false);
+});
+
+test("all 7 archetypes render valid self-contained HTML passing verifySpaceHtml with dotzSpace.bind", () => {
+	const samples: Record<(typeof SPACE_ARCHETYPES)[number], Record<string, unknown>> = {
+		tracker: {
+			items: [
+				{ id: "a", text: "여권 챙기기", done: false, tag: "필수", due: "2026-05-10", note: "만료일 확인" },
+				{ id: "b", text: "어댑터 준비", done: true, tag: "전자" },
+			],
+		},
+		planner: {
+			budget: 500000,
+			days: [
+				{
+					id: "d1",
+					label: "1일차",
+					items: [
+						{ id: "p1", time: "09:30", title: "공항 이동", place: "인천공항", cost: 18000, done: false },
+						{ id: "p2", time: "14:00", title: "호텔 체크인", place: "신주쿠", cost: 180000, done: false },
+					],
+				},
+			],
+		},
+		compare: {
+			criteria: ["가격", "휴대성", "배터리"],
+			options: [
+				{ id: "o1", name: "맥북 에어", price: "159만원", score: 9.2, pros: ["가벼움"], cons: ["포트 적음"], picked: true },
+				{ id: "o2", name: "맥북 프로", price: "239만원", score: 9.5, pros: ["성능 우수"], cons: ["무거움"], picked: false },
+			],
+		},
+		research: {
+			notes: [
+				{ id: "n1", title: "경쟁사 요금제", summary: "팀 플랜 월 20달러 기준", url: "https://example.org/pricing", tags: ["가격", "SaaS"], pinned: true },
+			],
+		},
+		dashboard: {
+			metrics: [
+				{ id: "m1", label: "주간 활성 사용자", value: "1,420", prev: "1,180", unit: "명", tone: "ok" },
+				{ id: "m2", label: "오류율", value: "0.4", prev: "0.9", unit: "%", tone: "warn" },
+			],
+			items: [
+				{ id: "i1", title: "결제 워커", detail: "응답 지연 정상 범위", status: "ok", updatedAt: "방금" },
+			],
+		},
+		report: {
+			author: "분석팀",
+			date: "2026-12-25",
+			theme: "paper",
+			summary: "4분기 핵심 성과를 정리한 요약입니다.",
+			metrics: [{ id: "rm1", label: "월 매출", value: "4.2억", prev: "3.8억", tone: "ok" }],
+			sections: [
+				{
+					id: "sec-1",
+					heading: "성장 요약",
+					body: "유료 전환율이 상승했습니다.",
+					callout: "모바일 온보딩 개선이 핵심 동력이었어요.",
+					table: { headers: ["월", "매출"], rows: [["10월", "1.3억"], ["11월", "1.4억"]] },
+				},
+			],
+			sources: [{ title: "내부 실적 집계", note: "2026 Q4" }],
+		},
+		deck: {
+			theme: "clean",
+			sourcePptx: "/tmp/q4-review.pptx",
+			slides: [
+				{ id: "s1", layout: "cover", title: "2026 Q4 리뷰", subtitle: "주요 지표와 다음 계획", notes: "오프닝 멘트" },
+				{ id: "s2", layout: "bullets", title: "핵심 성과", bullets: ["전환율 12% 상승", "응답 속도 35% 단축"] },
+				{ id: "s3", layout: "stats", title: "지표 요약", kpis: [{ label: "MAU", value: "14,200", unit: "명" }] },
+				{ id: "s4", layout: "quote", title: "고객 피드백", quote: "보고서와 발표 준비 시간이 절반으로 줄었어요", author: "운영 리드" },
+			],
+		},
+	};
+
+	for (const archetype of SPACE_ARCHETYPES) {
+		const rendered = buildArchetypeSpace(archetype, {
+			title: `${archetype} 테스트`,
+			subtitle: "서브 설명이에요",
+			data: samples[archetype],
+		});
+		const verified = verifySpaceHtml(rendered.html, rendered.state);
+		expect(verified.ok).toBe(true);
+		expect(verified.errors).toEqual([]);
+		expect(verified.warnings).toEqual([]);
+		expect(rendered.html).toContain("S.bind(");
+		expect(rendered.html).toContain("window.dotzSpace");
+		expect(rendered.html).toContain("dz-wrap");
+	}
+});
+
+test("archetype fixes keep ephemeral state local, remove dead events/raw icons, and support pros/cons & readonly", () => {
+	const tr = renderArchetypeSpace("tracker", { title: "체크" });
+	expect(tr.html).not.toContain("dz-rerender");
+	expect(tr.html).not.toContain("d.filter=filter");
+	expect(tr.html).toContain("data-edit-only");
+
+	const pl = renderArchetypeSpace("planner", { title: "플랜" });
+	expect(pl.html).not.toContain("d.activeDay=activeDay");
+	expect(pl.html).toContain("data-edit-only");
+
+	const cp = renderArchetypeSpace("compare", { title: "비교" });
+	expect(cp.html).toContain('id="cp-pros"');
+	expect(cp.html).toContain('id="cp-cons"');
+
+	const rs = renderArchetypeSpace("research", { title: "노트" });
+	expect(rs.html).not.toContain("★");
+	expect(rs.html).toContain("@media(max-width:560px)");
+
+	const db = renderArchetypeSpace("dashboard", { title: "대시" });
+	expect(db.html).toContain('t==="ok"?"정상"');
+
+	const rp = renderArchetypeSpace("report", { title: "리포트" });
+	expect(rp.html).toContain('data-dotz-kit="editorial"');
+	expect(rp.html).toContain("S.renderChart");
+	expect(rp.html).toContain("res.ok!==false");
+	expect(rp.html).toContain("S.loadImage");
+	expect(rp.html).toContain("S.print");
+
+	const dk = renderArchetypeSpace("deck", { title: "발표" });
+	expect(dk.html).toContain('data-dotz-kit="deck"');
+	expect(dk.html).toContain("res.ok!==false");
+	expect(dk.html).toContain("S.setContext");
+	expect(dk.html).toContain("S.print");
+});
+
+test("parseMarkdownToReport extracts headings, tables, charts, callouts, images, and sources", () => {
+	const md = [
+		"# 2026 시장 분석 리포트",
+		"",
+		"전체 시장은 전년 대비 18% 성장했습니다.",
+		"",
+		"## 핵심 수치",
+		"",
+		"> 가장 큰 변화는 모바일 전환율 개선입니다.",
+		"",
+		"| 분기 | 매출 |",
+		"| --- | --- |",
+		"| Q3 | 12억 |",
+		"| Q4 | 15억 |",
+		"",
+		"```chart",
+		'{"type":"bar","title":"분기 매출","data":[{"label":"Q3","value":12},{"label":"Q4","value":15}]}',
+		"```",
+		"",
+		"![매출 추이](asset:abc123-chart.png)",
+		"",
+		"## 참고 자료",
+		"- [공식 리포트](https://example.org/report)",
+	].join("\n");
+
+	const parsed = parseMarkdownToReport(md, { author: "리서치팀", theme: "paper" });
+	expect(parsed.title).toBe("2026 시장 분석 리포트");
+	expect(parsed.state.theme).toBe("paper");
+	expect(parsed.state.summary).toContain("18% 성장");
+	const secs = parsed.state.sections as Record<string, unknown>[];
+	expect(secs.length).toBe(1);
+	expect(secs[0]?.heading).toBe("핵심 수치");
+	expect(secs[0]?.callout).toContain("모바일 전환율");
+	expect((secs[0]?.table as { headers: string[]; rows: string[][] }).rows.length).toBe(2);
+	expect((secs[0]?.chart as { type: string }).type).toBe("bar");
+	expect(secs[0]?.imagePath).toBe("asset:abc123-chart.png");
+	expect((parsed.state.sources as { title: string; url?: string }[])[0]?.title).toBe("공식 리포트");
+});
+
+test("renderArchetypeSpace escapes untrusted title and subtitle cleanly", () => {
+	const rendered = renderArchetypeSpace("tracker", {
+		title: `<img src=x onerror="alert(1)">`,
+		subtitle: `</title><script>evil()</script>`,
+	});
+	expect(rendered.html).not.toContain("<img src=x");
+	expect(rendered.html).not.toContain("<script>evil()</script>");
+	expect(rendered.html).toContain("&lt;img src=x");
+	const verified = verifySpaceHtml(rendered.html, rendered.state);
+	expect(verified.ok).toBe(true);
+});

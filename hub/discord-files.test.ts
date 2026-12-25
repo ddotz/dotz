@@ -2,7 +2,7 @@
 // Discord REST server, DOTZ_DISCORD_API); too big or rejected as too large (413) -> the gateway download link; a path the
 // file route would not serve -> a short note, never the file.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as discord from "./discord.ts";
 import { FileError } from "./files.ts";
@@ -101,4 +101,33 @@ test("Discord rejecting the upload as too large (413) re-posts the message with 
 	expect(requests.map(r => r.type)).toEqual(["multipart", "json"]);
 	expect(requests[1]!.payload.content).toContain("이미지");
 	expect(requests[1]!.payload.content).toContain(`path=${encodeURIComponent(small)}`);
+});
+
+test("isRetryable returns false for local POSIX FS errors and true for network or 5xx errors", () => {
+	for (const code of ["EDEADLK", "ENOENT", "EACCES", "EISDIR", "ENOTDIR"]) {
+		const err = Object.assign(new Error(`read failed: ${code}`), { code });
+		expect(discord.isRetryable(err)).toBe(false);
+		expect(discord.isRetryable(new Error(`Error: ${code} resource deadlock avoided`))).toBe(false);
+	}
+	expect(discord.isRetryable(new Error("discord POST /channels/1/messages: 503 Service Unavailable"))).toBe(true);
+	expect(discord.isRetryable(new Error("discord POST /channels/1/messages: 400 Bad Request"))).toBe(false);
+	expect(discord.isRetryable(new Error("Unable to connect"))).toBe(true);
+});
+
+test("send degrades gracefully when a local attachment path is unreadable (EACCES) instead of throwing", async () => {
+	requests.length = 0;
+	const locked = join(DIR, "evicted.bin");
+	writeFileSync(locked, "DATA");
+	chmodSync(locked, 0o000);
+	try {
+		const r = await discord.send("ch:222", `파일 보고\n[file] ${locked}`);
+		expect(r.delivered).toBe(true);
+		expect(requests).toHaveLength(1);
+		expect(requests[0]!.type).toBe("json");
+		expect(requests[0]!.payload.content).toContain("파일 보고");
+		expect(requests[0]!.payload.content).toContain("로컬 파일을 읽지 못했어요");
+	} finally {
+		chmodSync(locked, 0o644);
+		rmSync(locked, { force: true });
+	}
 });

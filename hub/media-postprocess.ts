@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DATA_DIR, HOME, log } from "./config.ts";
 
@@ -20,6 +20,9 @@ const GENERAL_USED_IN_RE = /dotz\s*이미지|이미지\s*생성|image[-_\s]?gene
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".mkv"]);
 const PLUGIN_TIMEOUT_MS = 45_000;
+const realTimers = (globalThis as Record<symbol, { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout } | undefined>)[Symbol.for("dotz.realTimers")];
+const wallSetTimeout = realTimers?.setTimeout ?? setTimeout;
+const wallClearTimeout = realTimers?.clearTimeout ?? clearTimeout;
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -153,13 +156,64 @@ function parsePluginStdout(stdout: string): { ok: boolean; outputPath?: string; 
 	return null;
 }
 
-function runSinglePlugin(
+function readStream(stream: ReadableStream<Uint8Array>): { promise: Promise<string>; cancel: () => void } {
+	const reader = stream.getReader();
+	const chunks: Uint8Array[] = [];
+	const promise = (async () => {
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (value) chunks.push(value);
+			}
+			return Buffer.concat(chunks).toString("utf8");
+		} catch (err) {
+			void err;
+			return Buffer.concat(chunks).toString("utf8");
+		} finally {
+			reader.releaseLock();
+		}
+	})();
+	return {
+		promise,
+		cancel: () => {
+			void reader.cancel().catch(err => { void err; });
+		},
+	};
+}
+
+function killProcessGroup(proc: ReturnType<typeof Bun.spawn>): void {
+	if (process.platform !== "win32" && proc.pid > 0) {
+		try {
+			process.kill(-proc.pid, "SIGKILL");
+			return;
+		} catch (err) {
+			void err;
+		}
+	}
+	try {
+		proc.kill("SIGKILL");
+	} catch (err) {
+		void err;
+	}
+}
+
+function removeFileQuiet(path: string): void {
+	try {
+		rmSync(path, { force: true });
+	} catch (err) {
+		void err;
+	}
+}
+
+async function runSinglePlugin(
 	plugin: AutoPostprocessPlugin,
 	sourcePath: string,
 	outputPath: string,
 	kind: MediaKind,
 	postprocessedDir: string,
-): string | null {
+	timeoutMs = PLUGIN_TIMEOUT_MS,
+): Promise<string | null> {
 	const cmd =
 		plugin.runtime === "sh" || (!plugin.runtime && plugin.entryPath.endsWith(".sh"))
 			? ["sh", plugin.entryPath]
@@ -173,24 +227,52 @@ function runSinglePlugin(
 		kind,
 		config: plugin.config,
 	};
-	let proc: ReturnType<typeof Bun.spawnSync>;
+	let stdout = "";
+	let stderr = "";
+	let exitCode: number | null = null;
+	let timedOut = false;
 	try {
-		proc = Bun.spawnSync(cmd, {
+		const proc = Bun.spawn(cmd, {
 			cwd: plugin.installDir,
 			stdin: Buffer.from(JSON.stringify(payload)),
 			stdout: "pipe",
 			stderr: "pipe",
-			timeout: PLUGIN_TIMEOUT_MS,
+			timeout: timeoutMs,
+			detached: process.platform !== "win32",
 		});
+		const outReader = readStream(proc.stdout);
+		const errReader = readStream(proc.stderr);
+		const runPromise = Promise.all([outReader.promise, errReader.promise, proc.exited]);
+		void runPromise.catch(err => { void err; });
+		let timer: ReturnType<typeof wallSetTimeout> | undefined;
+		const timeoutPromise = new Promise<"timeout">(resolve => {
+			timer = wallSetTimeout(() => {
+				timedOut = true;
+				killProcessGroup(proc);
+				outReader.cancel();
+				errReader.cancel();
+				resolve("timeout");
+			}, timeoutMs);
+		});
+		try {
+			const res = await Promise.race([runPromise, timeoutPromise]);
+			if (res !== "timeout") {
+				stdout = res[0];
+				stderr = res[1];
+				exitCode = res[2];
+			}
+		} finally {
+			if (timer) wallClearTimeout(timer);
+		}
 	} catch (err) {
+		removeFileQuiet(outputPath);
 		log(`media-postprocess: plugin ${plugin.id} spawn failed: ${err instanceof Error ? err.message : String(err)}`);
 		return null;
 	}
-	const stdout = proc.stdout ? Buffer.from(proc.stdout).toString("utf8") : "";
-	const stderr = proc.stderr ? Buffer.from(proc.stderr).toString("utf8") : "";
 	const parsed = parsePluginStdout(stdout);
-	if (proc.exitCode !== 0 || !parsed || !parsed.ok) {
-		const detail = parsed?.error || stderr.trim() || stdout.trim() || `exit ${proc.exitCode}`;
+	if (timedOut || exitCode !== 0 || !parsed || !parsed.ok) {
+		removeFileQuiet(outputPath);
+		const detail = timedOut ? `timeout after ${timeoutMs}ms` : parsed?.error || stderr.trim() || stdout.trim() || `exit ${exitCode}`;
 		log(`media-postprocess: plugin ${plugin.id} failed for ${basename(sourcePath)}: ${detail.slice(0, 300)}`);
 		return null;
 	}
@@ -199,22 +281,31 @@ function runSinglePlugin(
 	const canonicalRoot = resolveCanonical(postprocessedDir);
 	const canonicalOut = resolveCanonical(candidateOut);
 	if (!canonicalRoot || !canonicalOut || !isInsideDir(canonicalOut, canonicalRoot)) {
+		removeFileQuiet(outputPath);
 		log(`media-postprocess: plugin ${plugin.id} output outside postprocessed dir: ${rawOut}`);
 		return null;
 	}
 	try {
-		if (!statSync(canonicalOut).isFile()) return null;
-	} catch {
+		const st = statSync(canonicalOut);
+		if (!st.isFile() || st.size === 0) {
+			removeFileQuiet(outputPath);
+			if (canonicalOut !== outputPath) removeFileQuiet(canonicalOut);
+			return null;
+		}
+	} catch (err) {
+		void err;
+		removeFileQuiet(outputPath);
 		return null;
 	}
 	return join(postprocessedDir, relative(canonicalRoot, canonicalOut));
 }
 
-function processMediaFile(
+async function processMediaFile(
 	rawPath: string,
 	dataDir: string,
 	plugins: AutoPostprocessPlugin[],
-): string | null {
+	timeoutMs = PLUGIN_TIMEOUT_MS,
+): Promise<string | null> {
 	if (!rawPath || rawPath.includes("\0") || rawPath.split(/[\\/]/).includes("..")) return null;
 	const resolved = rawPath.startsWith("~/") ? join(HOME, rawPath.slice(2)) : isAbsolute(rawPath) ? rawPath : join(dataDir, rawPath);
 	const canonical = resolveCanonical(resolved);
@@ -248,7 +339,7 @@ function processMediaFile(
 			.digest("hex")
 			.slice(0, 8);
 		const outputPath = join(postprocessedDir, `${plugin.id}-${shortHash}-${safeBase}`);
-		const produced = runSinglePlugin(plugin, currentPath, outputPath, kind, postprocessedDir);
+		const produced = await runSinglePlugin(plugin, currentPath, outputPath, kind, postprocessedDir, timeoutMs);
 		if (produced) {
 			currentPath = produced;
 			changed = true;
@@ -257,19 +348,20 @@ function processMediaFile(
 	return changed ? currentPath : null;
 }
 
-export async function postprocessMediaLines(text: string, dataDir = DATA_DIR): Promise<string> {
+export async function postprocessMediaLines(text: string, dataDir = DATA_DIR, opts?: { timeoutMs?: number }): Promise<string> {
 	if (!text.includes("[file]")) return text;
 	const plugins = loadAutoMediaPlugins(dataDir);
 	if (plugins.length === 0) return text;
 
 	const lines = text.split("\n");
 	const cache = new Map<string, string | null>();
+	const timeoutMs = opts?.timeoutMs ?? PLUGIN_TIMEOUT_MS;
 	let fence = false;
 	let modified = false;
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
-		if (/^\s*```/.test(line)) {
+		if (!fence ? /^\s*```[^`]*$/.test(line) : /^\s*```\s*$/.test(line)) {
 			fence = !fence;
 			continue;
 		}
@@ -281,7 +373,7 @@ export async function postprocessMediaLines(text: string, dataDir = DATA_DIR): P
 		if (cache.has(rawPath)) {
 			nextPath = cache.get(rawPath) ?? null;
 		} else {
-			nextPath = processMediaFile(rawPath, dataDir, plugins);
+			nextPath = await processMediaFile(rawPath, dataDir, plugins, timeoutMs);
 			cache.set(rawPath, nextPath);
 		}
 		if (nextPath) {

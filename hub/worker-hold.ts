@@ -5,6 +5,7 @@ import type { AgentProcess } from "./runtime/types.ts";
 /** How long a restart that can wait holds for the background workers of an omp process: past it the restart goes ahead and cuts them. */
 export const WORKER_HOLD_MS = 30 * 60_000;
 const WORKER_HOLD_STEP_MS = 5_000;
+export const WORKER_HOLD_SLEEP_GAP_MS = 30_000;
 
 export const STALE_PARKED_MS = 30 * 60_000;
 export const STALE_PARKED_BYTES = 150_000;
@@ -27,7 +28,7 @@ export function staleRotatePrior(file: string, lastAt?: number, now = Date.now()
 /** Whether an agy-like process still holds yielded prompts awaiting an async subagent wake turn. */
 export const hasYieldedPrompts = (proc: unknown): boolean => Boolean((proc as { hasYieldedPrompts?: () => boolean } | undefined)?.hasYieldedPrompts?.());
 
-type Hold = { why: string; act: () => void; priority: number; since: number; process: unknown; quietSince?: number };
+type Hold = { why: string; act: () => void; priority: number; since: number; lastTickAt: number; process: unknown; quietSince?: number };
 
 function holdPriority(why: string, explicit?: number): number {
 	if (explicit !== undefined) return explicit;
@@ -47,10 +48,12 @@ export function createWorkerHold(deps: {
 	live: () => number;
 	log: (line: string) => void;
 	boundMs?: number;
+	sleepGapMs?: number;
 	wakeGraceMs?: number | (() => number);
 	ready?: () => boolean;
 }) {
 	const bound = deps.boundMs ?? WORKER_HOLD_MS;
+	const sleepGapMs = deps.sleepGapMs ?? WORKER_HOLD_SLEEP_GAP_MS;
 	const grace = (): number => Math.max(0, typeof deps.wakeGraceMs === "function" ? deps.wakeGraceMs() : (deps.wakeGraceMs ?? 0));
 	const isReady = (): boolean => (deps.ready ? deps.ready() : true);
 	let hold: Hold | undefined;
@@ -65,6 +68,12 @@ export function createWorkerHold(deps: {
 			return;
 		}
 		const now = Date.now();
+		const gap = now - h.lastTickAt;
+		h.lastTickAt = now;
+		if (gap > sleepGapMs) {
+			h.since = Math.min(now, h.since + gap);
+			if (h.quietSince !== undefined) h.quietSince = Math.min(now, h.quietSince + gap);
+		}
 		const waited = now - h.since;
 		if (deps.live() > 0) {
 			h.quietSince = undefined;
@@ -108,12 +117,13 @@ export function createWorkerHold(deps: {
 		}
 		const live = deps.live();
 		if (live === 0 && isReady()) return act();
+		const t = Date.now();
 		if (live > 0) {
 			deps.log(`${why}: waiting for ${live} background worker(s), at most ${Math.round(bound / 60_000)} min`);
-			hold = { why, act, priority: prio, since: Date.now(), process: deps.process() };
+			hold = { why, act, priority: prio, since: t, lastTickAt: t, process: deps.process() };
 		} else {
 			deps.log(`${why}: waiting for async wake, at most ${Math.round(bound / 60_000)} min`);
-			hold = { why, act, priority: prio, since: Date.now(), process: deps.process(), quietSince: Date.now() };
+			hold = { why, act, priority: prio, since: t, lastTickAt: t, process: deps.process(), quietSince: t };
 		}
 		timer = setTimeout(check, WORKER_HOLD_STEP_MS);
 	}

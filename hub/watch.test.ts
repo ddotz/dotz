@@ -12,7 +12,7 @@ import type { Notice } from "./notices-types.ts";
 import { SLOT_SKIPPED_EXIT } from "./release-exit.ts";
 import { advance, clock } from "./runtime/test-clock.ts";
 import type { ReloginOpts, ReloginResult } from "./autologin.ts";
-import { addWatch, allWatches, approveWatch, exec, learnLife, listWatches, patchWatch, putWatchScript, reloadWatches, removeWatch, runWatch, sessionGapMs, setSessionIo, setWatchTiming, startWatches, wakeTarget, watchScript, watchShell } from "./watch.ts";
+import { addWatch, allWatches, approveWatch, exec, learnLife, listWatches, patchWatch, putWatchScript, relaxLife, reloadWatches, removeWatch, runWatch, sessionGapMs, setSessionIo, setWatchTiming, startWatches, wakeTarget, watchScript, watchShell } from "./watch.ts";
 import { watchChoice, watchIssueText } from "./watch-ask.ts";
 
 const notes: { name: string; reason: string; down?: number }[] = [];
@@ -592,19 +592,34 @@ test("a second factor is asked once, and only the owner's yes runs the sign-in t
 	expect(existsSync(approval(w.name))).toBe(false);
 });
 
-test("a login's learned life sets its next check and renewal at half of it, never under 10 minutes", () => {
+test("learnLife ignores 429/transient errors, requires consecutive lost checks, enforces 60m gap floor, and relaxLife recovers toward refresh_hours", () => {
 	const t0 = 1_000_000_000_000, min = 60_000;
-	const st: { fails: number; refreshedAt?: number; reloginAt?: number; lifeMs?: number } = { fails: 0, refreshedAt: t0 };
-	learnLife(st, t0 + 120 * min);
+	const st: { fails: number; refreshedAt?: number; reloginAt?: number; lifeMs?: number; lostStreak?: number; okStreak?: number } = { fails: 0, refreshedAt: t0 };
+	learnLife(st, t0 + 30 * min, "DOTZ_SESSION_LOST 429 Too Many Requests");
+	expect(st.lifeMs).toBeUndefined();
+	expect(st.lostStreak).toBeUndefined();
+
+	learnLife(st, t0 + 240 * min, "DOTZ_SESSION_LOST 302 /login");
+	expect(st.lifeMs).toBeUndefined();
+	expect(st.lostStreak).toBe(1);
+
+	learnLife(st, t0 + 240 * min, "DOTZ_SESSION_LOST 302 /login");
+	expect(st.lifeMs).toBe(240 * min);
+	expect(sessionGapMs({ every_minutes: 30, session: { url: "https://x", refresh_hours: 6 }, state: st })).toEqual({ check: 30 * min, refresh: 120 * min });
+
+	st.reloginAt = t0 + 300 * min;
+	learnLife(st, t0 + 320 * min, "DOTZ_SESSION_LOST 302 /login");
 	expect(st.lifeMs).toBe(120 * min);
-	learnLife({ ...st, refreshedAt: undefined, reloginAt: undefined }, t0);
 	expect(sessionGapMs({ every_minutes: 30, session: { url: "https://x", refresh_hours: 6 }, state: st })).toEqual({ check: 30 * min, refresh: 60 * min });
-	st.reloginAt = t0 + 200 * min;
-	learnLife(st, t0 + 240 * min);
-	expect(st.lifeMs).toBe(40 * min);
-	expect(sessionGapMs({ every_minutes: 30, session: { url: "https://x", refresh_hours: 6 }, state: st })).toEqual({ check: 20 * min, refresh: 20 * min });
+
 	st.lifeMs = 8 * min;
-	expect(sessionGapMs({ every_minutes: 30, session: { url: "https://x", refresh_hours: 6 }, state: st }).check).toBe(10 * min);
+	expect(sessionGapMs({ every_minutes: 90, session: { url: "https://x", refresh_hours: 6 }, state: st })).toEqual({ check: 60 * min, refresh: 60 * min });
+
+	st.lifeMs = 240 * min;
+	for (let i = 0; i < 6; i++) relaxLife(st, 6);
+	expect(st.lifeMs).toBe(360 * min);
+	for (let i = 0; i < 18; i++) relaxLife(st, 6);
+	expect(st.lifeMs).toBeUndefined();
 });
 
 test("a watch keeps the owner its add request names (nested or flat), and a bad key is refused", () => {

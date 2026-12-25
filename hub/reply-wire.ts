@@ -28,11 +28,11 @@ import { readDrafts } from "./kakao/send.ts";
 import { kakaoPaths } from "./kakao/types.ts";
 import { reasonOf } from "./reply-reasons.ts";
 import { DRAFT_UNDO, draftActionOf, SEND_GATE } from "./draft-approval.ts";
-import { askText, withRecipient } from "./draft-attach.ts";
+import { askText, stagedName, withRecipient } from "./draft-attach.ts";
 import { setAskLearned } from "./askbuttons.ts";
 import { setDraftExternal } from "./notices-drafts.ts";
 import { createReplyActions, sendOf, setReplies } from "./reply-actions.ts";
-import type { ReplyAdapter } from "./reply-types.ts";
+import type { FileShown, ReplyAdapter } from "./reply-types.ts";
 
 const parseSentTimeMs = (raw: string): number | undefined => {
 	const t = raw.trim();
@@ -109,6 +109,26 @@ async function fingerprintOf(ref: string): Promise<string | undefined> {
 	}
 	return undefined;
 }
+function wantedFilesOf(ref: string): string[] {
+	const mailId = commentMailIdOf(ref);
+	const rec = getDraft(ref) ?? (mailId ? getDraft(mailId) : undefined);
+	return rec?.wantFiles?.map(w => stagedName(w.name)) ?? [];
+}
+async function hashWithWantedOf(ref: string, approvedHash: string, wantNames: readonly string[]): Promise<string | undefined> {
+	if (!wantNames.length) return undefined;
+	for (const a of adapters) {
+		const view = await a.get(ref);
+		if (!view) continue;
+		const cur = approvalHash(view);
+		if (cur === approvedHash) return cur;
+		const strip = (list?: FileShown[]) => list?.filter(f => !wantNames.includes(f.name));
+		const withoutMain = view.draft.attachments ? approvalHash({ ...view, draft: { ...view.draft, attachments: strip(view.draft.attachments) } }) : undefined;
+		const withoutMail = view.draft.mail?.attachments ? approvalHash({ ...view, draft: { ...view.draft, mail: { ...view.draft.mail, attachments: strip(view.draft.mail.attachments) } } }) : undefined;
+		if (withoutMain === approvedHash || withoutMail === approvedHash) return cur;
+		return undefined;
+	}
+	return undefined;
+}
 // Every card drawn keeps the fingerprint of the version it shows, when that is the store's (hub/notices-drafts.ts): a pick from a card drawn before
 // a change, or from one that never showed the store's version, is refused. The card text is drawn from the same store the fingerprint reads.
 setCardFingerprint(async ref => {
@@ -130,11 +150,11 @@ setStoredDraft(ref => {
 
 /** Where the gateway would send draft `ref`: a pending comment reply (per source), a pending mail draft (per sending account) or a KakaoTalk draft (one lane). */
 export function sendTargetOf(ref: string, action?: SendAction): SendTarget | undefined {
+	const mailOnly = action === "send-mail" || action === "send-mail-as-is";
 	const c = commentReply.target(ref);
-	if (c && action !== "send-mail") return c;
-	// A posted reply whose mail is still owed: only the mail can go (comments.ts send --only mail), so no other action is answered.
+	if (c && !mailOnly) return c;
 	const p = commentPostedOf(ref);
-	if (p?.mail && (!action || action === "send-mail") && getDraft(p.mail)?.status === "pending") return { kind: "comment", lane: `comment:${p.source}` };
+	if (p?.mail && (!action || mailOnly) && getDraft(p.mail)?.status === "pending") return { kind: "comment", lane: `comment:${p.source}` };
 	if (c) return c;
 	const m = getDraft(ref);
 	if (m && m.kind === "mail" && m.status === "pending" && !linkedComment(ref)) return { kind: "mail", lane: mailLane(m) };
@@ -215,6 +235,9 @@ function lookSend(j: SendJob): SendLook {
 	const k = readDrafts(kakaoPaths(DATA_DIR)).find(d => d.code === j.ref);
 	if (k?.status === "sent") return k.unconfirmed ? { state: "unsure", text: reasonOf("press_unconfirmed").text } : { state: "sent" };
 	if (k?.status === "pending" && claimHolder(join(DATA_DIR, "kakao", "sending", j.ref)) === "live") return { state: "alive" };
+	if (claimHolder(commentClaimFile(j.ref)) === "live") return { state: "alive" };
+	const mailId = commentMailIdOf(j.ref);
+	if (mailId && claimHolder(claimFile(mailId)) === "live") return { state: "alive" };
 	return commentSendOutcome(j.ref) ?? { state: "unsure", text: MAY_HAVE_GONE_OUT };
 }
 // The cancel window (settings: web.send_undo_sec, seconds, default 10, 0 = off) is read when a send is approved.
@@ -241,9 +264,11 @@ function markSend(j: SendJob, mark: "spent" | "go"): void {
 export const sender = createApprovalSender({
 	kind: sendTargetOf,
 	fingerprint: fingerprintOf,
+	wantedFiles: wantedFilesOf,
+	hashWithWanted: hashWithWantedOf,
 	run: runCli,
 	runJob: j => (j.kind === "kakao" ? kakaoReply.run?.(j) : undefined),
-	learn: j => adapterOf(j.ref)?.learnSent?.(j.ref, j.action === "send-main" || j.action === "send-main-as-is" ? "reply" : j.action === "send-mail" ? "mail" : undefined),
+	learn: j => adapterOf(j.ref)?.learnSent?.(j.ref, j.action === "send-main" || j.action === "send-main-as-is" ? "reply" : j.action === "send-mail" || j.action === "send-mail-as-is" ? "mail" : undefined),
 	// Everything after a mail draft went out (hub/after-sent.ts), also when the send ended unsure and was found sent later, or when it rode on a comment card.
 	sent: j => {
 		const d = getDraft(j.ref);

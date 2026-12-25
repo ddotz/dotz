@@ -6,6 +6,7 @@ import { agyDenyReason } from "./agy-deny-hook.ts";
 import { AGY_ORCHESTRATOR_ASYNC, installPlugin, WORKER_AGENT } from "./agy-launch.ts";
 import { agySubagentModelLabel, agyWorkerRoutePlan } from "./agy-routes.ts";
 import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS } from "./agy-subagents.ts";
+import { BG_TASK_RE } from "./agy-updates.ts";
 
 test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and research-split delegation rules concisely", () => {
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=4 tool steps");
@@ -637,4 +638,37 @@ test("agy-deny-hook stays decoupled from i18n/config and skips importing non-den
 	utimesSync(noDeny, future, future);
 	expect(await invoke("newly-blocked")).toMatchObject({ decision: "deny", reason: expect.stringContaining("now blocked") });
 	rmSync(data, { recursive: true, force: true });
+});
+
+test("installPlugin adds catch-all PreToolUse hook for DOTZ_NET_SESSION=1 and BG_TASK_RE excludes trailing backslash", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-hooks-net-"));
+	installPlugin(dir);
+	const allHooks = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"))["dotz-deny"].PreToolUse;
+	expect(allHooks).toHaveLength(2);
+	expect(allHooks[1].matcher).toBe(".*");
+	const cmd = allHooks[1].hooks[0].command as string;
+	const data = mkdtempSync(join(tmpdir(), "agy-hooks-net-data-"));
+	const runHook = async (toolCall: Record<string, unknown>, env: Record<string, string | undefined>) => {
+		const merged: Record<string, string | undefined> = { ...process.env, DOTZ_DIR: data, ...env };
+		if (env.DOTZ_NET_SESSION === undefined) delete merged.DOTZ_NET_SESSION;
+		if (env.DOTZ_NET_THREAD === undefined) delete merged.DOTZ_NET_THREAD;
+		const p = Bun.spawn(["/bin/sh", "-c", cmd], {
+			stdin: new Response(JSON.stringify({ hookEventName: "PreToolUse", cwd: data, toolCall })),
+			stdout: "pipe",
+			env: merged,
+		});
+		return JSON.parse(await new Response(p.stdout).text());
+	};
+
+	expect(await runHook({ name: "read_file", args: { Path: "/etc/passwd" } }, { DOTZ_AGY_HOOK: "1" })).toEqual({ decision: "allow" });
+	const deniedRead = await runHook({ name: "read_file", args: { Path: "/etc/passwd" } }, { DOTZ_AGY_HOOK: "1", DOTZ_NET_SESSION: "1" });
+	expect(deniedRead.decision).toBe("deny");
+	expect(deniedRead.reason).toContain("DOTZ_NET_SESSION=1");
+	const deniedMcp = await runHook({ name: "mcp_dotz_dotz_network", args: { action: "contacts" } }, { DOTZ_AGY_HOOK: "1", DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1" });
+	expect(deniedMcp.decision).toBe("deny");
+	const allowedMcp = await runHook({ name: "mcp_dotz_dotz_network", args: { action: "reply", threadId: "thr_1", text: "ok" } }, { DOTZ_AGY_HOOK: "1", DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1" });
+	expect(allowedMcp).toEqual({ decision: "allow" });
+
+	expect(BG_TASK_RE.exec("Tool is running as a background task with task id: sess-1/task_99\\")?.slice(1)).toEqual(["sess-1/task_99"]);
+	expect(BG_TASK_RE.exec("background task with task id: plain.task-1\\n")?.slice(1)).toEqual(["plain.task-1"]);
 });

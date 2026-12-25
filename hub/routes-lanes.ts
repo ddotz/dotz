@@ -30,7 +30,8 @@ import { MAX_TITLE, saveProject } from "./projects.ts";
 import { readWatchSettings, writeWatchSettings } from "./watch-settings.ts";
 import { readScheduleSettings, writeScheduleSettings } from "./schedule-settings.ts";
 import { addWatch, allWatches, approveWatch, listWatches, patchWatch, putWatchScript, removeWatch, runWatch, watchScript } from "./watch.ts";
-import { deliver, queue, out, progress, send, systemNote } from "./outbound.ts";
+import { allowLaneRetarget, deliver, queue, out, progress, send, systemNote } from "./outbound.ts";
+import { secretIn } from "./secret-scan.ts";
 import { LANE_WORK_TEXT, laneWorkId, openLaneRow } from "./lanework.ts";
 import { postSettings } from "./discord-post.ts";
 import { json, body } from "./routes-util.ts";
@@ -301,6 +302,11 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 		log(`lane ${String(b.name)} refused: ${unjustified}`);
 		return json({ error: unjustified }, 409);
 	}
+	const briefSecret = secretIn(String(b.brief ?? ""), { dataDir: DATA_DIR });
+	if (briefSecret) {
+		log(`lane ${String(b.name)} refused: brief ${briefSecret}`);
+		return json({ error: `Blocked by dotz: lane brief ${briefSecret}. Pass the file path in ~/.dotz/secrets instead of pasting values.` }, 422);
+	}
 	const unchecked = doneProblem(String(b.brief ?? ""), Boolean(b.owner_asked_for_lane));
 	if (unchecked) {
 		log(`lane ${String(b.name)} refused: ${unchecked}`);
@@ -381,7 +387,11 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 		persist(lane);
 	}
 	if (asking) laneRow(asking, lane.name, primaryTarget(conv));
-	if (channel && turns && asking?.target && !asking.from && !asking.handback && !asking.bookkeeping && answerMovesToLane(place, asking.target)) turns.retarget(asking.target, `lane:${lane.name}`);
+	if (channel && turns && asking?.target && !asking.from && !asking.handback && !asking.bookkeeping && answerMovesToLane(place, asking.target)) {
+		const laneTarget = `lane:${lane.name}`;
+		allowLaneRetarget(conv, laneTarget, "lane-retarget");
+		turns.retarget(asking.target, laneTarget);
+	}
 	log(`lane ${lane.name} why (${b.owner_asked_for_lane ? "owner asked" : `${Number(b.hours)}h`}): ${String(b.why).trim().slice(0, 300)}`);
 	limitWaitStarted(STATE_FILE(), lane.name, lane.title ?? "", progress, log);
 	emit("outbox", { ts: now(), kind: "lane_start", source: "hub", lane: lane.name, ...(lane.title ? { title: lane.title } : {}), text: `lane ${lane.name} started in ${lane.cwd}` });

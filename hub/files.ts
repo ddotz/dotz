@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, normalize, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { cfg, DATA_DIR, HOME, writeAtomic } from "./config.ts";
 import { FILES, queueSnapshots, snapshotFor } from "./filesnap.ts";
 import { readMultipart } from "./upload-stream.ts";
@@ -172,7 +172,10 @@ export function fileLinePaths(text: string): string[] {
 	const out: string[] = [];
 	let fence = false;
 	for (const line of text.split("\n")) {
-		if (/^\s*```/.test(line)) fence = !fence;
+		if (!fence ? /^\s*```[^`]*$/.test(line) : /^\s*```\s*$/.test(line)) {
+			fence = !fence;
+			continue;
+		}
 		const m = fence ? null : /^\s*\[file\]\s+`?(.+?)`?\s*$/.exec(line);
 		if (m) out.push(m[1]!);
 	}
@@ -204,14 +207,56 @@ const expand = (input: string) => (input.startsWith("~/") ? join(HOME, input.sli
 // this, in a [file] line of a message the gateway sent (events.ts sentFiles). A listed file still has to be a regular file,
 // off the secret deny-list and outside the data dir (except uploads, lanes, qa/ and projects/); a listed relative path is looked up
 // under the data dir and the roots. Otherwise a FileError (400/403/404).
+function canonicalMissing(p: string): string {
+	let cur = resolve(p);
+	const tail: string[] = [];
+	while (true) {
+		const r = real(cur);
+		if (r) return tail.length ? join(r, ...tail.reverse()) : r;
+		const parent = dirname(cur);
+		if (parent === cur) return resolve(p);
+		tail.push(basename(cur));
+		cur = parent;
+	}
+}
+
+function authorizeSnapshotOriginal(input: string, expanded: string, roots: string[], listed: ReadonlySet<string>, opts: { noLoose?: boolean }): boolean {
+	if (!expanded.startsWith("/")) return false;
+	const lex = resolve(expanded);
+	const canon = canonicalMissing(expanded);
+	if (DENY.test(expanded) || DENY.test(lex) || DENY.test(canon)) return false;
+	const data = real(DATA_DIR) ?? resolve(DATA_DIR);
+	const inData = canon === data || under(canon, data);
+	if (inData) {
+		const first = canon.slice(data.length + 1).split(sep)[0] ?? "";
+		if (privateData(first)) return false;
+	}
+	const inRoots = roots.some(root => {
+		const rr = real(root) ?? resolve(root);
+		const lr = resolve(root);
+		return canon === rr || under(canon, rr) || lex === lr || under(lex, lr);
+	});
+	if (inRoots) return true;
+	const inStore = listedDataDirs().some(d => under(canon, d)) || (inData && dataArtifact(canon, data));
+	if (opts.noLoose) return listed.has(input) && (!inData || inStore);
+	if (inData) return inStore;
+	const looseOk = looseRoots().some(root => under(canon, root));
+	return listed.has(input) || looseOk;
+}
+
 export function resolveAllowed(input: string, roots: string[], listed: ReadonlySet<string> = new Set(), opts: { noLoose?: boolean } = {}): string {
 	if (!input || input.includes("\0")) throw new FileError("path required", 400);
-	const copy = snapshotFor(expand(input));
-	if (copy.path) return copy.path;
 	try {
 		return resolveLive(input, roots, listed, opts);
 	} catch (error) {
-		if (error instanceof FileError && error.status === 404 && copy.tooBig) throw new FileError(`${LOST} (${Math.round(copy.tooBig / 1048576)}MB라서 복사해 두지 않았어요)`, 404);
+		if (!(error instanceof FileError) || error.status !== 404) throw error;
+		const expanded = expand(input);
+		const copy = snapshotFor(expanded);
+		if (copy.path) {
+			if (!authorizeSnapshotOriginal(input, expanded, roots, listed, opts)) throw new FileError("열 수 없는 파일이에요", 403);
+			return copy.path;
+		}
+		if (copy.tooBig) throw new FileError(`${LOST} (${Math.round(copy.tooBig / 1048576)}MB라서 복사해 두지 않았어요)`, 404);
 		throw error;
 	}
 }
@@ -226,7 +271,7 @@ function resolveLive(input: string, roots: string[], listed: ReadonlySet<string>
 	}
 	const r = existsSync(p) ? real(p) : undefined;
 	if (!r) throw new FileError(LOST, 404);
-	if (!roots.some(root => r === root || under(r, root))) {
+	if (!roots.some(root => { const rr = real(root) ?? root; return r === rr || under(r, rr); })) {
 		const data = real(DATA_DIR) ?? DATA_DIR;
 		const inData = r === data || under(r, data);
 		const inStore = listedDataDirs().some(d => under(r, d)) || (inData && dataArtifact(r, data));
@@ -302,27 +347,33 @@ export function serveFile(path: string, req: Request, dl = false): Response {
 // ?thumb=1: a small webp for the chat, so a timeline never holds the originals in memory (the lightbox asks for the original). The ETag is
 // the original's, so a redraw answers 304 without decoding; what the decoder refuses falls back to the file itself.
 const THUMBABLE = /\.(png|jpe?g|webp)$/i, THUMB_MIN_BYTES = 200_000;
-async function fileThumb(res: Response, path: string): Promise<Response> {
-	if (res.status !== 200 || !THUMBABLE.test(path) || Bun.file(path).size < THUMB_MIN_BYTES) return res;
+async function resizeWebp(res: Response, path: string, dim: number, quality: number, minBytes: number): Promise<Response> {
+	if (res.status !== 200 || !THUMBABLE.test(path) || Bun.file(path).size < minBytes) return res;
 	try {
-		const bytes = await Bun.file(path).image().resize(480, 480, { fit: "inside" }).webp({ quality: 75 }).bytes();
+		const bytes = await Bun.file(path).image().resize(dim, dim, { fit: "inside" }).webp({ quality }).bytes();
 		const headers = new Headers(res.headers);
 		headers.set("Content-Type", "image/webp"); headers.set("Content-Length", String(bytes.length)); headers.set("Cache-Control", "private, max-age=86400"); headers.delete("Accept-Ranges");
 		return new Response(new Uint8Array(bytes), { headers });
-	} catch {
+	} catch (err) {
+		void err;
 		return res;
 	}
 }
 
-// GET/HEAD /api/file?path=...[&download=1][&thumb=1]: the whole route (main.ts adds the web auth in front). `listed` = events.ts sentFiles.
 export function fileRoute(req: Request, url: URL, roots: string[], listed: ReadonlySet<string>, opts: { noLoose?: boolean } = {}): Response | Promise<Response> {
 	try {
 		const input = url.searchParams.get("path") ?? "", path = resolveAllowed(input, roots, listed, opts);
-		// An original served live (an old message, sent before its copy was made) is copied now, so it still opens once it is deleted.
 		if (expand(input).startsWith("/") && !kept().some(d => under(path, d))) queueSnapshots([expand(input)], () => path);
 		const res = serveFile(path, req, url.searchParams.get("dl") === "1" || url.searchParams.get("download") === "1");
 		if (req.method === "HEAD") return new Response(null, { status: res.status, headers: res.headers });
-		return url.searchParams.get("thumb") === "1" ? fileThumb(res, path) : res;
+		const fitRaw = url.searchParams.get("fit");
+		if (fitRaw) {
+			const fitNum = Number(fitRaw);
+			if (Number.isFinite(fitNum) && fitNum >= 64 && fitNum <= 2400) {
+				return resizeWebp(res, path, Math.round(fitNum), 82, 0);
+			}
+		}
+		return url.searchParams.get("thumb") === "1" ? resizeWebp(res, path, 480, 75, THUMB_MIN_BYTES) : res;
 	} catch (error) {
 		const message = (error as Error).message;
 		return Response.json({ error: message }, { status: error instanceof FileError ? error.status : 400, headers: { "X-File-Note": encodeURIComponent(message) } });
@@ -337,7 +388,7 @@ const CANVAS_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'self'
 // With ?pick=1 (the 캔버스 panel asked for it) the page gets the picker bridge below: an opaque-origin page cannot be read by the
 // panel, so the Cmd/Ctrl+click, long press, hover outline and numbered badges live inside the page and send one pick over
 // postMessage. It only posts that pick (text, HTML, selector) and draws badges from the panel's ids; it reaches nothing of dotz.
-const PICK_BRIDGE = String.raw`<script>(() => {
+const PICK_BRIDGE_BODY = String.raw`
   var F = function (s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim(); };
   var MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
   var FIELD = /^(input|textarea|select)$/;
@@ -383,15 +434,15 @@ const PICK_BRIDGE = String.raw`<script>(() => {
   var at = function (t) { try { var n = document.elementFromPoint(t.clientX, t.clientY); return n && n !== document.body && n !== document.documentElement ? n : null; } catch (e) { return null; } };
   var style = document.createElement("style");
   style.textContent = "html.dz-picking,html.dz-picking *{cursor:crosshair!important}" +
-    ".dz-pick-box{position:fixed;z-index:2147483646;display:none;pointer-events:none;border:2px solid #3182f6;border-radius:4px;background:rgba(49,130,246,.12)}" +
-    ".dz-pick-badge{position:fixed;z-index:2147483647;display:none;min-width:20px;height:20px;border-radius:10px;background:#3182f6;color:#fff;font:600 12px/20px -apple-system,system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.25)}";
+    ".dz-pick-box{position:fixed;z-index:2147483646;display:none;pointer-events:none;border:2px solid #2762d4;border-radius:4px;background:rgba(39,98,212,.12)}" +
+    ".dz-pick-badge{position:fixed;z-index:2147483647;display:none;min-width:20px;height:20px;border-radius:10px;background:#2762d4;color:#fff;font:600 12px/20px -apple-system,system-ui,sans-serif;text-align:center;pointer-events:none}";
   var box = document.createElement("div");
   box.className = "dz-pick-box";
-  var picked = {}, marks = {}, armed = false, timer = 0, touchAt = 0, press = null;
-  // A page that rebuilds its body (its own script) keeps the overlay: put it back when it is gone.
+  var picked = {}, marks = {}, imgPending = {}, imgSeq = 0, imgCache = {}, armed = false, timer = 0, touchAt = 0, press = null;
+  var post = parent.postMessage.bind(parent);
   var ensure = function () {
-    if (!style.isConnected) (document.head || document.documentElement).appendChild(style);
-    if (!box.isConnected) document.body.appendChild(box);
+    if (!style.isConnected && (document.head || document.documentElement)) (document.head || document.documentElement).appendChild(style);
+    if (document.body && !box.isConnected) document.body.appendChild(box);
   };
   var show = function (n) {
     var r = n && n.isConnected ? n.getBoundingClientRect() : null;
@@ -413,7 +464,7 @@ const PICK_BRIDGE = String.raw`<script>(() => {
       var n = picked[id], m = marks[id], r = null;
       try { r = n && n.isConnected ? n.getBoundingClientRect() : null; } catch (e) { r = null; }
       if (!r || r.width <= 0 || r.height <= 0) { m.style.display = "none"; continue; }
-      if (!m.isConnected) document.body.appendChild(m);
+      if (document.body && !m.isConnected) document.body.appendChild(m);
       m.style.display = "block";
       m.style.left = (r.left >= 30 ? r.left - 26 : r.left) + "px";
       m.style.top = r.top + "px";
@@ -427,9 +478,26 @@ const PICK_BRIDGE = String.raw`<script>(() => {
     if (!n) return;
     var id = "dz" + Math.random().toString(36).slice(2, 10);
     picked[id] = n;
-    parent.postMessage({ source: "dotz-pick", kind: "pick", pick: { id: id, tag: n.tagName.toLowerCase(), sel: sel(n), text: text(n), html: html(n), title: String(document.title || "") } }, "*");
+    var msg = { source: "dotz-pick", kind: "pick", pick: { id: id, tag: n.tagName.toLowerCase(), sel: sel(n), text: text(n), html: html(n), title: String(document.title || "") } };
+    if (NONCE) msg.nonce = NONCE;
+    post(msg, "*");
     if (armed) show(n);
   };
+  var loadImage = function (ref, opts) {
+    var key = String(ref || "") + "|" + JSON.stringify(opts || {});
+    if (imgCache[key]) return Promise.resolve(imgCache[key]);
+    return new Promise(function (resolve, reject) {
+      var reqId = "pi-" + (++imgSeq) + "-" + Math.random().toString(36).slice(2, 7);
+      var t = setTimeout(function () { delete imgPending[reqId]; reject(new Error("image request timed out")); }, 15000);
+      imgPending[reqId] = { resolve: resolve, reject: reject, timer: t, key: key };
+      var msg = { source: "dotz-pick", kind: "load-image", reqId: reqId, ref: String(ref || ""), opts: opts || {} };
+      if (NONCE) msg.nonce = NONCE;
+      post(msg, "*");
+    });
+  };
+  try {
+    if (!window.dotzPickLoadImage) Object.defineProperty(window, "dotzPickLoadImage", { value: loadImage, writable: false, configurable: false });
+  } catch (err) { void err; }
   var stop = function (e) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); };
   var end = function () { if (press) clearTimeout(press.t); press = null; };
   document.addEventListener("pointermove", function (e) {
@@ -458,8 +526,8 @@ const PICK_BRIDGE = String.raw`<script>(() => {
       if (press !== p || !n.isConnected) return;
       p.done = true;
       touchAt = Date.now();
-      try { document.getSelection().removeAllRanges(); } catch (err) {}
-      if (navigator.vibrate) try { navigator.vibrate(10); } catch (err) {}
+      try { document.getSelection().removeAllRanges(); } catch (err) { void err; }
+      if (navigator.vibrate) try { navigator.vibrate(10); } catch (err) { void err; }
       pick(n);
     }, 500);
     press = p;
@@ -483,35 +551,80 @@ const PICK_BRIDGE = String.raw`<script>(() => {
   addEventListener("resize", place);
   addEventListener("message", function (e) {
     var d = e.data || {};
-    if (e.source !== parent || d.source !== "dotz-pick" || d.kind !== "sync" || !Array.isArray(d.ids)) return;
+    if (e.source !== parent || d.source !== "dotz-pick") return;
+    if (d.kind === "load-image-res" && d.reqId && imgPending[d.reqId]) {
+      var pend = imgPending[d.reqId];
+      delete imgPending[d.reqId];
+      clearTimeout(pend.timer);
+      if (d.ok === false || d.error) { pend.reject(new Error(String(d.error || "image load failed"))); return; }
+      var out = "";
+      if (d.data) out = URL.createObjectURL(new Blob([d.data], { type: d.mime || "image/png" }));
+      else if (typeof d.dataUrl === "string") out = d.dataUrl;
+      if (out) imgCache[pend.key] = out;
+      pend.resolve(out);
+      return;
+    }
+    if (d.kind !== "sync" || !Array.isArray(d.ids)) return;
     var want = {};
     d.ids.forEach(function (id) { want[String(id)] = true; });
     for (var id in marks) if (!want[id]) { marks[id].remove(); delete marks[id]; }
     d.ids.forEach(function (id, i) {
       id = String(id);
       var m = marks[id];
-      if (!m) { m = document.createElement("div"); m.className = "dz-pick-badge"; document.body.appendChild(m); marks[id] = m; }
+      if (!m) { m = document.createElement("div"); m.className = "dz-pick-badge"; if (document.body) document.body.appendChild(m); marks[id] = m; }
       m.textContent = String(i + 1);
     });
     place();
     tick();
   });
-  ensure();
-})();</script>`;
-const withPick = (html: string): string => {
+  if (document.body) ensure();
+  else document.addEventListener("DOMContentLoaded", ensure, { once: true });
+`;
+
+export function buildPickBridge(opts?: { nonce?: string }): string {
+	const safeNonce = opts?.nonce ? JSON.stringify(opts.nonce).replace(/</g, "\\u003c").replace(/>/g, "\\u003e") : '""';
+	return `<script>(function(){var NONCE=${safeNonce};${PICK_BRIDGE_BODY}})();</script>`;
+}
+
+const PICK_BRIDGE = buildPickBridge();
+
+export const withPick = (html: string): string => {
 	let at = -1;
 	for (const m of html.matchAll(/<\/body\s*>/gi)) at = m.index ?? at;
 	return at < 0 ? html + PICK_BRIDGE : html.slice(0, at) + PICK_BRIDGE + html.slice(at);
 };
+
+function rewriteRelativeCanvasImages(html: string, baseDir: string, roots: string[], listed: ReadonlySet<string>): string {
+	if (/<script\b/i.test(html)) return html;
+	return html.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix, quote, rawSrc) => {
+		const src = String(rawSrc).trim();
+		if (!src || /^(?:https?:|data:|blob:|\/|#|mailto:)/i.test(src) || src.includes("..")) return full;
+		const cleanRel = src.split(/[?#]/)[0]!;
+		if (!cleanRel) return full;
+		try {
+			const candidate = resolve(baseDir, cleanRel);
+			const allowed = resolveAllowed(candidate, roots, listed);
+			return `${prefix}${quote}/api/file?path=${encodeURIComponent(allowed)}${quote}`;
+		} catch (err) {
+			void err;
+			return full;
+		}
+	});
+}
+
 export function canvasRoute(req: Request, url: URL, roots: string[], listed: ReadonlySet<string>): Response {
 	try {
-		const path = resolveAllowed(url.searchParams.get("path") ?? "", roots, listed);
+		const rawInput = url.searchParams.get("path") ?? "";
+		const path = resolveAllowed(rawInput, roots, listed);
 		if (!/\.html?$/i.test(path)) throw new FileError("HTML 파일만 캔버스에서 열 수 있어요", 415);
-		const f = Bun.file(path);
 		const base = { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": CANVAS_CSP, "Cache-Control": "private, no-cache" };
-		if (url.searchParams.get("pick") !== "1") return new Response(req.method === "HEAD" ? null : f, { headers: { ...base, "Content-Length": String(f.size) } });
-		const page = withPick(readFileSync(path, "utf8"));
-		const headers = { ...base, "Content-Length": String(Buffer.byteLength(page)) };
+		const raw = readFileSync(path, "utf8");
+		const filesRoot = real(FILES) ?? resolve(FILES);
+		const expandedInput = expand(rawInput);
+		const baseDir = under(real(path) ?? resolve(path), filesRoot) && expandedInput.startsWith("/") ? dirname(expandedInput) : dirname(path);
+		const rewritten = rewriteRelativeCanvasImages(raw, baseDir, roots, listed);
+		const page = url.searchParams.get("pick") === "1" ? withPick(rewritten) : rewritten;
+		const headers = { ...base, "Content-Length": String(Buffer.byteLength(page, "utf8")) };
 		return new Response(req.method === "HEAD" ? null : page, { headers });
 	} catch (error) {
 		const message = (error as Error).message;

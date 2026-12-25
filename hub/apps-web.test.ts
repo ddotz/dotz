@@ -184,10 +184,10 @@ describe("앱 is drawn only while shown", () => {
 		return v;
 	};
 
-	test("the bar has four tabs and the 앱 tab is the third", async () => {
+	test("the bar has five tabs and the 앱 tab is the fourth", async () => {
 		const v = await open(1280, 900);
 		const got = JSON.parse(await v.evaluate(`JSON.stringify({ order: [...document.querySelectorAll("#nav .ni")].map(b => b.dataset.view), apps: !!document.querySelector('#nav .ni[data-view="apps"]') })`) as string);
-		expect(got).toEqual({ order: ["home", "chat", "monitoring", "settings"], apps: false });
+		expect(got).toEqual({ order: ["home", "chat", "spaces", "monitoring", "settings"], apps: false });
 	}, 25_000);
 
 	test("wide: nothing is built behind 홈, and the app draws its frame as soon as it is entered", async () => {

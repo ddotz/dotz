@@ -10,7 +10,7 @@ import { ledgerIn } from "./recall-parts.ts";
 import type * as Orchestrator from "./orchestrator.ts";
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
-import { advance, flush } from "./runtime/test-clock.ts";
+import { advance, clock, flush } from "./runtime/test-clock.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode } from "./runtime/types.ts";
 import { clearTrackedTimers } from "./shutdown.ts";
 import { setCpuSampler } from "./stuck.ts";
@@ -569,4 +569,55 @@ test("restartSafe and applyAccountPin wait for live workers instead of killing t
 	await old.push(sub("w-pin", "done"));
 	await advance(6_000);
 	expect(old.killed).toBe(1);
+});
+
+test("deliver during slow park holds prompt instead of writing to dying stdin, then delivers to new process on exit", async () => {
+	const s = setup();
+	s.o.deliver("first", true);
+	await s.turn();
+	const dying = s.agent();
+	dying.slowKill = true;
+	expect(s.o.park()).toBe(true);
+	const sentBefore = dying.sent.length;
+	s.o.deliver("while-parking", true);
+	expect(dying.sent.length).toBe(sentBefore);
+	expect(s.o.heldCount()).toBe(1);
+	dying.die(0);
+	await flush();
+	const next = s.agent();
+	expect(next).not.toBe(dying);
+	expect(next.sent.some(m => m.text.includes("while-parking"))).toBe(true);
+});
+
+test("stop and park cancel pending worker-hold timers so they never resurrect a stopped session", async () => {
+	const s = setup();
+	s.o.deliver("first", true);
+	await s.turn();
+	const old = s.agent();
+	await old.push(sub("w-stop"));
+	s.o.restartSafe("pending restart");
+	s.o.stop();
+	await flush();
+	const countAfterStop = started.length;
+	await old.push(sub("w-stop", "done"));
+	await advance(15_000);
+	expect(started.length).toBe(countAfterStop);
+});
+
+test("compaction tick compensates for macOS sleep wake gaps instead of falsely aborting on wake", async () => {
+	const s = setup();
+	s.o.deliver("t1", true);
+	await s.turn();
+	const a = s.agent();
+	a.abortCompaction = () => void a.cancels++;
+	s.o.compact();
+	await advance(2 * 60_000);
+	expect(a.cancels).toBe(0);
+	expect(a.killed).toBe(0);
+	clock.now += 10 * 60_000;
+	await advance(60_000);
+	expect(a.cancels).toBe(0);
+	expect(a.killed).toBe(0);
+	await advance(4 * 60_000);
+	expect(a.cancels).toBe(1);
 });

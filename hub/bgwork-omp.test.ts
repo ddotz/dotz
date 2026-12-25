@@ -318,3 +318,20 @@ test("an omp/agy subagent silent past stallMs is marked stalled and wakes the se
 	expect(workForResume.takeStalled().map(w => w.id)).toEqual(["ResumeSub"]);
 	expect(workForResume.takeStalled()).toEqual([]);
 });
+
+test("failed subagent propagates error from intent or agy error transcript through ompRecs into toWork and failure log", () => {
+	const logged: string[] = [];
+	const errTx = join(dir, "agy-err-tx.jsonl");
+	writeFileSync(errTx, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", error: "provider 503 overloaded" })}\n`);
+	const subs = [
+		sub({ id: "cw_fail1", status: "failed", intent: "error: timed out after 900s", updated_at: T0 + 10_000 }),
+		sub({ id: "agy_err1", status: "failed", transcript: errTx, updated_at: T0 + 20_000 }),
+	];
+	const work = bgOf(() => subs, { log: line => logged.push(line) });
+	const list = work.list();
+	expect(list.find(w => w.id === "cw_fail1")).toMatchObject({ status: "failed", error: "timed out after 900s" });
+	expect(list.find(w => w.id === "agy_err1")).toMatchObject({ status: "failed", error: "provider 503 overloaded" });
+	expect(logged.some(l => l.includes("cw_fail1") && l.includes("timed out after 900s"))).toBe(true);
+	expect(logged.some(l => l.includes("agy_err1") && l.includes("provider 503 overloaded"))).toBe(true);
+	expect(logged.some(l => l.includes("no reason recorded"))).toBe(false);
+});

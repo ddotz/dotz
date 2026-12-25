@@ -727,3 +727,9 @@ test("asksFileOff recognizes 삭제/지우 and reviseReply retries once if model
 	expect(m.calls).toHaveLength(2);
 	expect(r).toMatchObject({ action: "draft", tries: 2, files: [] });
 });
+
+test("human display names mentioning Marketing are not suppressed as automated senders", () => {
+	expect(automatedSender("Jane Doe (Marketing) <jane@client.com>")).toBe(false);
+	expect(automatedSender("team-marketing@example.com")).toBe(true);
+	expect(automatedSender("marketing@example.com")).toBe(true);
+});

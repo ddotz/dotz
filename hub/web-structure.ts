@@ -6,7 +6,7 @@ import { readScreens, type ScreenRow } from "./screens-read.ts";
 import { codeMask, DECL, extractOpenSitesFromText } from "./ui-surfaces.ts";
 
 const ROOT = join(import.meta.dir, "..");
-const AREAS = new Set(["core", "chat", "home", "reply", "projects", "settings", "harness", "monitoring", "mail", "kakao", "comments", "notices", "peers", "panes", "shell", "boot"]);
+const AREAS = new Set(["core", "chat", "home", "reply", "projects", "settings", "harness", "monitoring", "mail", "kakao", "comments", "notices", "peers", "panes", "shell", "boot", "spaces", "network"]);
 
 // Structure ratchet over web/js/*.js and web/custom.js, read as code only (codeMask: strings and comments do not count). audit() is the same
 // path for the real files and for the planted cases below, so a planted violation proves each rule can fail. Its numbers must equal the

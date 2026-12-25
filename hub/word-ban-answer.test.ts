@@ -13,10 +13,14 @@ let NOTE = "";
 
 beforeAll(() => {
 	mkdirSync(join(wordsFile(), ".."), { recursive: true });
-	writeFileSync(wordsFile(), JSON.stringify({ words: [{ word: HIT, use: "example" }] }));
+	writeFileSync(wordsFile(), JSON.stringify({ words: [{ word: HIT }, { word: "autoold", use: "autonew" }] }));
 	NOTE = answerReview(() => true)(HIT)!;
 });
 afterAll(() => rmSync(wordsFile(), { force: true }));
+
+test("answerReview skips bounce when autoReplaceBanned resolves all banned words", () => {
+	expect(answerReview(() => true)("answer with autoold inside")).toBeUndefined();
+});
 
 function setup() {
 	const state = { working: false, keepalive: false, canTake: true, delivered: [] as { text: string; owner?: boolean }[], posts: [] as { target: string; text: string; replyTo?: string }[], saved: [] as Pending[][] };

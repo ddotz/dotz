@@ -11,7 +11,7 @@ import { threadIdOf, webmailSite } from "./senders.ts";
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
 import { withLock } from "../../../hub/file-lock.ts";
-import { retryWanted, stagedName, stageFiles, type StageOpts, type Want } from "./staged.ts";
+import { removeStagedFile, retryWanted, stagedFiles, stagedName, stageFiles, type StageOpts, type Want } from "./staged.ts";
 import { askText, attachFolder, buildDraft, callOf, candidatesFor, chosenFrom, draftTrace, lookupCall, mailAsksFile, settleDraft, stageForReply, traceLine, type DraftTrace } from "./flow.ts";
 import { COMPACT_TIMEOUT_MS, compactForPrompt } from "./compact.ts";
 import { profileOf } from "./curate.ts";
@@ -25,8 +25,12 @@ import { addDraft, draftHeads, isDrafted, markDrafted } from "./store.ts";
 import { FairQueue } from "./fair-queue.ts";
 import type { OnSentRead, Runner } from "./tone.ts";
 
+type MailRecordState = { reply?: string; noReply?: boolean; suggest?: { state?: string } };
+const mailEnded = (m: MailRecordState): boolean => m.reply === "replied" || m.reply === "skipped" || m.reply === "fyi" || m.noReply === true || m.suggest?.state === "sent";
+
 export type OfferMail = { account?: string; key: string; /** The card's first line instead of the usual one (hub/mail-unanswered.ts). */ headline?: string; /** false: the gateway judged the mail needs no reply (hub/mail.ts); only a draft rule drafts it then */ needs?: boolean; /** true: List-Id / List-Unsubscribe header was on the mail (hub/mail.ts) */ list?: boolean; instruction?: string; messageId?: string; target: string; thread?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; body?: string; attachments?: { name: string; size?: number }[]; /** files the poster already chose for the reply (hub/mail.ts reply_files) */ replyFiles?: { path: string }[] };
 export type OfferDeps = BoxDeps & {
+	mailByKey?: (key: string) => MailRecordState | undefined;
 	send: (target: string, text: string) => unknown;
 	call?: ModelCall;
 	judge?: ModelCall;
@@ -395,6 +399,12 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		let auto = autoOf(box);
 		// One look per message: a newer message of the same thread (messageId) is looked at again, a repeat of the same one is not.
 		const looked = m.messageId ? `${m.key}#${m.messageId}` : m.key;
+		const lookupMail = deps.mailByKey ?? (await import("../../../hub/mail.ts").then(x => x.mailByKey, e => (log(`reply draft: mail lookup unavailable: ${(e as Error).message}`), undefined)));
+		const initialMail = lookupMail?.(m.key);
+		if (!requested && initialMail && mailEnded(initialMail)) {
+			markDrafted(looked);
+			return "skipped";
+		}
 		if (!requested && noAutoDraft(box)) return isDrafted(looked) ? "skipped" : (markDrafted(looked), "off");
 		// The rules of the mail's own app instance (the mailbox's own, when it has some); a mail of an instance without a rule switched on costs nothing more.
 		const own = allowed ? await rulesOf(instance) : undefined;
@@ -529,6 +539,15 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 			if (missing.length) warnings.push(ruleFileMissing(missing));
 		} else warnings.push(...(await stageForReply(built.rec, flow).catch(notStaged)));
 		await settleDraft(built.rec, deps.run);
+		const freshMail = lookupMail?.(m.key);
+		const deletedWhileDrafting = Boolean(initialMail) && !freshMail;
+		const endedWhileDrafting = Boolean(freshMail && mailEnded(freshMail)) && (!requested || !(initialMail && mailEnded(initialMail)));
+		if (deletedWhileDrafting || endedWhileDrafting) {
+			for (let n = stagedFiles(built.rec.id).length; n > 0; n--) removeStagedFile(built.rec.id, n - 1);
+			markDrafted(looked);
+			log(`reply draft: mail ${m.key} skipped before save (${deletedWhileDrafting ? "deleted" : freshMail?.reply ?? "ended"} while drafting)`);
+			return "skipped";
+		}
 		addDraft(built.rec, looked);
 		if (built.rec.wantFiles?.length) retryWanted(built.rec.id, flow.stage);
 		deps.suggest?.(m.key, { kind: "reply-draft", label: "답장 초안", ref: built.rec.id, ...(rule ? { rule: rule.name } : {}) });

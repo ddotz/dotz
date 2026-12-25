@@ -143,13 +143,25 @@ ta.setAttribute("aria-controls", "sl-list");
 const sendRow = $("#send");
 // The height never goes below one full line of the box's own computed font plus its vertical padding (CSS min-height says the same; this keeps
 // a JS-set px height from ever sitting under it, e.g. after the text scale changed). "normal" line-height resolves from the font size.
-let taFloorCache = 0, taPrevH = 0, taPrevLen = -1;
-function invalidateTaFloor() { taFloorCache = 0; taPrevH = 0; }
+let taFloorCache = 0, taMetricsCache = null, taPrevH = 0, taPrevLen = -1;
+function invalidateTaFloor() { taFloorCache = 0; taMetricsCache = null; taPrevH = 0; }
 addEventListener("resize", invalidateTaFloor);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(invalidateTaFloor);
+function taMetrics() {
+  if (taMetricsCache) return taMetricsCache;
+  const cs = getComputedStyle(ta);
+  taMetricsCache = {
+    font: cs.font, fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight,
+    letterSpacing: cs.letterSpacing, lineHeight: cs.lineHeight, padding: cs.padding,
+    paddingTop: cs.paddingTop, paddingRight: cs.paddingRight, paddingBottom: cs.paddingBottom, paddingLeft: cs.paddingLeft,
+    textIndent: cs.textIndent, wordBreak: cs.wordBreak,
+    boxSizing: cs.boxSizing, borderTopWidth: cs.borderTopWidth, borderBottomWidth: cs.borderBottomWidth, minHeight: cs.minHeight,
+  };
+  return taMetricsCache;
+}
 function taFloor() {
   if (taFloorCache) return taFloorCache;
-  const cs = getComputedStyle(ta);
+  const cs = taMetrics();
   const fs = parseFloat(cs.fontSize) || 16;
   const lh = parseFloat(cs.lineHeight) || fs * 1.5;
   const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
@@ -173,9 +185,9 @@ ta.addEventListener("scroll", () => {
 function paintUlw(on) {
   if (!on) { if (!ulwHl.hidden) { ulwHl.hidden = true; clear(ulwHl); } return; }
   ulwHl.hidden = false;
-  const cs = getComputedStyle(ta);
+  const cs = taMetrics();
   for (const k of ["font", "letterSpacing", "padding", "lineHeight", "textIndent"]) ulwHl.style[k] = cs[k];
-  ulwHl.style.height = cs.height;
+  ulwHl.style.height = ta.style.height || `${taFloor()}px`;
   const parts = [], v = ta.value;
   let at = 0;
   for (const m of v.matchAll(ULW_ALL)) {
@@ -280,6 +292,30 @@ async function sendCommand(text) {
     if (/^\/(model|effort|compact|restart|resume|stop|abort)\b/i.test(text)) { refreshState(); loadModels(true); loadContext(true); }
   } catch (e) { ingestMsg(mk("_cmdout", { text: e.message, is_error: true, ...(e.data && e.data.card ? { card: e.data.card } : {}) })); }
 }
+let ctxPillDismissed = "";
+function activeCtxInfo() {
+  if (current !== "chat") return null;
+  const sp = typeof spSideMeta === "function" ? spSideMeta() : null;
+  if (sp && sp.id) return { key: `space:${sp.id}`, kind: "space", id: sp.id, title: sp.title || sp.id, subContext: sp.subContext || "" };
+  const vis = typeof visualSideMeta === "function" ? visualSideMeta() : null;
+  if (vis && vis.path) return { key: `${vis.kind}:${vis.path}`, kind: vis.kind, path: vis.path, title: vis.title || vis.path.split("/").pop(), slide: vis.slide || 0, totalSlides: vis.totalSlides || 0, section: vis.section || "" };
+  return null;
+}
+function syncCtxPill() {
+  const pill = $("#sp-ctx-pill");
+  if (!pill) return;
+  const ctx = activeCtxInfo();
+  if (!ctx) { ctxPillDismissed = ""; pill.hidden = true; clear(pill); return; }
+  if (ctxPillDismissed === ctx.key) { pill.hidden = true; clear(pill); return; }
+  const ic = ctx.kind === "space" ? "spaces" : ctx.kind === "deck" ? "slides" : "file";
+  const sub = ctx.kind === "deck" && ctx.slide ? TX("chat.ctx.pill_slide", { n: ctx.slide, total: ctx.totalSlides || ctx.slide }) : ctx.kind === "space" ? ctx.subContext : ctx.section ? ctx.section : "";
+  const label = ctx.kind === "space" ? TX("chat.ctx.pill_space", { title: ctx.title }) : TX("chat.ctx.pill_visual", { title: ctx.title });
+  clear(pill).append(
+    icon(ic, "sp-ctx-ic"),
+    el("span", { class: "sp-ctx-tx", text: sub ? `${label} · ${sub}` : label }),
+    el("button", { class: "ib sp-ctx-x", type: "button", "aria-label": TX("chat.ctx.pill_dismiss"), title: TX("chat.ctx.pill_dismiss"), onclick: () => { ctxPillDismissed = ctx.key; syncCtxPill(); } }, icon("close")));
+  pill.hidden = false;
+}
 async function sendChat(how) {
   const text = ta.value.trim();
   if (text === "/") return;   // a lone slash is the start of a command, not a message
@@ -312,14 +348,18 @@ async function sendChat(how) {
   const mode = how || (isWorking(t) ? "steer" : undefined), reply = rpTake();
   if (isSettingsT(t) && !TURN.has(t)) turnStart(t, Date.now() - 5000);
   try {
-    // One id per send, kept while it fails, so a retry of the same text is the same send to the hub (hub/routes.ts cid).
-    if (!sendCid || sendCid.text !== text) sendCid = { text, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10) };
-    const { decision, ...quote } = reply || {};   // decision: the question the quote answers (30-notices.js ntDirect)
-    const body = { text, cid: sendCid.id, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
-    // A conversation of another computer gets the files uploaded there first (34-peer-monitoring.js pqUpload); a failed upload sends nothing.
+    const ctx = activeCtxInfo();
+    const activeCtx = ctx && ctxPillDismissed !== ctx.key ? ctx : null;
+    const sendText = text;
+    const ctxFields = !activeCtx ? {}
+      : activeCtx.kind === "space" ? { activeSpace: { id: activeCtx.id, title: activeCtx.title, ...(activeCtx.subContext ? { subContext: activeCtx.subContext } : {}) } }
+      : { visualContext: { kind: activeCtx.kind, path: activeCtx.path, title: activeCtx.title, ...(activeCtx.slide ? { slide: activeCtx.slide } : {}), ...(activeCtx.section ? { section: activeCtx.section } : {}) } };
+    if (!sendCid || sendCid.text !== sendText) sendCid = { text: sendText, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10) };
+    const { decision, ...quote } = reply || {};
+    const body = { text: sendText, cid: sendCid.id, ...ctxFields, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
     const owner = pqAct("/api/message", body);
     if (owner && owner.pc && files.length) body.files = (await pqUpload(owner.pc, sentAtt)).map((f, i) => ({ ...f, label: sentAtt[i].no }));
-    const r = await sendMsgOut(t, text, body, owner && owner.pc);   // null: the gateway is unreachable, the message waits in the outbox (14-outbox.js)
+    const r = await sendMsgOut(t, sendText, body, owner && owner.pc);
     sendCid = null;
     if (body.computer) cpcPick("");   // the pick was for this one message
     // A peer's conversation is not on this computer's event stream: its history is read again now, so the sent bubble shows at once.
@@ -351,6 +391,7 @@ function updateComposerMeta() {
   $("#composer").classList.toggle("tmode", isTerm);
   paintPause();
   rpPaint();
+  syncCtxPill();
   if (typeof asTplSync === "function") asTplSync();
   relayPaint();
 }

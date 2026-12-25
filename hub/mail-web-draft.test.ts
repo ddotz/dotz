@@ -8,6 +8,7 @@ import { saveUpload, UPLOADS } from "./files.ts";
 import { listDrafts } from "../features/reply-drafts/lib/store.ts";
 import { stagedFiles } from "../features/reply-drafts/lib/staged.ts";
 import { makeRoute } from "./routes.ts";
+import { ownerForward } from "./entry-check.ts";
 import { emit } from "./events.ts";
 
 // 메일 쓰기 and the reply box of the mail app (web/js/30-mail-box.js): POST /api/mail/compose without a ref is a draft the owner wrote himself.
@@ -20,6 +21,7 @@ const mailDeps: MailDeps = { createThread: async () => ({ id: "14300000000000000
 const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "", mailDeps: () => mailDeps });
 const call = (method: string, path: string, body?: object) => route(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }));
 
+const ownerCall = (method: string, path: string, body?: object) => route(ownerForward(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) })));
 let seq = 0;
 const upload = (name: string, text: string) => {
 	const dir = join(UPLOADS, "day");
@@ -38,7 +40,7 @@ describe("the owner writes a mail in the app", () => {
 		expect(res.status).toBe(200);
 		const rec = listDrafts().find(d => d.subject === "자료")!;
 		expect(stagedFiles(rec.id).map(f => f.name)).toEqual(["(마크추가)파일.pdf"]);
-		const more = await call("POST", `/api/drafts/${rec.id}/files`, { upload: await up() });
+		const more = await ownerCall("POST", `/api/drafts/${rec.id}/files`, { upload: await up() });
 		expect(more.status).toBe(200);
 		expect(stagedFiles(rec.id).map(f => f.name)).toEqual(["(마크추가)파일.pdf", "(마크추가)파일 (2).pdf"]);
 		expect(readFileSync(stagedFiles(rec.id)[1]!.path, "utf8")).toBe("pdf");

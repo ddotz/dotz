@@ -46,6 +46,7 @@ export type Rec = {
 
 type Scan = Map<string, { file: string; store: string }[]>;
 type ScanEntry = { at: number; scan: Scan };
+type TaskDirEntry = { mtimeMs: number; items: { file: string; store: string; root: string }[] };
 type IndexEntry = { stamp: string; root?: string; id?: string };
 
 const LOG_TAIL_BYTES = 8 * 1024;
@@ -62,17 +63,20 @@ const ERROR_EVENTS = new Set(["child_error", "retry_fallback_exhausted"]);
 
 const recCache = boundedMap<string, { stamp: string; rec?: Rec }>(500, { lru: true });
 const indexCache = boundedMap<string, IndexEntry>(5_000, { lru: true });
+const taskDirCache = boundedMap<string, TaskDirEntry>(256, { lru: true });
 const sharedScans = boundedMap<string, ScanEntry>(64, { lru: true });
 const sharedLastEvent = boundedMap<string, { stamp: string; type?: string; message?: string }>(256, { lru: true });
 
 export function resetBgWorkCacheForTest(): void {
 	recCache.clear();
 	indexCache.clear();
+	taskDirCache.clear();
 	sharedScans.clear();
 	sharedLastEvent.clear();
 }
 
 export function invalidateBgWorkScans(): void {
+	taskDirCache.clear();
 	sharedScans.clear();
 }
 
@@ -202,22 +206,52 @@ function indexAt(file: string): IndexEntry | undefined {
 	return entry;
 }
 
+function scanTaskDir(tasks: string, store: string): { file: string; store: string; root: string }[] {
+	let mtimeMs: number;
+	try {
+		mtimeMs = statSync(tasks).mtimeMs;
+	} catch {
+		taskDirCache.delete(tasks);
+		return [];
+	}
+	const hit = taskDirCache.get(tasks);
+	if (hit && hit.mtimeMs === mtimeMs) return hit.items;
+	const items: { file: string; store: string; root: string }[] = [];
+	let names: string[];
+	try {
+		names = readdirSync(tasks);
+	} catch {
+		taskDirCache.delete(tasks);
+		return [];
+	}
+	for (const name of names) {
+		if (!name.endsWith(".json")) continue;
+		const file = join(tasks, name);
+		const idx = indexAt(file);
+		if (!idx?.root || !idx.id) continue;
+		items.push({ file, store, root: idx.root });
+	}
+	taskDirCache.set(tasks, { mtimeMs, items });
+	return items;
+}
+
 function scanOf(projects: string, at: number): Scan {
 	const hit = sharedScans.get(projects);
 	if (hit && at >= hit.at && at - hit.at < SCAN_TTL_MS) return hit.scan;
 	const scan: Scan = new Map();
-	for (const project of readdirSync(projects)) {
+	let projectNames: string[];
+	try {
+		projectNames = readdirSync(projects);
+	} catch {
+		return scan;
+	}
+	for (const project of projectNames) {
 		const store = join(projects, project, "senpi-task");
 		const tasks = join(store, "tasks");
-		if (!existsSync(tasks)) continue;
-		for (const name of readdirSync(tasks)) {
-			if (!name.endsWith(".json")) continue;
-			const file = join(tasks, name);
-			const idx = indexAt(file);
-			if (!idx?.root || !idx.id) continue;
-			const list = scan.get(idx.root);
-			if (list) list.push({ file, store });
-			else scan.set(idx.root, [{ file, store }]);
+		for (const item of scanTaskDir(tasks, store)) {
+			const list = scan.get(item.root);
+			if (list) list.push({ file: item.file, store: item.store });
+			else scan.set(item.root, [{ file: item.file, store: item.store }]);
 		}
 	}
 	sharedScans.set(projects, { at, scan });

@@ -7,7 +7,7 @@ import { DEFAULTS } from "../config.ts";
 import { workerHeaderLabel, workersOf } from "../lanevis.ts";
 import { agy } from "./agy.ts";
 import { AGY_BG_TASK_STALL_MS, bgTaskLogFile, createBgTaskGuard } from "./agy-bg-tasks.ts";
-import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, latestSubagentContextTokens, pollSubagentTranscript, syncAndPollSubagents, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
+import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, latestSubagentContextTokens, pollSubagentTranscript, scanParentTranscript, syncAndPollSubagents, TASK_ID_RE, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { advance } from "./test-clock.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
@@ -391,4 +391,51 @@ test("createBgTaskGuard measures CPU growth over actual elapsed seconds since cp
 	t += 60_000;
 	await guard.check();
 	expect(stalled).toEqual([["s/task-cpu"]]);
+});
+
+test("TASK_ID_RE and scanParentTranscript never capture trailing backslash from escaped tool output", () => {
+	expect(TASK_ID_RE.exec("Tool is running as a background task with task id: sess-1/task_99\\")?.slice(1)).toEqual(["sess-1/task_99"]);
+	expect(TASK_ID_RE.exec("task id: plain.task-1\\n")?.slice(1)).toEqual(["plain.task-1"]);
+	const dir = mkdtempSync(join(tmpdir(), "agy-task-re-"));
+	const parentFile = join(dir, "parent.jsonl");
+	writeFileSync(parentFile, `${JSON.stringify({ type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: sess-1/task-99\\" })}\n`);
+	const scanned = scanParentTranscript(parentFile);
+	expect([...(scanned?.bgTasks.keys() ?? [])]).toEqual(["sess-1/task-99"]);
+});
+
+test("createBgTaskGuard compensates for a 61-minute laptop sleep gap without falsely stall-killing background tasks on wake", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-bg-sleep-"));
+	const tx = join(dir, ".system_generated", "logs", "transcript.jsonl");
+	const tasksDir = join(dir, ".system_generated", "tasks");
+	mkdirSync(dirname(tx), { recursive: true });
+	mkdirSync(tasksDir, { recursive: true });
+	writeFileSync(tx, "");
+	writeFileSync(join(tasksDir, "task-sleep.log"), "working\n");
+
+	let t = 1_000_000;
+	const stalled: string[][] = [];
+	const guard = createBgTaskGuard({
+		transcriptFile: () => tx,
+		pid: () => undefined,
+		now: () => t,
+		stallMs: () => 5 * 60_000,
+		onStalled: list => stalled.push(list.map(x => x.id)),
+	});
+	guard.sync(new Set(["s/task-sleep"]), new Map([["s/task-sleep", { command: "long-job" }]]));
+
+	t += 60_000;
+	await guard.check();
+	expect(stalled).toEqual([]);
+
+	t += 61 * 60_000;
+	await guard.check();
+	expect(stalled).toEqual([]);
+
+	t += 3 * 60_000;
+	await guard.check();
+	expect(stalled).toEqual([]);
+
+	t += 2 * 60_000;
+	await guard.check();
+	expect(stalled).toEqual([["s/task-sleep"]]);
 });

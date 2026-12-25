@@ -1,13 +1,15 @@
 // The KakaoTalk adapter of the one reply flow (the reply unification design, 1.8 column 4) and its in-process sender: the room drafts as the
 // one view, a revise through the room's own prompt (lint, lesson, stored before anything is learned) and a send through dispatchSend with the
 // lease, the newer-message check and the room list, as the web's own send does.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SendJob } from "../approval-send.ts";
 import { sinceMidnight } from "../reply-route.ts";
 import { isReasonCode } from "../reply-reasons.ts";
 import type { DraftView, LearnInput, LessonOfEdit, ReasonCode, ReplyAdapter, SendOutcome, SentHow } from "../reply-types.ts";
 import { dispatchSend, type DispatchDeps } from "./contract.ts";
 import type { Made } from "./make-draft.ts";
-import { claimEditLearned, confirmSent, type Draft, draftBlock, dropDraft, editDraft, kakaoView, readDrafts, restoreDraft, type SendResult } from "./send.ts";
+import { claimEditLearned, confirmSent, type Draft, draftBlock, dropDraft, editDraft, kakaoView, newer, readDrafts, restoreDraft, type SendResult } from "./send.ts";
 import type { KakaoPaths } from "./types.ts";
 
 /** What createKakaoWeb hands the adapter: the store, a revise through its own model call, and the deps of one send. */
@@ -19,9 +21,27 @@ export type EditLearning = { answered: (d: Draft) => Promise<string>; ask: (syst
 /** The profile a KakaoTalk lesson goes to: the room, which is the person a reply goes to (there is no recipient of its own). */
 export const kakaoKeys = (chatId: string): LearnInput["keys"] => ({ channel: { app: "kakao", room: chatId } });
 
-const codeOf = (c: string | undefined): ReasonCode => (isReasonCode(c) ? c : "unknown");
+const readWaved = (paths: KakaoPaths): Record<string, string> => {
+	const file = join(paths.dataDir, "kakao", "unreplied.json");
+	if (!existsSync(file)) return {};
+	try {
+		const raw = JSON.parse(readFileSync(file, "utf8"));
+		return raw && typeof raw === "object" ? (raw as Record<string, string>) : {};
+	} catch (err) {
+		console.error(`kakao: waved rooms file unreadable: ${err instanceof Error ? err.message : String(err)}`);
+		return {};
+	}
+};
+
+const isWavedPending = (d: Draft, waved: Record<string, string>): boolean => {
+	if (d.status !== "pending") return false;
+	const logId = waved[d.chatId];
+	return typeof logId === "string" && logId.length > 0 && (!d.basisLogId || !newer(d.basisLogId, logId));
+};
 
 /** A send result as the queue reads it: sent, surely not sent, may be in the room, or some parts in. */
+const codeOf = (c: string | undefined): ReasonCode => (isReasonCode(c) ? c : "unknown");
+
 export function outcomeOf(r: SendResult): SendOutcome {
 	if (r.ok && !r.unconfirmed) return { sent: "yes" };
 	if (r.ok) return { sent: "maybe", code: "press_unconfirmed" };
@@ -68,7 +88,10 @@ export function kakaoAdapter(kit: KakaoKit): ReplyAdapter {
 			const d = draftOf(ref);
 			return d ? withOriginal(d) : undefined;
 		},
-		list: async () => Promise.all(readDrafts(kit.paths).filter(d => d.status === "pending" || sinceMidnight(sentOf(d)?.at ?? Number.NEGATIVE_INFINITY)).map(withOriginal)),
+		list: async () => {
+			const waved = readWaved(kit.paths);
+			return Promise.all(readDrafts(kit.paths).filter(d => (d.status === "pending" && !isWavedPending(d, waved)) || sinceMidnight(sentOf(d)?.at ?? Number.NEGATIVE_INFINITY)).map(withOriginal));
+		},
 		target: ref => (draftOf(ref) ? { kind: "kakao", lane: "kakao" } : undefined),
 		// The inbox verdict is skipped (ownerApproved) only because every job the queue runs is the owner's own act or code's retry of one, and the
 		// queue's gate (hub/approval-send.ts) checked it carries the version he approved; any other job is refused. The 다시 보내기 after 확인 필요

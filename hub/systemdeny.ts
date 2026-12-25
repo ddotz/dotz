@@ -11,6 +11,7 @@ export const SYSTEM_DENY: [RegExp, string][] = [
 	[/\b(pkill|killall)\b[^;&|\n]*(hub\/main|dotz)/i, "a pattern kill also hits the live dotz gateway; stop a test hub by the PID you started"],
 	[/\blaunchctl\s+(kickstart|stop|kill|bootout|unload|remove)\b[^;&|\n]*dev\.dotz\.gateway/i, "restarting the gateway cuts every session short; use /restart gateway (POST /api/gateway/restart)"],
 	[/(?:\bdotz|dotz-ctl-cli\.ts)\s+restart\b[^;&|\n]*--force\b/i, "dotz restart --force kills the gateway process and the work it runs; only the owner types it at a terminal. Plain `dotz restart` waits for running work and is allowed"],
+	[/(?:\bopen\b[^;&|\n]*?(?:-a\s+["']?Google(?:\\ |\s)+Chrome(?:\.app)?["']?|Google(?:\\ |\s)+Chrome\.app)|(?:^|[\s;&|("'])[^\s;&|("']*Google(?:\\ |\s)+Chrome\.app\/Contents\/MacOS\/Google(?:\\ |\s)+Chrome|\bosascript\b[^;&|\n]*Google\s+Chrome)/i, "launching Google Chrome.app steals focus or crashes under terminal; use headless Chromium or Aside instead"],
 ];
 
 // A turn an outside mail woke (hub/intake.ts puts this token on its first line): the text came from a stranger, so the shell

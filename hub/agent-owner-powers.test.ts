@@ -10,7 +10,7 @@ import { authRoute } from "./auth.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { createEscalations, setEscalationsForTest } from "./escalate.ts";
 import { emit } from "./events.ts";
-import { type Notice, authRequested, listNotices, resetNoticesForTest } from "./notices.ts";
+import { type Notice, authRequested, dismissNotice, listNotices, resetNoticesForTest, undismissNotice } from "./notices.ts";
 import { out } from "./outbound.ts";
 import { deliverAnswer, makeRoute } from "./routes.ts";
 import { routeNotices } from "./routes-notices.ts";
@@ -161,5 +161,44 @@ describe("REQ5: an agent cannot close the owner's open Kakao question", () => {
 	test("POST /api/kakao/chat/<id>/ask/drop with the hub token is owner_only", async () => {
 		const r = await call("POST", "/api/kakao/chat/100/ask/drop");
 		expect([r.status, ((await r.json()) as { code?: string }).code]).toEqual([403, "owner_only"]);
+	});
+});
+
+describe("P0-1: owner-only guard across draft, mail, comment, kakao, and notice mutation routes", () => {
+	test("agent hub-token calls receive 403 owner_only on every owner-only mutation route", async () => {
+		const cases: Array<[string, string, object | undefined]> = [
+			["POST", "/api/drafts/RAO001/recipients", { to: ["a@example.com"] }],
+			["POST", "/api/drafts/RAO001/files", { files: [] }],
+			["POST", "/api/mail/fx-1/no-reply", {}],
+			["DELETE", "/api/mail/fx-1/no-reply", undefined],
+			["POST", "/api/mail/fx-1/fyi", {}],
+			["DELETE", "/api/mail/fx-1/fyi", undefined],
+			["POST", "/api/mail/fyi", { keys: ["fx-1"], on: true }],
+			["DELETE", "/api/mail/fx-1", undefined],
+			["POST", "/api/mail/fx-1/action", { action: "star" }],
+			["POST", "/api/mail/actions", { keys: ["fx-1"], action: "read" }],
+			["POST", "/api/comments/comment/cm%3Ayt%3A1/no-reply", {}],
+			["DELETE", "/api/comments/comment/cm%3Ayt%3A1/no-reply", undefined],
+			["POST", "/api/kakao/chat/100/no-reply", {}],
+			["DELETE", "/api/kakao/chat/100/no-reply", undefined],
+			["POST", "/api/notices/n1/dismiss", {}],
+			["POST", "/api/notices/n1/handled", {}],
+			["POST", "/api/notices/n1/undismiss", {}],
+			["POST", "/api/notices/n1/unignore", {}],
+		];
+		for (const [method, path, body] of cases) {
+			const res = await call(method, path, body);
+			expect([method, path, res.status, ((await res.json()) as { ok?: boolean; code?: string })]).toEqual([method, path, 403, expect.objectContaining({ ok: false, code: "owner_only" })]);
+		}
+	});
+
+	test("dismissNotice preserves unread state and undismissNotice restores read=false", () => {
+		emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[fail] 점검이 실패했어요" });
+		const unread = listNotices(300).items.find(n => n.text.includes("점검이 실패했어요"))!;
+		expect(unread.read).toBe(false);
+		expect(dismissNotice(unread.id).ok).toBe(true);
+		const restored = undismissNotice(unread.id);
+		expect(restored.status).toBe(200);
+		expect(listNotices(300).items.find(n => n.id === unread.id)?.read).toBe(false);
 	});
 });

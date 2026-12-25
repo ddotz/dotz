@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isSilent, leaksHandoff, stripHandoff } from "./tone.ts";
+import { isSilent, leaksHandoff, normalizeOwnerProse, stripHandoff } from "./tone.ts";
 
 test("stripHandoff drops a leading handoff paragraph, keeps For you when nothing else is left, leaves other text alone", () => {
 	expect(stripHandoff("Ask: fix it - wanted: fixed. For you: done. Now: none. Next: none.\n\n[done] 고쳤어요.\n- 근거")).toBe("[done] 고쳤어요.\n- 근거");
@@ -31,4 +31,22 @@ test("isSilent: a lone \"-\" or a short meta note ending in a standalone \"-\" i
 		"",
 	])
 		expect(isSilent(t)).toBe(false);
+});
+
+test("normalizeOwnerProse rewrites pass/0 fail for ko and converts bare ISO UTC timestamps while preserving fences, inline code, and URLs", () => {
+	const input = [
+		"결과: 30 pass, 0 fail · 시각 2026-11-05T09:30:00Z",
+		"인라인 `30 pass, 0 fail` `2026-11-05T09:30:00Z` 및 https://example.com/log?at=2026-11-05T09:30:00Z",
+		"```",
+		"30 pass, 0 fail at 2026-11-05T09:30:00Z",
+		"```",
+	].join("\n");
+	const out = normalizeOwnerProse(input, { language: "ko", timeZone: "Asia/Seoul" });
+	const lines = out.split("\n");
+	expect(lines[0]).toBe("결과: 테스트 30개 통과 · 시각 2026-11-05 18:30");
+	expect(lines[1]).toBe("인라인 `30 pass, 0 fail` `2026-11-05T09:30:00Z` 및 https://example.com/log?at=2026-11-05T09:30:00Z");
+	expect(lines[3]).toBe("30 pass, 0 fail at 2026-11-05T09:30:00Z");
+
+	const enOut = normalizeOwnerProse("Result: 12 pass, 0 fail at 2026-11-05T09:30:00Z", { language: "en", timeZone: "Asia/Seoul" });
+	expect(enOut).toBe("Result: 12 pass, 0 fail at 2026-11-05 18:30");
 });

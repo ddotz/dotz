@@ -71,35 +71,74 @@ const filterUnblocked = (list: readonly Notice[]): Notice[] =>
 		});
 	});
 
+const collectShown = (): { shown: Notice[]; openDecisions: number } =>
+	runUnreadBatch(() => {
+		const blocked = new Map<string, boolean>();
+		const shown: Notice[] = [];
+		let openDecisions = 0;
+		for (const i of items) {
+			if (i.dismissed) continue;
+			const k = blockKey(i);
+			let skip = blocked.get(k);
+			if (skip === undefined) {
+				skip = appBlocked(i);
+				blocked.set(k, skip);
+			}
+			if (skip) continue;
+			shown.push(i);
+			if (isOpenDecision(i)) openDecisions++;
+		}
+		return { shown, openDecisions };
+	});
+
 const sortShown = (shown: Notice[]): Notice[] => {
-	const order = new Map(shown.map((i, idx) => [i, idx]));
+	const order = new Map<Notice, number>();
+	for (let idx = 0; idx < shown.length; idx++) order.set(shown[idx]!, idx);
 	return shown.sort((a, b) => Number(isOpenDecision(b)) - Number(isOpenDecision(a)) || Number(a.read) - Number(b.read) || b.updated.localeCompare(a.updated) || order.get(b)! - order.get(a)!);
 };
 
-const sortedNotices = (): Notice[] => sortShown(filterUnblocked(items.filter(i => !i.dismissed)));
-export const allNotices = (): Notice[] => sortedNotices().map(i => withClass(i, readable(i)));
+export function hasNotice(pred: (n: Notice) => boolean): boolean {
+	return runUnreadBatch(() => {
+		const blocked = new Map<string, boolean>();
+		for (const i of items) {
+			if (i.dismissed) continue;
+			const k = blockKey(i);
+			let skip = blocked.get(k);
+			if (skip === undefined) {
+				skip = appBlocked(i);
+				blocked.set(k, skip);
+			}
+			if (!skip && pred(i)) return true;
+		}
+		return false;
+	});
+}
+
+export const allNotices = (): Notice[] => sortShown(collectShown().shown).map(i => withClass(i, readable(i)));
 
 export const openDecisionNotices = (): Notice[] =>
 	sortShown(filterUnblocked(items.filter(i => !i.dismissed && i.kind === "decision" && i.decision?.state === "open"))).map(i => withClass(i, readable(i)));
 
-// `keepOpen` (GET /api/notices): never fewer rows than the open decisions plus 100, so no open card falls off the page.
 export function listNotices(limit = 100, keepOpen = false): { items: Notice[]; unread: number } {
-	const sorted = sortedNotices();
+	const { shown, openDecisions } = collectShown();
+	const sorted = sortShown(shown);
 	const base = Math.max(1, Math.min(Math.floor(limit) || 100, NOTICE_CAP));
-	const n = keepOpen ? Math.max(base, sorted.filter(i => isOpenDecision(i)).length + 100) : base;
+	const n = keepOpen ? Math.max(base, openDecisions + 100) : base;
 	return { items: sorted.slice(0, n).map(i => withClass(i, readable(i))), unread: unreadCount() };
 }
 
 // The 알림 conversation's messages whose notice was dismissed (지우기 on it, web/js/30-notices.js): their event times, so every page hides them there.
 export const dismissedAlertAts = (): string[] => items.filter(i => i.dismissed && (i.src ?? i.open) === "alert" && i.at).map(i => i.at!);
 
-// Swipe / x in the bell: read and gone from every list and count, on every open tab (a notice_dismiss frame).
+type DismissibleNotice = Notice & { was_unread?: true };
+
 export function dismissNotice(id: unknown): { ok: boolean; held?: boolean; unread: number } {
-	const item = items.find(i => i.id === String(id));
+	const item = items.find(i => i.id === String(id)) as DismissibleNotice | undefined;
 	if (!item) return { ok: false, unread: unreadCount() };
-	// A question that still waits on the owner cannot be swiped away.
 	if (isOpenDecision(item)) return { ok: false, held: true, unread: unreadCount() };
 	if (!item.dismissed) {
+		if (!item.read) item.was_unread = true;
+		else delete item.was_unread;
 		item.dismissed = true;
 		item.read = true;
 		save();
@@ -123,12 +162,15 @@ export function handledNotice(id: unknown): { status: number; body: Record<strin
 	return { status: 200, body: { ok: true, item: withClass(item, readable(item)), unread: unreadCount() } };
 }
 
-// Undo of dismissNotice (the toast's 실행 취소): listed and counted again, as it was.
 export function undismissNotice(id: unknown): { status: number; body: Record<string, unknown> } {
-	const item = items.find(i => i.id === String(id));
+	const item = items.find(i => i.id === String(id)) as DismissibleNotice | undefined;
 	if (!item) return { status: 404, body: { error: "unknown notice" } };
 	if (item.dismissed) {
 		delete item.dismissed;
+		if (item.was_unread) {
+			item.read = false;
+			delete item.was_unread;
+		}
 		save();
 		broadcast({ ts: now(), kind: "notice", source: "gateway", item, unread: unreadCount() });
 	}

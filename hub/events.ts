@@ -12,6 +12,7 @@ import { withWorklogKind } from "./worklog-kind.ts";
 import { maskSecrets } from "./public-scrub.ts";
 import { dropClaim, statedTone, stripHandoff } from "./tone.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
+import { trackTimer } from "./shutdown.ts";
 
 export type HubEvent = { ts: string; kind: string; source: string; text: string; [key: string]: unknown };
 
@@ -176,11 +177,29 @@ const activity = new Map<string, Activity[]>();
 const BOOT = Date.now().toString(36);
 const REPLAY_MAX = 2000;
 const REPLAY_MAX_BYTES = 6 * 1024 * 1024;
+const REPLAY_FRAME_MAX_BYTES = 64 * 1024;
 type ReplayFrame = { seq: number; frame: string; bytes: number };
 let frames: ReplayFrame[] = [];
 let frameHead = 0;
 let frameBytes = 0;
 let seq = 0;
+
+function slimReplayData(event: unknown): string {
+	if (!event || typeof event !== "object") return JSON.stringify({ kind: "oversized", trimmed: true });
+	const rec = event as Record<string, unknown>;
+	const slim: Record<string, unknown> = { trimmed: true };
+	for (const k of ["kind", "event", "id", "rev", "ts", "target", "source", "channel", "conv"]) {
+		if (rec[k] !== undefined && (typeof rec[k] === "string" || typeof rec[k] === "number" || typeof rec[k] === "boolean")) {
+			slim[k] = rec[k];
+		}
+	}
+	if (rec.kind === "net_event" && rec.thread && typeof rec.thread === "object") {
+		const t = rec.thread as Record<string, unknown>;
+		if (typeof t.id === "string") slim.threadId = t.id;
+		if (typeof t.status === "string") slim.status = t.status;
+	}
+	return JSON.stringify(slim);
+}
 
 export function replayAfter(lastId: string | null | undefined): string[] | null {
 	const m = /^([0-9a-z]+)-(\d+)$/.exec(lastId ?? "");
@@ -209,11 +228,14 @@ export function broadcast(event: unknown): void {
 			console.error(`broadcast listener failed: ${(e as Error).message}`);
 		}
 	}
+	const data = JSON.stringify(event);
 	seq++;
-	const frame = `id: ${BOOT}-${seq}\ndata: ${JSON.stringify(event)}\n\n`;
+	const frame = `id: ${BOOT}-${seq}\ndata: ${data}\n\n`;
 	const bytes = Buffer.byteLength(frame, "utf8");
-	frames.push({ seq, frame, bytes });
-	frameBytes += bytes;
+	const replayFrame = bytes > REPLAY_FRAME_MAX_BYTES ? `id: ${BOOT}-${seq}\ndata: ${slimReplayData(event)}\n\n` : frame;
+	const replayBytes = bytes > REPLAY_FRAME_MAX_BYTES ? Buffer.byteLength(replayFrame, "utf8") : bytes;
+	frames.push({ seq, frame: replayFrame, bytes: replayBytes });
+	frameBytes += replayBytes;
 	while (frames.length - frameHead > REPLAY_MAX || (frames.length - frameHead > 1 && frameBytes > REPLAY_MAX_BYTES)) {
 		frameBytes -= frames[frameHead]!.bytes;
 		frameHead++;
@@ -232,8 +254,16 @@ let pingTimer: ReturnType<typeof setInterval> | undefined;
 
 // `hang`: the client may be alive but not reading, so its socket is closed too (hangUp); the stream is not errored, which Bun would print as an error.
 function drop(sub: ReadableStreamDefaultController<string>, hang = false): void {
-	if (hang) hangUp(subscribers.get(sub)?.signal);
+	const info = subscribers.get(sub);
 	subscribers.delete(sub);
+	if (hang) {
+		hangUp(info?.signal);
+		try {
+			sub.close();
+		} catch (err) {
+			void err;
+		}
+	}
 	if (!subscribers.size) {
 		clearInterval(pingTimer);
 		pingTimer = undefined;
@@ -585,7 +615,11 @@ export function sseResponse(lastId?: string | null, signal?: AbortSignal): Respo
 			else c.enqueue(`id: ${lastEventId()}\nevent: reset\ndata: {}\n\n`);
 			subscribers.set(c, { signal, live: signal && liveOf.get(signal), seen: Date.now() });
 			// One shared ping for all clients, alive only while there is one; it also closes the streams nobody vouches for.
-			pingTimer ??= setInterval(() => { sweepStale(); for (const sub of subscribers.keys()) push(sub, ": ping\n\n"); }, 25_000);
+			if (!pingTimer) {
+				pingTimer = setInterval(() => { sweepStale(); for (const sub of subscribers.keys()) push(sub, ": ping\n\n"); }, 25_000);
+				pingTimer.unref?.();
+				trackTimer("sse ping", pingTimer);
+			}
 		},
 		cancel() {
 			drop(controller);

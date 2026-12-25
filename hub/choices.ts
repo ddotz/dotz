@@ -113,7 +113,10 @@ export function parseChoices(text: string): Choices {
 	let before: string | undefined;
 	let headed = false;
 	let fence = false;
-	for (const line of fromFirstHead(text.split("\n"))) {
+	const lines = fromFirstHead(text.split("\n"));
+	const stripQ = (s: string) => s.replace(/^\s*>\s?/, "");
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
 		if (FENCE.test(line)) {
 			fence = !fence;
 			continue;
@@ -123,18 +126,25 @@ export function parseChoices(text: string): Choices {
 		if (m) {
 			const n = Number(m[1]);
 			if (n !== options.length + 1) {
-				// A new block restarting at 1 is a second decision; any other jump is not a choice block.
 				if (options.length) return { options: [] };
 				continue;
 			}
 			const raw = stripRecommendMark(`1) ${m[2]!}`).slice(3).replace(/\*\*/g, "").trim();
 			const label = unnumbered(raw.replace(DETAIL_MARK, "").trim());
 			if (!label) return { options: [] };
+			let desc = "";
+			const next = lines[i + 1];
+			if (next !== undefined && !OPTION.test(next) && isDescStart(stripQ(next))) {
+				let end = i + 1;
+				while (lines[end + 1] !== undefined && !OPTION.test(lines[end + 1]!) && isSubLine(stripQ(lines[end + 1]!))) end++;
+				desc = lines.slice(i + 1, end + 1).map(l => stripQ(l).trim()).join("\n");
+				i = end;
+			}
 			if (!options.length) question = before;
-			options.push({ n, label, ...(detailOf({ label, detail: DETAIL_MARK.test(raw) }) ? { detail: true as const } : {}) });
+			options.push({ n, label, ...(detailOf({ label, desc, detail: DETAIL_MARK.test(raw) }) ? { detail: true as const } : {}) });
 			continue;
 		}
-		const plain = line.replace(/^\s*>\s?/, "").replace(/\*\*/g, "").trim();
+		const plain = stripQ(line).replace(/\*\*/g, "").trim();
 		if (!plain || options.length) continue;
 		const said = oneHead(plain.replace(/^\[[^\]]{1,10}\][ \t]*/, ""));
 		const head = DECISION_HEAD.test(said);
@@ -170,11 +180,11 @@ export const D_CLOSE = /번호(?:로|를).*(?:답|알려)/;
 const DOUBLED_HEAD = /^(\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:\s*#?\d{1,2})?\s*[:：]\s*)(?:\[[^\]\n]{1,10}\][ \t]*|(?:결정|decision(?: needed)?)\s*[:：][ \t]*)+/i;
 const oneHead = (line: string): string => line.replace(DOUBLED_HEAD, "$1");
 const FILE_LINE = /^\s*\[file\]\s+\S/;
-// A list item or an indented line right under an option's description belongs to that option: what to answer when it is picked ("- 공개일: ...").
-// It is part of the option's `desc` (one line each), so every card shows it on its face, never under 자세히 (another install, 2026-11-26: four values to fill
-// sat in a list under "1) 지금 바로 정하기 …" and only the folded rest of the card showed them). Mirrors subLine in web/js/10-decision-card.js.
+const SPACE_LINE = /^\s*\[space:[a-z0-9][a-z0-9-]{0,39}\]\s*$/;
+const isMetaLine = (line: string): boolean => FILE_LINE.test(line) || SPACE_LINE.test(line);
+const isDescStart = (line: string | undefined): boolean => line !== undefined && !!line.trim() && !isMetaLine(line) && !D_OPT.test(line) && !DECISION_HEAD.test(line) && !D_CLOSE.test(line) && !FENCE.test(line);
 const SUB_LINE = /^(?:\s*[-*•]\s+\S|[ \t]{2,}\S)/;
-const isSubLine = (line: string | undefined): boolean => line !== undefined && SUB_LINE.test(line) && !D_OPT.test(line) && !DECISION_HEAD.test(line) && !D_CLOSE.test(line) && !FENCE.test(line) && !FILE_LINE.test(line);
+const isSubLine = (line: string | undefined): boolean => line !== undefined && SUB_LINE.test(line) && !D_OPT.test(line) && !DECISION_HEAD.test(line) && !D_CLOSE.test(line) && !FENCE.test(line) && !isMetaLine(line);
 /** The index of the last line of the option description that starts at line `at` (its first line) and runs on in sub lines. */
 const descEnd = (lines: string[], at: number): number => {
 	let i = at;
@@ -198,7 +208,7 @@ export const optionFields = (opt: string | { label?: string; desc?: string; deta
 export const fieldName = (field: string): string => (/^([^:：]{1,40})[:：]/.exec(field)?.[1] ?? field).trim();
 /** The one answer line of filled fields, `<name>: <value>; ...`, empty ones left out. Mirrors fieldsNote in web/js/10-decision-card.js. */
 export const fieldsAnswer = (fields: string[], values: string[]): string => fields.flatMap((f, i) => (values[i]?.trim() ? [`${fieldName(f)}: ${values[i]!.trim()}`] : [])).join("; ");
-const isEvidence = (line: string): boolean => !!line.trim() && !D_CLOSE.test(line) && !FILE_LINE.test(line) && !D_OPT.test(line) && !DECISION_HEAD.test(line);
+const isEvidence = (line: string): boolean => !!line.trim() && !D_CLOSE.test(line) && !isMetaLine(line) && !D_OPT.test(line) && !DECISION_HEAD.test(line);
 /** One decision of a several-decision message, as its notice stores it: the card's evidence lines (the lines between its "결정:" head and its
  * first option), the lead text before the first head, then the block's lines after its options. Option lines (the buttons show them), the head
  * and the other decisions never appear. `index` counts the blocks parseDecisions keeps (a head with 2+ options), so a head with no or one
@@ -225,8 +235,7 @@ export function decisionText(body: string, index: number): string {
 				part.options++;
 				part.last = n;
 			}
-			const nx = lines[i + 1];
-			if (nx !== undefined && nx.trim() && !D_OPT.test(nx) && !DECISION_HEAD.test(nx) && !D_CLOSE.test(nx) && !FENCE.test(nx)) i = descEnd(lines, i + 1);
+			if (isDescStart(lines[i + 1])) i = descEnd(lines, i + 1);
 			continue;
 		}
 		if (!part) lead.push(line);
@@ -248,8 +257,7 @@ export function plainDecisions(text: string): string {
 		const h = fence ? null : DECISION_HEAD.exec(oneHead(line));
 		if (h || (!fence && headed && (D_OPT.test(line) || D_CLOSE.test(line)))) {
 			if (h) out.push(h[1]!);
-			const nx = lines[i + 1];
-			if (!h && D_OPT.test(line) && nx !== undefined && nx.trim() && !D_OPT.test(nx) && !DECISION_HEAD.test(nx) && !D_CLOSE.test(nx) && !FENCE.test(nx)) i = descEnd(lines, i + 1);
+			if (!h && D_OPT.test(line) && isDescStart(lines[i + 1])) i = descEnd(lines, i + 1);
 			headed = true;
 			continue;
 		}
@@ -291,8 +299,7 @@ export function parseDecisions(text: string): { question: string; blocks: Decisi
 			blocks.push(cur);
 		}
 		let desc = "";
-		const next = lines[i + 1];
-		if (next !== undefined && next.trim() && !D_OPT.test(next) && !DECISION_HEAD.test(next) && !D_CLOSE.test(next) && !FENCE.test(next)) {
+		if (isDescStart(lines[i + 1])) {
 			const end = descEnd(lines, i + 1);
 			desc = lines.slice(i + 1, end + 1).map(l => l.trim()).join("\n");
 			i = end;

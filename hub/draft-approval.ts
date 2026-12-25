@@ -43,6 +43,7 @@ export const DRAFT_DROP = "보내지 않기";
 export const DRAFT_ONLY_MAIN = "답글만 보내기";
 export const DRAFT_ONLY_MAIN_AS_IS = "답글만 이대로 보내기";
 export const DRAFT_ONLY_MAIL = "메일만 보내기";
+export const DRAFT_ONLY_MAIL_AS_IS = "메일만 이대로 보내기";
 export const DRAFT_OWN = "어떻게 보낼지 직접 입력";
 // A mail whose words and files disagree (hub/attach-check.ts) is not sent by 1) 보내기; its card carries the finding on one line and this 4th option,
 // which sends it as it is. The refused send starts its text with ATTACH_REFUSED.
@@ -62,7 +63,7 @@ export const LINT_REFUSED = "보내기 직전 검사에서 걸려서 보내지 �
 export const ATTACH_AS_IS_HINT = "그래도 보내려면 카드에서 '이대로 보내기'를 고르거나 '이대로 보내'라고 답해 주세요";
 const ATTACH_HELD = ". 첨부가 맞을 때까지는 보내지 않아요";
 const asIsResult = (withMail: boolean) => (withMail ? "첨부가 맞지 않아도 답글과 메일을 이대로 보내요" : "첨부가 맞지 않아도 이 글을 이대로 보내요");
-export type DraftAction = "send" | "edit" | "drop" | "send-main" | "send-main-as-is" | "send-mail" | "own" | "send-as-is" | "undo" | "skip";
+export type DraftAction = "send" | "edit" | "drop" | "send-main" | "send-main-as-is" | "send-mail" | "send-mail-as-is" | "own" | "send-as-is" | "undo" | "skip";
 export type DraftToLabel = "받는이" | "대상" | "대화방";
 export const DRAFT_BODY_MAX = 6000;
 
@@ -632,7 +633,7 @@ export function quotedDraft(text: string): string | undefined {
 	return out?.join("\n").replace(/(?:\n>)+$/, "");
 }
 
-const ACTIONS: Record<string, DraftAction> = { [DRAFT_SEND]: "send", [DRAFT_EDIT]: "edit", [DRAFT_DROP]: "drop", [DRAFT_ONLY_MAIN]: "send-main", [DRAFT_ONLY_MAIN_AS_IS]: "send-main-as-is", [DRAFT_ONLY_MAIL]: "send-mail", [DRAFT_OWN]: "own", [DRAFT_AS_IS]: "send-as-is", [DRAFT_UNDO]: "undo", [DRAFT_HAND_EDIT]: "edit", [DRAFT_SKIP]: "skip" };
+const ACTIONS: Record<string, DraftAction> = { [DRAFT_SEND]: "send", [DRAFT_EDIT]: "edit", [DRAFT_DROP]: "drop", [DRAFT_ONLY_MAIN]: "send-main", [DRAFT_ONLY_MAIN_AS_IS]: "send-main-as-is", [DRAFT_ONLY_MAIL]: "send-mail", [DRAFT_ONLY_MAIL_AS_IS]: "send-mail-as-is", [DRAFT_OWN]: "own", [DRAFT_AS_IS]: "send-as-is", [DRAFT_UNDO]: "undo", [DRAFT_HAND_EDIT]: "edit", [DRAFT_SKIP]: "skip" };
 // What a picked label means; anything else (a label outside the three and the send modes) is not a draft answer.
 export function draftActionOf(label: string): DraftAction | undefined {
 	return Object.hasOwn(ACTIONS, label) ? ACTIONS[label] : undefined;
@@ -667,9 +668,10 @@ export const SPENT_REFUSED = "이 보내기로 보낸 시도가 이미 끝났고
  * run of it did not go out. */
 export const SEND_GATE = "send_gate";
 // The picks that let a CLI send: each must name the version it approved (its approvalHash).
-const SENDING = new Set<DraftAction>(["send", "send-main", "send-main-as-is", "send-mail", "send-as-is", "own"]);
+const SENDING = new Set<DraftAction>(["send", "send-main", "send-main-as-is", "send-mail", "send-mail-as-is", "send-as-is", "own"]);
 const OWNER_SOURCES = new Set(["web", "discord", "terminal"]);
 const TAIL_BYTES = 2 * 1024 * 1024;
+const GO_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function tailLines(path: string): string[] {
 	if (!existsSync(path)) return [];
@@ -706,16 +708,21 @@ const parsedLine = <T>(line: string): T | undefined => {
 // window's end lets no CLI send (its restart takes the job back, as it always did). After a run failed (or may have gone out) the sender seals
 // `spent`; each later run of the gateway (다시 보내기, code's own retry) seals a new `go` first. Both marks are sealed lines in this one inbox, so
 // every process reads one record; the `token` (the granting line's seal) lets a CLI hold one approval to one run (features/reply-drafts/lib/flow.ts).
-export function draftVerdict(inboxPath: string, ref: string, sinceMs: number, current: string | undefined): DraftVerdict {
+export function draftVerdict(inboxPath: string, ref: string, sinceMs: number, current: string | undefined, opts?: { nowMs?: number; maxGoAgeMs?: number }): DraftVerdict {
 	type Entry = { ts?: unknown; kind?: unknown; source?: unknown; author?: unknown; text?: unknown; picks?: unknown; ref?: unknown; mark?: unknown; action?: unknown; hash?: unknown; seal?: unknown };
-	// Only a line the gateway sealed (hub/approval-seal.ts) is the owner's word: a line appended to the file by another process is not.
 	const key = readSealKey(inboxPath);
+	const nowMs = opts?.nowMs ?? Date.now();
+	const maxGoAgeMs = opts?.maxGoAgeMs ?? GO_MAX_AGE_MS;
 	let out: DraftVerdict = { verdict: "none" };
 	for (const line of tailLines(inboxPath)) {
 		const e = parsedLine<Entry>(line);
 		if (e?.kind === SEND_GATE && e.ref === ref && typeof e.ts === "string" && Date.parse(e.ts) > sinceMs && isSealed(key, e)) {
+			const at = Date.parse(e.ts);
 			if (e.mark === "spent" && (out.verdict === "waiting" || SENDING.has(out.verdict as DraftAction))) out = { verdict: "spent" };
-			else if (e.mark === "go" && typeof e.action === "string" && SENDING.has(e.action as DraftAction)) out = current && e.hash === current ? { verdict: e.action as DraftAction, token: String(e.seal), go: true } : { verdict: "changed" };
+			else if (e.mark === "go" && typeof e.action === "string" && SENDING.has(e.action as DraftAction)) {
+				if (nowMs - at > maxGoAgeMs) out = { verdict: "spent" };
+				else out = current && e.hash === current ? { verdict: e.action as DraftAction, token: String(e.seal), go: true } : { verdict: "changed" };
+			}
 			continue;
 		}
 		if (!e || e.kind !== "message" || typeof e.source !== "string" || !OWNER_SOURCES.has(e.source) || typeof e.ts !== "string" || !(Date.parse(e.ts) > sinceMs) || !Array.isArray(e.picks) || e.author === AGENT_AUTHOR || !isSealed(key, e)) continue;

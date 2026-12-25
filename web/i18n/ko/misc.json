@@ -86,6 +86,8 @@
   "misc.pq.pc_offline_empty": "{name} 연결 안 됨 · 아직 받은 목록이 없어요",
   "misc.cb.run": "터미널에서 실행",
   "misc.cb.copy_code": "코드 복사",
+  "misc.cb.collapse": "접기",
+  "misc.cb.expand": "전체 보기 ({n}줄)",
   "misc.sh.load_failed": "터미널 구성요소를 불러오지 못했어요",
   "misc.sh.off": "셸이 꺼져 있어요",
   "misc.sh.off_note": "셸이 꺼져 있어요. Enter를 누르면 다시 시작해요.",

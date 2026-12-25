@@ -54,7 +54,7 @@ const INSTANT_SCROLL = `(() => { const flat = o => o && typeof o === "object" &&
 async function testIndex(req: Request, slow: boolean, head = ""): Promise<Response> {
 	const headers = new Headers(req.headers);
 	headers.delete("accept-encoding");
-	const plain = await indexPage(slow ? new Request(req.url) : new Request(req.url, { method: req.method, headers }));
+	const plain = await indexPage(slow ? new Request(req.url) : new Request(req.url, { method: req.method, headers }), [new URL(req.url).origin]);
 	if (!slow && (plain.status !== 200 || req.method === "HEAD")) return plain;
 	const html = (await plain.text()).replace(/<head[^>]*>/i, m => `${m}<script>${INSTANT_SCROLL}${slow ? SLOW_TIMERS + head : ""}</script>`);
 	return new Response(html, { headers: slow ? { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } : plain.headers });

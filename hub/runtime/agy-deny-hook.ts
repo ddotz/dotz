@@ -7,7 +7,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { codeLockReason } from "../codeguard.ts";
+import { codeLockReason, netSessionBlock } from "../codeguard.ts";
 import { projectWriteBlock } from "../project-write-guard.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
 import { decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
@@ -362,7 +362,7 @@ function restartHoldReason(dataDir: string, lane?: string): string | undefined {
 	if (typeof pid !== "number" || !isPidAlive(pid)) return undefined;
 	const held = lane ? join(dataDir, "lanes", lane, RESTART_HELD_FILE) : join(dataDir, RESTART_HELD_FILE);
 	if (existsSync(dirname(held))) {
-		const tmp = `${held}.tmp`;
+		const tmp = `${held}.${process.pid}.tmp`;
 		writeFileSync(tmp, `${new Date().toISOString()}\n`);
 		renameSync(tmp, held);
 	}
@@ -627,6 +627,8 @@ export async function agyDenyReason(
 	now = Date.now(),
 	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number; hardLimit?: number },
 ): Promise<string | undefined> {
+	const netBlock = netSessionBlock(call.name ?? "", call.args);
+	if (netBlock) return netBlock;
 	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
 	if (call.name === "invoke_subagent") {
 		return (

@@ -4,7 +4,9 @@
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+export { netSessionBlock } from "./net-guard.ts";
 export { projectWriteBlock } from "./project-write-guard.ts";
+export { secretIn } from "./secret-scan.ts";
 
 export const CODE_LOCK_REASON = "이 설치의 dotz 코드는 고치지 않아요. 개인 설정은 ~/.dotz/custom, features, RULES.md에 넣어요. 모두에게 필요한 수정은 보고로 남겨요.";
 

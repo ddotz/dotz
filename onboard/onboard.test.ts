@@ -68,8 +68,8 @@ test("under WSL the service PATH ends with the Windows shells; off WSL it stays 
 	const sys32 = "/mnt/c/Windows/System32";
 	const ps = `${sys32}/WindowsPowerShell/v1.0`;
 	const windowsDirs = [ps, sys32];
-	expect(servicePATH({ ...s, windowsDirs }).split(":").slice(-3)).toEqual(["/bin", ps, sys32]);
-	expect(servicePATH(s).split(":").at(-1)).toBe("/bin");
+	expect(servicePATH({ ...s, windowsDirs }).split(":").slice(-3)).toEqual(["/sbin", ps, sys32]);
+	expect(servicePATH(s).split(":").slice(-4)).toEqual(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
 });
 
 // A throwaway machine: HOME, and a PATH with only bun, fake harness CLIs and inert launchctl/open/systemctl.

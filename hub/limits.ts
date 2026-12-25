@@ -9,7 +9,7 @@
 // Load rule (one place, lanes and conversation sessions): while the 1-minute load is above the core count every core is taken,
 // so no further session starts (`overloaded`). The memory reading is async (no child process blocks the event loop): `sampleMachine`
 // returns the newest sample at once and refreshes it in the background; the load itself is a syscall and is read at every call.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism, freemem, loadavg, totalmem } from "node:os";
 
 export const AGENT_GB = 1;
@@ -87,10 +87,8 @@ export function vmStatAvailableBytes(text: string, swapText?: string): number | 
 	const speculative = pages("speculative");
 	if (!page || [free, inactive, speculative].some(n => !Number.isFinite(n))) return undefined;
 	const pageBytes = Number(page);
-	const compressor = pages("occupied by compressor");
-	const compPages = Number.isFinite(compressor) ? compressor : 0;
 	const swapBytes = swapText ? (swapUsedBytes(swapText) ?? 0) : 0;
-	const reclaimableBytes = Math.max(0, (inactive + speculative - compPages) * pageBytes - swapBytes);
+	const reclaimableBytes = Math.max(0, (inactive + speculative) * pageBytes - swapBytes);
 	return free * pageBytes + reclaimableBytes;
 }
 
@@ -113,7 +111,8 @@ const run: Run = async cmd => {
 
 async function availableBytes(total: number, exec: Run): Promise<number> {
 	if (process.platform === "darwin") {
-		const [vm, pressure, swap] = await Promise.all([exec(["vm_stat"]), exec(["memory_pressure"]), exec(["sysctl", "vm.swapusage"])]);
+		const sysctlBin = existsSync("/usr/sbin/sysctl") ? "/usr/sbin/sysctl" : "sysctl";
+		const [vm, pressure, swap] = await Promise.all([exec(["vm_stat"]), exec(["memory_pressure"]), exec([sysctlBin, "vm.swapusage"])]);
 		const reclaimable = vmStatAvailableBytes(vm, swap);
 		const fraction = memoryPressureFreeFraction(pressure);
 		const swapBytes = swapUsedBytes(swap) ?? 0;

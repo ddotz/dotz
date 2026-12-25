@@ -140,7 +140,7 @@ function systemPrompt(language: string): string {
 
 // `firstTokenMs`: when the model's first output token arrived (spawn included on the one-shot path); a draft that is slow
 // shows whether it waited for the runtime or for the model.
-export type Rewrite = { text: string; inputTokens: number; outputTokens: number; ms: number; firstTokenMs?: number };
+export type Rewrite = { text: string; inputTokens: number; outputTokens: number; outputTokensReported?: boolean; ms: number; firstTokenMs?: number };
 
 const defaultSpawn = (argv: string[], options: Parameters<typeof Bun.spawn>[1]) => Bun.spawn(argv, { timeout: 120_000, ...options });
 // Tests swap `spawn` for a fake `omo` (as with omoRpcCommand); the hub takes Bun.spawn.
@@ -505,7 +505,7 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let text = "";
 	let inputTokens = 0;
-	let outputTokens = 0;
+	let outputTokens: number | undefined;
 	let firstTokenMs: number | undefined;
 	let rpcError: string | undefined;
 	let timedOut = false;
@@ -580,15 +580,15 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 					text += u.content.text;
 				} else if (u?.sessionUpdate === "usage_update") {
 					if (typeof u.used === "number") inputTokens = Math.max(inputTokens, u.used);
-					const out = typeof u.outputTokens === "number" ? u.outputTokens : typeof u.output === "number" ? u.output : 0;
-					if (out > 0) outputTokens = Math.max(outputTokens, out);
+					const out = typeof u.outputTokens === "number" ? u.outputTokens : typeof u.output === "number" ? u.output : undefined;
+					if (out !== undefined && out > 0) outputTokens = Math.max(outputTokens ?? 0, out);
 				}
 			} else if (promptId && msg.id === promptId) {
 				const ru = msg.result?.usage;
 				const inp = ru?.inputTokens ?? ru?.input_tokens;
 				const out = ru?.outputTokens ?? ru?.output_tokens;
 				if (typeof inp === "number" && inp > 0) inputTokens = Math.max(inputTokens, inp);
-				if (typeof out === "number" && out > 0) outputTokens = Math.max(outputTokens, out);
+				if (typeof out === "number" && out > 0) outputTokens = Math.max(outputTokens ?? 0, out);
 				finish(true);
 			}
 		};
@@ -635,7 +635,7 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 		notifyAgyWaiter();
 	}
 	return logCall(
-		{ text: text.trim(), inputTokens, outputTokens, ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) },
+		{ text: text.trim(), inputTokens, outputTokens: outputTokens ?? 0, ...(outputTokens === undefined ? { outputTokensReported: false } : {}), ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) },
 		`agy/${target}`,
 		reused ? "warm" : "one-shot",
 	);
@@ -683,7 +683,7 @@ async function callAgyOneShot(system: string, text: string, selector: string | u
 		throw quotaErrorWithReset(reply.slice(0, 200));
 	}
 	const u = parsed?.usage ?? {};
-	return logCall({ text: reply, inputTokens: (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0), outputTokens: u.output_tokens ?? 0, ms: Date.now() - started }, `agy/${target}`, "one-shot");
+	return logCall({ text: reply, inputTokens: (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0), outputTokens: u.output_tokens ?? 0, ...(u.output_tokens === undefined ? { outputTokensReported: false } : {}), ms: Date.now() - started }, `agy/${target}`, "one-shot");
 }
 
 /** One call on the orchestrator's runtime (see modelArgv); `text` is the only message. Throws on any failure: the model's own error, `model call timed out after Ns`, `model call exited N: <last line>` or `empty reply`. */
@@ -732,7 +732,8 @@ export async function callModel(system: string, text: string, opts: { model?: st
 
 // Every one-shot call leaves one log line: the first token time says whether a slow draft waited on the runtime or the model.
 function logCall(r: Rewrite, model: string | undefined, via: "warm" | "one-shot"): Rewrite {
-	log(`model call (${via}): ${model ?? "-"} first token ${r.firstTokenMs ?? "-"}ms, ${r.ms}ms total, ${r.inputTokens} in/${r.outputTokens} out`);
+	const outTok = r.outputTokensReported === false ? "?" : String(r.outputTokens);
+	log(`model call (${via}): ${model ?? "-"} first token ${r.firstTokenMs ?? "-"}ms, ${r.ms}ms total, ${r.inputTokens} in/${outTok} out`);
 	return r;
 }
 
@@ -785,7 +786,7 @@ export async function localizeOrSkip(text: string, target: string, source?: stri
 		const r = await translate(text, lang());
 		const bad = sane(text, r.text);
 		if (bad) throw new Error(bad);
-		log(`output language: rewrote ${target} (${text.length} chars, ${r.inputTokens} in/${r.outputTokens} out tokens, ${r.ms}ms)`);
+		log(`output language: rewrote ${target} (${text.length} chars, ${r.inputTokens} in/${r.outputTokensReported === false ? "?" : r.outputTokens} out tokens, ${r.ms}ms)`);
 		return r.text;
 	} catch (e) {
 		log(`output language: rewrite failed for ${target} (${text.length} chars): ${(e as Error).message}`);

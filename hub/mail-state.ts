@@ -60,10 +60,10 @@ export function nextReply(cur: MailReply | undefined, ev: MailReplyEvent): MailR
 // name one of the owner's addresses (he is only in CC / BCC, or it went to a group / distribution list) never expects one, nor does a mail he
 // wrote himself, also one addressed to other people as well (owner 2026-11-05: "내가 나한테 보낸거는 답장 필요 안하는걸 디폴트로"); else
 // a request in the subject or the text does (asks, questions, deadlines), and a mail that only delivers an answer does not.
-const BULK_SUBJECT = /^\s*[[(]?\s*(?:광고|ad|advertisement)\s*[\])]|스팸\s*리포트|spam report|뉴스레터|newsletter|시황|일일\s*(?:보고|리포트)|weekly digest|webinar|웨비나|unsubscribe|수신\s*거부|공지|공고|\bannouncement\b|\bnotice\b|out of office|부재\s*중|자동\s*(?:응답|발송)|auto-?reply/i;
-const ASKS = /요청|부탁|회신\s*(?:바랍|부탁|주|요망|해)|답변\s*(?:바랍|부탁|주|요망|해)|답장\s*(?:바랍|부탁|주)|문의|검토\s*(?:해|부탁|요청|후|바랍)|확인\s*(?:부탁|요청|해\s*주|바랍|하시고)|의견\s*(?:을|주|부탁|바랍)|제출\s*(?:해|부탁|바랍|요망)|견적|주시기\s*바랍|주시면|주세요|해\s*주실|해\s*주시|가능(?:하신지|할까요|한지|하실까요)|어떻게\s*생각|까지\s*(?:회신|제출|송부|보내)|[?？]|please|could you|can you|would you|let me know|request|kindly|asap/i;
-const TODO = /할\s*일[\s\S]*/;
-const TODO_NONE = /^할\s*일\W*\s*(?:•|-|·)?\s*없음/;
+const BULK_SUBJECT = /^\s*[[(]?\s*(?:광고|ad|advertisement)\s*[\])]|^\s*[[(]?\s*(?:공지|공고|announcement|notice)\s*[\]):：]|스팸\s*리포트|spam report|뉴스레터|newsletter|시황|일일\s*(?:보고|리포트)|weekly digest|webinar|웨비나|unsubscribe|수신\s*거부|out of office|부재\s*중|자동\s*(?:응답|발송)|auto-?reply/i;
+const ASKS = /요청|부탁|회신\s*(?:바랍|부탁|주|요망|해)|답변\s*(?:바랍|부탁|주|요망|해)|답장\s*(?:바랍|부탁|주)|문의|검토\s*(?:해|부탁|요청|후|바랍)|확인\s*(?:부탁|요청|해\s*주|바랍|하시고)|의견\s*(?:을|주|부탁|바랍)|제출\s*(?:해|부탁|바랍|요망)|견적|주시기\s*바랍|주시면|주세요|해\s*주실|해\s*주시|가능(?:하신지|할까요|한지|하실까요)|어떻게\s*생각|까지\s*(?:회신|제출|송부|보내)|[?？]|\b(?:please|could you|can you|would you|let me know|kindly|asap)\b|(?<!\bpull\s+)(?<!\bmerge\s+)\brequest\b/i;
+const TODO = /(?:^(?:[-*•]\s*)?(?:\*\*)?할\s*일(?:\*\*)?\s*[:：]|\*\*할\s*일\*\*\s*(?:[:：•·-]))[\s\S]*/m;
+const TODO_NONE = /^(?:[-*•]\s*)?(?:\*\*)?할\s*일(?:\*\*)?\W*\s*(?:•|-|·)?\s*없음/;
 // Making something for the sender counts (작성, 견적, 해설, 자료 준비...): what is made goes back to him.
 const REPLY_TODO = /회신|답장|답변|제출|작성|송부|발송|보내|알려|의견|초안|참석\s*여부|견적|해설|자료\s*(?:준비|정리|제공|전달)|reply|respond|send/i;
 const ANSWERS = /답변\s*(?:전달|드립니다|드려요|입니다)|회신\s*(?:드립니다|드려요|입니다)|감사합니다\.?\s*$/i;
@@ -94,12 +94,18 @@ export const setToOnlyDir = (dataDir: string | undefined): void => {
 	toOnlyDir = dataDir;
 };
 const toOnly = (): boolean => !toOnlyDir || readAppsFile(toOnlyDir).mail?.to_only !== false;
+const hasBulkText = (raw: string | undefined): boolean => {
+	if (!raw) return false;
+	return BULK_TEXT.test(raw.slice(0, 4000)) || (raw.length > 4000 && BULK_TEXT.test(raw.slice(-4000)));
+};
+const stripUrls = (s: string): string => s.replace(/https?:\/\/\S+/gi, " ");
+
 export function replyExclusion(m: ReplyCue, own: ReadonlySet<string> = ownAddressesFor(m.source)): ReplyExclusion | undefined {
 	if (selfSent(m, own)) return "self";
 	if (m.list) return "list";
 	if (automatedSender(m.from)) return "bulk";
 	const text = (m.text ?? "").slice(0, 4000);
-	if (BULK_SUBJECT.test(m.subject) || BULK_TEXT.test(text)) return "list";
+	if (BULK_SUBJECT.test(m.subject) || hasBulkText(m.text)) return "list";
 	if (!own.size || !m.to) return undefined;
 	const to = parts(m.to), cc = parts(m.cc);
 	const mine = (t: string) => own.has(addressKey(t));
@@ -140,14 +146,15 @@ export function replyExpected(m: ReplyCue, own: ReadonlySet<string> = ownAddress
 	return asksSomething(m.subject, text);
 }
 function asksSomething(subject: string, text: string): boolean {
-	if (!ASKS.test(`${subject}\n${text}`)) return false;
+	const cleanSubject = stripUrls(subject), cleanText = stripUrls(text);
+	if (!ASKS.test(`${cleanSubject}\n${cleanText}`)) return false;
 	// A mail that only hands over an answer ("답변 전달", "회신 드립니다") and asks nothing else of its own.
-	return !(ANSWERS.test(subject) && !ASKS.test(text.replace(new RegExp(ANSWERS.source, "gi"), "")));
+	return !(ANSWERS.test(cleanSubject) && !ASKS.test(cleanText.replace(new RegExp(ANSWERS.source, "gi"), "")));
 }
 /** Does the owner's own sent mail wait for an answer (hub/mail-unanswered.ts): the same reading as replyExpected, without the rules about who it came to. */
 export function sentExpectsReply(m: Pick<ReplyCue, "subject" | "text" | "list">): boolean {
 	const text = (m.text ?? "").slice(0, 4000);
-	return !m.list && !BULK_SUBJECT.test(m.subject) && !BULK_TEXT.test(text) && asksSomething(m.subject, text);
+	return !m.list && !BULK_SUBJECT.test(m.subject) && !hasBulkText(m.text) && asksSomething(m.subject, text);
 }
 
 /** What older records say: `needsReply` / `noReply` flags and the suggested reply draft's state. */
@@ -276,7 +283,9 @@ export function migrateMails(records: StoredMail[], opts: { own?: ReadonlySet<st
 		if (r.dir === "out" || r.reply === "replied" || selfSent(r, opts.own)) continue;
 		const subject = subjectKey(r.subject);
 		const who = addressKey(r.from);
-		const answer = sent.find(s => s.at >= r.at && subjectKey(s.subject) === subject && !!who && (s.to ?? "").split(",").some(t => addressKey(t) === who));
+		const rMs = Date.parse(r.at);
+		if (!subject || subject === "(제목 없음)" || !who || !Number.isFinite(rMs)) continue;
+		const answer = sent.find(s => rMs <= Date.parse(s.at) && subjectKey(s.subject) === subject && [...recipientKeys(s.to), ...recipientKeys(s.cc)].includes(who));
 		if (!answer) continue;
 		r.reply = "replied";
 		r.sentAt = answer.at;

@@ -30,6 +30,10 @@ export const queueItems = (): QueueItem[] => items;
 export const queuedTargets = (): string[] => [...new Set(items.map(i => i.target))];
 
 export function enqueue(target: string, text: string, author?: string, cid?: string): QueueItem {
+	if (cid) {
+		const dup = items.find(i => i.cid === cid);
+		if (dup) return dup;
+	}
 	const item: QueueItem = { id: randomUUID(), target, text, ts: now(), ...(author ? { author } : {}), ...(cid ? { cid } : {}) };
 	items.push(item);
 	if (items.length > MAX_ITEMS) items.splice(0, items.length - MAX_ITEMS);

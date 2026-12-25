@@ -181,3 +181,21 @@ test("on a phone the one-card view has no 진행 list under the card, and the li
 		await Bun.write(join(SHOTS, "07-triage-list-390.png"), await v.screenshot());
 	}
 });
+
+test("tqItem checks peer items, e.next AI revision migrates TQ state and list row, and tqGoPicked records failures in TQ.bad with toast", async () => {
+	await run(`TQ.h && TQ.h.close(); tqOpen(); TQ.list = true; tqPaint()`);
+	await waitFor(`document.querySelectorAll(".tq-row").length > 0`);
+
+	await run(`PQ.list = [{ name: "peer-1", url: "http://peer.test", online: true, items: { reply: { items: [{ item: "mail:RPEER1", ref: "RPEER1", kind: "mail", app: "mail", label: "메일", conv: "mail:RPEER1", at: Date.now(), can: { send: true, revise: false, edit: false, drop: true, restore: false }, draft: { state: "pending", toLabel: "받는이", to: "peer@example.com", text: "피어 초안", hash: "p1" } }] } } }]`);
+	expect(await ev(`(tqItem("RPEER1") || {}).draft.text`)).toBe("피어 초안");
+	await run(`PQ.list = []`);
+
+	await run(`TQ.picks["RBBBBB2"] = { k: "send", it: tqItem("RBBBBB2"), args: {} }; TQ.bad.add("RBBBBB2"); raLive({ ref: "RBBBBB2", next: "RBBBBB2N", item: { ...RA.items.get("RBBBBB2"), ref: "RBBBBB2N", draft: { ...RA.items.get("RBBBBB2").draft, text: "AI 수정본", hash: "v2" } } })`);
+	await waitFor(`!!document.querySelector(".tq-row[data-ref=RBBBBB2N]")`);
+	expect(await ev(`[TQ.items.some(x => x.ref === "RBBBBB2N"), !TQ.items.some(x => x.ref === "RBBBBB2"), !!TQ.picks["RBBBBB2N"], !TQ.picks["RBBBBB2"], TQ.bad.has("RBBBBB2N"), !TQ.bad.has("RBBBBB2"), document.querySelector(".tq-row[data-ref=RBBBBB2N] .tq-tx").textContent]`)).toEqual([true, true, true, true, true, true, "AI 수정본"]);
+
+	await run(`TQ.bad.clear(); delete TQ.picks["RBBBBB2N"]; document.querySelectorAll(".snack").forEach(s => s.remove()); const failItem = { ...RA.items.get("RBBBBB2N"), ref: "RL99", item: "kakao:RL99", draft: { ...RA.items.get("RBBBBB2N").draft, state: "pending", text: "실패 테스트", hash: "RL99-v1" }, send: undefined }; RA.items.set("RL99", failItem); TQ.items = [failItem]; TQ.picks["RL99"] = { k: "send", it: failItem, args: {} }; tqPaint()`);
+	await run(`tqGoPicked()`);
+	await waitFor(`TQ.bad.has("RL99") && document.querySelectorAll(".snack").length > 0`);
+	expect(await ev(`TQ.bad.has("RL99")`)).toBe(true);
+});

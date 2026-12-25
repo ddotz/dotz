@@ -436,3 +436,34 @@ test("optionFields and web optFields agree: only typed options with real field i
 		expect(web.optFields(opt)).toEqual(want);
 	}
 });
+
+test("[space:<id>] and [file] lines are excluded from option desc and evidence and preserved on stored decision detail", () => {
+	const raw = "[ask] 스페이스 초안을 확인해 주세요.\n\n결정: 여행 스페이스 · 공개할까요?\n핵심 근거 한 줄\n[space:tokyo-trip]\n**1) 공개해요**\n바로 공유해요\n**2) 수정해요**\n수정 내용을 적어 주세요\n[space:budget-2026]\n[file] /tmp/plan.pdf";
+	const hubParsed = parseDecisions(raw).blocks[0]!;
+	const webParsed = web.parseChoices(raw).blocks[0]!;
+	expect(hubParsed.evidence).toEqual(["핵심 근거 한 줄"]);
+	expect(webParsed.evidence).toEqual(["핵심 근거 한 줄"]);
+	expect(hubParsed.options.map(o => o.desc)).toEqual(["바로 공유해요", "수정 내용을 적어 주세요"]);
+	expect(webParsed.options.map(o => o.desc)).toEqual(["바로 공유해요", "수정 내용을 적어 주세요"]);
+	const [card] = alertOf(raw);
+	expect(card!.detail).toContain("[space:tokyo-trip]");
+	expect(card!.detail).toContain("[space:budget-2026]");
+	expect(card!.detail).toContain("[file] /tmp/plan.pdf");
+});
+
+test("ask-normalize preserves indentation on non-bullet sub-lines, web parseChoices rejects 1-option blocks, and Discord parseChoices honors DETAIL_DESC", () => {
+	const indented = "[ask] 어떻게 바꿀까요?\n\n결정: 설정 변경\n1) 바로 바꾸기\n첫 줄 설명\n  들여쓴 둘째 줄\n2) 그대로 두기\n아무것도 안 바꿔요";
+	const normalized = normalizeAsk(indented);
+	expect(normalized).toContain("첫 줄 설명\n  들여쓴 둘째 줄");
+	expect(parseDecisions(normalized).blocks[0]!.options[0]!.desc).toBe("첫 줄 설명\n들여쓴 둘째 줄");
+
+	const singleOpt = "[ask] 참고\n\n결정: 하나만 있는 블록\n**1) 확인했어요**";
+	expect(parseDecisions(singleOpt).blocks).toEqual([]);
+	expect(web.parseChoices(singleOpt).blocks).toEqual([]);
+
+	const withDetailDesc = "[ask] 어떻게 할까요?\n결정: 방식 선택\n**1) 그대로 진행**\n바로 적용해요\n**2) 다른 방식**\n원하는 방식을 적어 주세요";
+	expect(parseChoices(withDetailDesc).options).toEqual([
+		{ n: 1, label: "그대로 진행" },
+		{ n: 2, label: "다른 방식", detail: true },
+	]);
+});

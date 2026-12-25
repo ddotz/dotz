@@ -583,10 +583,23 @@ export function auditSummaryLine(now = Date.now()): string | undefined {
 	return `token audit ${last.date}: ${last.flags} warning(s)${last.kinds?.length ? ` (${last.kinds.join(", ")})` : ""}, ${last.sessions} sessions, ${M(last.tokens)} tokens ${usd(last.cost)}, report ${tilde(last.report)}`;
 }
 
+export function spikeFinding(total: number, totalCost: number, prior: { date: string; tokens: number; cost: number; use?: { at: number; hours: number } }[], results: Pick<Stats, "src" | "tokens" | "cost">[]): Finding | undefined {
+	const usual = usualDay(prior);
+	if (!usual || usual.days < 3) return undefined;
+	const tokSpike = usual.tokens > 0 && total > 2 * usual.tokens;
+	const costSpike = usual.cost > 0 && totalCost > 2 * usual.cost;
+	if (!tokSpike && !costSpike) return undefined;
+	const byTok = !costSpike || (tokSpike && total / usual.tokens >= totalCost / usual.cost);
+	const top = [...results].sort((a, b) => (byTok ? b.tokens - a.tokens || b.cost - a.cost : b.cost - a.cost || b.tokens - a.tokens)).slice(0, 3).map(s => `${s.src.label} ${M(s.tokens)}`).join(", ");
+	const ratio = byTok ? total / usual.tokens : totalCost / usual.cost;
+	return { flag: true, kind: "급증", who: "전체", tip: "상위 세션 확인", what: `합계가 최근 ${usual.days}일 중앙값의 ${ratio.toFixed(1)}배`, amount: `${M(total)} tok (${usd(totalCost)}) vs 중앙값 ${M(usual.tokens)} (${usd(usual.cost)})`, save: 0, evidence: `상위: ${top}` };
+}
+
 // `dry`: history is not recorded; `readOnly`: the report file is not written either (the doctor's --dry).
 export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boolean } = {}): AuditResult {
 	const t0 = Date.now();
 	const now = Date.now();
+	const readOnly = Boolean(opts.readOnly || opts.dry);
 	const hours = opts.hours && opts.hours > 0 ? opts.hours : 24;
 	const since = now - hours * 3600e3;
 	const exhaust: Exhaust[] = [];
@@ -610,13 +623,9 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	const today = kstDate(now);
 	let history = readHistory();
 	const prior = history.filter(d => d.date !== today).slice(-7);
-	const medTok = median(prior.map(d => d.tokens));
-	const medCost = median(prior.map(d => d.cost));
-	if (prior.length >= 3 && (total > 2 * medTok || totalCost > 2 * medCost)) {
-		const byTok = total / Math.max(1, medTok) >= totalCost / Math.max(1e-6, medCost);
-		const top = [...results].sort((a, b) => (byTok ? b.tokens - a.tokens || b.cost - a.cost : b.cost - a.cost || b.tokens - a.tokens)).slice(0, 3).map(s => `${s.src.label} ${M(s.tokens)}`).join(", ");
-		findings.push({ flag: true, kind: "급증", who: "전체", tip: "상위 세션 확인", what: `합계가 7일 중앙값의 ${(total / Math.max(1, medTok)).toFixed(1)}배`, amount: `${M(total)} tok (${usd(totalCost)}) vs 중앙값 ${M(medTok)} (${usd(medCost)})`, save: 0, evidence: `상위: ${top}` });
-	}
+	const usual = usualDay(prior);
+	const spike = spikeFinding(total, totalCost, prior, results);
+	if (spike) findings.push(spike);
 	// 🔁: flagged today and on every day since yesterday back (consecutive days) for the same class
 	for (const f of findings) {
 		if (!f.flag) continue;
@@ -631,7 +640,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	const flags = findings.filter(f => f.flag);
 	const kinds = [...new Set(flags.map(f => f.kind))];
 	const reportPath = join(LOG_DIR, `token-audit-${today.replace(/-/g, "")}.md`);
-	const use = useOf(results), top = topSessions(use, results, asked, now, hours), usual = usualDay(prior);
+	const use = useOf(results), top = topSessions(use, results, asked, now, hours);
 	if (!opts.dry) {
 		history = [...history.filter(d => d.date !== today), { date: today, tokens: total, cost: totalCost, cacheWrite: totalCw, sessions: results.length, flags: flags.length, kinds, report: reportPath, use: { ...sharesOf(use, now, hours), fixes: fixesOf(results, asked) } }].slice(-14);
 		writeAtomic(HISTORY, `${JSON.stringify({ updated: new Date(now).toISOString(), days: history }, null, 1)}\n`);
@@ -644,7 +653,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 		`# 토큰 누수 점검 ${today} (KST)`,
 		"",
 		`기간: ${kst(since)} ~ ${kst(now)} KST (${hours}h) · 세션 ${results.length}개 (OmO ${byRt("omo")}, omp ${byRt("omp")}, agy ${byRt("agy")}, Claude ${byRt("claude")}) · 합계 ${M(total)} tok · ${usd(totalCost)} · 캐시 쓰기 ${M(totalCw)} · 분석 ${((Date.now() - t0) / 1000).toFixed(1)}s${opts.dry ? " · dry(기록 안 함)" : ""}`,
-		`7일 중앙값: ${prior.length ? `${M(medTok)} tok / ${usd(medCost)} (${prior.length}일)` : "기록 없음"}`,
+		`7일 중앙값: ${usual ? `${M(usual.tokens)} tok / ${usd(usual.cost)} (${usual.days}일)` : "기록 없음"}`,
 		...(bigSubs.length ? [`서브에이전트 >${K(BIG_CTX)} (압축 0회): ${bigSubs.length}개, 초과 턴 ${M(bigSubTokens)} tok (전체의 ${total ? Math.round((bigSubTokens / total) * 100) : 0}%)`] : []),
 		"",
 		...(ownerUse.sessions ? [msg().doctor.ownerExpensive(ownerUse.sessions, usd(ownerUse.cost)), ""] : []),
@@ -673,7 +682,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 		"",
 		`기준: 캐시 깨짐 = 미캐시 입력(캐시 쓰기+input) >${K(BUST_UNCACHED)}이면서 캐시 읽기가 직전 컨텍스트의 80% 미만이고, 직전에 압축/모델·thinking 변경/TTL(1h, 5m) 초과 공백이 없음. 헛깨움 = 사용자 입력 없이 알림만으로 시작된 턴이 도구 호출 없이 출력 ${IDLE_OUT} tok 이하로 끝남. 하위에이전트 >${M(SUB_NOTE)} 참고, >${M(SUB_FLAG)} 경고. 비싼 모델 = Fable 응답 또는 max/xhigh 생각 수준 ${EFFORT_FLAG_TURNS}턴 이상. 깨짐 원인(OmO): 직전 요청이 ${K(REDUCE_GATE)} 이상이고 압축 없이 10% 넘게 줄면 맥락 축소, 압축 20분 안의 projection-pin이면 재핀, environment-context와 UTC 날짜 변경이면 날짜, 5분 넘게 쉰 뒤 둘째 호출이면 유휴 패턴(기전 미증명). 세션 재구성 = OmO 연속성 로그에서 그 호출이 flatten/fork/bootstrap이면 재구성, 바로 앞 호출이 그랬으면 재구성 직후로 따로 세고 깨짐에 넣지 않음(맥락 축소가 우선). 폴백 = 의도한 모델(폴백 전환 전 모델, 워커는 요청 모델)과 다른 모델 턴; Anthropic 429 retry-after 안이면 참고, 풀린 뒤 60분 넘게 폴백이면 경고. 🔁 = 같은 클래스가 어제까지 연속으로 경고였음(기존 규칙은 MODE.md 섹션명으로 표기).`,
 	].join("\n");
-	if (!opts.readOnly) {
+	if (!readOnly) {
 		mkdirSync(LOG_DIR, { recursive: true });
 		writeAtomic(reportPath, `${report}\n`);
 	}
@@ -688,7 +697,7 @@ if (import.meta.main) {
 		console.error("usage: bun hub/token-audit.ts --dry [--hours N]  (the nightly run belongs to the doctor, hub/doctor.ts)");
 		process.exit(1);
 	}
-	const r = runAudit({ hours: Number(argv[argv.indexOf("--hours") + 1]) || 24, dry });
+	const r = runAudit({ hours: Number(argv[argv.indexOf("--hours") + 1]) || 24, dry, readOnly: dry });
 	console.log(r.told.length ? `--- (dry) ${r.told.length} warning(s) the doctor would tell: ${[...new Set(r.told.map(f => f.kind))].join(", ")} ---` : "--- (dry) nothing the doctor would tell ---");
 	console.log(r.summary);
 	console.log(`RESULT ${JSON.stringify({ flags: r.flags, notes: r.notes, sessions: r.sessions, tokens: r.tokens, cost: r.cost, report: r.report })}`);

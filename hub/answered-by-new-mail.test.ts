@@ -2,10 +2,10 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { addDraft, getDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { afterSent } from "./after-sent.ts";
-import { ANSWERED_NOTE, answeredNumbers, answersPrompt, closeAnsweredByNewMail, gatewayAnswerJudge, MAX_WAITING_CANDIDATES, setAnswerJudge, triggerOutgoingCheck } from "./answered-by-new-mail.ts";
+import { ANSWERED_NOTE, answeredNumbers, answersPrompt, closeAnsweredByNewMail, gatewayAnswerJudge, MAX_WAITING_CANDIDATES, setAnswerJudge, triggerOutgoingCheck, waitingFrom } from "./answered-by-new-mail.ts";
 import { onBroadcast } from "./events.ts";
 import { cfg } from "./config.ts";
-import { mailByKey, mailTarget, postMail, type MailDeps } from "./mail.ts";
+import { mailByKey, mailKey, mailTarget, postMail, type MailDeps } from "./mail.ts";
 import { modelDeps } from "./outlang.ts";
 
 const env = setupEnv();
@@ -205,4 +205,17 @@ test("closeAnsweredByNewMail fast-closes waiting mails matching baseSubject with
 	await done.promise;
 	expect(sentRefsCalls).toBe(1);
 	expect(mailByKey(trigKey)!.reply).toBe("replied");
+});
+
+test("waitingFrom normalizes addresses with addressKey and compares timestamps across timezones", async () => {
+	const id = uid("tz");
+	await postMail(
+		{ source: "fx", id, subject: "시차 문의", from: "Alice <a.lice+tag@gmail.com>", needsReply: true, at: "2026-10-24T10:00:00+09:00" },
+		deps,
+	);
+	const key = mailKey("fx", id);
+	const found = waitingFrom({ to: "alice@googlemail.com", at: "2026-10-24T02:00:00Z" }, new Set());
+	expect(found.map(r => r.key)).toContain(key);
+	const earlier = waitingFrom({ to: "alice@gmail.com", at: "2026-10-24T00:30:00Z" }, new Set());
+	expect(earlier.map(r => r.key)).not.toContain(key);
 });

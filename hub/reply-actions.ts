@@ -6,7 +6,7 @@
 // (`confirm`, the reply intent design 2026-11-16) sends nothing: it posts the card again to be pressed. Everything it touches is injected: it
 // imports no adapter, no notice code and no route.
 import { approvalHash, type SendJob, type SendResult } from "./approval-send.ts";
-import { DRAFT_DROP, DRAFT_HAND_EDIT, DRAFT_ONLY_MAIN_AS_IS, DRAFT_SKIP, draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
+import { DRAFT_DROP, DRAFT_HAND_EDIT, DRAFT_ONLY_MAIL_AS_IS, DRAFT_ONLY_MAIN_AS_IS, DRAFT_SKIP, draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
 import { draftHead } from "./reply-chat.ts";
 import { policyOf, reasonOf } from "./reply-reasons.ts";
 import { sinceMidnight } from "./reply-route.ts";
@@ -59,7 +59,7 @@ export type ReplyDeps = {
 
 /** What a card closed by the bot's `[handled]` marker shows as its answer, before the reason. */
 export const HANDLED_LABEL = "이미 처리됨";
-const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-main-as-is": DRAFT_ONLY_MAIN_AS_IS, "send-mail": "메일만 보내기" } as const;
+const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-main-as-is": DRAFT_ONLY_MAIN_AS_IS, "send-mail": "메일만 보내기", "send-mail-as-is": DRAFT_ONLY_MAIL_AS_IS } as const;
 const ACTIONS = new Set(["send", "revise", "edit", "save", "drop", "skip", "restore", "retry", "resolve", "undo", "forget", "learn-scope", "learn-once", "learn-keep"]);
 const PARTS = new Set<unknown>(["reply", "mail"] satisfies Part[]), SCOPES = new Set<unknown>(["recipient", "channel", "request", "everywhere"] satisfies LessonScope[]);
 const BAD_ACT = "ref와 action이 필요하고, 다른 값은 정해진 형식이어야 해요";
@@ -101,7 +101,7 @@ const job = (a: ReplyAdapter, view: DraftView, action: keyof typeof SEND_LABEL, 
 
 function sendAction(input: ActInput): keyof typeof SEND_LABEL {
 	if (input.part === "reply") return input.asIs ? "send-main-as-is" : "send-main";
-	if (input.part === "mail") return "send-mail";
+	if (input.part === "mail") return input.asIs ? "send-mail-as-is" : "send-mail";
 	return input.asIs ? "send-as-is" : "send";
 }
 
@@ -251,7 +251,7 @@ export function createReplyActions(deps: ReplyDeps) {
 	/** The owner's 보내기 on the version `view` holds: his pick carries its fingerprint and the end of its undo window (the sender's own, handed
 	 *  over before the job is held or queued), so no CLI counts it before the gateway's sender would run it (qa-clean-7 N13). */
 	const sendPicked = (ctx: ActCtx, a: ReplyAdapter, view: DraftView, action: keyof typeof SEND_LABEL, extra: Partial<SendJob> = {}): ActResult => {
-		if (!deps.sender.enqueue(job(a, view, action, extra), until => pick(deps, ctx, a, view, action === "send-as-is" || action === "send-main-as-is" ? 4 : 1, SEND_LABEL[action], { hash: approvalHash(view), until }))) return refused(409, "not_supported");
+		if (!deps.sender.enqueue(job(a, view, action, extra), until => pick(deps, ctx, a, view, action === "send-as-is" || action === "send-main-as-is" || action === "send-mail-as-is" ? 4 : 1, SEND_LABEL[action], { hash: approvalHash(view), until }))) return refused(409, "not_supported");
 		return { status: 200, body: { ok: true, item: itemOf(view) } };
 	};
 	/** Why a send of `ref` holds its draft still: one waits, runs or may have gone out. */
@@ -275,7 +275,7 @@ export function createReplyActions(deps: ReplyDeps) {
 	async function send(ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult> {
 		if (input.part === "mail" && view.draft.state === "sent" && view.mailLeft === true) {
 			const st = ledger(view.ref)?.state, code = st && LIVE.has(st) ? "already_sending" : st === "sent" ? "already_sent" : revising.has(view.ref) ? "revising" : undefined;
-			return code ? refused(409, code) : sendPicked(ctx, a, view, input.asIs ? "send-as-is" : "send-mail", st === "unsure" ? { force: true } : {});
+			return code ? refused(409, code) : sendPicked(ctx, a, view, input.asIs ? "send-mail-as-is" : "send-mail", st === "unsure" ? { force: true } : {});
 		}
 		const no = unsendable(view);
 		if (no) return no;
@@ -437,6 +437,8 @@ export function createReplyActions(deps: ReplyDeps) {
 	return {
 		act,
 		held,
+		sendState: (ref: string): SendResult["state"] | undefined => ledger(ref)?.state,
+		cancel: (ref: string): "cancelled" | "late" | "none" => deps.sender.cancel(ref),
 		forget: (ref: string): boolean => deps.sender.forget(ref),
 		notify: (ref: string): void => {
 			deps.emit({ kind: "reply", ref });

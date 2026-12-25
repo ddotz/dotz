@@ -70,7 +70,8 @@ async function loadTarget(t, quiet) {
   snapSoon(t);
   if (t !== target) return;
   if (!quiet || s.settles !== settles || chatTail(s) !== before) renderAll();
-  else if (CV.full) { if (s.msgs[0] && s.msgs[0].ts < CV.low) cvFrom(CV.low); cvDrawn(chatSig(s)); }   // only rows above the drawn stretch came: nothing on screen changes
+  else if (CV.full) { if (s.msgs[0] && s.msgs[0].ts < CV.low) cvFrom(CV.low); cvDrawn(chatSig(s)); }
+  if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(t);
 }
 // settles counts the reads that replaced a stored snapshot's rows (snapSettle): a quiet caller redraws after one.
 async function targetRead(t, s) {
@@ -100,6 +101,8 @@ function resync() {
   refreshState();
   tsStale(target);
   loadTarget(target, hasCached(ts(target))); loadSubs(); loadQueue(); convLoad();
+  if (typeof spListLoad === "function" && current === "spaces") spListLoad();
+  if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
 }
 // Older activity from the saved session transcript, 300 at a time, prepended while the scroll position stays put.
 async function loadOlder() {
@@ -119,15 +122,35 @@ async function loadOlder() {
   } catch { toast(TX("chat.load.older_failed"), true); }
   finally { s.older = false; }
 }
-// Older chat messages, 150 at a time, when the conversation is scrolled to its top (history keeps more than the first read).
+function prependOlderMsgs(add) {
+  const frag = document.createDocumentFragment();
+  let lastDay = "", prevWho = "", prevAt = 0;
+  for (const e of add) {
+    if (cleanRestart(e) || e.kind === "delivery" || e.kind === "notice" || e.kind === "notice_read") continue;
+    const wake = wakeOf(e);
+    const n = wake && wake.lead ? newGroup(wake).node : wake ? null : wlIs(e) ? wlNode(e) : dlMarks(msgNode(e), e);
+    if (!n) continue;
+    const d = kstDay(e.ts);
+    if (d && d !== lastDay) { lastDay = d; frag.append(el("div", { class: "a-div", text: dayLabel(e.ts) })); prevWho = ""; }
+    n.dataset.ts = e.ts;
+    const who = speakerOf(e), at = Date.parse(e.ts) || 0;
+    if (who && who === prevWho && at - prevAt < 600000 && !n.classList.contains("rep") && !n.classList.contains("alert")) n.classList.add("cont");
+    prevWho = who; prevAt = at;
+    frag.append(n);
+  }
+  const firstAfterTop = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? TL_TOP_NODE.nextElementSibling : tl.firstElementChild;
+  if (firstAfterTop && firstAfterTop.classList.contains("a-div") && lastDay && firstAfterTop.textContent === dayLabel(add[add.length - 1].ts)) {
+    firstAfterTop.remove();
+  }
+  if (TL_TOP_NODE && TL_TOP_NODE.parentNode === tl) TL_TOP_NODE.after(frag);
+  else tl.prepend(frag);
+}
 async function loadOlderMsgs() {
   const t = target, s = ts(t);
-  if (t === target && CV.from) chatWiden();   // the store still holds older rows than the view: those come first
-  if (!s.hmore || s.olderMsgs || !s.hLoaded || !s.msgs.length) return;   // one request in flight, and nothing past the beginning
+  if (t === target && CV.from) chatWiden();
+  if (!s.hmore || s.olderMsgs || !s.hLoaded || !s.msgs.length) return;
   s.olderMsgs = true;
   try {
-    // The message at the top of the view stays where it is while the older ones go in above it (the view is redrawn whole):
-    // the opening's pin ("bottom") would push it back down on the redraw, so the owner's place takes over now.
     if (t === target) chatUnpin();
     const at = t === target ? chatAnchor() : null, ch = timeline.scrollHeight - timeline.scrollTop;
     const r = await api(`/api/history?target=${enc(t)}&limit=150&before=${enc(s.msgs[0].ts)}`);
@@ -135,10 +158,19 @@ async function loadOlderMsgs() {
     for (const e of add) s.mk.add(msgKey(e));
     s.msgs = [...add, ...s.msgs]; s.hmore = (r.events || []).length >= 150 && add.length > 0;
     if (t === target && add.length) {
-      renderAll(true);
-      const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
-      if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
-      else timeline.scrollTop = timeline.scrollHeight - ch;
+      const canFast = CV.full && !CV.from && tl.children.length > 1 && !LOG_VIEW && !isFixedT(t) && !isRelayT(t);
+      if (canFast) {
+        const prevH = timeline.scrollHeight, prevTop = timeline.scrollTop;
+        prependOlderMsgs(add);
+        timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
+        cvRange("", s.msgs[0] ? s.msgs[0].ts : "");
+        cvDrawn(chatSig(s));
+      } else {
+        renderAll(true);
+        const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
+        if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
+        else timeline.scrollTop = timeline.scrollHeight - ch;
+      }
       putChatStick(timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40);
       $("#chat-jump").hidden = chatStick;
     }
@@ -308,6 +340,10 @@ function setTarget(t, nav) {   // nav: go() follows and stacks the entry itself 
   ts(target).att = ATT;   // the files waiting in the composer stay with their conversation, like the typed text
   ts(target).pick = PICK;   // the picked elements stay with it too (15-picker.js)
   closeSheet();
+  if (typeof canvasClose === "function" && $("#canvas") && !$("#canvas").hidden) canvasClose();
+  if (typeof spSideSet === "function") spSideSet("", "");
+  if (typeof visualSideClear === "function") visualSideClear();
+  if (typeof syncCtxPill === "function") syncCtxPill();
   putTargetId(t);
   if (!isRelayT(t)) lsSet(TARGET_KEY, t);   // a relayed computer is entered by the address (#chat/relay:<adapter>:<key>), never restored from here
   if (!nav && (current === "chat" || current === "activity")) routeReplace(monCtx && current === "chat" ? `monitoring/c:${enc(t)}` : `${current}/${t}`);
@@ -321,12 +357,14 @@ function setTarget(t, nav) {   // nav: go() follows and stacks the entry itself 
   renderAll();
   if (!(s.hLoaded && s.aLoaded)) loadTarget(t, hasCached(s));
   loadTodo(t);
+  if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(t);
 }
 // 채팅 and its 터미널 view opening: the open conversation is placed and read unless it is loaded or loading already; a conversation
 // opened inside 모니터링 (monCtx) also draws and refreshes 모니터링's list behind it (30-monitoring-route.js).
 function chatEnter() {
   enterTarget(); if (!(ts(target).hLoaded && ts(target).aLoaded) && !latestOut(targetKey(target))) loadTarget(target, hasCached(ts(target)));
   if (monCtx) monEnter();
+  if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(target);
 }
 // The routes behind a conversation (32-history-nav.js routeChain). One opened from 모니터링 (a mail of the 메일 list) returns to that item's list,
 // on a wide screen too (owner 2026-10-27); on a phone the conversation list sits between 홈 and the conversation.

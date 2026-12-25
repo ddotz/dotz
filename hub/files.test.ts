@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { allowedRoots, attachmentLines, canvasRoute, fileRoute, FileError, messageFiles, resolveAllowed, safeName, saveUpload, ownerFiles, serveFile, UPLOADS, uploadsFrom } from "./files.ts";
+import { allowedRoots, attachmentLines, canvasRoute, fileLinePaths, fileRoute, FileError, messageFiles, resolveAllowed, safeName, saveUpload, ownerFiles, serveFile, snapshotResults, UPLOADS, uploadsFrom } from "./files.ts";
+import { FILES, queueSnapshots, snapshotsIdle } from "./filesnap.ts";
 import { isTempLane } from "./lanes.ts";
 
 const DATA = process.env.DOTZ_DIR!;
@@ -256,4 +257,57 @@ test("the client going away mid-upload (× on the chip, xhr.abort) removes the p
 	expect(tree(dir)).toEqual([]);
 	expect(existsSync(dir)).toBe(true);
 	server.stop(true);
+});
+
+test("resolveAllowed enforces authorization before snapshot fallback, including noLoose, DENY and PRIVATE_DATA", async () => {
+	const { rmSync } = await import("node:fs");
+	const snapDir = mkdtempSync(join(DATA, "snap-auth-"));
+	const target = join(snapDir, "doc.txt");
+	writeFileSync(target, "SNAPBODY");
+	snapshotResults([target]);
+	await snapshotsIdle();
+	expect(status(() => resolveAllowed(target, [], new Set(), { noLoose: true }))).toBe(403);
+	rmSync(target);
+	expect(status(() => resolveAllowed(target, [], new Set(), { noLoose: true }))).toBe(403);
+	expect(resolveAllowed(target, [snapDir], new Set(), { noLoose: true })).toStartWith(FILES);
+	expect(resolveAllowed(target, [], new Set([target]), { noLoose: true })).toStartWith(FILES);
+	const seed = join(snapDir, "seed.png");
+	writeFileSync(seed, "SECRET");
+	const acctFile = join(DATA, "accounts", "leak.png");
+	const envFile = join(snapDir, ".env");
+	queueSnapshots([acctFile, envFile], () => seed);
+	await snapshotsIdle();
+	expect(status(() => resolveAllowed(acctFile, [], new Set([acctFile])))).toBe(403);
+	expect(status(() => resolveAllowed(envFile, [snapDir], new Set([envFile])))).toBe(403);
+	rmSync(snapDir, { recursive: true, force: true });
+});
+
+test("canvasRoute uses original directory as baseDir when HTML fell back to a snapshot", async () => {
+	const { rmSync } = await import("node:fs");
+	const cdir = mkdtempSync(join(ROOT, "canvas-snap-"));
+	const page = join(cdir, "index.html");
+	const img = join(cdir, "chart.png");
+	writeFileSync(img, "PNG");
+	writeFileSync(page, '<html><body><img src="chart.png"></body></html>');
+	snapshotResults([page]);
+	await snapshotsIdle();
+	rmSync(page);
+	const url = new URL(`http://x/api/canvas?path=${encodeURIComponent(page)}`);
+	const res = canvasRoute(new Request(url), url, allowedRoots([ROOT]), new Set([page]));
+	expect(res.status).toBe(200);
+	const html = await res.text();
+	expect(html).toContain(`/api/file?path=${encodeURIComponent(await import("node:fs").then(fs => fs.realpathSync(img)))}`);
+	rmSync(cdir, { recursive: true, force: true });
+});
+
+test("fileLinePaths does not toggle fence state on single-line inline triple-backtick code", () => {
+	const msg = [
+		"```inline code```",
+		"[file] /tmp/after-inline.png",
+		"```ts",
+		"[file] /tmp/inside-fence.png",
+		"```",
+		"[file] /tmp/after-fence.png",
+	].join("\n");
+	expect(fileLinePaths(msg)).toEqual(["/tmp/after-inline.png", "/tmp/after-fence.png"]);
 });

@@ -46,7 +46,7 @@ export async function readCommentsSince(ctx: Ctx, channelId: string, since: stri
 		}
 		let newest = now;
 		let overflow = false;
-		if (o.allowApi && !o.read && !hooks.read) {
+		if (o.allowApi && o.answered === true && !o.read && !hooks.read) {
 			try {
 				const sup = await commentThreadsSince(ctx, channelId, since, Math.min(maxPages, 2), o.answered === true);
 				if (sup.newest && Date.parse(sup.newest) > Date.parse(newest)) newest = sup.newest;

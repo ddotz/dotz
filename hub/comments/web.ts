@@ -1,6 +1,8 @@
 // Web routes of the comment feature (contract: docs/comments-api.md): /api/comments/*. Only the sources the owner chose are listed, readable
 // or sendable. Events carry ids only, never a body. A reply goes out only through engine.send -> dispatchReply (contract.ts).
 import { instanceIdOf } from "../integrations.ts";
+import { useReplies } from "../reply-actions.ts";
+import { reasonOf } from "../reply-reasons.ts";
 import type { Engine } from "./engine.ts";
 import { json } from "../routes-util.ts";
 
@@ -15,9 +17,9 @@ const validMail = (m: any): boolean =>
 	&& (m.fromLibrary === undefined || typeof m.fromLibrary === "string");
 
 /** `posted`: the draft codes whose reply the watch's rule posted in its own process, for the gateway's 댓글로 이미 답했어요 marks (CM-13). */
-export type WebDeps = { engine: Engine; broadcast: (event: Record<string, unknown>) => void; mailOwed?: (mailId: string) => void; posted?: (codes: string[]) => void; onSettled?: () => void };
+export type WebDeps = { engine: Engine; broadcast: (event: Record<string, unknown>) => void; mailOwed?: (mailId: string) => void; posted?: (codes: string[]) => void; onSettled?: () => void; replies?: typeof useReplies };
 
-export function createCommentsWeb({ engine, broadcast, mailOwed, posted, onSettled }: WebDeps) {
+export function createCommentsWeb({ engine, broadcast, mailOwed, posted, onSettled, replies = useReplies }: WebDeps) {
 	const drafting = new Set<string>();
 	const pending = new Set<Promise<unknown>>();
 	const track = (p: Promise<unknown>) => {
@@ -25,7 +27,22 @@ export function createCommentsWeb({ engine, broadcast, mailOwed, posted, onSettl
 		void p.finally(() => pending.delete(p));
 	};
 
-	async function route(req: Request, url: URL, parts: string[]): Promise<Response | undefined> {
+	const stopActiveSends = (refs: readonly string[]): Response | undefined => {
+		const r = replies();
+		if (!r || !refs.length) return undefined;
+		for (const ref of refs) {
+			const st = r.sendState(ref);
+			if (st === "queued" || st === "sending") return json({ ok: false, code: "already_sending", error: reasonOf("already_sending").text }, 409);
+		}
+		for (const ref of refs) {
+			const st = r.sendState(ref);
+			if (st === "undo" && r.cancel(ref) === "late") return json({ ok: false, code: "already_sending", error: reasonOf("already_sending").text }, 409);
+			if (st === "failed") r.forget(ref);
+		}
+		return undefined;
+	};
+
+	async function route(req: Request, url: URL, parts: string[], isAgent = false): Promise<Response | undefined> {
 		if (parts[0] !== "api" || parts[1] !== "comments") return undefined;
 		const cfg = engine.store.config();
 		const area = parts[2];
@@ -116,8 +133,20 @@ export function createCommentsWeb({ engine, broadcast, mailOwed, posted, onSettl
 			return undefined;
 		}
 		if (area === "comment" && parts.length === 5 && parts[4] === "no-reply" && (method === "POST" || method === "DELETE")) {
+			if (isAgent) return json({ ok: false, code: "owner_only", error: reasonOf("owner_only").text }, 403);
 			if (!cfg.enabled) return json(OFF, 409);
-			return engine.noReply(arg(3), method === "POST") ? json({ ok: true }) : json({ error: "원댓글을 찾지 못했어요" }, 404);
+			const id = arg(3);
+			if (method === "POST") {
+				const refs = engine.store.drafts().filter(d => d.commentId === id && d.status === "pending").map(d => d.code);
+				const busy = stopActiveSends(refs);
+				if (busy) return busy;
+			}
+			if (!engine.noReply(id, method === "POST")) return json({ error: "원댓글을 찾지 못했어요" }, 404);
+			if (method === "POST") {
+				await engine.reconcile();
+				onSettled?.();
+			}
+			return json({ ok: true });
 		}
 		if (area === "comment" && parts.length === 5 && parts[4] === "draft" && method === "POST") {
 			if (!cfg.enabled) return json(OFF, 409);

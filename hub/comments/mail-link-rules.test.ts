@@ -138,13 +138,14 @@ describe("a comment that closes with a mail waiting (CM-12)", () => {
 		expect(t.st.owed).toEqual(["M1"]);
 	});
 
-	test("답장 안 함 keeps the mail without a card of its own", async () => {
+	test("답장 안 함 drops the riding mail without raising a card of its own", async () => {
 		const t = setup();
 		await t.engine.collect({ force: true });
 		await draftOf(t.engine, t.id);
 		t.engine.noReply(t.id);
 		await t.engine.reconcile();
-		expect(t.mail.status.get("M1")).toBe("pending");
+		expect(t.mail.status.get("M1")).toBe("dropped");
+		expect(t.engine.store.drafts()[0]?.mailKept).toBeUndefined();
 		expect(t.st.owed).toEqual([]);
 	});
 });

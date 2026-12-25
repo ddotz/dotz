@@ -25,7 +25,7 @@ function droppedDraftRefs(items: Notice[], ids: unknown): Map<string, { ref: str
 	return out;
 }
 
-const OWNER_ONLY = { code: "owner_only", error: reasonOf("owner_only").text };
+const OWNER_ONLY = { ok: false, code: "owner_only", error: reasonOf("owner_only").text };
 
 setAskExtra((target, question, act, shown) => {
 	const id = cardAsked(convOfTarget(target), question, shown);
@@ -71,12 +71,13 @@ export async function routeNotices(req: Request, url: URL, agent = false): Promi
 	}
 	const dismiss = req.method === "POST" ? /^\/api\/notices\/([^/]+)\/dismiss$/.exec(url.pathname) : null;
 	if (dismiss) {
+		if (agent) return json(OWNER_ONLY, 403);
 		const r = dismissNotice(decodeURIComponent(dismiss[1]!));
 		return json(r, r.ok ? 200 : r.held ? 409 : 404);
 	}
-	// The ✕ on a failure that waits (handled) and the undo of a dismiss (the toast's 실행 취소).
 	const settle = req.method === "POST" ? /^\/api\/notices\/([^/]+)\/(handled|undismiss)$/.exec(url.pathname) : null;
 	if (settle) {
+		if (agent) return json(OWNER_ONLY, 403);
 		const r = (settle[2] === "handled" ? handledNotice : undismissNotice)(decodeURIComponent(settle[1]!));
 		return json(r.body, r.status);
 	}
@@ -90,6 +91,7 @@ export async function routeNotices(req: Request, url: URL, agent = false): Promi
 	const ignore = req.method === "POST" ? /^\/api\/notices\/([^/]+)\/(ignore|unignore)$/.exec(url.pathname) : null;
 	if (ignore) {
 		const id = decodeURIComponent(ignore[1]!);
+		if (agent && ignore[2] === "unignore") return json(OWNER_ONLY, 403);
 		if (agent && ignore[2] === "ignore" && allNotices().some(n => n.id === id && ownerOnlyCard(n))) return json(OWNER_ONLY, 403);
 		const r = (ignore[2] === "ignore" ? ignoreNotice : unignoreNotice)(id);
 		return json(r.body, r.status);

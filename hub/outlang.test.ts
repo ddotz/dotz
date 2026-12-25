@@ -373,3 +373,50 @@ test("agy one-shot shields a leading-dash prompt after -p and treats Individual 
 	expect(spawns).toBe(1);
 	expect(LIMIT_ERROR.test("⚠ Individual quota reached for gemini-3-flash-preview")).toBe(true);
 });
+
+test("agy warm ACP reports outputTokensReported=false and logs ? out when ACP omits output tokens", async () => {
+	Reflect.set(cfg, "runtime", "agy");
+	const dir = mkdtempSync(join(tmpdir(), "dotz-fake-agy-noout-"));
+	const script = join(dir, "fake-agy.ts");
+	writeFileSync(
+		script,
+		`#!${process.execPath}
+const dec = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+	buf += dec.decode(chunk, { stream: true });
+	for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+		const line = buf.slice(0, i).trim();
+		buf = buf.slice(i + 1);
+		if (!line) continue;
+		const m = JSON.parse(line);
+		if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
+		else if (m.method === "session/new") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s-1", models: { currentModelId: "gemini-4-neon-low" } } }) + "\\n");
+		else if (m.method === "session/set_model") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
+		else if (m.method === "session/prompt") {
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "답변" } } } }) + "\\n");
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", used: 38105 } } }) + "\\n");
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } }) + "\\n");
+		}
+	}
+}
+`,
+	);
+	chmodSync(script, 0o755);
+	const prevAgy = process.env.DOTZ_AGY;
+	process.env.DOTZ_AGY = script;
+	stopAgyWarmPool();
+	try {
+		const r = await callModel("sys", "hello", { timeoutMs: 5000 });
+		expect(r.text).toBe("답변");
+		expect(r.inputTokens).toBe(38105);
+		expect(r.outputTokensReported).toBe(false);
+		const hubLog = readFileSync(join(DATA_DIR, "hub.log"), "utf8");
+		expect(hubLog).toContain("38105 in/? out");
+	} finally {
+		stopAgyWarmPool();
+		if (prevAgy === undefined) delete process.env.DOTZ_AGY;
+		else process.env.DOTZ_AGY = prevAgy;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

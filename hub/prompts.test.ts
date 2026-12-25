@@ -2053,3 +2053,55 @@ test("forwarding a new owner message to an already-receipted worker via send_mes
 	expect(announced).toHaveLength(2);
 	expect(announced[1]).toEqual({ target: "web", text: "진행 중인 작업에 전달했어요: 버그 수정", worker: "st_1", force: true });
 });
+
+test("onAnswer suppresses duplicates of a recent orphan reply without suppressing distinct normal prompts", () => {
+	const t = setup();
+	t.q.onAnswer("오펀으로 먼저 나간 답변입니다.");
+	expect(t.state.posts.map(p => [p.text, p.replyTo])).toEqual([["오펀으로 먼저 나간 답변입니다.", undefined]]);
+
+	t.startTurn("요청 1", { target: "web", replyTo: "m1", owner: true });
+	t.q.onAnswer("오펀으로 먼저 나간 답변입니다.");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(t.state.posts).toHaveLength(1);
+
+	t.startTurn("요청 2", { target: "web", replyTo: "m2", owner: true });
+	t.q.onAnswer("정확히 같은 답변 본문입니다.");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(t.state.posts).toHaveLength(2);
+
+	t.startTurn("요청 3", { target: "web", replyTo: "m3", owner: true });
+	t.q.onAnswer("정확히 같은 답변 본문입니다.");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(t.state.posts).toHaveLength(3);
+
+	t.q.onAnswer("정확히 같은 답변 본문입니다.");
+	expect(t.state.posts).toHaveLength(3);
+});
+
+test("answerUnasked suppresses trailing meta-confirmation after dotz_send unless loud or decision card", () => {
+	const t = setup();
+	t.startTurn("[lane report] 배포 완료");
+	t.q.sent("ch:100", "배포 완료 보고를 채널에 올렸어요.");
+	t.q.onAnswer("채널에 공유 완료했어요.");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(t.state.posts).toEqual([]);
+
+	t.startTurn("[lane report] 배포 질문");
+	t.q.sent("ch:100", "상태를 채널에 올렸어요.");
+	t.q.onAnswer("[ask] 프로덕션 배포를 진행할까요?");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(t.state.posts.map(p => [p.target, p.text])).toEqual([["web", "[ask] 프로덕션 배포를 진행할까요?"]]);
+
+	t.startTurn("[lane report] 배포 결정 카드");
+	t.q.sent("ch:100", "상태를 채널에 올렸어요.");
+	t.q.onAnswer("결정: 배포할까요?\n**1) 지금 배포**\n**2) 보류**");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(t.state.posts).toHaveLength(2);
+	expect(t.state.posts[1]!.target).toBe("web");
+});

@@ -17,6 +17,7 @@ export { askText, withRecipient } from "../features/reply-drafts/lib/flow.ts";
 import { libraryFile, listLibraries, rankLibrary } from "../features/reply-drafts/lib/library.ts";
 import { canAttach } from "../features/reply-drafts/lib/senders.ts";
 import { addStagedBytes, addStagedFile, cloudFile, cloudPlaceholder, EMPTY_FILE, fileDigest, removeStagedFile, resumeWantedFiles, retryWanted, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, stagedName, stageFiles, type StageOpts, TOTAL_LIMIT } from "../features/reply-drafts/lib/staged.ts";
+export { stagedName };
 import { claimFile, getDraft, getDraftView, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { type DraftApproval, type DraftFileIn, fileSizeText, parseDraftApproval } from "./draft-approval.ts";
 import { withLock } from "./file-lock.ts";
@@ -27,6 +28,7 @@ import { commentDraftOf, commentOriginalOf } from "./comments/gateway.ts";
 import type { CommentOriginal } from "./comments/original.ts";
 import { attachmentList, mailByKey } from "./mail.ts";
 import { draftEditBlock, emitDraftReply, sendHold } from "./draft-recipients.ts";
+import { reasonOf } from "./reply-reasons.ts";
 import { json } from "./routes-util.ts";
 
 const ensurePlugins = async (source: string): Promise<void> => {
@@ -180,7 +182,8 @@ export function mailOriginalOf(rec: DraftRec) {
 	return { kind: "mail" as const, key: rec.ref, from: mail?.from ?? rec.item.from, ...(mail?.to ? { to: mail.to } : {}), ...(mail?.cc ? { cc: mail.cc } : {}), date: mail?.at ?? rec.created, ...(mail?.subject || rec.item.subject ? { subject: mail?.subject ?? rec.item.subject } : {}), text: rec.item.text, html: !!mail?.html, attachments: mail ? attachmentList(mail) : [] };
 }
 
-export async function draftAttachRoute(req: Request, url: URL, ref: string, tail: string): Promise<Response> {
+export async function draftAttachRoute(req: Request, url: URL, ref: string, tail: string, isAgent = false): Promise<Response> {
+	if (tail === "files" && req.method === "POST" && isAgent) return json({ ok: false, code: "owner_only", error: reasonOf("owner_only").text }, 403);
 	const rec = getDraft(ref);
 	const editable = !!rec && rec.kind === "mail" && rec.status === "pending";
 	try {

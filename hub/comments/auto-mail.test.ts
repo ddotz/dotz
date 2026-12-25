@@ -200,13 +200,23 @@ describe("mail mark on the comment item", () => {
 		}
 	});
 
-	test("answered outside the app: the detached mail draft keeps showing 메일 초안 작성됨", async () => {
-		const t = setup({ source: { autoMail: true, mailApp: "mail" } });
+	test("answered outside the app: the detached mail draft keeps showing 메일 초안 작성됨, while noReply drops it", async () => {
+		const rows: RawComment[] = [raw("c1", ASKS)];
+		const t = setup({ source: { autoMail: true, mailApp: "mail" }, comments: rows });
 		await t.engine.collect({ force: true });
-		t.engine.noReply(t.id);
-		await t.engine.reconcile();
-		expect(t.engine.store.drafts()[0]).toMatchObject({ status: "answered", mailKept: "M1" });
+		rows.push({ ...raw("c1.r", "보내 드렸어요"), parent: "c1", author: "나", mine: true, at: NOW + 1000 });
+		await t.engine.collect({ force: true });
+		expect(t.engine.store.drafts()[0]).toMatchObject({ status: "answered", closedReason: "answered-on-platform", mailKept: "M1" });
 		expect(markOf(t).mail).toEqual({ state: "drafted", label: "메일 초안 작성됨" });
+
+		rmSync(dir, { recursive: true, force: true });
+		const t2 = setup({ source: { autoMail: true, mailApp: "mail" } });
+		await t2.engine.collect({ force: true });
+		t2.engine.noReply(t2.id);
+		await t2.engine.reconcile();
+		expect(t2.engine.store.drafts()[0]).toMatchObject({ status: "answered", closedReason: "dismissed" });
+		expect(t2.engine.store.drafts()[0]?.mailKept).toBeUndefined();
+		expect(markOf(t2).mail).toBeUndefined();
 	});
 
 	test("a comment without a linked mail has no mark", async () => {

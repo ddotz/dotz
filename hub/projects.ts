@@ -1,6 +1,6 @@
 // Stored project records (docs/layers.md §4): what the owner edited on a project page, keyed by the web's project key
 // (`ch:<id>` or `dir:<path>`). A record overrides the derived title and purpose; no file means today's behaviour.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, now, type SkillPackSpec, splitThinking, THINKING_LEVELS, writeAtomic } from "./config.ts";
 import * as discord from "./discord.ts";
@@ -30,12 +30,28 @@ const KEY = /^(ch:\d+|dir:.+)$/;
 const MAX_PURPOSE = 500;
 const file = () => join(DATA_DIR, "projects.json");
 
+let projectsCache: { path: string; stamp: string; data: Record<string, ProjectRecord> } | undefined;
+
 export function loadProjects(): Record<string, ProjectRecord> {
-	if (!existsSync(file())) return {};
+	const p = file();
+	let stamp: string;
 	try {
-		const j = JSON.parse(readFileSync(file(), "utf8"));
-		return j && typeof j.projects === "object" && j.projects ? j.projects : {};
+		const st = statSync(p, { bigint: true });
+		stamp = `${st.mtimeNs}:${st.size}`;
 	} catch {
+		projectsCache = undefined;
+		return {};
+	}
+	if (projectsCache && projectsCache.path === p && projectsCache.stamp === stamp) {
+		return structuredClone(projectsCache.data);
+	}
+	try {
+		const j = JSON.parse(readFileSync(p, "utf8"));
+		const data = j && typeof j.projects === "object" && j.projects ? (j.projects as Record<string, ProjectRecord>) : {};
+		projectsCache = { path: p, stamp, data };
+		return structuredClone(data);
+	} catch {
+		projectsCache = undefined;
 		return {};
 	}
 }
@@ -52,6 +68,7 @@ export function removeProject(key: string): boolean {
 	const all = loadProjects();
 	if (!(key in all)) return false;
 	delete all[key];
+	projectsCache = undefined;
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
 	return true;
 }
@@ -69,7 +86,10 @@ export function scrubProjectSkillPack(packName: string): void {
 			changed = true;
 		}
 	}
-	if (changed) writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
+	if (changed) {
+		projectsCache = undefined;
+		writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
+	}
 }
 
 // The project screen's list of next steps: kept in the project's info (hub/projectinfo.ts), which only a ch:<id> project has.
@@ -138,6 +158,7 @@ export function saveProject(input: Record<string, unknown>): { key: string; reco
 		}
 	}
 	all[key] = next;
+	projectsCache = undefined;
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
 	if (steps) setProjectNext(key, steps);
 	if (key.startsWith("ch:") && next.purpose) setSetupPurpose(key.slice(3), next.purpose);

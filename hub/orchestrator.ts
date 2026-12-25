@@ -93,7 +93,8 @@ export function createOrchestrator(opts: OrchOpts) {
 	const promptSync = createPromptSync(ps => save({ promptSync: ps }));
 	const episode = createErrorEpisode({ who, agent: "orchestrator", orch, ask: e => s.onError(e), notice: text => s.onNotice(text) });
 	const { markError, clearError } = episode;
-	const compaction = createCompaction({ who, orch, proc: () => s.proc, adapter: () => s.adapter, compactAt, instructions: compactInstructions, rotate, rotateWhenFree: () => (orch.status === "idle" ? rotate() : void (s.rotateWhenIdle = true)), restart: restartWhenFree, compacted: () => ((s.retainNext = s.asksNext = true), promptSync.onCompacted()), liveWorkers });
+	const tickMs = opts.keepalive ? Math.min(60_000, Math.max(5_000, (KEEPALIVE_TO_MS - KEEPALIVE_FROM_MS) / 2)) : 60_000;
+	const compaction = createCompaction({ who, orch, proc: () => s.proc, adapter: () => s.adapter, compactAt, instructions: compactInstructions, rotate, rotateWhenFree: () => (orch.status === "idle" ? rotate() : void (s.rotateWhenIdle = true)), restart: restartWhenFree, compacted: () => ((s.retainNext = s.asksNext = true), promptSync.onCompacted()), liveWorkers, tickMs });
 	const compacting = compaction.active;
 
 	let recoveryRef!: OrchRecovery;
@@ -159,7 +160,6 @@ export function createOrchestrator(opts: OrchOpts) {
 		killHard(s.proc);
 	}
 
-	const tickMs = opts.keepalive ? Math.min(60_000, Math.max(5_000, (KEEPALIVE_TO_MS - KEEPALIVE_FROM_MS) / 2)) : 60_000;
 	const start = createOrchSpawn({ opts, who, carriesAsks, tickMs, s, chosen, workersFor, saved, promptSync, stuck, nightly, recovery, readEvents, tick, armWatchdog, releaseHeld, markError });
 
 	const keepaliveSupported = (): boolean => Boolean(s.adapter?.caps.promptCacheKeepalive);
@@ -181,8 +181,12 @@ export function createOrchestrator(opts: OrchOpts) {
 			return;
 		}
 		checkAccountSoon();
-		if (s.rotating || s.restarting || orch.status === "rate-limited" || orch.ctx.compaction.state === "compacting") {
+		if (s.rotating || s.restarting || (s.stopping && s.proc) || orch.status === "rate-limited" || orch.ctx.compaction.state === "compacting") {
 			s.held.push({ text, header: owner });
+			if (s.stopping && s.proc) {
+				s.stopping = false;
+				s.restarting = true;
+			}
 			return void (owner && abortAhead(orch.ctx, compaction.port));
 		}
 		if (!s.proc) {
@@ -195,7 +199,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	}
 
 	function steer(text: string): boolean {
-		if (orch.status !== "working" || !s.proc || orch.ctx.compaction.state === "compacting" || s.rotating || s.restarting) return false;
+		if (orch.status !== "working" || !s.proc || orch.ctx.compaction.state === "compacting" || s.rotating || s.restarting || s.stopping) return false;
 		s.proc.send(text, "steer");
 		return true;
 	}
@@ -206,7 +210,11 @@ export function createOrchestrator(opts: OrchOpts) {
 			orch.stoppedBy = "owner";
 			orch.stoppedAt = now();
 		}
+		hold.cancel();
 		recovery.clearResume();
+		recovery.clearTransientTimer();
+		clearTimeout(s.errorHold);
+		s.errorHold = undefined;
 		clearTimeout(s.watchdog);
 		s.watchdog = undefined;
 		episode.cancelAsk();
@@ -284,7 +292,12 @@ export function createOrchestrator(opts: OrchOpts) {
 	function park(): boolean {
 		if (!s.proc || s.restarting || s.rotating) return false;
 		s.stopping = true;
+		hold.cancel();
+		recovery.clearTransientTimer();
+		clearTimeout(s.errorHold);
+		s.errorHold = undefined;
 		clearTimeout(s.watchdog);
+		s.watchdog = undefined;
 		killHard(s.proc);
 		return true;
 	}

@@ -1,6 +1,7 @@
 // HTTP routing of the hub: the install files, the identity check and the first part of the route chain; the rest is routes-settings.ts and routes-lanes.ts.
 // Split out of main.ts; the restart hooks come from main as plumbing, so this module never imports it.
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { boundedMap } from "./bounded.ts";
 import { dropAnsweredMailDraft } from "./draft-drop.ts";
 import { approvalRoute, webAnswer } from "./approval-wire.ts";
@@ -30,7 +31,7 @@ import { reconnectFromCard, reconnectWatch } from "./watch-reconnect.ts";
 import { isSettingsTarget } from "./app-settings.ts";
 import { markRead } from "./reads.ts";
 import { shownEvent } from "./owner-text.ts";
-import { activityItems, historyEvents, historyPage, locateMessage, ownerMessage, recentEvents, sentFiles, sseResponse } from "./events.ts";
+import { activityItems, broadcast, historyEvents, historyPage, locateMessage, ownerMessage, recentEvents, sentFiles, sseResponse } from "./events.ts";
 import { subagentLists } from "./activity.ts";
 import { cancelLaneWorker, type CancelResult, retryText, runningOmoWork, workConversation } from "./bgwork.ts";
 import { lastTurnActed, lastTurnEnd, lastTurnFailed, mailConversation, openTodos, runIntent, runState, stallStep, workConversationRuns, type RunState, type StallMemo } from "./runstate.ts";
@@ -82,6 +83,13 @@ import { ptyRoute } from "./pty.ts";
 import { desk } from "./remote-desktop.ts";
 import { listedFileRoute } from "./listed-files.ts";
 import { routeApps } from "./routes-apps.ts";
+import { routeSpaces, routeVisualPreview } from "./routes-spaces.ts";
+import { routeNetworkOwner, routeNetworkPublic } from "./routes-network.ts";
+import { listContacts } from "./net-contacts.ts";
+import { listThreads } from "./net-a2a.ts";
+import { trackTimer } from "./shutdown.ts";
+import { callModel } from "./outlang.ts";
+import { ledger } from "./ledger.ts";
 import { routeLanes } from "./routes-lanes.ts";
 import { escalations } from "./escalate.ts";
 import { routeNotices } from "./routes-notices.ts";
@@ -89,6 +97,7 @@ import { addInputDiag } from "./input-diag.ts";
 import { routeSettings } from "./routes-settings.ts";
 import { routeMail, unrepliedMailList } from "./routes-mail.ts";
 import { routeSend, viaOf } from "./routes-send.ts";
+import { reasonOf } from "./reply-reasons.ts";
 import { commentsRoute } from "./comments/gateway.ts";
 import { userApp } from "./user-apps.ts";
 import { proxyMatch, proxyRequest } from "./app-proxy.ts";
@@ -154,10 +163,12 @@ export function startStallSweep(nudge: (conversation: string, r: RunState) => vo
 	const told = boundedMap<string, StallMemo>(500);
 	const timer = setInterval(() => {
 		try {
-			const runs = stateRuns(), now = Date.now();
-			// sessions too: acme-loss-review on the Mac mini (2026-10-29 01:53Z) ended a turn with a [run] report and 13 tasks open, and
-			// nothing woke it (a [run] report stays on disk)
-			const keys = ["main", ...convs.conversations().filter(c => convs.live(c)).map(c => c.primary), ...[...lanes.values()].filter(l => !!l.proc && !laneClosed(l)).map(l => `lane:${l.name}`)];
+			const liveConvs = convs.conversations().filter(c => convs.live(c));
+			const liveLanes = [...lanes.values()].filter(l => !!l.proc && !laneClosed(l));
+			const anyIdle = orch.status === "idle" || liveConvs.some(c => c.o.orch.status === "idle") || liveLanes.some(l => l.status === "idle");
+			if (!anyIdle) return;
+			const runs = stateRuns(undefined, undefined, { liveOnly: true }), now = Date.now();
+			const keys = ["main", ...liveConvs.map(c => c.primary), ...liveLanes.map(l => `lane:${l.name}`)];
 			for (const k of keys) {
 				const r = runs[k], step = r && stallStep(r, now, told.get(k) ?? { at: [] });
 				if (step) told.set(k, step.memo);
@@ -170,6 +181,7 @@ export function startStallSweep(nudge: (conversation: string, r: RunState) => vo
 		}
 	}, 30_000);
 	timer.unref();
+	trackTimer("stall sweep", timer);
 }
 type ConvWork = { conv: ReturnType<typeof convs.conversations>[number]; list: ReturnType<typeof bgWork.list> };
 function liveConvWorks(): Map<string, ConvWork> {
@@ -178,7 +190,7 @@ function liveConvWorks(): Map<string, ConvWork> {
 	return works;
 }
 // The run state of every conversation (/api/state `runs`): what each session is doing, and when it is idle with plan tasks left, why.
-function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = bgWork.list()): Record<string, RunState> {
+function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = bgWork.list(), opts?: { liveOnly?: boolean }): Record<string, RunState> {
 	const nowMs = Date.now();
 	const running = works.filter(w => w.status === "running");
 	const deferred = queue.deferredOpen();
@@ -220,6 +232,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 	});
 	const lanesOut: Record<string, RunState> = {};
 	for (const lane of lanes.values()) {
+		if (opts?.liveOnly && (!lane.proc || laneClosed(lane) || lane.status === "exited")) continue;
 		const source = `lane:${lane.name}`, items = activityItems(source), live = lane.status !== "exited" || Boolean(lane.proc);
 		const workers = live ? runningOmoWork(lane.sessionFile) : [];
 		lanesOut[source] = runState({
@@ -273,9 +286,32 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 	}
 	// A mail conversation with no session of its own: the worker its owner message was deferred to is its run state (a thread target
 	// and the mail key name the same conversation). Peer snapshots show the same lines, so the other computer's mail is not silent.
-	const mailRuns = workConversationRuns(works, t => mailConversation(t, thread => mailByThread(thread)?.key));
+	const mailRuns = opts?.liveOnly ? {} : workConversationRuns(works, t => mailConversation(t, thread => mailByThread(thread)?.key));
 	return { main, ...lanesOut, ...mailRuns, ...convOut };
 }
+
+function networkPendingCount(dataDir = DATA_DIR): number {
+	if (!existsSync(join(dataDir, "network"))) return 0;
+	const pendingContacts = listContacts(dataDir).filter(c => c.status === "pending_in").length;
+	const pendingThreads = listThreads(dataDir).filter(t => t.pending?.status === "open").length;
+	return pendingContacts + pendingThreads;
+}
+
+function stateResponse(req: Request, url: URL): Response {
+	const convWorks = liveConvWorks(), mainWorks = bgWork.list(), summary = laneSummary();
+	const baseJson = JSON.stringify({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(summary, discord.channels), runs: stateRuns(convWorks, mainWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), networkPending: networkPendingCount(), work: mainWorks, convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks, summary, mainWorks), web_build: webBuild(), desk: desk.summary() });
+	const etag = `W/"${createHash("sha1").update(baseJson).digest("base64url").slice(0, 16)}"`;
+	const inm = req.headers.get("if-none-match");
+	if (inm && inm.split(",").some(raw => { const t = raw.trim(); return t === "*" || t === etag || t === etag.slice(2); })) {
+		return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
+	}
+	return new Response(`${baseJson.slice(0, -1)},"work_now":${Date.now()}}`, { status: 200, headers: { "Content-Type": "application/json", ETag: etag, "Cache-Control": "no-cache" } });
+}
+
+export const netAutoReply = {
+	callModel: (system: string, text: string, opts?: { timeoutMs?: number }) => callModel(system, text, opts),
+	ledgerItems: () => ledger.list().map(x => ({ due: x.due, state: x.state })),
+};
 // The app conversations whose own session runs (/api/state `convs`, 홈 지금 진행 중 in 08-home.js): the mail's subject as its title
 // (the page may not have loaded the mail list) and the background workers that session runs now, listed under its row.
 function stateConvs(convWorks: Map<string, ConvWork> = liveConvWorks()): { target: string; name?: string; work: ReturnType<typeof bgWork.list> }[] {
@@ -361,7 +397,9 @@ export { applyMailStates, mailOriginal, mailSyncDeps } from "./routes-mail.ts";
 setReplyBot((to, text, agent) => deliverAnswer({ to, text, picks: [], notice: "", login: agent ? AGENT_AUTHOR : "local" }));
 
 const agentKakaoOwnerOnly = (req: Request, url: URL, peer: string): Response | undefined =>
-	req.method === "POST" && /^\/api\/kakao\/chat\/[^/]+\/(send|ask\/drop)$/.test(url.pathname) && agentCall(req, peer) ? json({ ok: false, code: "owner_only", error: "오너만 할 수 있어요" }, 403) : undefined;
+	((req.method === "POST" && /^\/api\/kakao\/chat\/[^/]+\/(send|ask\/drop|no-reply)$/.test(url.pathname)) || (req.method === "DELETE" && /^\/api\/kakao\/chat\/[^/]+\/no-reply$/.test(url.pathname))) && agentCall(req, peer)
+		? json({ ok: false, code: "owner_only", error: reasonOf("owner_only").text }, 403)
+		: undefined;
 
 let manifestMemo: { key: string; body: string } | undefined;
 function manifestBody(file: string): string {
@@ -502,6 +540,14 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		const tailnet = await entryHost(req, srv?.port ?? PORT, tailnetName, webAccess.hostname()); if (tailnet instanceof Response) return tailnet;
 		const pub = publicPreambleRoute(req, url, tailnet);
 		if (pub) return pub;
+		const netPub = await routeNetworkPublic(req, url, {
+			dataDir: DATA_DIR,
+			broadcast,
+			defaultName: NAME,
+			remoteKey: srv?.requestIP(req)?.address,
+			autoReply: netAutoReply,
+		});
+		if (netPub) return netPub;
 		const devices = webAccess.devices();
 		const cfAccess = webAccess.cfAccess();
 		const pairing = await devices?.pairRoute(req, url, cfAccess ? r => cfAccess.verifyRequest(r) : undefined);
@@ -583,12 +629,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		const workerAct = req.method === "POST" ? /^\/api\/workers\/([\w.~-]{1,80})\/(cancel|retry)$/.exec(url.pathname) : null;
 		if (workerAct) return workerActionRoute(req, url, peer, workerAct[1]!, workerAct[2]!);
 		if (req.method === "POST" && url.pathname === "/api/gateway/restart") return json({ ok: true, output: restartGateway({ auto: (await body(req)).now !== true }) });
-		if (url.pathname === "/api/state") {
-			const convWorks = liveConvWorks();
-			const mainWorks = bgWork.list();
-			const summary = laneSummary();
-			return json({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(summary, discord.channels), runs: stateRuns(convWorks, mainWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), work: mainWorks, convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks, summary, mainWorks), work_now: Date.now(), web_build: webBuild(), desk: desk.summary() });
-		}
+		if (url.pathname === "/api/state") return stateResponse(req, url);
 		maybeSyncCardFiles(req, url);
 		if (req.method === "GET" && url.pathname === "/api/notices") return json({ ...listNotices(Number(url.searchParams.get("limit") ?? 100), true), gone: dismissedAlertAts() });
 		if (req.method === "GET" && url.pathname === "/api/monitors") return json({ items: listMonitors() });
@@ -607,6 +648,31 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		}
 		const appsResponse = await routeApps(req, url, unrepliedMailList);
 		if (appsResponse) return appsResponse;
+		const isAgent = agentCall(req, peer);
+		const spacesResponse = await routeSpaces(req, url, {
+			dataDir: DATA_DIR,
+			broadcast,
+			fileRoots,
+			listedFiles: sentFiles,
+			actor: callerLogin(req, peer),
+			isAgent,
+			historyOf: (target, limit = 30) =>
+				historyEvents(target, limit)
+					.filter(e => typeof e.text === "string" && e.text.trim().length > 0)
+					.map(e => ({ role: e.kind === "message" || e.kind === "lane_message" ? "owner" : "assistant", text: e.text, ts: e.ts })),
+			ledgerItems: () => ledger.list().map(x => ({ id: x.id, what: x.what, due: x.due, next: x.next, state: x.state })),
+		});
+		if (spacesResponse) return spacesResponse;
+		const visualPreview = await routeVisualPreview(req, url, { dataDir: DATA_DIR, fileRoots, listedFiles: sentFiles });
+		if (visualPreview) return visualPreview;
+		const netOwner = await routeNetworkOwner(req, url, {
+			dataDir: DATA_DIR,
+			broadcast,
+			defaultName: NAME,
+			isAgent,
+			autoReply: netAutoReply,
+		});
+		if (netOwner) return netOwner;
 		const noticesResponse = await routeNotices(req, url, agentCall(req, peer));
 		if (noticesResponse) return noticesResponse;
 		// The phone's input diagnostic reports itself here (web/js/34-input-diag.js): known fields only, into a capped file under the data dir.
@@ -645,7 +711,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			if (r.ok && r.moved) mailOpened(r.target);
 			return json(r, r.ok ? 200 : 400);
 		}
-		const mailResponse = await routeMail(req, url, { peer, mailDeps, mailReconcile });
+		const mailResponse = await routeMail(req, url, { peer, isAgent, mailDeps, mailReconcile });
 		if (mailResponse) return mailResponse;
 		if (url.pathname === "/api/events") return sseResponse(req.headers.get("last-event-id") ?? url.searchParams.get("last"), req.signal);
 		if (req.method === "GET" && url.pathname === "/api/history") {
@@ -710,7 +776,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 				return fail(error);
 			}
 		}
-		const subResponse = (await routeSend(req, url, parts, { peer })) ?? (await commentsRoute(req, url, parts)) ?? (await igDmRoute(req, url, parts)) ?? agentKakaoOwnerOnly(req, url, peer) ?? (await kakaoRoute(req, url, parts)) ?? (await routeSettings(req, url, parts)) ?? (await routeLanes(req, url, parts, agentCall(req, peer)));
+		const subResponse = (await routeSend(req, url, parts, { peer })) ?? (await commentsRoute(req, url, parts, isAgent)) ?? (await igDmRoute(req, url, parts)) ?? agentKakaoOwnerOnly(req, url, peer) ?? (await kakaoRoute(req, url, parts, isAgent)) ?? (await routeSettings(req, url, parts)) ?? (await routeLanes(req, url, parts, isAgent));
 		if (subResponse) return subResponse;
 		return new Response("not found", { status: 404 });
 	};

@@ -697,7 +697,7 @@ export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: 
 	}
 	const attachWarn = draftAttachIssues(d);
 	const issues = v.verdict === "send" ? attachWarn : [];
-	const owned = v.verdict === "send-as-is" && attachWarn.length === 0 && !d.libraryMiss ? { anyRecipient: true as const } : {};
+	const owned = v.verdict === "send-as-is" ? { anyRecipient: true as const } : {};
 	// Only a chosen file still on its way (and nothing else wrong) is `file_pending`, which code may retry; any other mismatch waits for the owner.
 	if (issues.length) return { ok: false, text: `${ATTACH_REFUSED} ${issues.join(" · ")}. ${ATTACH_AS_IS_HINT}`, sent: "no", ...(issues.length === 1 && pendingFiles.length ? { code: "file_pending" } : { code: "attach_mismatch", vars: { issues: issues.join(" · ") } }) };
 	const found = readCheck(d, owned).refuse;

@@ -90,30 +90,44 @@ function stateRenderErr(e) {
   fetch("/api/input-diag", { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true, body: JSON.stringify({ app: typeof WEB_BUILD === "string" ? WEB_BUILD : "", entries: [entry] }) })
     .catch(err => console.warn("state-err report", err));
 }
-// S (the /api/state answer) is written only here: whole replacement or a merge of fields into the current one (nothing before the first answer).
-function stateSet(next) { S = next; }
+let stateEtag = "", stateInflight = null;
+function stateSet(next) { S = next; stateEtag = ""; }
 function stateMerge(part) { if (S) Object.assign(S, part); }
-async function refreshState() {
-  try {
-    const slow = setTimeout(() => setConn(false), STATE_WAIT_MS - 2000);
-    try { S = await api("/api/state?limit=0"); } finally { clearTimeout(slow); }
-  } catch (e) { reachNote("state", e instanceof TypeError); setConn(false); return; }
-  reachNote("state", false);
-  try {
-    S.work_skew = (S.work_now || Date.now()) - Date.now();
-    setConn(true);
-    webBuildCheck(S.web_build);
-    ntSync(S);
-    if (S.name && S.name !== botName) { botName = S.name; setBrand(); if (current === "home") $("#title").textContent = botName; if (ts(target).hLoaded) renderAll(); }
-    if (endedNow(target)) endedLeave();
-    noteStatus(); paintAuth(); paintDecision(); paintOrchError(); paintPause(); paintRunState();
-    renderBars(); renderWorking(); paintSysLines(); updateComposerMeta(); dskPaint();
-    if (pmShown()) pmPaint();
-    if (current === "home") renderHome();
-    if (current === "settings") renderSettings();
-    loadContext(true);
-    snapHomeSoon();
-  } catch (e) { stateRenderErr(e); }
+function refreshState() {
+  if (stateInflight) return stateInflight;
+  const run = (async () => {
+    let meta;
+    try {
+      const slow = setTimeout(() => setConn(false), STATE_WAIT_MS - 2000);
+      try { meta = await api("/api/state?limit=0", "GET", undefined, 0, false, { etag: stateEtag, withMeta: true }); } finally { clearTimeout(slow); }
+    } catch (e) { reachNote("state", e instanceof TypeError); setConn(false); return; }
+    reachNote("state", false);
+    if (meta && meta.notModified) {
+      if (meta.etag) stateEtag = meta.etag;
+      setConn(true);
+      return;
+    }
+    const next = meta && "data" in meta ? meta.data : meta;
+    if (meta && meta.etag) stateEtag = meta.etag;
+    S = next;
+    try {
+      S.work_skew = (S.work_now || Date.now()) - Date.now();
+      setConn(true);
+      webBuildCheck(S.web_build);
+      ntSync(S);
+      if (S.name && S.name !== botName) { botName = S.name; setBrand(); if (current === "home") $("#title").textContent = botName; if (ts(target).hLoaded) renderAll(); }
+      if (endedNow(target)) endedLeave();
+      noteStatus(); paintAuth(); paintDecision(); paintOrchError(); paintPause(); paintRunState();
+      renderBars(); renderWorking(); paintSysLines(); updateComposerMeta(); dskPaint();
+      if (pmShown()) pmPaint();
+      if (current === "home") renderHome();
+      if (current === "settings") renderSettings();
+      loadContext(true);
+      snapHomeSoon();
+    } catch (e) { stateRenderErr(e); }
+  })().finally(() => { if (stateInflight === run) stateInflight = null; });
+  stateInflight = run;
+  return run;
 }
 let stateTimer;
 const scheduleState = () => { clearTimeout(stateTimer); stateTimer = setTimeout(refreshState, 800); };

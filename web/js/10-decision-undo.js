@@ -4,7 +4,7 @@ const dcStNode = (dc, st) => (st ? el("div", { class: "dc-st", role: "status", t
 async function dcReopen(nd) {
   try {
     if (nd.pc) await pqNotice(nd, "notice", { op: "reopen", id: String(nd.id) });
-    else { const r = await api("/api/notices/reopen", "POST", { ids: [String(nd.id)] }); ntApply(null, r.unread); await loadNotices(); }
+    else { const r = await api("/api/notices/reopen", "POST", { ids: [String(nd.id)] }); if (nd.decision) dcForget(nd.decision.to, nd.id); ntApply(null, r.unread); await loadNotices(); paintDecision(); }
     toast(TX("decision.toast.restored"));
   } catch (e) { toast(e.message, true); }
 }
@@ -30,7 +30,7 @@ function dcHoldFailed(n, h) {
   if (NT_HOLD_TOLD.has(told)) return;
   NT_HOLD_TOLD.add(told);
   const opt = h.n === undefined ? null : (n.decision.options || []).find(o => o.n === h.n) || null;
-  dcForget(n.decision.to);
+  dcForget(n.decision.to, n.id);
   if (h.note) ntGiveBack(n, h);
   if (!dcGoneFail(n, { data: { code: h.code } }, opt, h.note) || !(NS.node && String(NS.id) === String(n.id))) toast(TX("decision.hold_failed", { title: ntShort(ntPlain(n.title), 24), error: h.error }), true);
   setTimeout(() => { ntSheetPaint(); paintDecision(); });
@@ -45,7 +45,7 @@ async function dcUnhold(n, sheet) {
   try {
     const r = await api(`/api/notices/${enc(id)}/unhold`, "POST", {});
     NT_HOLD.delete(id);
-    dcForget(n.decision.to);
+    dcForget(n.decision.to, n.id);
     ntApply(r.item, r.unread);
     if (r.back) ntGiveBack(ntById(id) || n, r.back);
     paintDecision();

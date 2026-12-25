@@ -1,6 +1,7 @@
 // HTTP routes that send: /api/message (with its client-id retry memory), /api/queue, /api/fallback-spend, /api/conv-sessions and /api/send.
 // Split out of routes.ts, called there at the same place of the chain; the function answers undefined for every path that is not its own.
-import { log } from "./config.ts";
+import { DATA_DIR, log } from "./config.ts";
+import { secretIn } from "./secret-scan.ts";
 import { msg } from "./i18n.ts";
 import { keyFileOk, spendOnKey } from "./fallback.ts";
 import { parseCommand } from "./control.ts";
@@ -43,6 +44,52 @@ export function reanswerRefusal(replyTo: unknown, isAnswered: (id: string) => bo
 	return `${replyTo} was already answered; a second reply to it reads as a late, lost answer. Send news about it without reply_to, or send nothing if it adds nothing.`;
 }
 // The last web sends by client id, with the answer each got (POST /api/message `cid`). Set before the send so a double tap in flight is a retry too.
+const flatCtx = (v: unknown, max: number): string =>
+	typeof v === "string" ? v.replace(/[\x00-\x1f\x7f\s]+/g, " ").trim().slice(0, max) : "";
+
+const posInt = (v: unknown, max = 10_000): number | undefined => {
+	const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+	return Number.isInteger(n) && n >= 1 && n <= max ? n : undefined;
+};
+
+const SPACE_ID_CTX_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const VISUAL_KIND_RE = /^[a-z0-9_-]{1,24}$/i;
+
+function activeSpaceLine(raw: unknown): string | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const r = raw as Record<string, unknown>;
+	const id = flatCtx(r.id, 64);
+	if (!id || !SPACE_ID_CTX_RE.test(id)) return undefined;
+	const title = flatCtx(r.title, 80);
+	const sub = flatCtx(r.subContext, 120);
+	return [
+		`[active_space] id=${id}`,
+		...(title ? [`title="${title.replace(/"/g, "'")}"`] : []),
+		...(sub ? [`context="${sub.replace(/"/g, "'")}"`] : []),
+	].join(" ");
+}
+
+function visualContextLine(raw: unknown): string | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const r = raw as Record<string, unknown>;
+	const kind = flatCtx(r.kind, 24).toLowerCase();
+	if (!kind || !VISUAL_KIND_RE.test(kind)) return undefined;
+	const path = flatCtx(r.path, 300);
+	const title = flatCtx(r.title, 100);
+	if (!path && !title) return undefined;
+	const slide = posInt(r.slide);
+	const total = posInt(r.total ?? r.totalSlides);
+	const section = flatCtx(r.section, 120);
+	const slidePart = slide ? `slide=${total && total >= slide ? `${slide}/${total}` : String(slide)}` : "";
+	return [
+		`[visual_context] kind=${kind}`,
+		...(title ? [`title="${title.replace(/"/g, "'")}"`] : []),
+		...(path ? [`path="${path.replace(/"/g, "'")}"`] : []),
+		...(slidePart ? [slidePart] : []),
+		...(section ? [`section="${section.replace(/"/g, "'")}"`] : []),
+	].join(" ");
+}
+
 const sentCids = new Map<string, unknown>();
 const rememberCid = (cid: string, answer: unknown): void => {
 	sentCids.set(cid, answer);
@@ -95,7 +142,8 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 		// The queue sends to the main conversation when the turn ends; a project message goes in now (intake merges a burst).
 		// The web's computer chip (docs/fleet.md): the main chat's next turn names the computer the owner picked; any other conversation ignores it.
 		const computer = lane || project || mail || settings || conv ? undefined : await activeFleetLaunch()?.pickable(b.computer);
-		const turnRefs = computer ? [...refs, msg().fleetPicked(computer)] : refs;
+		const ctxRefs = [activeSpaceLine(b.activeSpace), visualContextLine(b.visualContext)].filter((x): x is string => Boolean(x));
+		const turnRefs = [...refs, ...ctxRefs, ...(computer ? [msg().fleetPicked(computer)] : [])];
 		if (mode === "queue" && !project && !mail && !conv && (lane ? lanes.has(lane) : !parseCommand(text) && !authHeld("web")) && (lane ? lanes.get(lane)?.status === "working" : orch.status === "working")) {
 			const item = enqueue(lane ? `lane:${lane}` : "main", [reply ? replyLine(reply) : "", text, files.length ? attachmentLines(files) : "", elements.length ? pickedLines(elements) : "", ...turnRefs].filter(Boolean).join("\n"), login, cid || undefined);
 			if (cid) rememberCid(cid, { ok: true, queued: item });
@@ -198,7 +246,10 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 		const laneForCh = chId ? Object.entries(discord.channels.lanes).find(([, cid]) => cid === chId)?.[0] : undefined;
 		const target = chId ? (discord.fixedConversation(chId) ?? (chId === discord.channels.dm ? "dm" : laneForCh ? `lane:${laneForCh}` : rawTarget)) : rawTarget;
 		// Text for the owner only: a brief to a session (lane:<name>) may quote the listed words to forbid them.
-		const banned = target.startsWith("lane:") ? [] : bannedHits(String(b.text ?? ""));
+		const rawText = String(b.text ?? "");
+		const leaked = secretIn(rawText, { dataDir: DATA_DIR });
+		if (leaked) return json({ delivered: false, reason: `Blocked by dotz: message ${leaked}. Read secrets from ~/.dotz/secrets at run time instead of pasting values.` }, 422);
+		const banned = target.startsWith("lane:") ? [] : bannedHits(rawText);
 		if (banned.length) return json({ error: bannedNote(banned) }, 422);
 		const unattached = target.startsWith("lane:") ? undefined : attachNote(String(b.text ?? ""));
 		if (unattached) return json({ delivered: false, reason: unattached });

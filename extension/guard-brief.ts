@@ -1,9 +1,10 @@
 // Worker brief checks, split out of guard.ts (pure functions; the configuration is always passed in): done-condition, size and
 // fence limits, the answer/context budget line, isolation roots, project and folder-rule footers, and the worker model pin.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { secretIn } from "./guard-net.ts";
 import { DEFAULT_LOOKUP_MODEL, dataDir, type GuardConfig, omoProviderName } from "./guard-config.ts";
 
 const WRITING_AGENTS = new Set(["task", "sonic"]);
@@ -29,13 +30,59 @@ function longestFence(text: string): number {
 	return longest;
 }
 
-// The git toplevel of `cwd`, "" outside a repo.
-export function gitTop(cwd: string): string {
+const GIT_CACHE_TTL_MS = 2_000;
+const gitTopCache = new Map<string, { at: number; stamp: string; value: string }>();
+const rootsCache = new Map<string, { at: number; stamp: string; value: string[] }>();
+
+function statMtime(p: string): number {
 	try {
-		return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
+		return statSync(p).mtimeMs;
 	} catch {
-		return "";
+		return -1;
 	}
+}
+
+function findGitStamp(cwd: string, includeWorktrees: boolean): string {
+	let dir = resolve(cwd);
+	for (;;) {
+		const dotGit = join(dir, ".git");
+		const m = statMtime(dotGit);
+		if (m >= 0) {
+			try {
+				if (statSync(dotGit).isFile()) {
+					const raw = readFileSync(dotGit, "utf8");
+					const gitDirRel = /^gitdir:\s*(.+)$/m.exec(raw)?.[1]?.trim();
+					const gitDir = gitDirRel ? resolve(dir, gitDirRel) : dotGit;
+					const wt = includeWorktrees ? `:${statMtime(join(gitDir, "worktrees"))}:${statMtime(join(dirname(gitDir), "worktrees"))}` : "";
+					return `${dir}:${m}:${statMtime(join(gitDir, "HEAD"))}${wt}`;
+				}
+				const wt = includeWorktrees ? `:${statMtime(join(dotGit, "worktrees"))}` : "";
+				return `${dir}:${m}:${statMtime(join(dotGit, "HEAD"))}${wt}`;
+			} catch {
+				return `${dir}:${m}`;
+			}
+		}
+		const parent = dirname(dir);
+		if (parent === dir) return `none:${statMtime(cwd)}`;
+		dir = parent;
+	}
+}
+
+export function gitTop(cwd: string): string {
+	const key = resolve(cwd);
+	const stamp = findGitStamp(key, false);
+	const now = Date.now();
+	const hit = gitTopCache.get(key);
+	if (hit && hit.stamp === stamp && now - hit.at < GIT_CACHE_TTL_MS) return hit.value;
+	let value = "";
+	try {
+		value = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
+	} catch {
+		value = "";
+	}
+	if (gitTopCache.size >= 64) gitTopCache.clear();
+	gitTopCache.set(key, { at: now, stamp, value });
+	return value;
 }
 const real = (p: string) => {
 	try {
@@ -59,14 +106,23 @@ export function shouldIsolate(top: string, unavailable: boolean, home = dataDir(
 // (a lane worktree's brief still names the main checkout). omp copies the repo but does not remap absolute paths, so a
 // brief with /abs/repo/file makes the worker edit the real repo (onboard-perms lane, 2026-10-17).
 export function checkoutRoots(cwd: string): string[] {
+	const key = resolve(cwd);
+	const stamp = findGitStamp(key, true);
+	const now = Date.now();
+	const hit = rootsCache.get(key);
+	if (hit && hit.stamp === stamp && now - hit.at < GIT_CACHE_TTL_MS) return hit.value;
+	let value: string[] = [];
 	try {
 		const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 5_000 }).trim();
 		const list = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5_000 });
 		const main = list.split("\n").find(line => line.startsWith("worktree "))?.slice(9) ?? "";
-		return [...new Set([top, main].filter(Boolean))].sort((a, b) => b.length - a.length);
+		value = [...new Set([top, main].filter(Boolean))].sort((a, b) => b.length - a.length);
 	} catch {
-		return [];
+		value = [];
 	}
+	if (rootsCache.size >= 64) rootsCache.clear();
+	rootsCache.set(key, { at: now, stamp, value });
+	return value;
 }
 
 export function relativizeRoots(text: string, roots: string[]): string {
@@ -81,9 +137,12 @@ export function relativizeRoots(text: string, roots: string[]): string {
 /** What is wrong with one worker brief (`label` names it): no done-condition, longer than the limit, or a pasted code block over the fence limit. */
 export function briefProblems(label: string, brief: string, context: string, g: GuardConfig): string[] {
 	const problems: string[] = [];
-	if (!hasDoneCondition(`${brief}\n${context}`)) problems.push(`${label} has no observable done-condition (add an "Acceptance:" or "Done when:" line)`);
+	const combined = `${brief}\n${context}`;
+	if (!hasDoneCondition(combined)) problems.push(`${label} has no observable done-condition (add an "Acceptance:" or "Done when:" line)`);
 	if (brief.length + context.length > g.max_brief_chars) problems.push(`${label} brief is ${brief.length + context.length} chars; pass paths instead of pasted contents (limit ${g.max_brief_chars})`);
-	if (longestFence(`${brief}\n${context}`) > g.max_fence_lines) problems.push(`${label} pastes a code block over ${g.max_fence_lines} lines; pass the path and line range instead`);
+	if (longestFence(combined) > g.max_fence_lines) problems.push(`${label} pastes a code block over ${g.max_fence_lines} lines; pass the path and line range instead`);
+	const leaked = secretIn(combined, { dataDir: dataDir() });
+	if (leaked) problems.push(`${label} ${leaked}; pass the file path in ~/.dotz/secrets instead of pasting values`);
 	return problems;
 }
 
@@ -153,7 +212,15 @@ function folderRules(brief: string, cwd: string): string[] {
 	return [...found].map(file => `${FOLDER_RULES_MARKER}${file}):\n${readFileSync(file, "utf8").trim()}`);
 }
 
-// Appends the footers to each brief in place (both task shapes: OmO `prompt`, omp `tasks[].task`), once.
+export const BROWSER_TEST_MARKER = "[orchestrator-guard: browser-testing]";
+const BROWSER_TEST_NEED =
+	/\b(?:playwright|puppeteer|screenshot|headless|browser\s*(?:test|check|qa|verif)|ui\s*(?:test|check|qa|verif)|e2e|visual\s*(?:check|verif|qa)|aside\s+repl)\b|스크린샷|브라우저\s*(?:테스트|확인|검증)|화면\s*(?:확인|검증|테스트)|UI\s*(?:확인|검증|테스트)/i;
+const BROWSER_TEST_LINE = `${BROWSER_TEST_MARKER} Run browser/UI/screenshot checks headless or in an unfocused tab, close every tab/page you open, never raise or focus the owner's windows, never send OS keystrokes, and never launch Google Chrome.app.`;
+
+export function browserTestingFooter(brief: string): string | undefined {
+	return BROWSER_TEST_NEED.test(brief) ? BROWSER_TEST_LINE : undefined;
+}
+
 export function addProjectFooter(input: any, conv = process.env.DOTZ_CONV, cwd = "", data = dataDir()): void {
 	const context = typeof input?.context === "string" ? input.context : "";
 	for (const item of Array.isArray(input?.tasks) ? input.tasks : [input]) {
@@ -162,7 +229,8 @@ export function addProjectFooter(input: any, conv = process.env.DOTZ_CONV, cwd =
 		const brief = `${item[field]}\n${context}`;
 		const project = item[field].includes(PROJECT_MARKER) ? undefined : projectFooter(brief, conv, cwd, data);
 		const folders = item[field].includes(FOLDER_RULES_MARKER) ? [] : folderRules(brief, cwd);
-		for (const footer of [...(project ? [project] : []), ...folders]) item[field] = `${item[field]}\n\n${footer}`;
+		const browser = item[field].includes(BROWSER_TEST_MARKER) ? undefined : browserTestingFooter(brief);
+		for (const footer of [...(project ? [project] : []), ...folders, ...(browser ? [browser] : [])]) item[field] = `${item[field]}\n\n${footer}`;
 	}
 }
 
@@ -183,6 +251,8 @@ export function checkOmoTaskInput(input: any, isolate = true, roots: string[] = 
 		if (!DONE_MARKER.test(brief)) problems.push(`${label} has no observable done-condition (add an "Acceptance:" or "Done when:" line)`);
 		if (brief.length > g.max_brief_chars) problems.push(`${label} brief is ${brief.length} chars; pass paths instead of pasted contents (limit ${g.max_brief_chars})`);
 		if (longestFence(brief) > g.max_fence_lines) problems.push(`${label} pastes a code block over ${g.max_fence_lines} lines; pass the path and line range instead`);
+		const leaked = secretIn(brief, { dataDir: dataDir() });
+		if (leaked) problems.push(`${label} ${leaked}; pass the file path in ~/.dotz/secrets instead of pasting values`);
 	});
 	if (problems.length) return { reason: `Worker brief rejected by the guard (worker-brief rules):\n- ${problems.join("\n- ")}\nRewrite the task call and retry.` };
 	const writes = (item: any) => !OMO_READ_ONLY.test(String(item?.subagent_type ?? ""));

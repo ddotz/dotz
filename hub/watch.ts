@@ -59,7 +59,7 @@ export type Watch = {
 		hash?: string; last?: string; fails: number; failAlertAt?: number; failAlerts?: number; failSince?: number; recoveredAt?: number; lastRun?: string; lastOk?: string; lastChanged?: boolean; refreshedAt?: number;
 		skipAt?: number; skipAlerts?: number;
 		kind?: string; kindFails?: number; nextAt?: number; paused?: string; approvalAskedAt?: number;
-		reloginAt?: number; lifeMs?: number; // the last sign-in the gateway did itself, and the shortest session it has seen live
+		reloginAt?: number; lifeMs?: number; lostStreak?: number; okStreak?: number;
 		rejected?: number; // sign-ins the site rejected since the login last held: after 2 the gateway never types it again (accounts lock)
 		twoFactor?: boolean; // the site asked for a second factor: its form is never submitted again without the owner's yes (a submit may send the push)
 		healing?: { at: number; tries: number }; // a heal turn is out for the check script (hub/watch-heal.ts): failing runs only count until it is checked again
@@ -262,18 +262,12 @@ function approved(w: Watch): boolean {
 	return false;
 }
 
-// Login keeping in the owner's Aside browser, no model calls. A REPL fetch sends the stored cookies (enough to check
-// the login and to extend server-side sliding sessions) but does not store Set-Cookie (measured 2026-10-16), so every
-// refresh_hours a real tab load renews rotating cookies. On this machine's default profile the local Aside is started in
-// the background when it is stopped (aside.ts), and the load is a background `openTab()` tab that is closed at once: the
-// front app and the owner's active tabs stay as they were, so it needs no waiting. A remote host or another profile is not
-// started from here and still loads the tab only while Aside is not the front app (the owner is not looking at it).
-// The check, and the sign-in the gateway does itself when it finds the login lost (hub/autologin.ts). Tests swap them (setSessionIo).
 type Check = (s: NonNullable<Watch["session"]>, where: string[]) => Promise<{ state: "ok" | "lost" | "error"; output: string }>;
+const TRANSIENT_SESSION_RE = /\b(?:429|50[0234]|52\d)\b|rate[- ]?limit|too many requests|timeout|ETIMEDOUT|ECONNRESET|ENOTFOUND|DOTZ_SESSION_TRANSIENT/i;
 const asideCheck: Check = async (s, where) => {
-	const check = `const dz = await fetch(${JSON.stringify(s.url)}, { redirect: 'manual', ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {}) }); const dzBody = dz.status === 200 ? await dz.text() : ''; const dzOk = dz.status === 200 && ${s.expect ? `new RegExp(${JSON.stringify(s.expect)}, 'i').test(dzBody)` : "true"}; console.log(dzOk ? 'DOTZ_SESSION_OK' : 'DOTZ_SESSION_LOST', dz.status, dz.headers.get('location') ?? '');`;
+	const check = `const dz = await fetch(${JSON.stringify(s.url)}, { redirect: 'manual', ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {}) }); const dzBody = dz.status === 200 ? await dz.text() : ''; const dzTransient = dz.status === 429 || dz.status >= 500 || dz.status === 0; const dzOk = dz.status === 200 && ${s.expect ? `new RegExp(${JSON.stringify(s.expect)}, 'i').test(dzBody)` : "true"}; console.log(dzOk ? 'DOTZ_SESSION_OK' : dzTransient ? 'DOTZ_SESSION_TRANSIENT' : 'DOTZ_SESSION_LOST', dz.status, dz.headers.get('location') ?? '');`;
 	const r = await exec(["aside", "repl", ...where, check]);
-	return { state: r.output.includes("DOTZ_SESSION_OK") ? "ok" : r.output.includes("DOTZ_SESSION_LOST") ? "lost" : "error", output: r.output };
+	return { state: r.output.includes("DOTZ_SESSION_OK") ? "ok" : r.output.includes("DOTZ_SESSION_TRANSIENT") ? "error" : r.output.includes("DOTZ_SESSION_LOST") ? "lost" : "error", output: r.output };
 };
 let checkSession: Check = asideCheck;
 let signIn: Relogin = relogin;
@@ -286,27 +280,34 @@ export function setSessionIo(io: { check?: Check; relogin?: Relogin; ready?: () 
 	renewTab = io.renew ?? (url => replInTab(url, "return 'DOTZ_REFRESHED';"));
 }
 
-// How long a login lived: from the last time it was renewed (a tab load or a sign-in) to the run that found it lost. The shortest one seen is
-// kept, and the login is then checked and renewed at half of it (never under 10 minutes), so the next one is renewed before it runs out.
-const MIN_GAP_MS = 10 * 60_000;
-export function learnLife(state: Watch["state"], at = Date.now()): void {
+const MIN_GAP_MS = 60 * 60_000;
+const MIN_LIFE_MS = 2 * MIN_GAP_MS;
+const LOST_CONFIRM = 2;
+const RELAX_STREAK = 6;
+export function learnLife(state: Watch["state"], at = Date.now(), output?: string): void {
+	if (output && TRANSIENT_SESSION_RE.test(output)) return;
+	state.okStreak = 0;
+	state.lostStreak = (state.lostStreak ?? 0) + 1;
+	if (state.lostStreak < LOST_CONFIRM) return;
 	const renewed = Math.max(state.refreshedAt ?? 0, state.reloginAt ?? 0);
 	if (!renewed || at <= renewed) return;
-	state.lifeMs = Math.min(state.lifeMs ?? Number.POSITIVE_INFINITY, at - renewed);
+	state.lifeMs = Math.max(MIN_LIFE_MS, Math.min(state.lifeMs ?? Number.POSITIVE_INFINITY, at - renewed));
+}
+export function relaxLife(state: Watch["state"], refreshHours = 6): void {
+	state.lostStreak = 0;
+	if (!state.lifeMs) return;
+	state.okStreak = (state.okStreak ?? 0) + 1;
+	if (state.okStreak < RELAX_STREAK) return;
+	state.okStreak = 0;
+	const targetMs = Math.max(1, refreshHours) * 2 * 3600_000;
+	const next = Math.round(Math.max(MIN_LIFE_MS, state.lifeMs) * 1.5);
+	state.lifeMs = next >= targetMs ? undefined : next;
 }
 export const sessionGapMs = (w: Pick<Watch, "every_minutes" | "session" | "state">): { check: number; refresh: number } => {
 	const half = w.state.lifeMs ? Math.max(MIN_GAP_MS, w.state.lifeMs / 2) : Number.POSITIVE_INFINITY;
 	return { check: Math.min(w.every_minutes * 60_000, half), refresh: Math.min((w.session?.refresh_hours ?? 6) * 3600_000, half) };
 };
 
-// Login keeping in the owner's Aside browser, no model calls. A REPL fetch sends the stored cookies (enough to check
-// the login and to extend server-side sliding sessions) but does not store Set-Cookie (measured 2026-10-16), so a real tab load renews
-// rotating cookies, every refresh_hours or at half the session's learned life. On this machine's default profile the local Aside is started in
-// the background when it is stopped (aside.ts), and the load is a background `openTab()` tab that is closed at once: the
-// front app and the owner's active tabs stay as they were, so it needs no waiting. A remote host or another profile is not
-// started from here and still loads the tab only while Aside is not the front app (the owner is not looking at it).
-// A lost login on this machine's default profile is signed in again right here (owner 2026-10-28): the browser's saved password, else the
-// `dotz_auth` secret; a second factor only with the owner's yes (`approved`, the approval file 다시 연결 writes); a site with no password stops.
 async function sessionRun(w: Watch, approvedNow = false): Promise<{ code: number; output: string }> {
 	const s = w.session!;
 	const where = [...(s.host ? ["--host", s.host] : []), ...(s.profile ? ["--profile", s.profile] : [])];
@@ -319,15 +320,14 @@ async function sessionRun(w: Watch, approvedNow = false): Promise<{ code: number
 		}
 	}
 	const r = await checkSession(s, where);
-	if (r.state === "error") return { code: 1, output: `check could not run (is Aside running?): ${r.output.slice(-400)}` };
+	if (r.state === "error" || (r.state === "lost" && TRANSIENT_SESSION_RE.test(r.output))) return { code: 1, output: `check could not run (transient or Aside unavailable): ${r.output.slice(-400)}` };
 	if (r.state === "lost") {
 		const lost = `logged out: ${r.output.match(/DOTZ_SESSION_LOST.*/)?.[0] ?? "the check page answered signed out"}`;
-		learnLife(w.state);
+		learnLife(w.state, Date.now(), r.output);
 		if (!dedicated) return { code: 1, output: lost };
 		if (w.state.twoFactor && !approvedNow) return { code: 1, output: `DOTZ_FAIL approval\n${lost}\nthe site asks for a second factor; 다시 연결 sends it` };
 		const used = approvedNow ? "\nDOTZ_APPROVAL_USED" : "";
 		if ((w.state.rejected ?? 0) >= 2) return { code: 1, output: `DOTZ_FAIL password\n${lost}\nthe site rejected the login twice: the gateway does not sign in again (accounts lock). Tell the owner; it is kept again once he signs in himself in Aside${used}` };
-		// a secret removed after a rejection (or never stored) is not passed: the browser's saved password may still fill the form
 		const secretFile = s.secret ? join(DATA_DIR, "secrets", s.secret) : "";
 		const v = await signIn(s.login_url ?? s.url, { ...(approvedNow ? { allow2fa: true } : {}), ...(secretFile && existsSync(secretFile) ? { secret: s.secret } : {}) });
 		log(`watch ${w.name}: signed out, signing in again by itself: ${v}`);
@@ -335,7 +335,6 @@ async function sessionRun(w: Watch, approvedNow = false): Promise<{ code: number
 		if (v === "need-2fa") return { code: 1, output: `DOTZ_FAIL approval\n${lost}\nthe site asks for a second factor; 다시 연결 sends it${used}` };
 		if (v === "need-password") return { code: 1, output: `DOTZ_FAIL password\n${lost}\nno saved password filled the login form (Mac Passwords or dotz_auth)${used}` };
 		if (v === "rejected" || v === "rejected-secret") {
-			// One rejection stops the keeper (DOTZ_FAIL password pauses it with one notice); the rejected dotz_auth value is removed so nothing types it again.
 			const n = (w.state.rejected = (w.state.rejected ?? 0) + 1);
 			if (v === "rejected-secret") rmSync(secretFile, { force: true });
 			const what = v === "rejected-secret" ? `the username or password of the dotz_auth secret ${s.secret} (removed, never typed again)` : "the password the browser filled in (Mac Passwords)";
@@ -347,9 +346,11 @@ async function sessionRun(w: Watch, approvedNow = false): Promise<{ code: number
 		if (again.state !== "ok") return { code: 1, output: `${lost}\nsigned in, but the check page still answers signed out${used}` };
 		w.state.reloginAt = Date.now();
 		w.state.rejected = undefined;
+		w.state.lostStreak = 0;
 		return { code: 0, output: `logged in (signed in again by the gateway)${used}` };
 	}
 	w.state.rejected = undefined;
+	relaxLife(w.state, s.refresh_hours);
 	const due = !w.state.refreshedAt || Date.now() - w.state.refreshedAt > sessionGapMs(w).refresh;
 	if (due) {
 		if (dedicated) {

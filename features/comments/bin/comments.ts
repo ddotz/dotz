@@ -10,12 +10,14 @@
 // Run by the gateway's send queue (DOTZ_GATEWAY_SEND set), `send` also prints one `DOTZ_SEND {"sent","code","part"}` line per part (hub/approval-send.ts reads
 // them): "yes" posted, "no" surely not posted, "maybe" may have gone up. A send still running elsewhere prints none for its part. A reply that did not go up
 // also carries the place's own answer as `detail` (masked and bounded by the gate, hub/comments/contract.ts), for the gateway's log and its send record.
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { commentAsk } from "../../../hub/comments/ask.ts";
 import type { Engine } from "../../../hub/comments/engine.ts";
 import { realEngine } from "../../../hub/comments/real.ts";
 import { commentAdapter } from "../../../hub/comments/reply-adapter.ts";
 import { approvalHash, ATTACH_REFUSED, draftVerdict, LINT_REFUSED, lintReasonCode, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
+import { claimToken, keepClaimToken } from "../../../hub/draft-claim.ts";
 import { reasonOf } from "../../../hub/reply-reasons.ts";
 import { dataDir } from "../../reply-drafts/lib/settings.ts";
 import { type HubLike, notifyGateway } from "../../../hub/followup.ts";
@@ -93,15 +95,21 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 			if (v.verdict === "waiting" || v.verdict === "spent") return refused(v.verdict === "waiting" ? WAITING_REFUSED : SPENT_REFUSED, "not_approved");
 			// Labels of the send-mode options on the card (hub/draft-approval.ts, when the card offers them).
 			const picked: string = v.verdict;
-			const allowed = ["send", "own", "send-as-is", ...(only === "reply" ? ["send-main", "send-main-as-is"] : only === "mail" ? ["send-mail"] : [])];
-			const asIsPick = picked === "send-as-is" || (only === "reply" && picked === "send-main-as-is");
+			const allowed = ["send", "own", "send-as-is", ...(only === "reply" ? ["send-main", "send-main-as-is"] : only === "mail" ? ["send-mail", "send-mail-as-is"] : [])];
+			const asIsPick = picked === "send-as-is" || (only === "reply" && picked === "send-main-as-is") || (only === "mail" && picked === "send-mail-as-is");
 			if (args.includes("--as-is") && !asIsPick) return refused("사용자가 이대로 보내기를 고른 기록이 없어서 보내지 않았어요", "not_approved");
 			if (!allowed.includes(picked)) return refused(`사용자가 1) 보내기를 고른 기록이 없어서 보내지 않았어요 (${v.verdict === "none" ? "고른 기록 없음" : v.verdict})`, "not_approved");
+			const retryFlag = args.includes("--retry");
+			const claim = engine.claimFile(d.code);
+			if (v.token && (v.go || retryFlag) && claimToken(claim) === v.token) return refused(SPENT_REFUSED, "not_approved");
 			const said = picked === "own" && v.detail ? [`사용자 지시: ${v.detail}`] : [];
 			const mailAsIsOnly = only === undefined && d.status === "sent" && picked === "send-as-is" && !!d.mail;
 			if (only === "mail" || mailAsIsOnly) {
-				const m = await engine.sendMailOnly(d.code, { ...(args.includes("--retry") ? { retry: true as const } : {}), ...(picked === "send-as-is" ? { asIs: true as const } : {}) });
-				// A refusal for the files keeps its first words: the card opens again on them (hub/notices-drafts.ts markDraftSend).
+				if (v.token) {
+					mkdirSync(dirname(claim), { recursive: true });
+					keepClaimToken(claim, v.token);
+				}
+				const m = await engine.sendMailOnly(d.code, { ...(retryFlag ? { retry: true as const } : {}), ...(asIsPick ? { asIs: true as const } : {}) });
 				if (!m.ok) {
 					const [sent, code] = mailFailure(m);
 					return { ...fail(m.text.startsWith(ATTACH_REFUSED) ? m.text : `메일을 보내지 못했어요: ${m.text}`), send: [sendLine(sent, "mail", code)] };
@@ -111,10 +119,10 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 				if (d.status === "sent") return { lines: [...said, `메일만 다시 보냈어요. 답글은 이미 올라가 있어요 (${d.code})`], code: 0, send: sent };
 				return { lines: [...said, `메일만 보냈어요. 답글은 아직 올리지 않았어요 (${d.code})`, askOf(d.code, "메일은 보냈어요. 답글은 따로 물어봐요") ?? ""].filter(Boolean), code: 0, send: sent };
 			}
-			const r = engine.send(d.code, { by: "owner", ...(only === "reply" ? { only } : {}), ...(asIsPick ? { asIs: true as const } : {}), ...(args.includes("--retry") ? { resend: true as const } : {}) });
+			const r = engine.send(d.code, { by: "owner", ...(only === "reply" ? { only } : {}), ...(asIsPick ? { asIs: true as const } : {}), ...(retryFlag ? { resend: true as const } : {}), ...(v.token ? { token: v.token } : {}) });
 			if (!r.ok) {
-				// Another sender still runs (no line: the queue keeps it sending), or an earlier send may have gone up (needs_resolve: no line, never "no").
 				if (r.code === "already_sending" || r.code === "needs_resolve") return fail(r.reason);
+				if (r.code === "interrupted") return { ...fail(r.reason), send: parts.map(p => sendLine(p === "reply" ? "maybe" : "no", p, "interrupted")) };
 				if (r.code === "already_sent") return { ...fail(r.reason), send: [sendLine("yes", "reply")], posted: d.code };
 				return refused(r.reason, refusalCode(r));
 			}

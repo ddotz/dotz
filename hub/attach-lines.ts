@@ -9,14 +9,25 @@ import { fileLinePaths } from "./files.ts";
 const returned = new Set<string>();
 const RETURNED_MAX = 500;
 
+const normalizeAttachName = (s: string): string => {
+	let cur = cardFileName(s);
+	while (true) {
+		const next = cur.replace(/^`+([^`]+)`+$/, "$1").replace(/\s*\([^()]*\)\s*$/, "").trim();
+		if (next === cur) break;
+		cur = next;
+	}
+	return cardFileName(cur);
+};
+
 // The note for the author of a send approval with files named and no [file] line for them; undefined when there is nothing to return.
 export function attachNote(text: string): string | undefined {
-	if (!text.includes("> 첨부")) return undefined;
+	if (!/^\s*>\s*첨부/m.test(text)) return undefined;
 	const draft = parseDraftApproval(text);
 	const ref = draft?.ref;
 	if (!draft || !ref || returned.has(ref) || isDotzDraft(ref)) return undefined;
 	const lines = fileLinePaths(text).map(p => cardFileName(basename(p)));
-	const missing = (draft.attachments ?? []).map(a => a.name).filter(name => !lines.includes(cardFileName(name)));
+	const allAttachments = [...(draft.attachments ?? []), ...(draft.mail?.attachments ?? [])];
+	const missing = allAttachments.map(a => a.name).filter(name => !lines.includes(cardFileName(name)) && !lines.includes(normalizeAttachName(name)));
 	if (!missing.length) return undefined;
 	returned.add(ref);
 	if (returned.size > RETURNED_MAX) returned.delete(returned.values().next().value!);

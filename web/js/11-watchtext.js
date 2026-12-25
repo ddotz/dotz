@@ -57,7 +57,8 @@ const WT_ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, WT_ISO_ALL = new R
 const WT_LONG_ID = /\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|\d{9,})\b/gi;
 const WT_FAIL = {
   login: TX("home.watch.fail_login"), session: TX("home.watch.fail_login"), auth: TX("home.watch.fail_login"), expired: TX("home.watch.fail_login"),
-  approval: TX("home.watch.needs_approval"), fetch: TX("home.watch.fail_fetch"), network: TX("home.watch.fail_network"), timeout: TX("home.watch.fail_timeout"),
+  approval: TX("home.watch.needs_approval"), "token-source": (typeof I18N !== "undefined" && I18N["home.watch.fail_token_source"]) || (typeof I18N_LANG !== "undefined" && I18N_LANG !== "ko" ? "Couldn't read the token source" : "\uD1A0\uD070 \uC6D0\uBCF8\uC744 \uC77D\uC9C0 \uBABB\uD588\uC5B4\uC694"),
+  fetch: TX("home.watch.fail_fetch"), network: TX("home.watch.fail_network"), timeout: TX("home.watch.fail_timeout"),
   captcha: TX("home.watch.fail_captcha"), off: TX("home.watch.fail_off"), app: TX("home.watch.fail_app"), browser: TX("home.watch.fail_browser"),
   parse: TX("home.watch.fail_parse"), rate: TX("home.watch.fail_rate"), limit: TX("home.watch.fail_rate"),
 };
@@ -73,7 +74,23 @@ const wtRows = list => [...list.slice(0, 3), ...(list.length > 3 ? [TX("home.wat
 // hub/watchtext.ts keepMoved / changeTitle: a removed item still among the added ones changed kind, it did not go; the title counts the change.
 const WT_KIND = /^([^:\n]{1,20}?):\s+(\S.*)$/;
 const WT_REF = /(?:^|\s)([\w.-]+\/[\w.-]+#\d+)(?=\s|$)/;
-const wtKey = l => (WT_REF.exec(l) || [])[1] ?? ((WT_KIND.exec(l) || [])[2] || "").match(/^\S+\s+\S.*$/)?.[0] ?? l;
+const WT_TIME_PREFIX = /^(?:(?:\uACE7|\uC7A0\uC2DC\s*\uD6C4|\uC784\uBC15)\s*[:\u00B7-]?\s*|(?:(?:\d+\s*\uC2DC\uAC04\s*)?\d+\s*\uBD84|\d+\s*\uC2DC\uAC04)\s*(?:\uB4A4|\uD6C4|\uC804)(?:\s*[:\u00B7-])?\s*|(?:\d{4}[-/.])?\d{1,2}\/\d{1,2}(?:\([\uC6D4\uD654\uC218\uBAA9\uAE08\uD1A0\uC77C]\))?(?:\s*[:\u00B7-])?\s*|\d{1,2}\uC6D4\s*\d{1,2}\uC77C(?:\([\uC6D4\uD654\uC218\uBAA9\uAE08\uD1A0\uC77C]\))?(?:\s*[:\u00B7-])?\s*|(?:\uC624\uB298|\uB0B4\uC77C|\uBAA8\uB808)(?:\([\uC6D4\uD654\uC218\uBAA9\uAE08\uD1A0\uC77C]\))?(?:\s*[:\u00B7-])?\s*)/;
+function wtStripTimePrefixes(s) {
+  let cur = String(s || "").trim();
+  for (;;) {
+    const next = cur.replace(WT_TIME_PREFIX, "").trim();
+    if (next === cur || next.length < 2) break;
+    cur = next;
+  }
+  return cur;
+}
+const wtKey = l => {
+  const ref = (WT_REF.exec(l) || [])[1];
+  if (ref) return ref;
+  const bare = wtStripTimePrefixes(l);
+  const body = ((WT_KIND.exec(bare) || [])[2] || "").match(/^\S+\s+\S.*$/)?.[0];
+  return wtStripTimePrefixes(body ?? bare);
+};
 const wtKind = l => { const m = WT_KIND.exec(l); return m ? m[1].split(" → ").pop() : ""; };
 function wtKeepMoved(added, removed) {
   const gone = new Map(removed.map(l => [wtKey(l), l])), moved = new Set();

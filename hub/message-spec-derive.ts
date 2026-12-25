@@ -123,8 +123,9 @@ function isDraft(text: string): boolean {
 	}
 	return quoted && head && text.split("\n").some(l => D_OPT.test(l.replace(/^\s*>\s?/, "")));
 }
+const CHOICE_HEAD = /^결정: (\S.*)$/;
 function choiceOf(p: string[]): SpecElement | null {
-	const h = /^결정: (\S.*)$/.exec(p[0]!), options: Props[] = [];
+	const h = CHOICE_HEAD.exec(p[0]!), options: Props[] = [];
 	if (!h) return null;
 	const OPT = /^\*\*([1-9]\d{0,2})\) (\S[^*]*)\*\*$/;
 	const first = p.findIndex(l => OPT.test(l));
@@ -200,7 +201,7 @@ function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): Spec
 		table = null;
 	};
 	const choiceBullet = (at: number): boolean => {
-		if (!shape || list || !para.length || !/^결정: \S/.test(para[0]!)) return false;
+		if (!shape || list || !para.length || !CHOICE_HEAD.test(para[0]!)) return false;
 		const probe = para.slice();
 		for (let k = at; k < src.length; k++) {
 			const l = src[k]!;

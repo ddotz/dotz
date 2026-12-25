@@ -8,6 +8,7 @@ import { claimSend } from "../draft-claim.ts";
 import { createEngine } from "./engine.ts";
 import { STALE_SENDING_MS } from "./recover.ts";
 import type { Reply } from "./store.ts";
+import { createCommentsWeb } from "./web.ts";
 
 const NOW = Date.parse("2026-11-05T00:00:00.000Z");
 const ID = "send:cm:s:c1";
@@ -218,5 +219,79 @@ describe("a sender that died outside a boot", () => {
 		expect(w.posted).toEqual([]);
 		expect(w.reply().state).toBe("unsure");
 		other();
+	});
+
+	test("P1-7: boot leaveUnsure settles dead sending immediately while keeping live-claimed sending", () => {
+		const live = world("youtube", {});
+		expect(live.engine.leaveUnsure({ live: () => true, boot: true })).toBe(0);
+		expect(live.reply().state).toBe("sending");
+
+		const gone = world("youtube", {});
+		expect(gone.engine.leaveUnsure({ live: () => false, boot: true })).toBe(1);
+		expect(gone.reply()).toMatchObject({ state: "unsure", code: "interrupted" });
+	});
+
+	test("P1-8: POST /api/comments/comment/:id/no-reply enforces isAgent, refuses 409 on sending, and cancels undo", async () => {
+		const w = world("youtube", {}, { state: "failed" });
+		const cancelled: string[] = [];
+		let state: "undo" | "sending" | undefined = "sending";
+		const fakeReplies = (() => ({
+			sendState: (ref: string) => (ref === "D1" ? state : undefined),
+			cancel: (ref: string) => (cancelled.push(ref), "cancelled" as const),
+			forget: () => false,
+		})) as never;
+		const web = createCommentsWeb({
+			engine: w.engine,
+			broadcast: () => {},
+			replies: fakeReplies,
+		});
+		const path = `/api/comments/comment/${encodeURIComponent("cm:s:c1")}/no-reply`;
+		const url = new URL(`http://hub.test${path}`);
+		const parts = url.pathname.split("/").filter(Boolean);
+		const agentRes = await web.route(new Request(url, { method: "POST" }), url, parts, true);
+		expect(agentRes!.status).toBe(403);
+		const blocked = await web.route(new Request(url, { method: "POST" }), url, parts, false);
+		expect(blocked!.status).toBe(409);
+		expect(w.draft().status).toBe("pending");
+
+		state = "undo";
+		const ok = await web.route(new Request(url, { method: "POST" }), url, parts, false);
+		expect(ok!.status).toBe(200);
+		expect(cancelled).toEqual(["D1"]);
+		expect(w.draft().status).toBe("answered");
+	});
+
+	test("P1-10: editBundle re-reads fresh draft after async mail.editBundle and refuses if draft stopped being pending", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>(r => (release = r));
+		writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { s: { key: "s", kind: "youtube", label: "출처", watch: ["*"], autoDraft: false } } }));
+		const engine = createEngine({
+			dir,
+			now: () => NOW,
+			collector: "t",
+			adapters: { youtube: { kind: "youtube", list: async () => ({ comments: [] }), reply: async () => ({ ok: true, ref: "r1" }) } },
+			model: async () => ({ text: "", inputTokens: 0, outputTokens: 0 }),
+			mail: {
+				compose: async () => ({ ok: true, id: "M1" }),
+				send: async () => ({ ok: true, text: "보냈어요" }),
+				drop: () => {},
+				revise: async () => ({ ok: true, id: "M2" }),
+				view: () => ({ id: "M1", to: "a@example.com", subject: "제목", body: "메일 본문", attachments: [] }),
+				editBundle: async () => {
+					await gate;
+					return { ok: true };
+				},
+			},
+		});
+		engine.store.addComments([{ id: "cm:s:c1", source: "s", native: "c1", thread: "p1", author: "A", text: "질문", postTitle: "글", at: NOW - 1000, mine: false, collector: "t" }]);
+		engine.store.putDraft({ code: "D1", commentId: "cm:s:c1", source: "s", thread: "p1", text: "원래 답글", status: "pending", created: NOW - 500, changes: [], clean: true, notes: [], mail: "M1" });
+
+		const editing = engine.editBundle("D1", { edits: [{ part: "reply", text: "바꾼 답글" }, { part: "mail", text: "새 메일" }] });
+		engine.store.putDraft({ ...engine.store.drafts()[0]!, status: "sent" });
+		release();
+		const res = await editing;
+		expect(res.ok).toBe(false);
+		expect(engine.store.drafts()[0]?.status).toBe("sent");
+		expect(engine.store.drafts()[0]?.text).toBe("원래 답글");
 	});
 });

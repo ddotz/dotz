@@ -425,12 +425,25 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
   ].filter(Boolean);
   return el("div", { class: "mt-list mt-edit", role: "group", "data-target": key, "aria-label": title }, ...(extra.chain ? [extra.chain(pick, notes)] : [pick, ...notes]));
 }
-function modelsEnter() { renderModels(); loadModels(); fbKeysLoad(); if (typeof C === "undefined" || !C) loadContext(true).then(() => current === "models" && renderModels(), () => {}); loadProviderData().then(() => current === "models" && renderModels(), () => {}); if (!ACC) loadAccounts().then(() => current === "models" && renderModels()); }
+const FB_WHEN = { quota: TX("settings.fb.when.quota"), error: TX("settings.fb.when.error") };
+const fbBase = s => String(s || "").replace(/:(off|minimal|low|medium|high|xhigh|max|auto)$/, "");
+const fbMoney = n => `$${I18N_LANG === "ko" ? (Number.isInteger(n) ? n : n.toFixed(2)) : n.toLocaleString(TX_LOCALE, { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
+const fbCapText = c => c.usd ? TX(c.period === "day" ? "settings.fb.cap.day_usd" : "settings.fb.cap.month_usd", { amount: fbMoney(c.usd) }) : TX(c.period === "day" ? "settings.fb.cap.day_tokens" : "settings.fb.cap.month_tokens", { n: Number(c.tokens), tokens: num(c.tokens) });
+let fbDragging = false, fbOpen = null;
+function fbSetDragging(v) { fbDragging = !!v; }
+function fbSetOpen(v) { fbOpen = v; }
+function fbSetOpenIdx(i) { if (fbOpen) fbOpen.i = i; }
+function modelsEnter() { renderModels(); loadModels(); if (typeof fbKeysLoad === "function") fbKeysLoad(); if (typeof C === "undefined" || !C) loadContext(true).then(() => current === "models" && renderModels(), () => {}); loadProviderData().then(() => current === "models" && renderModels(), () => {}); if (!ACC) loadAccounts().then(() => current === "models" && renderModels()); }
 screenHooks("models", { enter: modelsEnter });
 function renderModels() {
   const box = $("#models");
   if (fbDragging) return;
   closeMenu(false);
+  if (typeof fbParts !== "function") {
+    clear(box).append(emptyNode(TX("common.loading")));
+    if (typeof loadChunk === "function") loadChunk("models").then(() => current === "models" && renderModels(), () => {});
+    return;
+  }
   if (!M) { clear(box).append(modelsFail ? modelsFailNode() : emptyNode(TX("common.loading"))); return; }
   const scroller = box.closest(".views");
   const prevScroll = scroller ? scroller.scrollTop : 0;

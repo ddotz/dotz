@@ -1,7 +1,7 @@
 import { log, now } from "./config.ts";
 import { broadcast } from "./events.ts";
 import { baseSubject, mailByKey, mailKey, mailRecords, mailTarget, sentReplyRefs, setMailReply, setMailSuggest, storedBodyText, type MailRecord } from "./mail.ts";
-import { selfSent, subjectKey } from "./mail-state.ts";
+import { addressKey, recipientKeys, selfSent, subjectKey } from "./mail-state.ts";
 import { trimSummaryBody } from "./mail-summary.ts";
 import { callModel, lookupModel } from "./outlang.ts";
 import { useReplies } from "./reply-actions.ts";
@@ -26,15 +26,19 @@ export const gatewayAnswerJudge = (tell: NonNullable<AnswerJudge["tell"]>, onCom
 	...(onComposeAnswered ? { onComposeAnswered } : {}),
 });
 
-const addresses = (s: string | undefined): string[] => (s ?? "").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) ?? [];
 export function waitingFrom(out: { to?: string; cc?: string; at: string }, sentRefs: ReadonlySet<string>): MailRecord[] {
-	const to = new Set([...addresses(out.to), ...addresses(out.cc)]);
-	return to.size ? mailRecords().filter(r => r.at <= out.at && addresses(r.from).some(a => to.has(a)) && !selfSent(r) && mailUnreplied(r, sentRefs, Date.parse(out.at))) : [];
+	const to = new Set([...recipientKeys(out.to), ...recipientKeys(out.cc)]);
+	const outMs = Date.parse(out.at);
+	if (!to.size || !Number.isFinite(outMs)) return [];
+	return mailRecords().filter(r => {
+		const from = addressKey(r.from);
+		return Date.parse(r.at) <= outMs && !!from && to.has(from) && !selfSent(r) && mailUnreplied(r, sentRefs, outMs);
+	});
 }
 
 /** Pending/held compose mail drafts whose recipient overlaps `out` and created before `out.at` (+5m slack). */
 export function pendingComposeCandidates(out: { to?: string; cc?: string; at: string }): DraftRec[] {
-	const to = new Set([...addresses(out.to), ...addresses(out.cc)]);
+	const to = new Set([...recipientKeys(out.to), ...recipientKeys(out.cc)]);
 	const sentMs = Date.parse(out.at);
 	if (!to.size || !Number.isFinite(sentMs)) return [];
 	const drafts = unlessUnreadable(draftViews, [], line => log(`answered-by-new-mail: drafts not read: ${line}`));
@@ -42,7 +46,7 @@ export function pendingComposeCandidates(out: { to?: string; cc?: string; at: st
 		if (d.kind !== "mail" || !d.compose || (d.status !== "pending" && d.status !== "held")) return false;
 		const created = Date.parse(d.created);
 		if (!Number.isFinite(created) || created > sentMs + 5 * 60_000) return false;
-		return [...addresses(d.to), ...(d.cc ?? []).flatMap(addresses)].some(a => to.has(a));
+		return [...recipientKeys(d.to), ...(d.cc ?? []).flatMap(recipientKeys)].some(a => to.has(a));
 	});
 }
 

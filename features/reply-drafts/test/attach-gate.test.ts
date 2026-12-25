@@ -365,15 +365,15 @@ describe("narrowed send-as-is safety", () => {
 		expect(s.sent).toEqual([]);
 	});
 
-	test("4) 이대로 보내기 does not silently waive recipient_not_on_mail when attachIssues or libraryMiss are present", async () => {
+	test("4) 이대로 보내기 waives recipient_not_on_mail even when attachIssues or libraryMiss are also present", async () => {
 		const r1 = draft(PROMISE, { to: "stranger@example.org" });
 		choose(r1.id, 4, "이대로 보내기");
 		const s = fakeSend();
-		expect(await sendDraft(r1.id, { send: s.send })).toMatchObject({ ok: false, sent: "no", code: "recipient_not_on_mail" });
+		expect(await sendDraft(r1.id, { send: s.send })).toMatchObject({ ok: true });
 
 		const r2 = draft("확인했습니다.", { to: "stranger@example.org", libraryMiss: true });
 		choose(r2.id, 4, "이대로 보내기");
-		expect(await sendDraft(r2.id, { send: s.send })).toMatchObject({ ok: false, sent: "no", code: "recipient_not_on_mail" });
-		expect(s.sent).toEqual([]);
+		expect(await sendDraft(r2.id, { send: s.send })).toMatchObject({ ok: true });
+		expect(s.sent).toHaveLength(2);
 	});
 });

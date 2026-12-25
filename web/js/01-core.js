@@ -317,12 +317,24 @@ const ICONS = {
   code: "M9 8l-4 4 4 4M15 8l4 4-4 4M13.5 6l-3 12",
   braces: "M9 4C7 4 6 5 6 7v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M15 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3",
   apps: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  spaces: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6zm6-2v16M3 10h6",
+  network: "M12 5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM5.5 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM18.5 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM10.4 9.3 6.9 15.3M13.6 9.3l3.5 6M8 17.5h8",
   side: "M14 6.4 10.5 12l3.5 5.6",
   pick: "M6 3l13 8-5.6 1.6L10 19zM13 13l4 6",
   up: "M6 15l6-6 6 6",
   bellOff: "M6 16V11a6 6 0 0 1 11.4-2.5M18 14v2l2 2H4l2-2v-3M10 20a2 2 0 0 0 4 0M3 3l18 18",
   radio: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z",
   checkCircle: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8.5 12.5l2.5 2.5 4.5-5",
+  compare: "M12 3v18M4 7a2 2 0 0 1 2-2h3v14H6a2 2 0 0 1-2-2zM20 7a2 2 0 0 0-2-2h-3v14h3a2 2 0 0 0 2-2z",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  notes: "M5 5h14v14H5zM8 9h8M8 13h8M8 17h5",
+  print: "M6 9V4h12v5M6 17H4a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2M6 14h12v6H6z",
+  copy: "M9 9h10v10H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  info: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 11v5M12 8h.01",
+  expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  slides: "M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM8 21h8M12 17v4",
+  zoomIn: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4M11 8v6M8 11h6",
+  zoomOut: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4M8 11h6",
 };
 const icon = (n, cls = "") => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", `ic ${cls}`.trim()); s.setAttribute("aria-hidden", "true"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICONS[n]); s.append(p); return s; };
 function svgQuotaRing(size, r, sw, trackCls, arcCls, svgCls) {
@@ -436,21 +448,10 @@ function cmThumb(title, thumb) {
   img.addEventListener("error", () => img.replaceWith(av), { once: true });
   return img;
 }
-if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
-  const chartBoot = new MutationObserver(muts => {
-    for (const m of muts) {
-      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
-      for (const n of m.addedNodes) {
-        if (n.nodeType !== 1) continue;
-        if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
-          chartBoot.disconnect();
-          loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
-          return;
-        }
-      }
-    }
-  });
-  chartBoot.observe(document.body, { childList: true, subtree: true });
+function ensureCharts(node) {
+  if (!node || node.nodeType !== 1) return;
+  if (typeof chartsIn === "function") { chartsIn(node); return; }
+  loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(node); }, e => console.warn(e));
 }
 // localStorage.setItem that never throws (storage full or blocked): the value is lost, the page goes on.
 const lsSet = (key, value) => { try { localStorage.setItem(key, value); } catch {} };

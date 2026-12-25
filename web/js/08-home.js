@@ -393,7 +393,7 @@ function resultChips(x) {
   const fs = x && Array.isArray(x.files) ? x.files.filter(f => f && f.path) : [], ls = x && Array.isArray(x.links) ? x.links.filter(l => l && /^https?:\/\//.test(l.url)) : [];
   if (!fs.length && !ls.length) return null;
   return el("div", { class: "hrx-f", onclick: ev => ev.stopPropagation(), onkeydown: ev => ev.stopPropagation() },   // a chip acts, not the row around it
-    ...fs.map(f => { const name = f.name || String(f.path).split("/").pop(); return fileChip(name, fileMeta(name, f.size), fileOpen(f, name)); }),
+    ...fs.map(f => { const name = f.name || String(f.path).split("/").pop(); return fileChip(name, fileMeta(name, f.size), fileOpen(f, name, false)); }),
     ...ls.map(l => l.kind === "commit" ? fileChip(l.hash, TX("home.chip.commit"), { href: l.url, icon: "code" }) : fileChip(linkName(l.url), TX("home.chip.link"), { href: l.url, icon: "open" })));
 }
 // A finished row with its chips under it: a session row (.hr) takes a finished task's shape (workRow); a list row (.li) is wrapped as is.
@@ -543,11 +543,12 @@ function renderHomeNowRaw() {
   const needsNode = el("div", { class: "hneeds" },
     el("div", { class: "hn-h hneeds-h" }, el("h2", { text: TX("common.needs_reply") }), waiting ? el("span", { class: "sup", text: `${waiting}` }) : null, crit ? el("span", { class: "tag warn", text: TX("home.card.critical_n", { n: crit }) }) : null),
     list);
-  const keepHub = now.querySelector(":scope > #home-hub"), activeInput = typingIn();
-  if (keepHub && activeInput && keepHub.contains(activeInput)) {
+  const keepHub = now.querySelector(":scope > #home-hub");
+  if (keepHub) {
     for (const c of [...now.children]) if (c !== keepHub) c.remove();
     keepHub.before(...topNodes);
     keepHub.after(needsNode);
+    if (typeof hubSync === "function") hubSync();
   } else {
     clear(now).append(...topNodes, homeHubNode(), needsNode);
   }
@@ -563,7 +564,6 @@ function renderHomeNowRaw() {
   if (!homeBoard || (openMenu && box.contains(openMenu.anchor))) { capLists($("#v-home"), kept); return; }   // a ⋯ menu is open: repaint after it closes
   const items = [], seen = new Set();
   const add = (id, node) => { if (!seen.has(id)) { seen.add(id); items.push({ id, node, head: ".ch", def: { w: 6, h: 1 }, ...HOME_FIT }); } };
-  // 할일 is drawn while it has rows, while it loads, and while a card is moved; it stays first (pin).
   const todoLoaded = !!S && !S.seeded;
   if (todo.length || !todoLoaded || homeEdit) {
     add("now:todo", el("div", { class: "card" }, hcHead(TX("home.card.todo"), { n: todo.length ? TX("home.card.items_n", { n: todo.length }) : null }), el("div", { class: "hn", "data-k": "todo", "data-cap": "todo" }, ...todo.map(homeTodoRow), ...(todo.length ? [] : [hcNone(hmState() || TX("home.card.nothing_waiting"))]))));
@@ -614,7 +614,6 @@ function renderHomeNowRaw() {
       row: () => [el("div", { class: "row" }, el("span", { class: `dot ${bad ? "att" : "ok"}` }), el("span", { class: "nm", text: p.name || p.id }), el("span", { class: "sup", text: bad ? st : p.account || st }))] });
   }
   const loaded = { ctx: !!C, limit: !!HQ, prov: !!P };
-  // 사용량 comes first (the prototype's 사용량 card), then 컨텍스트 and 공급자.
   for (const kind of ["limit", "ctx", "prov"]) {
     const list = E[kind];
     if (!homeGroups.has(kind)) { for (const e of list) add(e.id, itemCard(e.open, "", ...e.card())); continue; }

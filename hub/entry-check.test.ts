@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cfg, HUB_TOKEN, PORT } from "./config.ts";
-import { rememberName } from "./entry-check.ts";
+import { ambientRefusal, rememberName } from "./entry-check.ts";
 import { PAIR_PATH } from "./peer-pair.ts";
 import { ALLOW, makeRoute, webAccess } from "./routes.ts";
 
@@ -134,5 +134,18 @@ describe("입구 검사", () => {
 		now = 700_000;
 		expect(await name()).toBe("a.ts.net");
 		expect(reads).toBe(3);
+	});
+
+	test("multipart/form-data is allowed on /api/upload and /api/spaces/:id/assets only", () => {
+		const mk = (path: string) =>
+			new Request(`https://${TS}${path}`, {
+				method: "POST",
+				headers: { host: TS, origin: `https://${TS}`, "sec-fetch-site": "same-origin", "content-type": "multipart/form-data; boundary=x" },
+				body: "--x--",
+			});
+		expect(ambientRefusal(mk("/api/upload"), "/api/upload")).toBeUndefined();
+		expect(ambientRefusal(mk("/api/spaces/tokyo-trip/assets"), "/api/spaces/tokyo-trip/assets")).toBeUndefined();
+		expect(ambientRefusal(mk("/api/spaces/tokyo-trip/state"), "/api/spaces/tokyo-trip/state")).toContain("content-type");
+		expect(ambientRefusal(mk("/api/spaces/tokyo-trip/assets/extra"), "/api/spaces/tokyo-trip/assets/extra")).toContain("content-type");
 	});
 });

@@ -7,7 +7,7 @@ import { isAbsolute, join, sep } from "node:path";
 import { cfg, DATA_DIR, log, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { FileError, replyFilesOf, safeName, serveFile, type ReplyFile } from "./files.ts";
 import { MAIL_HTML_MAX, sanitizeMailHtml } from "./mailhtml.ts";
-import { addressesOf, addressKey, cardSendOf, directionOf, EXCLUSION_LABEL, evictSurplus, migrateMails, nextReply, noteOwnSender, ownAddresses, replyExclusion, replyExpected, replyOf, selfSent, setOwnAddresses, setToOnlyDir, type CardSend, type MailReply, type MailReplyEvent, type ReplyBy, type StoredMail } from "./mail-state.ts";
+import { addressesOf, addressKey, cardSendOf, directionOf, EXCLUSION_LABEL, evictSurplus, migrateMails, nextReply, noteOwnSender, ownAddresses, recipientKeys, replyExclusion, replyExpected, replyOf, selfSent, setOwnAddresses, setToOnlyDir, type CardSend, type MailReply, type MailReplyEvent, type ReplyBy, type StoredMail } from "./mail-state.ts";
 import { setStoredMailAccount, srcKey } from "./integrations.ts";
 import { mailUnreplied } from "./unreplied.ts";
 import { trackBox, type MailboxWhy, type Placed } from "./mailbox.ts";
@@ -741,11 +741,10 @@ export const baseSubject = (s: string): string => {
 	for (let prev = ""; prev !== x; ) { prev = x; x = x.replace(/^\s*(?:re|fw|fwd|답장|회신|전달)\s*(?:\[\d+\])?\s*[:：]\s*/i, ""); }
 	return x.replace(/\s+/g, " ").toLowerCase();
 };
-const addresses = (s: string | undefined): string[] => (s ?? "").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) ?? [];
 export function answeredBy(out: { subject: string; to?: string; cc?: string; at: string }): string[] {
-	const base = baseSubject(out.subject), to = new Set([...addresses(out.to), ...addresses(out.cc)]);
-	if (!base || !to.size) return [];
-	return records.filter(r => r.dir !== "out" && r.at <= out.at && baseSubject(r.subject) === base && addresses(r.from).some(a => to.has(a)) && !selfSent(r)).map(r => r.key);
+	const base = baseSubject(out.subject), to = new Set([...recipientKeys(out.to), ...recipientKeys(out.cc)]), outMs = Date.parse(out.at);
+	if (!base || base === NO_SUBJECT || !to.size || !Number.isFinite(outMs)) return [];
+	return records.filter(r => r.dir !== "out" && Date.parse(r.at) <= outMs && baseSubject(r.subject) === base && to.has(addressKey(r.from)) && !selfSent(r)).map(r => r.key);
 }
 
 async function post(m: MailInput, key: string, target: string, deps: MailDeps, reopened?: MailRecord): Promise<MailResult> {

@@ -13,8 +13,8 @@ const CH_CLOSE = /번호(?:로|를).*(?:답|알려)/;
 const DETAIL_MARK = /\s*…\s*$/, DETAIL_LABEL = /^(?:안\s*됨|안\s*돼|고치기|수정)/, DETAIL_DESC = /(?:적어|알려|써|말해)\s*(?:주|줘|달라|세요)|내용.*(?:적|알려|써)/;
 const detailOf = o => !!o.detail || DETAIL_LABEL.test(o.label) || DETAIL_DESC.test(o.desc || "");
 const unnumbered = l => l.replace(/^(?:\d{1,2}[).]\s+)+/, "").trim() || l;
-const CH_FENCE = /^\s*```/;
-const isDescLine = nx => nx !== undefined && !!nx.trim() && !/^\s*\[file\]\s+\S/.test(nx) && !CH_OPT.test(nx) && !CH_HEAD.test(nx) && !CH_CLOSE.test(nx) && !CH_FENCE.test(nx);
+const CH_FENCE = /^\s*```/, CH_SPACE = /^\s*\[space:[a-z0-9][a-z0-9-]{0,39}\]\s*$/;
+const isDescLine = nx => nx !== undefined && !!nx.trim() && !/^\s*\[file\]\s+\S/.test(nx) && !CH_SPACE.test(nx) && !CH_OPT.test(nx) && !CH_HEAD.test(nx) && !CH_CLOSE.test(nx) && !CH_FENCE.test(nx);
 // A list item or an indented line right under an option's description is part of it (what to answer when it is picked): the card shows it on its face.
 // Mirrors isSubLine / descEnd in hub/choices.ts.
 const chSubLine = l => isDescLine(l) && /^(?:\s*[-*•]\s+\S|[ \t]{2,}\S)/.test(l);
@@ -61,7 +61,7 @@ function parseChoices(text) {
     cur.options.push({ n, label: unnumbered(raw.replace(DETAIL_MARK, "").trim()), desc, ...(DETAIL_MARK.test(raw) ? { detail: true } : {}) });
   }
   // Only a block a "결정:" line opened holds options (mirrors hub/choices.ts parseDecisions): a numbered or bold list in the body is text.
-  return { question, blocks: blocks.filter(b => b.headed && b.options.length) };
+  return { question, blocks: blocks.filter(b => b.headed && b.options.length > 1) };
 }
 // Buttons for a message with the [ask] marker, or with any other marker (or none) when it holds a "결정:" choice block of 2+ options
 // (same rule as hub/notices.ts decisionsOf): a plain reply with a bare "1)" list stays text. The gateway's own alert keeps its looser rule.
@@ -71,8 +71,16 @@ const choiceAsks = (e, tone, pc) => tone === "ask" || isHeadedChoice(pc) || (e.k
 const DC = { cur: null, picks: {}, step: {}, fold: {}, st: {}, edit: {}, fresh: "", note: {}, fv: {} };
 const dcUnfold = t => { DC.fold[t] = false; };
 const dcMarkSent = (key, pick) => { DC.picks[key] = [pick]; DC.st[key] = "sent"; delete DC.edit[key]; };
-const dcForget = t => { for (const k of Object.keys(DC.st)) if (k.startsWith(`${t}|`)) { delete DC.st[k]; delete DC.picks[k]; delete DC.step[k]; } };
-const dcGiveBack = (n, opt, note) => { const dc = decisionOf(n.decision.to), bi = !dc ? -1 : dc.each ? dc.blocks.findIndex(b => b.nd && String(b.nd.id) === String(n.id)) : dc.at === n.decision.reply_to ? 0 : -1; if (bi >= 0) { DC.edit[dc.key] = { bi, opt }; DC.note[dc.key] = note; } };
+const dcForget = (t, id) => { for (const k of new Set([...Object.keys(DC.st), ...Object.keys(DC.picks), ...(id != null ? [`dk:${id}`] : [])])) if (k.startsWith(`${t}|`) || (id != null && k === `dk:${id}`)) { delete DC.st[k]; delete DC.picks[k]; delete DC.step[k]; delete DC.fv[k]; } };
+function parseFieldsNote(opt, note) {
+  const fields = opt && typeof optFields === "function" ? optFields(opt) : [];
+  if (fields.length <= 1) return null;
+  const names = fields.map(fieldName), map = new Map();
+  let cur = "";
+  for (const part of String(note || "").split(/;\s*/)) { const m = /^([^:：]+)[:：]\s*(.*)$/.exec(part.trim()); if (m && names.includes(m[1].trim())) { cur = m[1].trim(); map.set(cur, m[2].trim()); } else if (cur) map.set(cur, `${map.get(cur)}; ${part.trim()}`); }
+  return names.map(k => map.get(k) || "");
+}
+const dcGiveBack = (n, opt, note) => { const dc = decisionOf(n.decision.to), bi = !dc ? -1 : dc.each ? dc.blocks.findIndex(b => b.nd && String(b.nd.id) === String(n.id)) : dc.at === n.decision.reply_to ? 0 : -1; if (bi >= 0) { DC.edit[dc.key] = { bi, opt }; DC.note[dc.key] = note; const fv = parseFieldsNote(opt, note); if (fv) DC.fv[dc.key] = fv; dcUnfold(dc.t); } };
 { const k = kept("dc", () => ({ edit: DC.edit, note: DC.note })) || {}; Object.assign(DC.edit, k.edit); Object.assign(DC.note, k.note); }   // the open field and its text outlive a reload (01-core.js kept)
 // A draft waiting for send approval (hub/draft-approval.ts): the notice carries it, the sheet shows it above 보내기 / 고치기 / 보내지 않기.
 const DRAFT_EDIT = "고치기", DRAFT_OWN = "어떻게 보낼지 직접 입력";
@@ -132,7 +140,7 @@ function decisionOne(t) {
   if (at && s.msgs.some(e => ownerSaid(e) && msOf(e.ts) > msOf(at))) return null;
   // Its notices settle wherever it is answered (here, the 모니터링 queue, a draft sent or dropped there: hub/notices.ts settleHandledDrafts),
   // with no owner message in this conversation: once none of them is open the message no longer waits.
-  if (at && !info.ask && dcSettledAt(t, at)) return null;
+  if (at && dcSettledAt(t, at)) return null;
   const sig = hashOf(body.trim());
   // A status message ([done] ...) that ends in a choice block: its first line is the status, so the block's own title is the question.
   const question = !info.ask && pc.blocks.length === 1 && pc.blocks[0].title ? pc.blocks[0].title : pc.question;
@@ -150,7 +158,7 @@ async function answerDecision(dc, text, opt, note) {
     const pk = DC.picks[dc.key] || [], picks = dc.blocks.flatMap((b, i) => (pk[i] ? [{ q: b.title || dc.question || "", n: pk[i].n, label: pk[i].label, ...(pk[i].note && !dc.draft ? { note: pk[i].note } : {}) }] : []));
     const r = nd ? null : await sendMsgOut(t, text, { text, ...(picks.length ? { picks } : {}), ...(dc.at ? { reply_to: dc.at } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(isWorking(t) ? { mode: "steer" } : {}) });
     if (r && r.queued) { putQueue(QUEUE.filter(i => i.id !== r.queued.id).concat(r.queued)); renderQueue(); }
-    DC.st[dc.key] = "sent"; delete DC.edit[dc.key]; delete DC.note[dc.key]; dcHeldToast(nd, held, false);
+    DC.st[dc.key] = "sent"; delete DC.edit[dc.key]; delete DC.note[dc.key]; delete DC.fv[dc.key]; dcHeldToast(nd, held, false);
     if (t === target) { putChatStick(true); scrollChat(true); }
   } catch (e) { delete DC.st[dc.key]; if (dc.blocks.length === 1) delete DC.picks[dc.key]; if (note) DC.edit[dc.key] = { bi: 0, opt }; if (!dcGoneFail(nd, e, opt, note)) toast(e.message, true); }
   paintDecision();
@@ -170,7 +178,7 @@ function pickOption(dc, bi, opt, note, typed) {
     }
   }
   // fresh: the paint that draws the field this tap opened gives it the focus, once; a later live repaint never takes the focus
-  if (!note && !typed && needsNote(dc, opt)) { DC.edit[dc.key] = { bi, opt }; DC.fresh = dc.key; paintDecision(); return; }
+  if (!note && !typed && needsNote(dc, opt)) { DC.edit[dc.key] = { bi, opt }; DC.fresh = dc.key; dcUnfold(dc.t); paintDecision(); return; }
   const p = DC.picks[dc.key] || [];
   DC.picks[dc.key] = p;
   p[bi] = note ? { ...opt, note } : opt;
@@ -183,7 +191,7 @@ function pickOption(dc, bi, opt, note, typed) {
 }
 async function answerEach(dc, bi, opt, note) {
   DC.st[dc.key] = "sending"; paintDecision();
-  try { dcHeldToast(dc.blocks[bi].nd, await ntPost(dc.blocks[bi].nd, opt.n, note, undefined, opt.label), false); delete DC.note[dc.key]; } catch (e) { if (note) DC.edit[dc.key] = { bi, opt }; if (!dcGoneFail(dc.blocks[bi].nd, e, opt, note)) toast(e.message, true); }
+  try { dcHeldToast(dc.blocks[bi].nd, await ntPost(dc.blocks[bi].nd, opt.n, note, undefined, opt.label), false); delete DC.note[dc.key]; delete DC.fv[dc.key]; } catch (e) { if (note) DC.edit[dc.key] = { bi, opt }; if (!dcGoneFail(dc.blocks[bi].nd, e, opt, note)) toast(e.message, true); }
   delete DC.picks[dc.key]; delete DC.step[dc.key];
   // The last question of the card answered: it leaves through dcLeave (fades, then goes) like any answered card; the others still wait on the card.
   if (decisionOf(dc.t)) delete DC.st[dc.key]; else DC.st[dc.key] = "sent";
@@ -225,7 +233,7 @@ function drfLoad(ref) {
 async function drfWrite(ref, body) {
   const r = await api(drfPath(ref, "files"), "POST", body, body.data ? 0 : CARD_WAIT_MS).catch(async e => { if (e && e.status === 409) { drfStale(ref); await drfLoad(ref); } throw e; });
   drfStale(ref);
-  DRF.st[ref] = { files: r.files, canAttach: r.canAttach, library: r.library, editable: r.editable, attachIssues: r.attachIssues };
+  DRF.st[ref] = { files: r.files, canAttach: r.canAttach, library: r.library, editable: r.editable, attachIssues: r.attachIssues, tracked: r.tracked, original: r.original };
 }
 async function drfHold(ref, job) { DRF.busy[ref] = true; try { return await job(); } finally { DRF.busy[ref] = false; } }
 // 보내기 on a draft whose mail account cannot send files: the owner is asked once more (resolves true to go on).
@@ -542,7 +550,7 @@ function renderDecision(box, dc, picks, step) {
   if (dc.close) { renderSheet(box, dc, picks, step); return; }
   // Folded per conversation, not per question (owner 2026-11-04: the arrow did not lower it): the bot re-asks what is left as a new
   // message, and a fold kept on the old question let the next one cover the conversation again.
-  const st = DC.st[dc.key] || "", fold = dcFolded(dc.t) && !DC.edit[dc.key], old = $(".dc-body", box), top = old && box.dataset.key === dc.key ? old.scrollTop : 0;
+  const st = DC.st[dc.key] || "", fold = DC.fold[dc.t] === true || (dcFolded(dc.t) && !DC.edit[dc.key]), old = $(".dc-body", box), top = old && box.dataset.key === dc.key ? old.scrollTop : 0;
   dcHold(box, !!st);
   // A draft message starts with its quoted draft, so the question is the block's own title without the draft's id.
   const qText = dc.draft ? draftQ(dc.blocks[0] && dc.blocks[0].title) : dc.question;
@@ -623,7 +631,7 @@ function dcLeave(box, dc) {
     delete box.dataset.hold;   // the hold stops following the dock; motionGone keeps the same box from here, with the messages shown above it
     const tr = $("#timeline").getBoundingClientRect(), shown = [...$("#tl").children].filter(n => { const r = n.getBoundingClientRect(); return r.height && r.bottom > tr.top && r.top < tr.bottom; }).slice(-12);
     if (!(await motionGone(box, { keep: true, with: shown }))) { delete box.dataset.out; return; }
-    dcLast = null; dcHold(box, false); if (dc.each) { delete DC.st[dc.key]; delete DC.picks[dc.key]; } delete box.dataset.sig; delete box.dataset.key; delete box.dataset.st; delete box.dataset.out; clear(box);
+    dcLast = null; dcHold(box, false); delete DC.st[dc.key]; delete DC.picks[dc.key]; delete box.dataset.sig; delete box.dataset.key; delete box.dataset.st; delete box.dataset.out; clear(box);
     paintDecision();
   })();
 }
@@ -772,7 +780,7 @@ function dcPointer(box, n) {
 // a phone the keyboard closes and reopens while the owner types (owner 2026-10-22), so a live update that changes none of it leaves the card alone.
 function dcSig(dc, picks, step) {
   const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0;
-  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, dcFolded(dc.t), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
+  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, DC.fold[dc.t] === true || (dcFolded(dc.t) && !DC.edit[dc.key]), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
 }
 // What was decided stays in the conversation once the card is gone (owner 2026-11-03): the owner's answer message already carries the
 // question and the chosen option (hub/intake.ts decisionLines, `picks`), so the record is drawn from it here and from history after a

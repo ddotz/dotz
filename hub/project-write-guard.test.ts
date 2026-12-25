@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { projectWriteBlock } from "./project-write-guard.ts";
 import { denyReason } from "./runtime/claude-deny-hook.ts";
 import { agyDenyReason } from "./runtime/agy-deny-hook.ts";
-import { dotzCallBlock } from "../extension/guard-dotz.ts";
 import { ENFORCED_RULES } from "./enforced-rules.ts";
 
 const root = mkdtempSync(join(tmpdir(), "dotz-project-write-guard-"));
@@ -157,10 +156,9 @@ test("reads guards from channels.json and integrates with claude-deny-hook, agy-
 		expect(await agyDenyReason({ name: "write_file", args: { Path: join(projDir, "locked.md") } }, projDir, dataDir)).toContain("locked.md");
 		expect(await agyDenyReason({ name: "write_file", args: { Path: join(projDir, "draft.md") } }, projDir, dataDir)).toBeUndefined();
 
-		// extension guard-dotz (omo/omp)
-		expect(dotzCallBlock("bash", { command: "bun sheet-cli.ts append SHEET_PROD_999" }, projDir)).toContain("SHEET_PROD_999");
-		expect(dotzCallBlock("write", { path: join(projDir, "locked.md") }, projDir)).toContain("locked.md");
-		expect(dotzCallBlock("write", { path: join(projDir, "draft.md") }, projDir)).toBeUndefined();
+		expect(projectWriteBlock({ tool: "bash", input: { command: "bun sheet-cli.ts append SHEET_PROD_999" }, cwd: projDir, dataDir })).toContain("SHEET_PROD_999");
+		expect(projectWriteBlock({ tool: "write", input: { path: join(projDir, "locked.md") }, cwd: projDir, dataDir })).toContain("locked.md");
+		expect(projectWriteBlock({ tool: "write", input: { path: join(projDir, "draft.md") }, cwd: projDir, dataDir })).toBeUndefined();
 	} finally {
 		if (prevConv === undefined) delete process.env.DOTZ_CONV;
 		else process.env.DOTZ_CONV = prevConv;

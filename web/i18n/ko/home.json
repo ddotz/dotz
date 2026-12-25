@@ -301,5 +301,9 @@
   "home.hub.empty_chat": "채팅 열기",
   "home.hub.remove_att": "첨부파일 제거",
   "home.hub.orig_post": "원글",
-  "home.hub.linked_mail": "함께 보낼 메일 초안"
+  "home.hub.linked_mail": "함께 보낼 메일 초안",
+  "home.hub.network_pending": "대기 중인 네트워크 요청 {n}건",
+  "home.hub.next": "다음 항목",
+  "home.hub.prev": "이전 항목",
+  "home.hub.space_followup": "스페이스 후속 확인 · {title}"
 }

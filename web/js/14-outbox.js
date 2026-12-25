@@ -26,6 +26,10 @@ const outboxLater = () => { if (!obT) obT = setTimeout(outboxFlush, Math.min(100
 const outboxGo = () => { if (OUTBOX.length) outboxFlush(); };
 // Was this message stored by the gateway after the first try? Matched by its `cid`; by text only for an event without one. The clocks differ by S.work_skew; 5 s of margin.
 async function outboxHas(o) {
+  if (o.body && o.body.mode === "queue") {
+    const q = await api("/api/queue");
+    if ((q.items || []).some(i => i.target === o.t && (i.cid === o.body.cid || (!i.cid && String(i.text ?? "").trim() === o.text.trim())))) return true;
+  }
   const after = o.since || new Date(o.at + ((S && S.work_skew) || 0) - 5000).toISOString();
   const r = await api(`/api/history?target=${enc(o.t)}&limit=${o.since ? 500 : 100}&after=${enc(after)}`);
   return (r.events || []).some(e => (e.kind === "message" || e.kind === "lane_message") && e.source === "web" && (e.cid === o.body.cid || ((o.since || !e.cid) && String(e.text ?? "").trim() === o.text.trim())));
@@ -44,7 +48,7 @@ async function outboxFlush() {
     while (OUTBOX.length) {
       const o = OUTBOX[0];
       try {
-        if (await outboxHas(o)) loadTarget(o.t, true); else await api("/api/message", "POST", o.body);
+        if (await outboxHas(o)) { if (o.body && o.body.mode === "queue") loadQueue(); loadTarget(o.t, true); } else await api("/api/message", "POST", o.body);
       } catch (e) {
         if (outboxDown(e)) { outboxLater(); return; }
         outboxKeep(o, e);
