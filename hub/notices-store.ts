@@ -16,6 +16,7 @@ import { BRACKET_CHANNEL_TAG, describeOutput, humanLabel, isIssue, itemRefOf, lo
 import { answerRow, fireRow, restored, runKey, taskRunOf } from "./notices-schedule.ts";
 import { resolveItem, type WatchItem } from "./watchitem.ts";
 import type { Closing, Decision, DecisionOpt, Notice, NoticeKind, NoticeTone, OwnerSaid } from "./notices-types.ts";
+import { ledgerOutboxFields, type LedgerNoticePayload } from "./ledger.ts";
 import { msg } from "./i18n.ts";
 import { appBlocked, appOf, closedHooks, decisionHooks, repostHooks, orchestratorUp, stampApp, summarizeWatch, unreadHooks, watchLabelOf } from "./notices-wiring.ts";
 import { BACKFILL_DAYS, DAY_MS, FOLD_MS, LOUD, MESSAGE_PREVIEW, NOTICE_CAP, REASK_MS, REPEATS_MAX, REPEAT_TEXT, RESTART_PREFIX, answeredNow, authorOf, clean, closedInfo, repostNote, shownAsStored, unreadDraftRef, coveredByRead, hasChoice, hasExpired, hasExplicitTarget, isAsking, isOpenDecision, keepWatchNewest, laneTone, laterOn, needsAnswer, originOf, refOf, rewrittenDraft, systemTitle, twinOf, typedAnswer, waitKind, waitsOf, wordsClose, wordsOf } from "./notices-rules.ts";
@@ -80,8 +81,7 @@ function trim(): void {
 	if (drop.size) items = items.filter(i => !drop.has(i));
 }
 
-// `repeat`: overwrites the alert it repeats (alert-gate), `fold`: a monitor report that joins the watch's newest row; both keep the old text in `repeats`.
-type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName };
+type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName; ledger?: LedgerNoticePayload };
 // The row a monitor report joins: the watch's newest row when it is under a day old, has the same tone and no card on either side, and neither is a
 // report with nothing new (log). One pass over the list.
 function foldTarget(i: Input, at: string): Notice | undefined {
@@ -136,6 +136,7 @@ export function upsert(i: Input): Notice {
 		if (i.ref) old.ref = i.ref;
 		if (i.watch) old.watch = i.watch;
 		if (i.item) old.item = i.item;
+		if (i.ledger) old.ledger = i.ledger;
 		if (i.read) old.read = true;
 		else if (reopened || (folded && !closed)) {
 			old.read = false;
@@ -148,7 +149,7 @@ export function upsert(i: Input): Notice {
 		else if (!waits && old.handled === null) old.handled = at;
 		item = old;
 	} else {
-		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, ...(i.msg ? { msg: i.msg } : {}), ...(i.files ? { files: i.files } : {}), ...(i.links ? { links: i.links } : {}), ...(i.key ? { key: i.key } : {}), ...(i.watch ? { watch: i.watch } : {}), ...(i.by ? { by: i.by } : {}), ...(i.ref ? { ref: i.ref } : {}), ...(i.item ? { item: i.item } : {}), read: i.read === true };
+		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, ...(i.msg ? { msg: i.msg } : {}), ...(i.files ? { files: i.files } : {}), ...(i.links ? { links: i.links } : {}), ...(i.key ? { key: i.key } : {}), ...(i.watch ? { watch: i.watch } : {}), ...(i.by ? { by: i.by } : {}), ...(i.ref ? { ref: i.ref } : {}), ...(i.item ? { item: i.item } : {}), ...(i.ledger ? { ledger: i.ledger } : {}), read: i.read === true };
 		if (waitKind(item)) item.handled = null;
 		if (!quiet) {
 			items.push(item);
@@ -238,7 +239,7 @@ function fromOutbox(e: HubEvent, asks = false): void {
 		upsert({ kind: "watch", tone, title: watchLabelOf(watch[1]!), text: text.slice(watch[0].length) || text, open: target, key, read: Boolean(recovered), at: e.ts, ...(recovered || key ? {} : { fold: true }), ...(ref ? { item: resolveItem(ref) } : {}), ...named });
 	} else if (row && !asks && (row.cls === "alert" || nk === "ledger")) {
 		const open = eventTarget(e) ?? "main";
-		upsert({ kind: row.cls === "news" ? "watch" : "alert", tone, title: nk === "ledger" ? "챙길 일" : systemTitle(text, "알림"), text, open, key, by: "gateway", at: e.ts, ...named });
+		upsert({ kind: row.cls === "news" ? "watch" : "alert", tone, title: nk === "ledger" ? "챙길 일" : systemTitle(text, "알림"), text, open, by: "gateway", at: e.ts, ...(nk === "ledger" ? ledgerOutboxFields(e, key) : { key }), ...named });
 	}
 }
 

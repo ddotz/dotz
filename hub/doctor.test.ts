@@ -238,6 +238,41 @@ describe("doctor_mode fix: the assistant fixes quietly instead of telling the ow
 		expect(loadStore(dir).told["gateway:restarts"]?.level).toBe(4);
 	});
 
+	test("fix: deferFix retries do not resend morning stalled/waiting ledger notice and persist across reloads", async () => {
+		const { createLedger } = await import("./ledger.ts");
+		const { morningExtra } = await import("./ledger-tick.ts");
+		const r = fixRig("fix");
+		let closed = true;
+		const store = createLedger({ file: join(dir, "ledger.json"), now: r.deps.now });
+		r.deps.deferFix = () => closed;
+		r.deps.ledgerPart = {
+			morning: (now, sentToday) =>
+				morningExtra(
+					store,
+					() => 2,
+					now,
+					() => [{ key: "ch:999", project: "대출채권-주석-관리", line: "Windows Excel 확인 대기", days: 49 }],
+					sentToday,
+				),
+			news: (text, _project, meta) => {
+				r.news.push(meta?.key ? `${meta.key}|${text}` : text);
+				return Promise.resolve({ delivered: true });
+			},
+		};
+		await runNight(r.deps);
+		expect(await runMorning(r.deps)).toBe(true);
+		expect(await runMorning(r.deps)).toBe(true);
+		expect(await runMorning(r.deps)).toBe(true);
+		expect(r.news).toHaveLength(1);
+		expect(loadStore(dir).ledgerMorning?.stalled).toEqual(["ch:999|Windows Excel 확인 대기"]);
+		expect(loadStore(dir).ledgerMorning?.waiting).toBe(true);
+
+		closed = false;
+		expect(await runMorning(r.deps)).toBe(false);
+		expect(r.news).toHaveLength(1);
+		expect(r.handed).toHaveLength(1);
+	});
+
 	test("createDoctorFix runs in an isolated ephemeral session (not main), keeps quietNote vs [ask]/[fail] escalation, and disposes after turn_end", async () => {
 		const spawned: { opts: OrchOpts; delivered: string[]; stopped: number; workers: number; handlers?: { prompt: (t: string) => void; answer: (t: string) => void; end: (f: boolean) => void } }[] = [];
 		const escalated: string[] = [];

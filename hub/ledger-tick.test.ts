@@ -147,3 +147,26 @@ describe("late and quiet hours", () => {
 		expect(late(8, 45, "08:00")).toBe(1);
 	});
 });
+
+describe("morningExtra structured payload and dedup filter", () => {
+	test("builds structured items and omits stalled/waiting already sent today", async () => {
+		const { morningExtra } = await import("./ledger-tick.ts");
+		const r = rig();
+		clock = at(10, 8);
+		const due = r.store.add({ what: "오늘 마감 건", next: "제출", source: { kind: "conversation", ref: "ch:1", project: "ch:1" }, due: "2026-11-10" });
+		const overdue = r.store.add({ what: "지연 건", source, due: "2026-11-08" });
+		const stalled = () => [{ key: "ch:9", project: "주석관리", line: "엑셀 확인 대기", days: 49 }];
+		const first = morningExtra(r.store, () => 3, clock, stalled);
+		expect(first).toBeDefined();
+		expect(first!.key).toBe("ledger:morning:2026-11-10");
+		expect(first!.ledger.items).toEqual([
+			{ kind: "due", id: due.id, title: "오늘 마감 건", next: "제출", due: "2026-11-10", project: "ch:1" },
+			{ kind: "overdue", id: overdue.id, title: "지연 건", due: "2026-11-08" },
+			{ kind: "stalled", key: "ch:9", project: "주석관리", line: "엑셀 확인 대기", days: 49 },
+			{ kind: "waiting", count: 3 },
+		]);
+		first!.commit();
+		const second = morningExtra(r.store, () => 3, clock, stalled, { stalledKeys: first!.stalledKeys, waitingSent: first!.hasWaiting });
+		expect(second).toBeUndefined();
+	});
+});

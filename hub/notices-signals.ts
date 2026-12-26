@@ -1,11 +1,12 @@
 // Hub signals that close a waiting failure or question (rerun passed, update, account). A part of the notice store split out of hub/notices.ts, code unchanged.
 import { plainDecisions } from "./choices.ts";
 import { log, now } from "./config.ts";
-import { emit } from "./events.ts";
+import { broadcast, emit } from "./events.ts";
+import { applyLedgerNoticeMatch, type LedgerNoticeMatch } from "./ledger.ts";
 import { clean, originOf } from "./notices-rules.ts";
 import { laneTitle } from "./notices-lanes.ts";
 import { summary } from "./notices-read.ts";
-import { items, markNoticesRead, resolveAsks, upsert } from "./notices-store.ts";
+import { items, markNoticesRead, resolveAsks, save, unreadCount, upsert } from "./notices-store.ts";
 
 // A session's work was checked by the orchestrator: its result item turns unread "done" and, once, a compact card goes into
 // the main chat (a [done] that is only reported, not yet verified, stays in the bell).
@@ -38,4 +39,21 @@ export function accountUsedChanged(text: string, key: string): void {
 export function updateResolved(): void {
 	const item = items.find(n => n.key === UPDATE_NOTICE_KEY);
 	if (item) markNoticesRead({ ids: [item.id] });
+}
+
+export function resolveLedgerNoticeItem(match: LedgerNoticeMatch): number {
+	const at = now(), updated = [];
+	for (const n of items) {
+		if (n.dismissed || !n.ledger?.items?.length) continue;
+		const r = applyLedgerNoticeMatch(n.ledger, match);
+		if (!r.hit) continue;
+		if (r.allDone) n.read = true;
+		n.updated = at;
+		updated.push(n);
+	}
+	if (updated.length) {
+		save();
+		for (const n of updated) broadcast({ ts: at, kind: "notice", source: "gateway", item: n, unread: unreadCount() });
+	}
+	return updated.length;
 }

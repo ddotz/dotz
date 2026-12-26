@@ -98,4 +98,16 @@ describe("list", () => {
 	test("an empty list is a line of text, not an empty block", () => {
 		expect((call("GET", [])!.body as { text: string }).text.length).toBeGreaterThan(0);
 	});
+
+	test("stalled/clear validates key and forwards key and optional line", () => {
+		const calls: { key: string; line?: string }[] = [];
+		const clearStalled = (key: string, line?: string) => {
+			calls.push({ key, line });
+			return true;
+		};
+		expect(status(() => ledgerApi(store, "POST", ["stalled", "clear"], new URLSearchParams(), {}, NOW, { clearStalled }))).toBe(400);
+		const res = ledgerApi(store, "POST", ["stalled", "clear"], new URLSearchParams(), { key: "ch:123", line: "엑셀 확인" }, NOW, { clearStalled });
+		expect(res).toEqual({ status: 200, body: { ok: true, key: "ch:123", line: "엑셀 확인", cleared: true } });
+		expect(calls).toEqual([{ key: "ch:123", line: "엑셀 확인" }]);
+	});
 });

@@ -16,7 +16,7 @@ import { deleteLanes, restoreLanes as restoreTrashedLanes, trashList } from "./l
 import { abortLane, BUDGET_WINDOW_HOURS, budgetLine, budgetVerdict, estimateOf, handoverLane, isExpensive, laneJustification, lanes, laneList, launch, restartLane, resumeByName, sendToLane, setLaneMode, stopLane, titleProblem, verifyLane } from "./lanes.ts";
 import { anthropicUsage, availableModels } from "./providers.ts";
 import { keepHome, parseLaneMode, parseRelayMode, persist } from "./lanestate.ts";
-import { closeLaneCards, laneVerified } from "./notices.ts";
+import { closeLaneCards, laneVerified, resolveLedgerNoticeItem } from "./notices.ts";
 import { convs } from "./convsessions.ts";
 import { MAIN, primaryTarget, QUICK } from "./session-key.ts";
 import { doneProblem } from "./donesignals.ts";
@@ -24,6 +24,7 @@ import { stripHandoff } from "./tone.ts";
 import { answerMovesToLane, lanePlace, startedIn } from "./threads.ts";
 import { ledger } from "./ledger.ts";
 import { ledgerApi } from "./ledger-api.ts";
+import { clearProjectBlocked } from "./projectinfo.ts";
 import { addSchedule, checksSharingSlot, listScheduleRuns, listSchedules, patchSchedule, removeSchedule, runNow } from "./schedule.ts";
 import { clearChannel, endStanding, listSetups, setupChannel, standingLabelKo } from "./workchannels.ts";
 import { MAX_TITLE, saveProject } from "./projects.ts";
@@ -627,8 +628,18 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 	if (parts[0] === "api" && parts[1] === "escalate" && parts.length === 2 && req.method === "POST") return escalateRoute(await body(req));
 	if (parts[0] === "api" && parts[1] === "ledger") {
 		try {
-			const answer = ledgerApi(ledger, req.method, parts.slice(2), url.searchParams, req.method === "GET" ? {} : await body(req));
-			if (answer) return json(answer.body, answer.status);
+			const payload = req.method === "GET" ? {} : await body(req);
+			const answer = ledgerApi(ledger, req.method, parts.slice(2), url.searchParams, payload, Date.now(), { clearStalled: clearProjectBlocked });
+			if (answer) {
+				if (answer.status === 200 && req.method === "POST") {
+					if (parts[2] === "stalled" && parts[3] === "clear" && typeof payload.key === "string") {
+						resolveLedgerNoticeItem({ kind: "stalled", key: payload.key.trim(), ...(typeof payload.line === "string" && payload.line.trim() ? { line: payload.line.trim() } : {}) });
+					} else if (parts[2] && (parts[3] === "done" || parts[3] === "cancel")) {
+						resolveLedgerNoticeItem({ kind: "ledger", id: parts[2], state: parts[3] === "done" ? "done" : "cancelled" });
+					}
+				}
+				return json(answer.body, answer.status);
+			}
 		} catch (error) {
 			return json({ error: (error as Error).message }, (error as { status?: number }).status ?? 400);
 		}

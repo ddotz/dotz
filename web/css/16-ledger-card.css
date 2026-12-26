@@ -1,0 +1,22 @@
+.lg-wrap { display: flex; flex-direction: column; min-width: 0; }
+.lg-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); overflow: hidden; margin-top: var(--sp-1); }
+.lg-flat { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.lg-hd { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-3) var(--row-px) var(--sp-2); border-bottom: 1px solid var(--line); }
+.lg-hd-t { font: 600 var(--fs-card)/var(--lh-card) var(--font); color: var(--fg); }
+.lg-hd-n { font: 400 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.lg-done-bar { padding: var(--sp-2) var(--row-px); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--ok); background: var(--layer); border-bottom: 1px solid var(--line); }
+.lg-flat .lg-done-bar { padding-left: var(--sp-2); padding-right: var(--sp-2); }
+.lg-list { display: flex; flex-direction: column; }
+.lg-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--row-px); min-width: 0; }
+.lg-flat .lg-row { padding-left: 0; padding-right: 0; }
+.lg-row + .lg-row { border-top: 1px solid var(--line); }
+.lg-row.is-done { opacity: .65; }
+.lg-lead { flex: none; display: flex; align-items: center; height: var(--lh-row); }
+.lg-main { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-05); }
+.lg-t { font: 600 var(--fs-row)/var(--lh-row) var(--font); color: var(--fg); word-break: keep-all; overflow-wrap: break-word; }
+.lg-row.is-done .lg-t { text-decoration: line-through; color: var(--fg-2); font-weight: 400; }
+.lg-m { font: 400 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-2); word-break: keep-all; overflow-wrap: break-word; }
+.lg-acts { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); margin-left: auto; }
+.lg-btn { position: relative; min-height: var(--btn-h-sm); }
+.lg-btn::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
+.lg-st { flex: none; margin-left: auto; font: 500 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-3); }

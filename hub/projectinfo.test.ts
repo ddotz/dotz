@@ -128,3 +128,16 @@ test("forbid_write and allow_write preserve URLs, sheet IDs, and path patterns w
 	expect(ctx).toContain("allow_write: /tmp/drafts/**");
 	removeProjectInfo("ch:109");
 });
+
+test("clearProjectBlocked removes a single blocked line or all blockers and stops stalledBlocked from reporting it", async () => {
+	const { clearProjectBlocked, loadProjectInfo } = await import("./projectinfo.ts");
+	const key = "ch:clear-blocked-test";
+	recordProjectInfo(key, block("blocked: LINE-1", "blocked: LINE-2"), "2026-10-01T00:00:00.000Z");
+	expect(clearProjectBlocked(key, "LINE-1", "2026-11-29T08:00:00.000Z")).toBe(true);
+	expect(loadProjectInfo()[key]?.blocked).toEqual(["LINE-2"]);
+	expect(clearProjectBlocked(key, "NO-SUCH-LINE")).toBe(false);
+	expect(clearProjectBlocked(key, undefined, "2026-11-29T08:00:00.000Z")).toBe(true);
+	expect(loadProjectInfo()[key]?.blocked).toEqual([]);
+	expect(stalledBlocked(Date.parse("2026-12-20T08:00:00.000Z"), loadProjectInfo()).filter(s => s.key === key)).toEqual([]);
+	removeProjectInfo(key);
+});

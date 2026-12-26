@@ -143,9 +143,10 @@ function hubCollectQuestions() {
 
 function hubCollectAlerts(seenN) {
   if (typeof hcRecent !== "function" || typeof hcFyi !== "function") return [];
-  return hcRecent(hcFyi).filter(n => !seenN.has(String(n.id))).map(n => {
+  return hcRecent(n => hcFyi(n) || (!n.read && !n.dismissed && n.nk === "ledger")).filter(n => !seenN.has(String(n.id))).map(n => {
     const title = hcLine(n), parts = ntParts(n), src = ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : TX("common.alerts"));
-    return { id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title, rowSub: [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "), meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "" };
+    const fb = [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "), rowSub = typeof ledgerNoticeSub === "function" ? ledgerNoticeSub(n, fb) : fb;
+    return { id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title, rowSub, meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "" };
   });
 }
 
@@ -706,14 +707,15 @@ function hubDetailQuestion(entry, idx, total, nav) {
 
 function hubDetailAlert(entry, idx, total, nav) {
   const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri", busy = HUB.busyId === entry.id;
-  const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
+  const hasLedger = !!(entry.notice && typeof ledgerHasItems === "function" && ledgerHasItems(entry.notice.ledger)), bodyNodes = hasLedger ? [] : hubBodyNodes(entry.body, entry.notice, entry.id);
   const markRead = () => (ntNeeds(entry.notice) ? hubRunBusy(entry.id, async () => { if (await ntIgnore(entry.notice)) hubAdvance(entry.id, TX("home.hub.toast_read")); }) : (ntRead(entry.notice), hubAdvance(entry.id, TX("home.hub.toast_read"))));
+  const ledgerEl = hasLedger ? ledgerCardNode(entry.notice.ledger, { notice: entry.notice, inHub: true, onAllDone: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("notice.ledger.all_done")); } }) : null;
   return el("section", { class: "hub-detail card card-swap", "data-kind": "alert", "data-id": entry.id },
     hubHeadNode(tone, TX("home.hub.badge_alert", { i: idx, n: total }), entry, nav),
-    bodyNodes.length ? el("div", { class: "hub-q-ctx" }, ...bodyNodes) : null,
+    ledgerEl || (bodyNodes.length ? el("div", { class: "hub-q-ctx" }, ...bodyNodes) : null),
     el("div", { class: "hub-foot hub-foot-alert" },
       el("button", { class: "btn tonal tap-btn", type: "button", disabled: busy, text: TX("home.hub.mark_read"), onclick: markRead }),
-      el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
+      hasLedger ? null : el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
 }
 
 function hubTabsNode(q) {
@@ -764,7 +766,7 @@ function hubExtrasNode(netPend, followups) {
   return rows.length ? el("div", { class: "hub-extras list" }, ...rows) : null;
 }
 function hubComputeSig(q, v, undos, netPend, followups) {
-  const rowSig = e => `${e.id}:${e.at}:${e.rowTitle}:${e.rowSub}:${e.sendSt || ""}:${(e.atts || []).length}:${(e.spaces || []).join(",")}:${e.item && e.item.draft ? e.item.draft.hash || (e.item.draft.text || "").length : (e.body || "").length}`;
+  const rowSig = e => `${e.id}:${e.at}:${e.rowTitle}:${e.rowSub}:${e.sendSt || ""}:${(e.atts || []).length}:${(e.spaces || []).join(",")}:${e.notice && typeof ledgerSig === "function" ? ledgerSig(e.notice.ledger) : ""}:${e.item && e.item.draft ? e.item.draft.hash || (e.item.draft.text || "").length : (e.body || "").length}`;
   return JSON.stringify([HUB.filter, HUB.selectedId, HUB.editingId, HUB.busyId, HUB.toastMsg, HUB.pickedOpt, HUB.removedAtts.size, HUB.moreOpen.size, typeof dcGoneKey === "function" ? dcGoneKey() : "", netPend, followups.map(f => `${f.key || f.spaceId}:${f.title || ""}`), undos.map(u => `${u.ref}:${u.send && u.send.state}`), q.approvals.length, q.questions.length, q.alerts.length, v.list.map(rowSig)]);
 }
 function hubBuildChildren() {

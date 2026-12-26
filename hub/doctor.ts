@@ -12,8 +12,8 @@ import { type Catalog, en } from "./i18n-en.ts";
 import { ko } from "./i18n-ko.ts";
 import { baseLanguage } from "./language.ts";
 import type { Notice as StoredNotice } from "./notices-types.ts";
-import { ledger } from "./ledger.ts";
-import { type Send, morningExtra, startLedger } from "./ledger-tick.ts";
+import { ledger, localDate } from "./ledger.ts";
+import { type MorningExtra, type MorningSentFilter, type Send, type StalledEntry, morningExtra, startLedger } from "./ledger-tick.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { promptHealth, runPromptHealth } from "./prompt-health.ts";
 import { promptReviewCheck } from "./prompt-review.ts";
@@ -33,8 +33,8 @@ const CHECKS: DoctorCheck[] = [...HEALTH, promptHealth, promptReviewCheck];
 
 export type Told = { at: number; level: number };
 export type AddressedFinding = { fingerprint: string; version: string; at: number; locked?: true };
-/** `from`: the `lastRun` the last full run started from, so the morning re-look covers the same window as the night run. */
-export type DoctorStore = { version: 1; lastRun: number; from?: number; memo: Record<string, unknown>; findings: Record<string, Finding>; told: Record<string, Told>; addressed?: Record<string, AddressedFinding> };
+export type LedgerMorningSent = { date: string; digest: string; at: number; stalled?: string[]; waiting?: boolean };
+export type DoctorStore = { version: 1; lastRun: number; from?: number; memo: Record<string, unknown>; findings: Record<string, Finding>; told: Record<string, Told>; addressed?: Record<string, AddressedFinding>; ledgerMorning?: LedgerMorningSent };
 export const storeFile = (dataDir: string): string => join(dataDir, "doctor.json");
 
 export function findingFingerprint(f: Pick<Finding, "key" | "area" | "what" | "evidence">): string {
@@ -130,8 +130,10 @@ export type Deps = {
 	log: (line: string) => void;
 	/** Brings the result file up to date when it is stale at the morning pass; the gateway runs the night pass in a child process. Default: runNight here. */
 	refresh?: () => Promise<void>;
-	/** The ledger's share of the morning (hub/ledger-tick.ts): its part of the text with a commit to run once delivered, and how to send it alone as news. */
-	ledgerPart?: { morning: (now: number) => { text: string; commit: () => void } | undefined; news: Send };
+	ledgerPart?: {
+		morning: (now: number, sentToday?: MorningSentFilter) => (Pick<MorningExtra, "text" | "commit"> & Partial<Pick<MorningExtra, "digest" | "key" | "ledger" | "stalledKeys" | "hasWaiting">>) | undefined;
+		news: Send;
+	};
 	/** Whether another gateway card already covers the finding's matter (cardCovers); the doctor does not tell it then. Default: none does. */
 	covered?: (f: Finding) => boolean;
 	/** The `doctor_mode` value: "ask" tells the owner; "fix" (default) hands the morning item to the assistant's quiet turn (`fix`) instead. */
@@ -159,7 +161,7 @@ export async function runChecks(checks: DoctorCheck[], d: Pick<Deps, "dataDir" |
 	for (const f of found) findings[f.key] = { ...f, since: prev.findings[f.key]?.since ?? f.since };
 	const told = Object.fromEntries(Object.entries(prev.told).filter(([k]) => k in findings));
 	const addressed = prev.addressed ? Object.fromEntries(Object.entries(prev.addressed).filter(([k]) => k in findings)) : undefined;
-	return { version: 1, lastRun: now, from: prev.lastRun, memo, findings, told, ...(addressed && Object.keys(addressed).length ? { addressed } : {}) };
+	return { version: 1, lastRun: now, from: prev.lastRun, memo, findings, told, ...(addressed && Object.keys(addressed).length ? { addressed } : {}), ...(prev.ledgerMorning ? { ledgerMorning: prev.ledgerMorning } : {}) };
 }
 
 const CRASHES = "gateway:crashes", OLD_NIGHT = "oldNightCrashes", REVIEW = "prompt:review:", REVIEWED = /^prompt:(?:review:|unplaced$)/;
@@ -411,8 +413,12 @@ export async function runNight(d: Deps): Promise<void> {
 	d.log(`doctor: ${Object.keys(store.findings).length} finding(s) kept`);
 }
 
-async function tellOwnerPartFirst(d: Deps, part: { text: string; commit: () => void }): Promise<void> {
-	const told = await d.ledgerPart?.news(part.text);
+async function tellOwnerPartFirst(
+	d: Deps,
+	part: Pick<MorningExtra, "text" | "commit"> & Partial<Pick<MorningExtra, "digest" | "key" | "ledger" | "stalledKeys" | "hasWaiting">>,
+): Promise<void> {
+	const meta = part.key && part.ledger ? { key: part.key, ledger: part.ledger } : undefined;
+	const told = await d.ledgerPart?.news(part.text, undefined, meta);
 	if (told && !told.delivered) throw new Error(told.reason ?? "not delivered");
 	part.commit();
 }
@@ -428,17 +434,43 @@ export { isClamshellOnBattery };
 export async function runMorning(d: Deps): Promise<boolean> {
 	if (off(d) && !d.ledgerPart) return false;
 	if (!off(d) && d.now() - loadStore(d.dataDir).lastRun > FRESH_MS) await (d.refresh ? d.refresh() : runNight(d));
-	const now = d.now(), store = off(d) ? undefined : await recheck(d.checks ?? CHECKS, d, loadStore(d.dataDir), now);
+	const now = d.now();
+	const persisted = loadStore(d.dataDir);
+	const store = off(d) ? undefined : await recheck(d.checks ?? CHECKS, d, persisted, now);
 	const held = new Set(store && d.covered ? Object.values(store.findings).filter(d.covered).map(f => f.key) : []);
 	for (const k of held) d.log(`doctor: not telling ${k}: a card on it is open or was answered within a day`);
-	const notice = store && compose(store, now, false, f => held.has(f.key)), extra = d.ledgerPart?.morning(now);
+	const today = localDate(now);
+	const prevMorning = persisted.ledgerMorning?.date === today ? persisted.ledgerMorning : undefined;
+	const sentFilter: MorningSentFilter | undefined = prevMorning ? { stalledKeys: prevMorning.stalled, waitingSent: prevMorning.waiting } : undefined;
+	const rawExtra = d.ledgerPart?.morning(now, sentFilter);
+	const extraDigest = rawExtra ? (rawExtra.digest ?? createHash("sha256").update(rawExtra.text).digest("hex").slice(0, 16)) : undefined;
+	const extra = rawExtra && !(prevMorning && prevMorning.digest === extraDigest) ? rawExtra : undefined;
+	const notice = store && compose(store, now, false, f => held.has(f.key));
 	const save = () => store && writeAtomic(storeFile(d.dataDir), `${JSON.stringify(store, null, 2)}\n`);
 	if (!notice && !extra) {
 		save();
 		if (store) d.log("doctor: nothing notable, nothing posted");
 		return false;
 	}
-	if (extra) await tellOwnerPartFirst(d, extra);
+	if (extra) {
+		await tellOwnerPartFirst(d, extra);
+		const nextStalled = [...new Set([...(prevMorning?.stalled ?? []), ...(extra.stalledKeys ?? [])])];
+		const nextWaiting = Boolean(prevMorning?.waiting || extra.hasWaiting);
+		const nextMorning: LedgerMorningSent = {
+			date: today,
+			digest: extraDigest!,
+			at: now,
+			...(nextStalled.length ? { stalled: nextStalled } : {}),
+			...(nextWaiting ? { waiting: true } : {}),
+		};
+		if (store) {
+			store.ledgerMorning = nextMorning;
+			save();
+		} else {
+			persisted.ledgerMorning = nextMorning;
+			writeAtomic(storeFile(d.dataDir), `${JSON.stringify(persisted, null, 2)}\n`);
+		}
+	}
 	if (!notice || !store) {
 		save();
 		d.log("doctor: only the owner's part had something, told as news");
@@ -572,9 +604,9 @@ export function createDoctorFix(opts: DoctorFixOpts): (findings: string) => Ephe
 }
 
 /** `covered`: whether another gateway card covers a finding's matter (cardCovers over the notice store). */
-export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => string[] }, covered?: Deps["covered"], fix?: Deps["fix"]): void {
+export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => (string | StalledEntry)[] }, covered?: Deps["covered"], fix?: Deps["fix"]): void {
 	const d: Deps = { now: Date.now, dataDir: DATA_DIR, home: HOME, at: () => String(conf.doctor_at ?? DEFAULTS.doctor_at), mode: () => String(conf.doctor_mode ?? DEFAULTS.doctor_mode), send, log, refresh: () => nightChild(log), deferFix: isClamshellOnBattery, ...(covered ? { covered } : {}), ...(fix ? { fix } : {}) };
-	if (ledgerOut) d.ledgerPart = { morning: now => morningExtra(ledger, ledgerOut.waiting, now, ledgerOut.stalled), news: ledgerOut.send };
+	if (ledgerOut) d.ledgerPart = { morning: (now, sentToday) => morningExtra(ledger, ledgerOut.waiting, now, ledgerOut.stalled, sentToday), news: ledgerOut.send };
 	loop("night", () => (off(d) ? undefined : nightTime(String(conf.token_audit_at ?? DEFAULTS.token_audit_at))), () => nightChild(log), log);
 	// With the doctor "off" the morning loop still runs for the ledger, at the "auto" time.
 	const morning = () => morningTime(off(d) && ledgerOut ? "auto" : d.at(), briefHour());

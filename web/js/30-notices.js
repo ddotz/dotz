@@ -165,6 +165,7 @@ async function pushOpen(hash, at, nid) {
 function noticeKindAction(n, mons = NM.items) {
   if (ntIsDec(n) || ntTapDec(n)) return "sheet";
   if (n.tone === "ask") return "ask";
+  if (n.nk === "ledger" || (typeof ledgerHasItems === "function" && ledgerHasItems(n.ledger))) return "detail";
   if (n.kind === "alert" && (n.tone === "fail" || ntLoginOf(n))) return "detail";
   if (ntIsSched(n)) return "schedule";
   if (String(n.src || n.open || "").startsWith("mail:")) return "message";   // a new mail is a watch-kind notice, but it has its own conversation
@@ -675,11 +676,11 @@ async function ntLoginOpen(id) {
 }
 function ntDetailPaint(n) {
   clear(NS.h.box).append(
-    fsHead([el("span", { class: "fs-ey err", text: TX("conv.nt.problem") })], { close: () => ntSheetClose() }),
+    fsHead([typeof ledgerDetailEyebrow === "function" ? ledgerDetailEyebrow(n) : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") })], { close: () => ntSheetClose() }),
     el("div", { class: "fs-body" },
       el("h2", { class: "ds-t", id: "ds-t", text: ntPlain(n.title) || TX("misc.nsc.one") }),
       el("div", { class: "ds-m", text: ntWhen(n) }),
-      ...ntBody(n)),
+      ...(typeof ledgerDetailNodes === "function" ? ledgerDetailNodes(n, ntBody) : ntBody(n))),
     el("div", { class: "fs-ft" },
       ntLoginOf(n) ? el("button", { type: "button", class: "ds-opt rec", "data-k": "login", onclick: () => { ntSheetClose(false); ntLoginOpen(ntLoginOf(n)); }, text: TX("conv.nt.login_open") }) : null,
       el("button", { type: "button", class: "ds-direct", "data-k": "go", onclick: () => { ntSheetClose(false); ntJump(n); }, text: TX("conv.nt.see_in_chat") }),

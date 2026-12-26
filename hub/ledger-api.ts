@@ -41,12 +41,18 @@ function sourceOf(input: Record<string, unknown>): LedgerSource {
 	return { kind: mail ? "mail" : "conversation", ref: mail ?? target ?? MAIN, ...(project ? { project } : {}) };
 }
 
-/**
- * GET /api/ledger?range=week&state=all, POST /api/ledger, PATCH /api/ledger/<id>, POST /api/ledger/<id>/done|cancel. `rest` is the path after "ledger".
- * Returns undefined for a request this does not own; a refusal throws (400, or the status of ApiError).
- */
-export function ledgerApi(store: Ledger, method: string, rest: string[], query: URLSearchParams, input: Record<string, unknown>, now = Date.now()): { status: number; body: unknown } | undefined {
+export type LedgerApiOpts = {
+	clearStalled?: (key: string, line?: string) => boolean;
+};
+
+export function ledgerApi(store: Ledger, method: string, rest: string[], query: URLSearchParams, input: Record<string, unknown>, now = Date.now(), opts?: LedgerApiOpts): { status: number; body: unknown } | undefined {
 	const [id, action] = rest;
+	if (id === "stalled" && action === "clear" && method === "POST") {
+		const key = text(input.key, "key");
+		const line = input.line === undefined || input.line === null ? undefined : text(input.line, "line");
+		const cleared = opts?.clearStalled ? opts.clearStalled(key, line) : false;
+		return { status: 200, body: { ok: true, key, ...(line !== undefined ? { line } : {}), cleared } };
+	}
 	if (!id && method === "GET") {
 		const end = localDate(now, WEEK_DAYS);
 		const items = store.list().filter(x => (query.get("state") === "all" || x.state === "open") && (query.get("range") !== "week" || !x.due || x.due <= end));

@@ -171,6 +171,17 @@ export function setProjectNext(key: string, next: string[], at = now()): void {
 	save(all);
 }
 
+export function clearProjectBlocked(key: string, line?: string, at = now()): boolean {
+	const all = loadProjectInfo();
+	const cur = all[key];
+	if (!cur || !cur.blocked.length) return false;
+	const next = line === undefined ? [] : cur.blocked.filter(b => b !== line);
+	if (next.length === cur.blocked.length) return false;
+	all[key] = { ...cur, blocked: next, updated: at };
+	save(all);
+	return true;
+}
+
 // The key files the page opens: /api/file lets them out the way it does a file a message listed (the data dir's private folders stay shut).
 export const projectFiles = (): string[] => Object.values(loadProjectInfo()).flatMap(i => i.files.map(f => f.path));
 

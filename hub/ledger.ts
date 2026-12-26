@@ -187,3 +187,36 @@ export function registerMailDeadline(
 	});
 	return { added: true, item };
 }
+
+export type LedgerNoticeItem =
+	| { kind: "due" | "overdue" | "tomorrow"; id: string; title: string; next?: string; due?: string; project?: string; state?: "done" | "cancelled" }
+	| { kind: "stalled"; key: string; project?: string; line: string; days: number; state?: "cleared" }
+	| { kind: "waiting"; count: number };
+
+export type LedgerNoticePayload = { date: string; items: LedgerNoticeItem[] };
+
+export type LedgerNoticeMatch =
+	| { kind: "ledger"; id: string; state: "done" | "cancelled" }
+	| { kind: "stalled"; key: string; line?: string };
+
+export function isLedgerNoticePayload(v: unknown): v is LedgerNoticePayload {
+	return Boolean(v && typeof v === "object" && typeof (v as LedgerNoticePayload).date === "string" && Array.isArray((v as LedgerNoticePayload).items));
+}
+
+export function ledgerOutboxFields(e: { ts: string; ledger_key?: unknown; ledger?: unknown }, key?: string): { key?: string; ledger?: LedgerNoticePayload } {
+	const ledgerKey = typeof e.ledger_key === "string" && e.ledger_key ? e.ledger_key : key ?? `ledger:${e.ts.slice(0, 10)}`;
+	return { key: ledgerKey, ...(isLedgerNoticePayload(e.ledger) ? { ledger: e.ledger } : {}) };
+}
+
+export function applyLedgerNoticeMatch(payload: LedgerNoticePayload, match: LedgerNoticeMatch): { hit: boolean; allDone: boolean } {
+	let hit = false;
+	for (const it of payload.items) {
+		if (match.kind === "ledger" && (it.kind === "due" || it.kind === "overdue" || it.kind === "tomorrow") && it.id === match.id) {
+			if (it.state !== match.state) { it.state = match.state; hit = true; }
+		} else if (match.kind === "stalled" && it.kind === "stalled" && it.key === match.key && (match.line === undefined || it.line === match.line)) {
+			if (it.state !== "cleared") { it.state = "cleared"; hit = true; }
+		}
+	}
+	const actionable = payload.items.filter(it => it.kind !== "waiting");
+	return { hit, allDone: actionable.length > 0 && actionable.every(it => "state" in it && Boolean(it.state)) };
+}

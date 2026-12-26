@@ -24,7 +24,7 @@ export { onDraftCardRefreshed, refreshDraftFiles, syncDraftFiles, markDraftPoste
 export { settleExpiredQuestions, settleOpenDecision, answerDecision, SessionEnded, authRequested, authSettled, orchestratorAnswered, closeLaneCards, resolveNotices, ignoreNotice, unignoreNotice, reopenNotices, ownerOnlyCard } from "./notices-answers.ts";
 export type { DecisionSend } from "./notices-answers.ts";
 export { readNoticesByOwner } from "./notices-sources.ts";
-export { laneVerified, UPDATE_NOTICE_KEY, updateAvailable, accountUsedChanged, updateResolved } from "./notices-signals.ts";
+export { laneVerified, UPDATE_NOTICE_KEY, updateAvailable, accountUsedChanged, updateResolved, resolveLedgerNoticeItem } from "./notices-signals.ts";
 export { laneHasOpenCard, setViewing, readSeenMessage, dropLaneNotices, dropChannelNotices, countChannelNotices, listNotices, allNotices, openDecisionNotices, dismissedAlertAts, dismissNotice, handledNotice, undismissNotice } from "./notices-bell.ts";
 
 onBroadcast(e => {
