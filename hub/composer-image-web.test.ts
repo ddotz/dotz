@@ -26,7 +26,11 @@ const server = Bun.serve({
 		if (p === "/api/events") return sseResponse(req.headers.get("last-event-id") ?? url.searchParams.get("last"));
 		if (p === "/api/state") return json({ name: "dotz", orchestrator: { status: "idle" }, lanes: [], terminals: {}, channels: { work: [] }, discord: {}, notices_unread: 0, alerts_unread: 0 });
 		if (p === "/api/history") return json({ target: url.searchParams.get("target"), events: history });
-		if (p === "/api/file") return new Response(pic(url.searchParams.get("path") ?? ""), { headers: { "Content-Type": "image/svg+xml" } });
+		if (p === "/api/file") {
+			const fp = url.searchParams.get("path") ?? "";
+			if (fp.includes("fail")) return Response.json({ error: "열 수 없는 파일이에요" }, { status: 403, headers: { "X-File-Note": encodeURIComponent("열 수 없는 파일이에요") } });
+			return new Response(pic(fp), { headers: { "Content-Type": "image/svg+xml" } });
+		}
 		if (p === "/api/upload" && req.method === "POST") {
 			const f = (await req.formData()).get("file") as File;
 			return json({ ok: true, files: [{ path: `/uploads/${f.name}`, name: f.name, type: f.type, size: f.size }] });
@@ -209,6 +213,120 @@ describe("lightbox", () => {
 		await E(v, "document.querySelector('.ta-tok .atk-in').click()");
 		await until(v, "document.querySelector('dialog.lbox img')", "the chip opens it");
 		expect(await E<string>(v, "document.querySelector('.lb-n').textContent")).toBe("a.png");
+		await E(v, "document.querySelector('dialog.lbox').close(); 1");
+	});
+
+	test("pathFiles syncs grid header, compare targets, and removes empty container on image load errors", async () => {
+		const v = open(1280, 800);
+		await boot(v);
+		await E(v, `(() => {
+			const host = document.createElement("div");
+			host.id = "pf-test-host";
+			document.body.append(host);
+			const make = paths => {
+				const md = document.createElement("div");
+				for (const p of paths) { const c = document.createElement("code"); c.className = "path"; c.textContent = p; md.append(c); }
+				const box = document.createElement("div");
+				const n = pathFiles(md);
+				if (n) box.append(n);
+				host.append(box);
+				return box;
+			};
+			window.__pfThree = make(["/u/fail-1.png", "/u/a.png", "/u/b.png"]);
+			window.__pfTwoOne = make(["/u/fail-2.png", "/u/a.png"]);
+			window.__pfAllFail = make(["/u/fail-3.png", "/u/fail-4.png"]);
+			return 1;
+		})()`);
+		await until(v, "window.__pfThree.querySelectorAll('.fitem').length === 2 && window.__pfTwoOne.querySelectorAll('.fitem').length === 1 && !window.__pfAllFail.querySelector('.mfiles')", "broken images drop and sync");
+		const threeState = await E<{ cnt: string; dc: string; hasCmp: boolean }>(v, `(() => {
+			const m = window.__pfThree.querySelector(".mfiles");
+			return { cnt: m.querySelector(".mfiles-cnt").textContent, dc: m.dataset.count, hasCmp: Boolean(m.querySelector(".mfiles-cmp")) };
+		})()`);
+		expect(threeState).toEqual({ cnt: "이미지 2장", dc: "2", hasCmp: true });
+		await E(v, "window.__pfThree.querySelector('.mfiles-cmp').click(); 1");
+		await until(v, "document.querySelector('dialog.lbox.lb-pro .lbp-cmp-split')", "compare lightbox opens");
+		const cmpTitles = await E<string[]>(v, "[...document.querySelectorAll('dialog.lbox .lbp-cpgrp:first-child .lbp-cpbtn')].map(b => b.title)");
+		expect(cmpTitles).toEqual(["a.png", "b.png"]);
+		await E(v, "document.querySelector('dialog.lbox').close(); 1");
+		await until(v, "!document.querySelector('dialog.lbox')", "compare lightbox closes");
+
+		const twoOneState = await E<{ hasHd: boolean; hasCmp: boolean; isGrid: boolean; hasCount: boolean }>(v, `(() => {
+			const m = window.__pfTwoOne.querySelector(".mfiles");
+			return { hasHd: Boolean(m.querySelector(".mfiles-grid-hd")), hasCmp: Boolean(m.querySelector(".mfiles-cmp")), isGrid: m.classList.contains("mfiles-grid"), hasCount: "count" in m.dataset };
+		})()`);
+		expect(twoOneState).toEqual({ hasHd: false, hasCmp: false, isGrid: false, hasCount: false });
+		await E(v, "window.__pfTwoOne.querySelector('.thumb').click(); 1");
+		await until(v, "document.querySelector('dialog.lbox img')", "single lightbox opens");
+		expect(await E<number>(v, "document.querySelectorAll('dialog.lbox .lb-nav').length")).toBe(0);
+		expect(await E<string>(v, "document.querySelector('dialog.lbox .lb-n').textContent")).toBe("a.png");
+		await E(v, "document.querySelector('dialog.lbox').close(); 1");
+		await until(v, "!document.querySelector('dialog.lbox')", "single lightbox closes");
+		await E(v, "document.querySelector('#pf-test-host')?.remove(); 1");
+	});
+
+	test("filesNode with f.check removes compare header when failed items turn into off chips", async () => {
+		const v = open(1280, 800);
+		await boot(v);
+		await E(v, `(() => {
+			const host = document.createElement("div");
+			host.id = "chk-test-host";
+			const n = filesNode([
+				{ path: "/u/fail-chk.png", name: "fail-chk.png", check: true },
+				{ path: "/u/a.png", name: "a.png", check: true },
+			]);
+			host.append(n);
+			document.body.append(host);
+			return 1;
+		})()`);
+		await until(v, "document.querySelector('#chk-test-host .fatt.off') && !document.querySelector('#chk-test-host .mfiles-grid-hd')", "failed check item swaps to off chip and drops compare header");
+		const st = await E<{ offCount: number; itemCount: number; hasCmp: boolean; hasWrap: boolean }>(v, `(() => {
+			const h = document.querySelector("#chk-test-host");
+			return { offCount: h.querySelectorAll(".fatt.off").length, itemCount: h.querySelectorAll(".fitem").length, hasCmp: Boolean(h.querySelector(".mfiles-cmp")), hasWrap: Boolean(h.querySelector(".mfiles")) };
+		})()`);
+		expect(st).toEqual({ offCount: 1, itemCount: 1, hasCmp: false, hasWrap: true });
+		await E(v, "document.querySelector('#chk-test-host .thumb').click(); 1");
+		await until(v, "document.querySelector('dialog.lbox img')", "remaining valid image opens");
+		expect(await E<number>(v, "document.querySelectorAll('dialog.lbox .lb-nav').length")).toBe(0);
+		await E(v, "document.querySelector('dialog.lbox').close(); document.querySelector('#chk-test-host')?.remove(); 1");
+	});
+
+	test("compare lightbox shows error state instead of overlapping broken icons in split and side modes", async () => {
+		const v = open(1280, 800);
+		await boot(v);
+		await E(v, `lightbox("/u/fail-1.png", "fail-1.png", null, [{ path: "/u/fail-1.png", name: "fail-1.png" }, { path: "/u/a.png", name: "a.png" }], { compare: "split" }); 1`);
+		await until(v, "document.querySelector('dialog.lbox.lb-pro .lbp-curtain .lbp-err:not([hidden])')", "split error state shows");
+		const splitState = await E<{ errVisible: boolean; errText: string; lineDisplay: string; baseDisplay: string; overDisplay: string }>(v, `(() => {
+			const d = document.querySelector("dialog.lbox.lb-pro");
+			const err = d.querySelector(".lbp-curtain .lbp-err");
+			return {
+				errVisible: getComputedStyle(err).display !== "none",
+				errText: err.textContent,
+				lineDisplay: getComputedStyle(d.querySelector(".lbp-curtain-line")).display,
+				baseDisplay: getComputedStyle(d.querySelector(".lbp-curtain-base")).display,
+				overDisplay: getComputedStyle(d.querySelector(".lbp-curtain-over")).display,
+			};
+		})()`);
+		expect(splitState.errVisible).toBe(true);
+		expect(splitState.errText).toContain("열 수 없는 파일이에요");
+		expect(splitState.lineDisplay).toBe("none");
+		expect(splitState.baseDisplay).toBe("none");
+		expect(splitState.overDisplay).toBe("none");
+
+		await E(v, "document.querySelector('dialog.lbox.lb-pro .lbp-act.on').click(); 1");
+		await until(v, "document.querySelector('dialog.lbox.lb-pro .lbp-side-pane .lbp-err:not([hidden])') && document.querySelectorAll('dialog.lbox.lb-pro .lbp-side-pane img')[1]?.naturalWidth > 0", "side mode renders error for broken pane and image for valid pane");
+		const sideState = await E<{ p0Img: string; p0Err: string; p1Img: string; p1Err: string }>(v, `(() => {
+			const panes = [...document.querySelectorAll("dialog.lbox.lb-pro .lbp-side-pane")];
+			return {
+				p0Img: getComputedStyle(panes[0].querySelector("img")).display,
+				p0Err: getComputedStyle(panes[0].querySelector(".lbp-err")).display,
+				p1Img: getComputedStyle(panes[1].querySelector("img")).display,
+				p1Err: getComputedStyle(panes[1].querySelector(".lbp-err")).display,
+			};
+		})()`);
+		expect(sideState.p0Img).toBe("none");
+		expect(sideState.p0Err).not.toBe("none");
+		expect(sideState.p1Img).not.toBe("none");
+		expect(sideState.p1Err).toBe("none");
 		await E(v, "document.querySelector('dialog.lbox').close(); 1");
 	});
 });

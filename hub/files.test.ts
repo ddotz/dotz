@@ -311,3 +311,59 @@ test("fileLinePaths does not toggle fence state on single-line inline triple-bac
 	].join("\n");
 	expect(fileLinePaths(msg)).toEqual(["/tmp/after-inline.png", "/tmp/after-fence.png"]);
 });
+
+test("unlisted space verify-shots and assets artifacts are served while private space files stay 403", async () => {
+	const { rmSync } = await import("node:fs");
+	const sp = join(DATA, "spaces", "demo-space");
+	const shots = join(sp, "verify-shots");
+	const assets = join(sp, "assets");
+	const hist = join(sp, "history");
+	const hiddenDir = join(sp, ".hidden");
+	const secretsDir = join(sp, "secrets");
+	const hiddenSpace = join(DATA, "spaces", ".secret-space", "assets");
+	for (const d of [shots, assets, hist, hiddenDir, secretsDir, hiddenSpace]) mkdirSync(d, { recursive: true });
+	const shotFile = join(shots, "1280-light.png");
+	const assetFile = join(assets, "a.png");
+	const stateFile = join(sp, "state.json");
+	const spaceJson = join(sp, "space.json");
+	const histFile = join(hist, "x.png");
+	const hiddenFile = join(hiddenDir, "a.png");
+	const secretFile = join(secretsDir, "a.png");
+	const dotAsset = join(assets, ".dot.png");
+	const hiddenSpaceFile = join(hiddenSpace, "a.png");
+	const denyShot = join(shots, "api-key.png");
+	const escapeLink = join(assets, "escape.png");
+	writeFileSync(shotFile, "SHOTPNG");
+	writeFileSync(assetFile, "ASSETPNG");
+	writeFileSync(stateFile, "{}");
+	writeFileSync(spaceJson, "{}");
+	writeFileSync(histFile, "HISTPNG");
+	writeFileSync(hiddenFile, "HIDPNG");
+	writeFileSync(secretFile, "SECPNG");
+	writeFileSync(dotAsset, "DOTPNG");
+	writeFileSync(hiddenSpaceFile, "HSPNG");
+	writeFileSync(denyShot, "DENYPNG");
+	symlinkSync(stateFile, escapeLink);
+	const ask = (p: string, opts?: { noLoose?: boolean }) => {
+		const url = new URL(`http://x/api/file?path=${encodeURIComponent(p)}`);
+		return fileRoute(new Request(url), url, allowedRoots([]), new Set(), opts);
+	};
+	try {
+		const rShot = await ask(shotFile);
+		expect([rShot.status, await rShot.text()]).toEqual([200, "SHOTPNG"]);
+		const rAsset = await ask(assetFile);
+		expect([rAsset.status, await rAsset.text()]).toEqual([200, "ASSETPNG"]);
+		expect((await ask(shotFile, { noLoose: true })).status).toBe(403);
+		for (const denied of [stateFile, spaceJson, histFile, hiddenFile, secretFile, dotAsset, hiddenSpaceFile, denyShot, escapeLink]) {
+			expect([denied, (await ask(denied)).status]).toEqual([denied, 403]);
+		}
+		await snapshotsIdle();
+		rmSync(shotFile);
+		const rSnap = await ask(shotFile);
+		expect([rSnap.status, await rSnap.text()]).toEqual([200, "SHOTPNG"]);
+		expect((await ask(shotFile, { noLoose: true })).status).toBe(403);
+	} finally {
+		rmSync(sp, { recursive: true, force: true });
+		rmSync(join(DATA, "spaces", ".secret-space"), { recursive: true, force: true });
+	}
+});

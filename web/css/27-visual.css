@@ -50,6 +50,11 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
 .lbp-tag-b { left: var(--sp-2); }
 .lbp-range { position: absolute; left: var(--sp-4); right: var(--sp-4); bottom: var(--sp-2); opacity: 0; height: 32px; cursor: ew-resize; }
 .lbp-range:focus-visible { opacity: 1; }
+.lbp-side-pane img[hidden], .lbp-curtain [hidden], .lbp-err[hidden] { display: none; }
+.lbp-curtain.is-err { cursor: default; }
+.lbp-err { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-15); min-width: min(260px, 80vw); min-height: 160px; padding: var(--sp-5) var(--sp-4); border: 1px dashed rgb(255 255 255 / .24); border-radius: var(--r-ctl); background: rgb(255 255 255 / .06); color: rgb(255 255 255 / .82); text-align: center; }
+.lbp-err-t { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; color: #fff; }
+.lbp-err-n { font-size: var(--fs-meta); line-height: var(--lh-meta); color: rgb(255 255 255 / .62); max-width: 100%; overflow-wrap: anywhere; }
 
 .rv-wrap { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); background: var(--card); overflow: hidden; }
 .rv-wrap.toc-on { grid-template-columns: 188px minmax(0, 1fr); }

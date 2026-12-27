@@ -116,12 +116,20 @@ function lbpCompareStage(items, idxA, idxB, mode, splitPct, onSplit, onPickA, on
     el("div", { class: "lbp-cpgrp" }, el("span", { class: "lbp-cplab", text: "B" }),
       ...items.map((it, k) => el("button", { type: "button", class: `lbp-cpbtn${k === idxB ? " on" : ""}`, text: String(k + 1), title: it.name, onclick: () => onPickB(k) }))));
   if (mode === "side") {
+    const sidePane = (item, src, idx) => {
+      const im = el("img", { src, alt: item.name || "", draggable: "false" });
+      const err = el("div", { class: "lbp-err", role: "status", hidden: true }, el("span", { class: "lbp-err-t", text: TX("chat.att.cant_open") }));
+      const fail = () => { im.hidden = true; err.hidden = false; };
+      im.onerror = fail;
+      if (!src) fail();
+      return el("figure", { class: "lbp-side-pane" }, im, err, el("figcaption", { text: `#${idx + 1} · ${item.name || ""}` }));
+    };
     return el("div", { class: "lbp-cmp lbp-cmp-side" }, pickBar,
-      el("div", { class: "lbp-side-grid" },
-        el("figure", { class: "lbp-side-pane" }, el("img", { src: srcA, alt: a.name || "", draggable: "false" }), el("figcaption", { text: `#${idxA + 1} · ${a.name || ""}` })),
-        el("figure", { class: "lbp-side-pane" }, el("img", { src: srcB, alt: b.name || "", draggable: "false" }), el("figcaption", { text: `#${idxB + 1} · ${b.name || ""}` }))));
+      el("div", { class: "lbp-side-grid" }, sidePane(a, srcA, idxA), sidePane(b, srcB, idxB)));
   }
-  const over = el("div", { class: "lbp-curtain-over" }, el("img", { src: srcB, alt: b.name || "", draggable: "false" }));
+  const imgA = el("img", { class: "lbp-curtain-base", src: srcA, alt: a.name || "", draggable: "false" });
+  const imgB = el("img", { src: srcB, alt: b.name || "", draggable: "false" });
+  const over = el("div", { class: "lbp-curtain-over" }, imgB);
   const line = el("div", { class: "lbp-curtain-line" }, el("span", { class: "lbp-curtain-knob", "aria-hidden": "true" }));
   const applyPct = pct => {
     const p = Math.max(0, Math.min(100, pct));
@@ -129,22 +137,43 @@ function lbpCompareStage(items, idxA, idxB, mode, splitPct, onSplit, onPickA, on
     line.style.left = `${p}%`;
     onSplit(p);
   };
-  const stage = el("div", { class: "lbp-curtain" },
-    el("img", { class: "lbp-curtain-base", src: srcA, alt: a.name || "", draggable: "false" }),
-    over, line,
-    el("span", { class: "lbp-tag-a", text: `#${idxA + 1}` }),
-    el("span", { class: "lbp-tag-b", text: `#${idxB + 1}` }),
-    el("input", { class: "lbp-range", type: "range", min: "0", max: "100", value: String(Math.round(splitPct)), "aria-label": TX("visual.lb.split_slider"), oninput: ev => applyPct(Number(ev.currentTarget.value)) }));
+  const tagA = el("span", { class: "lbp-tag-a", text: `#${idxA + 1}` });
+  const tagB = el("span", { class: "lbp-tag-b", text: `#${idxB + 1}` });
+  const rng = el("input", { class: "lbp-range", type: "range", min: "0", max: "100", value: String(Math.round(splitPct)), "aria-label": TX("visual.lb.split_slider"), oninput: ev => applyPct(Number(ev.currentTarget.value)) });
+  const errName = el("span", { class: "lbp-err-n" });
+  const errBox = el("div", { class: "lbp-err", role: "status", hidden: true }, el("span", { class: "lbp-err-t", text: TX("chat.att.cant_open") }), errName);
+  const stage = el("div", { class: "lbp-curtain" }, imgA, over, line, tagA, tagB, rng, errBox);
+  const failed = [];
+  let broken = false;
+  const markErr = label => {
+    if (label && !failed.includes(label)) failed.push(label);
+    broken = true;
+    imgA.hidden = true;
+    over.hidden = true;
+    line.hidden = true;
+    tagA.hidden = true;
+    tagB.hidden = true;
+    rng.hidden = true;
+    stage.classList.add("is-err");
+    errName.textContent = failed.join(" · ");
+    errName.hidden = !failed.length;
+    errBox.hidden = false;
+  };
+  const labelA = `#${idxA + 1}${a.name ? ` ${a.name}` : ""}`;
+  const labelB = `#${idxB + 1}${b.name ? ` ${b.name}` : ""}`;
+  imgA.onerror = () => markErr(labelA);
+  imgB.onerror = () => markErr(labelB);
+  if (!srcA) markErr(labelA);
+  if (!srcB) markErr(labelB);
   let dragging = false;
   const move = ev => {
     const r = stage.getBoundingClientRect();
     if (!r.width) return;
     const p = ((ev.clientX - r.left) / r.width) * 100;
     applyPct(p);
-    const rng = stage.querySelector(".lbp-range");
-    if (rng) rng.value = String(Math.round(Math.max(0, Math.min(100, p))));
+    rng.value = String(Math.round(Math.max(0, Math.min(100, p))));
   };
-  stage.addEventListener("pointerdown", ev => { if (ev.target.tagName === "INPUT") return; dragging = true; stage.setPointerCapture(ev.pointerId); move(ev); });
+  stage.addEventListener("pointerdown", ev => { if (broken || ev.target.tagName === "INPUT") return; dragging = true; stage.setPointerCapture(ev.pointerId); move(ev); });
   stage.addEventListener("pointermove", ev => { if (dragging) move(ev); });
   stage.addEventListener("pointerup", () => { dragging = false; });
   stage.addEventListener("pointercancel", () => { dragging = false; });

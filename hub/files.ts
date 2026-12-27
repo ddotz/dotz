@@ -196,15 +196,18 @@ const dataArtifact = (r: string, data: string): boolean => {
 	const parts = r.slice(data.length + 1).split(sep);
 	return parts.length > 1 && !privateData(parts[0]!) && ARTIFACT.test(r);
 };
-const SPACE_VERIFY_SHOT = /^spaces\/[^/]+\/verify-shots\/[^/]+\.png$/i;
-const isSpaceVerifyShot = (r: string, data: string): boolean =>
-	under(r, data) && SPACE_VERIFY_SHOT.test(r.slice(data.length + 1).replaceAll(sep, "/"));
 
 export const LOST = "원본이 지워졌어요";
 
 // Where an unlisted file may still be served from (old messages, files an agent only named in text): the owner's home and the temp dirs.
 const looseRoots = () => [...new Set([HOME, "/tmp", tmpdir()].map(d => real(d) ?? d))];
 const under = (r: string, root: string) => r.startsWith(root + sep);
+const SPACE_ARTIFACT_DIRS = new Set(["verify-shots", "assets"]);
+const spaceArtifact = (r: string, data: string): boolean => {
+	if (!under(r, data)) return false;
+	const parts = r.slice(data.length + 1).split(sep);
+	return parts.length >= 4 && parts[0] === "spaces" && SPACE_ARTIFACT_DIRS.has(parts[2]!) && parts.slice(1).every(s => s && !s.startsWith(".")) && ARTIFACT.test(r);
+};
 const expand = (input: string) => (input.startsWith("~/") ? join(HOME, input.slice(2)) : input);
 // The real path of `input` when it is a regular file inside one of `roots`, or when it is `listed`: written, exactly like
 // this, in a [file] line of a message the gateway sent (events.ts sentFiles). A listed file still has to be a regular file,
@@ -242,7 +245,7 @@ function authorizeSnapshotOriginal(input: string, expanded: string, roots: strin
 	if (inRoots) return true;
 	const inStore = listedDataDirs().some(d => under(canon, d)) || (inData && dataArtifact(canon, data));
 	if (opts.noLoose) return listed.has(input) && (!inData || inStore);
-	if (inData) return inStore;
+	if (inData) return inStore || spaceArtifact(canon, data);
 	const looseOk = looseRoots().some(root => under(canon, root));
 	return listed.has(input) || looseOk;
 }
@@ -278,7 +281,7 @@ function resolveLive(input: string, roots: string[], listed: ReadonlySet<string>
 		const data = real(DATA_DIR) ?? DATA_DIR;
 		const inData = r === data || under(r, data);
 		const inStore = listedDataDirs().some(d => under(r, d)) || (inData && dataArtifact(r, data));
-		const looseOk = !opts.noLoose && looseRoots().some(root => under(r, root)) && (!inData || under(r, real(FILES) ?? FILES) || isSpaceVerifyShot(r, data));
+		const looseOk = !opts.noLoose && (spaceArtifact(r, data) || (looseRoots().some(root => under(r, root)) && (!inData || under(r, real(FILES) ?? FILES))));
 		const fine = (isListed && (!inData || inStore)) || looseOk;
 		if (!fine) throw new FileError("열 수 없는 파일이에요", 403);
 	}
