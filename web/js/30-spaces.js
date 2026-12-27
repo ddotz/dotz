@@ -55,10 +55,9 @@ function spPick(d, spaceId, spaceTitle) {
   });
 }
 
-function spApplyDetailState(id, st, nextUndo) {
+function spApplyDetailState(id, st) {
   if (SP.detail && SP.detail.meta && SP.detail.meta.id === id) {
     SP.detail.state = st;
-    if (typeof nextUndo === "boolean") SP.detail.canUndo = nextUndo;
     spUpdateHeader();
   }
 }
@@ -70,7 +69,7 @@ function spHandleMessage(ev) {
     detail: SP.detail,
     pickNonce: SP.pickNonce,
     side: false,
-    onState: (st, canUndo) => spApplyDetailState(SP.cur, st, canUndo),
+    onState: st => spApplyDetailState(SP.cur, st),
   });
 }
 
@@ -402,7 +401,6 @@ function spAfterRollback(r) {
 function spBuildHeader(meta, state) {
   const narrow = narrowChat();
   const access = spSpaceAccess(SP.detail);
-  const canUndo = !!(SP.detail && SP.detail.canUndo);
   const sub = spFreshnessText(meta, state);
   const roTag = access.readonly
     ? el("span", {
@@ -425,12 +423,6 @@ function spBuildHeader(meta, state) {
     el(
       "div",
       { class: "sp-hd-acts" },
-      spUndoButton(meta, {
-        readonly: access.readonly,
-        canUndo,
-        frame: () => SP.frame,
-        onState: (st, nextUndo) => spApplyDetailState(meta.id, st, nextUndo),
-      }),
       ib(TX("spaces.share.btn"), "network", () => { if (typeof spShareDialog === "function") spShareDialog(meta); }, { "data-sp-act": "share" }),
       narrow
         ? null
@@ -462,10 +454,9 @@ function spUpdateHeader() {
   const access = spSpaceAccess(SP.detail);
   const nextConv = spConvergeBar(SP.detail.meta, SP.detail.state, {
     readonly: access.readonly,
-    canUndo: !!(SP.detail && SP.detail.canUndo),
     frame: SP.frame,
     open: spConvShouldOpen(prevConv, SP.detail.state, access.readonly),
-    onState: (st, nextUndo) => spApplyDetailState(SP.detail.meta.id, st, nextUndo),
+    onState: st => spApplyDetailState(SP.detail.meta.id, st),
   });
   if (prevConv) {
     if (nextConv) prevConv.replaceWith(nextConv);
@@ -536,9 +527,8 @@ function spRenderDetail() {
   const head = spBuildHeader(meta, state);
   const conv = spConvergeBar(meta, state, {
     readonly: access.readonly,
-    canUndo: !!(SP.detail && SP.detail.canUndo),
     frame,
-    onState: (st, nextUndo) => spApplyDetailState(meta.id, st, nextUndo),
+    onState: st => spApplyDetailState(meta.id, st),
   });
   clear(root).append(el("div", { class: "sp-detail" }, head, conv, frame));
 }
@@ -603,11 +593,7 @@ function spLive(e) {
   }
   if (e.kind === "space_state") {
     if (e.id && e.id === SP.cur && e.state) {
-      if (SP.detail) {
-        const prevRev = (SP.detail.state && SP.detail.state.rev) || 0;
-        SP.detail.state = e.state;
-        if (e.state.rev > prevRev) SP.detail.canUndo = true;
-      }
+      if (SP.detail) SP.detail.state = e.state;
       spPushState(e.state, SP.frame, SP.cur);
       spUpdateHeader();
     }
@@ -636,10 +622,7 @@ function spLive(e) {
     if (current === "spaces" || SP.loaded) spListLoad();
     if (cid && cid === SP.cur) {
       if (e.state) {
-        if (SP.detail) {
-          SP.detail.state = e.state;
-          if (!e.pending) SP.detail.canUndo = true;
-        }
+        if (SP.detail) SP.detail.state = e.state;
         spPushState(e.state, SP.frame, cid);
         spUpdateHeader();
       } else if (current === "space") {

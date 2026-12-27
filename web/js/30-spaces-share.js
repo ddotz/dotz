@@ -446,7 +446,7 @@ async function spResolvePending(spaceId, pendingId, action, rowEl, opts, targetI
     const r = await api(`/api/spaces/${enc(spaceId)}/converge/resolve`, "POST", body);
     if (r && r.state) {
       spPushState(r.state, opts && opts.frame, spaceId);
-      if (opts && opts.onState) opts.onState(r.state, action === "apply" ? true : !!(r && r.canUndo));
+      if (opts && opts.onState) opts.onState(r.state);
     }
     toast(action === "apply" ? TX("spaces.converge.applied_toast") : TX("spaces.converge.dismissed_toast"));
   } catch (e) {
@@ -471,7 +471,6 @@ function spConvergeBar(meta, state, opts) {
   if (!pending.length && !log.length) return null;
   const latest = pending.length ? pending[pending.length - 1] : log[log.length - 1];
   const recent = log.slice(-5).reverse();
-  const canUndo = !readonly && !!(opts && opts.canUndo);
   const isOpen = opts && opts.open !== undefined ? !!opts.open : pending.length > 0;
   const pendingNode = pending.length
     ? el(
@@ -548,19 +547,6 @@ function spConvergeBar(meta, state, opts) {
                 it.at ? el("span", { class: "sp-conv-at", title: kstStamp(it.at), text: spRelTime(it.at) || kstStamp(it.at) }) : null,
               ),
             ),
-          )
-        : null,
-      log.length && canUndo
-        ? el(
-            "div",
-            { class: "sp-conv-acts" },
-            el("button", {
-              type: "button",
-              class: "btn tonal inrow sp-conv-undo",
-              "data-sp-converge-undo": "1",
-              text: TX("spaces.undo.btn"),
-              onclick: ev => spUndoState(meta.id, { btn: ev.currentTarget, frame: opts.frame, onState: opts.onState }),
-            }),
           )
         : null,
     ),

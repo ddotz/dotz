@@ -8,7 +8,6 @@
 .sp-create-in::placeholder { color: var(--fg-3); }
 .sp-create-in:focus { outline: none; }
 .sp-create-btn { flex: none; height: var(--field-h); }
-.sp-undo-btn { flex: none; white-space: nowrap; }
 
 .sp-fu-sec { margin-top: 0; }
 .sp-fu-list { margin-bottom: var(--sp-3); }
@@ -91,7 +90,6 @@
 .sp-side-meta .apps-p { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .sp-side-acts { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
 .sp-hd .ib, .sp-side-hd .ib { width: var(--ctl-h); height: var(--ctl-h); color: var(--fg-2); }
-.sp-side-hd .sp-undo-btn { height: var(--ctl-h); }
 .apps-frame.sp-frame, .sp-frame { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 0; background: var(--bg); }
 
 .sp-ask-body { gap: var(--sp-2); }
@@ -131,7 +129,6 @@
 .sp-conv-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); min-width: 0; }
 .sp-conv-txt { flex: 1; min-width: 0; color: var(--fg); overflow-wrap: break-word; }
 .sp-conv-at { flex: none; color: var(--fg-3); white-space: nowrap; }
-.sp-conv-acts { display: flex; justify-content: flex-end; }
 .sp-conv-pend-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
 .sp-conv-pend-item { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); min-width: 0; }
 .sp-conv-pend-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-15) var(--sp-2); flex: 1; min-width: 0; }
@@ -172,5 +169,5 @@
   .sp-create-box, .sp-create-btn { height: auto; min-height: var(--btn-hit); }
   .sp-conv-sum { min-height: var(--btn-hit); }
   .sp-hd .ib, .sp-side-hd .ib, .sp-view-btn { width: var(--btn-hit); height: var(--btn-hit); min-width: var(--btn-hit); min-height: var(--btn-hit); }
-  .sp-undo-btn, .sp-filters .chip, .sp-fu-acts .btn, .sp-sh-acts .btn, .sp-sh-acts .chip, .sp-conv-pend-acts .btn, .sp-net-btn { height: auto; min-height: var(--btn-hit); min-width: var(--btn-hit); justify-content: center; }
+  .sp-filters .chip, .sp-fu-acts .btn, .sp-sh-acts .btn, .sp-sh-acts .chip, .sp-conv-pend-acts .btn, .sp-net-btn { height: auto; min-height: var(--btn-hit); min-width: var(--btn-hit); justify-content: center; }
 }

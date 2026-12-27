@@ -164,7 +164,7 @@ async function spHandlePatchState(id, reqId, ops, ctx) {
   }
   try {
     const r = await api(`/api/spaces/${enc(id)}/state`, "PATCH", ops && typeof ops === "object" ? ops : {});
-    if (onState) onState(r.state, r.canUndo !== false);
+    if (onState) onState(r.state);
     if (r && r.sync && r.sync.error) toast(TX("spaces.sync_failed"), true);
     spReplyFrame(id, reqId, { ok: true, state: r.state }, frame);
   } catch (e) {
@@ -442,44 +442,9 @@ function spSideSyncPicks() {
   if (SPS.frame && !spSpaceAccess(SPS.detail).untrusted) spSyncFramePicks(SPS.frame);
 }
 
-async function spUndoState(id, ctx) {
-  const spaceId = typeof id === "string" ? id : (id && id.id) || "";
-  if (!spaceId) return;
-  const btn = ctx && ctx.btn;
-  const run = async () => {
-    try {
-      const r = await api(`/api/spaces/${enc(spaceId)}/undo`, "POST", {});
-      if (r && r.state) {
-        if (ctx && ctx.onState) ctx.onState(r.state, !!r.canUndo);
-        if (ctx && ctx.frame) spPushState(r.state, ctx.frame, spaceId);
-      }
-      toast(TX("spaces.undo.done"));
-    } catch (e) {
-      toast(e && e.status === 409 ? TX("spaces.undo.empty") : (e && e.message) || TX("spaces.undo.failed"), true);
-    }
-  };
-  if (btn) await busy(btn, run);
-  else await run();
-}
-
-function spUndoButton(meta, opts) {
-  if (!opts || opts.readonly) return null;
-  return el("button", {
-    class: "btn text sm sp-undo-btn",
-    type: "button",
-    "data-sp-act": "undo",
-    disabled: !opts.canUndo,
-    "aria-label": TX("spaces.undo.btn"),
-    title: TX("spaces.undo.btn"),
-    text: TX("spaces.undo.btn"),
-    onclick: ev => spUndoState(meta.id, { btn: ev.currentTarget, frame: typeof opts.frame === "function" ? opts.frame() : opts.frame, onState: opts.onState }),
-  });
-}
-
 function spSideHeader(meta, state, detail) {
   const narrow = narrowChat();
   const access = spSpaceAccess(detail);
-  const canUndo = !!(detail && detail.canUndo);
   const sub = spFreshnessText(meta, state);
   const roTag = access.readonly
     ? el("span", {
@@ -513,18 +478,6 @@ function spSideHeader(meta, state, detail) {
     el(
       "div",
       { class: "sp-side-acts" },
-      spUndoButton(meta, {
-        readonly: access.readonly,
-        canUndo,
-        frame: SPS.frame,
-        onState: (st, nextUndo) => {
-          if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === meta.id) {
-            SPS.detail.state = st;
-            SPS.detail.canUndo = nextUndo;
-            spSideUpdateHeader();
-          }
-        },
-      }),
       el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("download")),
       el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.fullscreen"), title: TX("spaces.side.fullscreen"), onclick: () => { const curId = meta.id; spaceSideClose(); go("space", curId); } }, icon("open")),
       narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.close"), title: TX("common.close"), onclick: spaceSideClose }, icon("close")),
@@ -537,14 +490,12 @@ function spSideConverge(detail, frame, prevConv) {
   const access = spSpaceAccess(detail);
   return spConvergeBar(detail.meta, detail.state, {
     readonly: access.readonly,
-    canUndo: !!detail.canUndo,
     frame,
     side: true,
     open: spConvShouldOpen(prevConv, detail.state, access.readonly),
-    onState: (st, nextUndo) => {
+    onState: st => {
       if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === detail.meta.id) {
         SPS.detail.state = st;
-        SPS.detail.canUndo = nextUndo;
         spSideUpdateHeader();
       }
     },
@@ -675,10 +626,7 @@ function spSideLive(e) {
   }
   if (e.kind === "space_converged") {
     if (e.state) {
-      if (SPS.detail) {
-        SPS.detail.state = e.state;
-        if (!e.pending) SPS.detail.canUndo = true;
-      }
+      if (SPS.detail) SPS.detail.state = e.state;
       spPushState(e.state, SPS.frame, SPS.id);
       spSideUpdateHeader();
     } else {
@@ -687,11 +635,7 @@ function spSideLive(e) {
     return;
   }
   if (e.kind === "space_state" && e.state) {
-    if (SPS.detail) {
-      const prevRev = (SPS.detail.state && SPS.detail.state.rev) || 0;
-      SPS.detail.state = e.state;
-      if (e.state.rev > prevRev) SPS.detail.canUndo = true;
-    }
+    if (SPS.detail) SPS.detail.state = e.state;
     spPushState(e.state, SPS.frame, SPS.id);
     spSideUpdateHeader();
     return;
@@ -732,10 +676,9 @@ addEventListener("message", ev => {
     detail: SPS.detail,
     pickNonce: SPS.pickNonce,
     side: true,
-    onState: (st, canUndo) => {
+    onState: st => {
       if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === SPS.id) {
         SPS.detail.state = st;
-        if (typeof canUndo === "boolean") SPS.detail.canUndo = canUndo;
         spSideUpdateHeader();
       }
     },

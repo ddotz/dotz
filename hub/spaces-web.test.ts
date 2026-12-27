@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { routeSpaces } from "./routes-spaces.ts";
-import { createSpace } from "./spaces.ts";
+import { createSpace, getSpace, updateSpace } from "./spaces.ts";
 import { renderArchetypeSpace } from "./spaces-archetypes.ts";
 import { APP_CHUNKS, appAsset, bundle, chunkBundle, indexPage } from "./webapp.ts";
 
@@ -196,8 +196,16 @@ describe("spaces bundle & parser", () => {
 		expect(spJs?.text).toContain("spCreateSubmit");
 		expect(spJs?.text).toContain("spShareDialog");
 		expect(spJs?.text).toContain("spActivityDialog");
+		expect(spJs?.text).toContain("spHistoryOpen");
+		expect(spJs?.text).toContain("spRollback");
+		expect(spJs?.text).not.toContain("spaces.undo.btn");
+		expect(spJs?.text).not.toContain("spUndoState");
+		expect(spJs?.text).not.toContain("spUndoButton");
+		expect(spJs?.text).not.toContain("/undo");
 		expect(spCss?.text).toContain(".sp-create");
 		expect(spCss?.text).toContain(".sp-sh-box");
+		expect(spCss?.text).not.toContain(".sp-undo-btn");
+		expect(spCss?.text).not.toContain(".sp-conv-acts");
 	});
 
 	test("spaceLines parses standalone [space:<id>] outside fences and preserves fenced text", () => {
@@ -453,12 +461,55 @@ describe("spaces muse ux in headless WebView", () => {
 		const createdSideId = await get<string>(v, `return spSideMeta().id;`);
 		expect(sentMessages.length).toBe(0);
 
-		await v.evaluate(`api("/api/spaces/" + enc(${JSON.stringify(createdSideId)}) + "/state", "PATCH", { appendItem: { listKey: "options", item: { id: "opt-extra", name: "그램", price: "190만원" } } })`);
+		const sideHasUndo = await get<boolean>(
+			v,
+			`return !!document.querySelector('#canvas [data-sp-act="undo"], #canvas .sp-undo-btn, #canvas [data-sp-converge-undo]');`,
+		);
+		expect(sideHasUndo).toBe(false);
+
+		await v.evaluate(`api("/api/spaces/" + enc(${JSON.stringify(createdSideId)}) + "/state", "PATCH", { set: { _convergeLog: [{ summary: "비교 항목 자동 반영", at: new Date().toISOString() }] }, appendItem: { listKey: "options", item: { id: "opt-extra", name: "그램", price: "190만원" } } })`);
+		const beforeUpdate = getSpace(DATA_DIR, createdSideId);
+		expect(beforeUpdate).not.toBeNull();
+		updateSpace(DATA_DIR, createdSideId, {
+			html: beforeUpdate!.html + "\n",
+			reason: "snapshot-v2",
+			actor: "test",
+		});
+		await v.evaluate(`api("/api/spaces/" + enc(${JSON.stringify(createdSideId)}) + "/state", "PATCH", { appendItem: { listKey: "options", item: { id: "opt-extra-2", name: "XPS", price: "250만원" } } })`);
+
+		await v.evaluate(`(spaceSideOpen(${JSON.stringify(createdSideId)}, true), 0)`);
+		await waitOn(v, `!document.querySelector("#canvas").hidden && !!document.querySelector("#canvas .sp-conv-bar")`);
+		const sideConvCheck = await get<{ hasUndo: boolean; hasConvLog: boolean }>(
+			v,
+			`return {
+				hasUndo: !!document.querySelector('#canvas [data-sp-act="undo"], #canvas .sp-undo-btn, #canvas [data-sp-converge-undo]'),
+				hasConvLog: document.querySelectorAll('#canvas .sp-conv-item').length === 1,
+			};`,
+		);
+		expect(sideConvCheck).toEqual({ hasUndo: false, hasConvLog: true });
+
 		await v.evaluate(`(go("space", ${JSON.stringify(createdSideId)}), 0)`);
-		await waitOn(v, `current === "space" && !!document.querySelector('#v-space [data-sp-act="undo"]:not([disabled])')`);
-		await v.evaluate(`(document.querySelector('#v-space [data-sp-act="undo"]').click(), 0)`);
-		await waitOn(v, `SP.detail && SP.detail.state && SP.detail.state.data && Array.isArray(SP.detail.state.data.options) && SP.detail.state.data.options.length === 2 && !!document.querySelector('#v-space [data-sp-act="undo"][disabled]')`);
-		const afterUndo = await get<number>(v, `return (SP.detail && SP.detail.state && SP.detail.state.data && SP.detail.state.data.options ? SP.detail.state.data.options.length : -1);`);
-		expect(afterUndo).toBe(2);
+		await waitOn(v, `current === "space" && !!document.querySelector('#v-space .sp-conv-bar') && SP.detail?.state?.data?.options?.length === 4`);
+		const spaceUndoCheck = await get<{ hasUndo: boolean; hasConvLog: boolean; hasHistoryBtn: boolean }>(
+			v,
+			`return {
+				hasUndo: !!document.querySelector('#v-space [data-sp-act="undo"], #v-space .sp-undo-btn, #v-space [data-sp-converge-undo]'),
+				hasConvLog: document.querySelectorAll('#v-space .sp-conv-item').length === 1,
+				hasHistoryBtn: !!document.querySelector('#v-space .sp-hd-acts button[aria-label="' + TX("spaces.history") + '"]'),
+			};`,
+		);
+		expect(spaceUndoCheck).toEqual({ hasUndo: false, hasConvLog: true, hasHistoryBtn: true });
+
+		await v.evaluate(`(document.querySelector('#v-space .sp-hd-acts button[aria-label="' + TX("spaces.history") + '"]').click(), 0)`);
+		await waitOn(v, `document.querySelectorAll("dialog[open] .sp-hist .sp-hrow button").length >= 1`);
+		await v.evaluate(`(document.querySelector("dialog[open] .sp-hist .sp-hrow button").click(), 0)`);
+		await waitOn(v, `document.querySelectorAll("dialog[open]").length >= 2`);
+		await v.evaluate(`(() => {
+			const dialogs = [...document.querySelectorAll("dialog[open]")];
+			dialogs[dialogs.length - 1].querySelector("button.pri").click();
+		})()`);
+		await waitOn(v, `!document.querySelector("dialog[open]") && SP.detail?.state?.data?.options?.length === 3`);
+		const afterRollback = await get<number>(v, `return SP.detail?.state?.data?.options?.length ?? -1;`);
+		expect(afterRollback).toBe(3);
 	}, 30_000);
 });
