@@ -121,7 +121,7 @@ async function handleCreateSpace(req: Request, deps: SpaceRouteDeps): Promise<Re
 	);
 	broadcastSpaceChanged(deps.broadcast, created.meta.id, "created");
 	if (isAgentCaller(deps)) deps.onAgentSpaceTouch?.(created.meta.id);
-	const visual = !archetype ? await autoVerifyCustomSpaceVisual(deps.dataDir, created.meta.id, { isAgent: isAgentCaller(deps), explicitVisual: typeof b.visual === "boolean" ? b.visual : undefined }) : undefined;
+	const visual = hasHtml ? await autoVerifyCustomSpaceVisual(deps.dataDir, created.meta.id, { isAgent: isAgentCaller(deps), explicitVisual: typeof b.visual === "boolean" ? b.visual : undefined }) : undefined;
 	return json({ ok: true, meta: created.meta, state: created.state, href: created.href, ...(verification ? { verification } : {}), ...(visual ? { visual } : {}) }, 201);
 }
 

@@ -48,6 +48,7 @@ export const RULES: Record<string, { w: number; label: string }> = {
 	"grid-align": { w: 1, label: "그리드 정렬 어긋남" },
 	"card-density": { w: 1, label: "카드 정보 과밀" },
 	"card-void": { w: 1, label: "넓은 카드 한쪽 공백" },
+	"filter-bloat": { w: 1, label: "모바일 필터 과밀" },
 };
 type Hit = { rule: string; sel: string; val: string };
 type ImageBackedText = { sel: string; text: string; rect: Rect; fg: Rgb; alpha: number; big: boolean };

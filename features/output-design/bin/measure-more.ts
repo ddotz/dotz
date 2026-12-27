@@ -292,6 +292,26 @@ function measureRaw(K: any): void {
 			}
 		}
 	}
+	if (cfg.narrow) {
+		const seenBar = new Set<Element>();
+		for (const box of Array.from(D.querySelectorAll("*")) as Element[]) {
+			if (seenBar.has(box) || !vis(box)) continue;
+			const st = cs(box);
+			if (st.display !== "flex" && st.display !== "inline-flex") continue;
+			if (!/wrap/i.test(st.flexWrap)) continue;
+			const btns = Array.from(box.children).filter((ch) => {
+				if (!vis(ch) || !ch.matches('button,[role="button"],[role="tab"],a')) return false;
+				const cr = ch.getBoundingClientRect();
+				return cr.width > 16 && cr.width < 180 && cr.height >= 20 && cr.height <= 64;
+			});
+			if (btns.length < 7) continue;
+			const br = box.getBoundingClientRect();
+			if (br.height > 110) {
+				seenBar.add(box);
+				add("filter-bloat", path(box), "모바일 필터·칩 " + btns.length + "개가 " + Math.round(br.height) + "px 쌓임 — 핵심 4~5개만 남기거나 가로 1줄 스크롤로 정리해요");
+			}
+		}
+	}
 }
 
 export { prepCss, measureMobile, measureMotion, measureRaw };
