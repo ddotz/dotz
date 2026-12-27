@@ -3,6 +3,7 @@ import { plainDecisions } from "./choices.ts";
 import { log, now } from "./config.ts";
 import { broadcast, emit } from "./events.ts";
 import { applyLedgerNoticeMatch, type LedgerNoticeMatch } from "./ledger.ts";
+import type { PublicWebOrder } from "./routes-orders.ts";
 import { clean, originOf } from "./notices-rules.ts";
 import { laneTitle } from "./notices-lanes.ts";
 import { summary } from "./notices-read.ts";
@@ -56,4 +57,30 @@ export function resolveLedgerNoticeItem(match: LedgerNoticeMatch): number {
 		for (const n of updated) broadcast({ ts: at, kind: "notice", source: "gateway", item: n, unread: unreadCount() });
 	}
 	return updated.length;
+}
+
+export function upsertOrderNotice(order: PublicWebOrder): void {
+	const key = `order:${order.id}`;
+	const existing = items.find(n => n.key === key);
+	const needsOwner = order.status === "awaiting_approval" || order.status === "handoff" || order.status === "blocked";
+	if (!needsOwner && !existing) return;
+	const kindLabel = order.kind === "booking" ? "예약" : order.kind === "order" ? "주문" : "문의";
+	const title = `${order.merchant.name} · ${order.title}`.slice(0, 60);
+	const amount = typeof order.totalAmount === "number" ? ` · ${order.totalAmount.toLocaleString("ko-KR")} ${order.currency}` : "";
+	const tail = order.status === "blocked" && order.blockReason ? order.blockReason : order.cancelPolicy;
+	const text = `${kindLabel} (${order.status})${amount} · ${tail}`;
+	const tone = order.status === "failed" ? "fail" : order.status === "completed" ? "done" : needsOwner ? "wait" : "";
+	upsert({
+		kind: "alert",
+		tone,
+		title,
+		text,
+		open: order.target || "main",
+		key,
+		nk: "order",
+		by: "gateway",
+		order,
+		read: !needsOwner,
+		unread: needsOwner,
+	});
 }

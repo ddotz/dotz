@@ -21,13 +21,13 @@ const asRole = (env: Record<string, string>) => {
 
 test("a lane gets the lane tools, the orchestrator its own, any other process none", () => {
 	asRole({ DOTZ_LANE: "fk" });
-	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_main", "dotz_merge", "dotz_network", "dotz_recall", "dotz_space", "dotz_verify", "dotz_worker"]);
+	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_main", "dotz_merge", "dotz_network", "dotz_order", "dotz_recall", "dotz_space", "dotz_verify", "dotz_worker"]);
 	asRole({ DOTZ_ORCHESTRATOR: "1" });
 	const main = roleTools().map(t => t.name);
 	expect(main).toEqual(expect.arrayContaining(["dotz_send", "dotz_lane", "dotz_watch", "dotz_schedule", "dotz_conv"]));
 	expect(main).not.toContain("dotz_main");
 	asRole({ DOTZ_LANE: "fk", DOTZ_RUNTIME: "agy" });
-	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_find", "dotz_main", "dotz_merge", "dotz_network", "dotz_recall", "dotz_search", "dotz_space", "dotz_verify", "dotz_worker"]);
+	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_find", "dotz_main", "dotz_merge", "dotz_network", "dotz_order", "dotz_recall", "dotz_search", "dotz_space", "dotz_verify", "dotz_worker"]);
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
 	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_search", "dotz_find"]));
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "claude" });

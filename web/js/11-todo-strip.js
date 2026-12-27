@@ -439,6 +439,7 @@ function msgNode(e, inRow) {
       const name = e.kind === "lane_report" ? String(e.lane ?? "") : fromLane ? targetName(e.source) : e.target === "alert" ? TX("common.alerts") : e.target === "worklog" ? TX("common.worklog") : isRestart(e) ? TX("home.gateway") : e.relay ? targetName(e.target) : botName;
       if (e.kind === "out" && e.card && Array.isArray(e.card.facts)) return el("div", { class: "bm" }, el("div", { class: "mt" }, name ? el("span", { class: "mn", text: name }) : null, hm ? `${name ? " · " : ""}${hm}` : null), rpQuote(e), cardNode(e.card));
       if (e.kind === "out" && typeof ledgerHasItems === "function" && ledgerHasItems(e.ledger)) return el("div", { class: "bm" }, el("div", { class: "mt" }, name ? el("span", { class: "mn", text: name }) : null, hm ? `${name ? " · " : ""}${hm}` : null), rpQuote(e), ledgerCardNode(e.ledger, { event: e }));
+      if (e.kind === "out" && typeof orderHasCard === "function" && orderHasCard(e.order)) return el("div", { class: "bm" }, el("div", { class: "mt" }, name ? el("span", { class: "mn", text: name }) : null, hm ? `${name ? " · " : ""}${hm}` : null), rpQuote(e), orderCardNode(e.order, { event: e }));
       const card = e.kind === "lane_report" && !isLaneT(target) ? " rep" : e.target === "alert" ? " alert" : "";
       const head = el("div", { class: "mt" }, name ? el("span", { class: "mn", text: name }) : null, hm ? `${name ? " · " : ""}${hm}` : null);
       if (e.live || isNote) return el("div", { class: `bm${card}` }, head, liveNode(body, tone, isNote));

@@ -707,15 +707,15 @@ function hubDetailQuestion(entry, idx, total, nav) {
 
 function hubDetailAlert(entry, idx, total, nav) {
   const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri", busy = HUB.busyId === entry.id;
-  const hasLedger = !!(entry.notice && typeof ledgerHasItems === "function" && ledgerHasItems(entry.notice.ledger)), bodyNodes = hasLedger ? [] : hubBodyNodes(entry.body, entry.notice, entry.id);
+  const hasLedger = !!(entry.notice && typeof ledgerHasItems === "function" && ledgerHasItems(entry.notice.ledger)), hasOrder = !!(entry.notice && typeof orderHasCard === "function" && orderHasCard(entry.notice.order)), bodyNodes = hasLedger || hasOrder ? [] : hubBodyNodes(entry.body, entry.notice, entry.id);
   const markRead = () => (ntNeeds(entry.notice) ? hubRunBusy(entry.id, async () => { if (await ntIgnore(entry.notice)) hubAdvance(entry.id, TX("home.hub.toast_read")); }) : (ntRead(entry.notice), hubAdvance(entry.id, TX("home.hub.toast_read"))));
-  const ledgerEl = hasLedger ? ledgerCardNode(entry.notice.ledger, { notice: entry.notice, inHub: true, onAllDone: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("notice.ledger.all_done")); } }) : null;
+  const cardEl = hasLedger ? ledgerCardNode(entry.notice.ledger, { notice: entry.notice, inHub: true, onAllDone: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("notice.ledger.all_done")); } }) : hasOrder ? orderCardNode(entry.notice.order, { notice: entry.notice, inHub: true }) : null;
   return el("section", { class: "hub-detail card card-swap", "data-kind": "alert", "data-id": entry.id },
     hubHeadNode(tone, TX("home.hub.badge_alert", { i: idx, n: total }), entry, nav),
-    ledgerEl || (bodyNodes.length ? el("div", { class: "hub-q-ctx" }, ...bodyNodes) : null),
+    cardEl || (bodyNodes.length ? el("div", { class: "hub-q-ctx" }, ...bodyNodes) : null),
     el("div", { class: "hub-foot hub-foot-alert" },
       el("button", { class: "btn tonal tap-btn", type: "button", disabled: busy, text: TX("home.hub.mark_read"), onclick: markRead }),
-      hasLedger ? null : el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
+      hasLedger || hasOrder ? null : el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
 }
 
 function hubTabsNode(q) {

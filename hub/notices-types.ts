@@ -5,6 +5,7 @@ import type { WatchItem } from "./watchitem.ts";
 import type { ResultFile, ResultLink } from "./result-refs.ts";
 import type { NoticeKindName } from "./notice-kinds.ts";
 import type { LedgerNoticePayload } from "./ledger.ts";
+import type { PublicWebOrder } from "./routes-orders.ts";
 import { say } from "./notices-read.ts";
 
 // The web notification store: every worklog / alert / session result / watch / schedule post, kept in notices.json so the
@@ -62,6 +63,7 @@ export type Notice = {
 	decision?: Decision;
 	nk?: NoticeKindName;
 	ledger?: LedgerNoticePayload;
+	order?: PublicWebOrder;
 };
 
 // `say` is the text sent when the button is chosen (default "<n>) <label>"); `action` marks a login request's button (approve / cancel /

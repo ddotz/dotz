@@ -83,6 +83,7 @@
       }
     }
     else if (e.kind === "net_event") { if (typeof netLive === "function") netLive(e); }
+    else if (e.kind === "order_updated") { if (typeof orderLive === "function") orderLive(e); }
     else if (e.kind === "runtime_check") { if (rtLive) rtLive(); }
     else if (e.kind === "update_available") loadUpdate();   // the top update bar (24-settings-update.js) offers it
     // 구성 (lanes node, 프로젝트) is drawn from /api/harness, not the state: reload it too when a lane starts or ends.

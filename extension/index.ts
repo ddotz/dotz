@@ -49,6 +49,7 @@ import { type Host, ompHosts, refuseInSubagents } from "./omp-host.ts";
 import { followAccount, installCrossWorkerSession, shellText, workerGuard, workerTool } from "./worker-tool.ts";
 import { spaceTool } from "./space-tool.ts";
 import { networkTool } from "./network-tool.ts";
+import { orderTool } from "./order-tool.ts";
 
 // The claude.ai connectors (Gmail/Calendar/Drive/Docs) arrive after turn 1, adding 48 tools mid-conversation and busting the prompt cache; keep off unless owner overrides.
 const keepClaudeAiConnectorsOff = (): void => void (process.env.ENABLE_CLAUDEAI_MCP_SERVERS ??= "false");
@@ -531,7 +532,7 @@ function orchestratorTools(pi: any, withCompact = true): void {
 	});
 	workerTool(pi, call);
 	spaceTool(pi, call);
-	networkTool(pi, call);
+	networkTool(pi, call); orderTool(pi, call);
 	pi.registerTool({
 		name: "dotz_watch",
 		label: "Dotz watch",
@@ -607,7 +608,7 @@ function mainTool(pi: any): void {
 
 function laneSession(pi: any, withCompact = true): void {
 	verifyTool(pi); mergeTool(pi); authTool(pi, process.env.DOTZ_LANE); escalateTool(pi); mainTool(pi);
-	workerTool(pi, call); spaceTool(pi, call); networkTool(pi, call); recallTool(pi, DATA); shortCache(pi);
+	workerTool(pi, call); spaceTool(pi, call); networkTool(pi, call); orderTool(pi, call); recallTool(pi, DATA); shortCache(pi);
 	if (withCompact) registerCompact(pi, true);
 }
 

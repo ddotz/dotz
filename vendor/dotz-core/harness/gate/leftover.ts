@@ -4,14 +4,15 @@ import { isProtocolAnswer } from "./report.ts";
 import type { Finding } from "./types.ts";
 
 const MAX_LISTED = 5;
-const LEFTOVER = /남은\s*것|남은\s*일|남은\s*문제|아직\s*남|후속\s*작업|다음에\s*할|나중에\s*(?:할|하겠|처리|고치|고칠|손볼|다루)|\bremaining\b|\bfollow[- ]?ups?\b|\bleft for later\b|\bnot yet done\b/i;
+const LEFTOVER = /남은\s*것|남은\s*일|남은\s*문제|아직\s*(?:남|빠져|미구현|미완성|미반영|미처리|안\s*(?:됨|됐|했))|후속\s*작업|다음에\s*할|나중에\s*(?:할|하겠|처리|고치|고칠|손볼|다루)|(?:보강|보완|추가|개선|수정)이\s*필요|(?:보강|보완|추가|개선|고칠)\s*(?:항목|부분|모듈|작업)|(?:빠져\s*있|미구현|미완성|미반영|미처리)|(?:추가|보강|보완)하면\s*(?:됩니다|돼요)|\bremaining\b|\bfollow[- ]?ups?\b|\bleft for later\b|\bnot yet (?:done|implemented|added|fixed)\b|\bstill missing\b|\bneeds?\s+(?:to be\s+)?(?:added|hardened|implemented|fixed|wired)\b|\bmissing\s+(?:pieces?|items?|parts?|handlers?|checks?)\b|\bgaps?\s+(?:to\s+(?:fill|address|fix|close)|remain)\b/i;
 const MARKER = /\bTODO\b/;
-const NOTHING_LEFT = /(?:남은\s*(?:것|일|문제)[은는이가:：]?\s*(?:없|하나도\s*없)|없습니다|없어요|없음|\bnothing\b|\bnone\b|\bno\s+(?:remaining|follow[- ]?ups?)\b)/i;
-const DONE_VERB = /고쳤|해결했|해결됨|처리했|마쳤|끝냈|반영했|(?:완료|통과)(?!되지|하지|\s*(?:않|못))|\b(?:fixed|resolved|addressed|closed|passed|verified)\b|(?<!\bnot yet )\bdone\b/i;
+const NOTHING_LEFT = /(?:남은\s*(?:것|일|문제)[은는이가:：]?\s*(?:없|하나도\s*없)|빠진\s*(?:것|부분|항목)[은는이가:：]?\s*없|없습니다|없어요|없음|\bnothing\b|\bnone\b|\bno\s+(?:remaining|follow[- ]?ups?|missing|gaps?)\b)/i;
+const DONE_VERB = /고쳤|해결했|해결됨|처리했|마쳤|끝냈|반영했|추가했|보강했|보완했|개선했|구현했|(?:완료|통과)(?!되지|하지|\s*(?:않|못))|\b(?:fixed|resolved|addressed|closed|passed|verified|added|implemented|hardened)\b|(?<!\bnot yet )\bdone\b/i;
 const BLOCKER = /권한이?\s*없|차단(?:됨|되어|돼|된)|막혀|막힘|승인(?:이|을)?\s*(?:필요|받아야|대기|기다)|오너(?:의)?\s*(?:결정|승인)|\bneeds? the owner\b|\bblocked by\b|\bcan(?:no|')t reach\b|\bcannot reach\b/i;
 const LIST_MARK = /^\s*(?:[-*•]\s+|\d+[.)]\s+)/;
+const HEADING_MARK = /^\s*#{1,6}\s+/;
 const HEADER_END = /[:：]\s*$/;
-const INTRO = "Your last reply lists known defects or open items that you left unfixed (\"remaining\", \"follow-up\", \"남은 것\"). A defect found in what you changed is fixed in the same run, not listed. Lines:";
+const INTRO = "Your last reply lists known defects, missing pieces, or open items that you left unfixed (\"remaining\", \"follow-up\", \"남은 것\", \"보강이 필요\", \"미구현\"). A defect or missing piece found in what you changed is fixed in the same run, not listed. Lines:";
 const OUTRO = "Fix each listed item now in this run, then write the final report again. Keep an item only when something outside your reach blocks it (a permission, an owner decision, a system you cannot reach), and then name that blocker in the item's own line.";
 
 /**
@@ -33,13 +34,22 @@ export function leftoverFindings(reply: string | undefined): Finding[] {
 	lines.forEach((line, at) => {
 		if (line === undefined || !(LEFTOVER.test(line) || MARKER.test(line)) || NOTHING_LEFT.test(line) || DONE_VERB.test(line)) return;
 		const bullet = LIST_MARK.test(line);
+		const heading = HEADING_MARK.test(line);
 		if (bullet) listed.add(at);
 		if (bullet && !HEADER_END.test(line)) return;
+		let skippedProse = false;
 		for (let next = at + 1; next < lines.length; next++) {
 			const following = lines[next];
 			if (following !== undefined && following.trim() === "") continue;
-			if (following === undefined || !LIST_MARK.test(following)) break;
-			listed.add(next);
+			if (following !== undefined && LIST_MARK.test(following)) {
+				listed.add(next);
+				continue;
+			}
+			if (heading && !skippedProse && following !== undefined && !HEADING_MARK.test(following) && !DONE_VERB.test(following) && !NOTHING_LEFT.test(following)) {
+				skippedProse = true;
+				continue;
+			}
+			break;
 		}
 	});
 	return [...listed]

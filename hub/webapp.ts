@@ -32,13 +32,14 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	spaces: { js: ["30-spaces.js", "30-spaces-side.js", "30-spaces-share.js"], css: ["27-spaces.css"] },
 	network: { js: ["30-network.js", "30-network-views.js"], css: ["28-network.css"] },
 	visual: { js: ["30-lightbox-pro.js", "30-report-viewer.js", "30-deck-viewer.js"], css: ["27-visual.css"] },
+	orders: { js: ["30-order-card.js"], css: ["27-order-card.css"] },
 	models: { js: ["22-settings.js"], css: [] },
 };
 const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
 	js: new Set(Object.values(APP_CHUNKS).flatMap(c => c.js)),
 	css: new Set(Object.values(APP_CHUNKS).flatMap(c => c.css)),
 };
-const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = { network: "network.", spaces: "spaces.", harness: "system." };
+const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = { network: "network.", spaces: "spaces.", harness: "system.", orders: "order." };
 let lazyI18nHit: { key: string; byChunk: Record<string, Set<string>>; allLazy: Set<string> } | undefined;
 function lazyI18nMap(catalog: Catalog): { byChunk: Record<string, Set<string>>; allLazy: Set<string> } {
 	const avail = moduleFiles("js");

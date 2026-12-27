@@ -94,7 +94,7 @@ import { callModel, lookupModel } from "./outlang.ts";
 import { ledger } from "./ledger.ts";
 import { routeLanes } from "./routes-lanes.ts";
 import { escalations } from "./escalate.ts";
-import { routeNotices } from "./routes-notices.ts";
+import { routeNotices } from "./routes-notices.ts"; import { routeOrders } from "./routes-orders.ts"; import { upsertOrderNotice } from "./notices-signals.ts";
 import { addInputDiag } from "./input-diag.ts";
 import { routeSettings } from "./routes-settings.ts";
 import { routeMail, unrepliedMailList } from "./routes-mail.ts";
@@ -676,8 +676,8 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			callModel: spaceModelCall, onAgentSpaceTouch: noteOrchestratorSpaceTouch,
 		});
 		if (spacesResponse) return spacesResponse;
-		const visualPreview = await routeVisualPreview(req, url, { dataDir: DATA_DIR, fileRoots, listedFiles: sentFiles });
-		if (visualPreview) return visualPreview;
+		const visualPreview = await routeVisualPreview(req, url, { dataDir: DATA_DIR, fileRoots, listedFiles: sentFiles }); if (visualPreview) return visualPreview;
+		const orderRes = await routeOrders(req, url, { dataDir: DATA_DIR, broadcast, actor: callerLogin(req, peer), isAgent, emitCard: (order, text) => void out(order.target || "main", text, undefined, { source: "gateway", nk: "order", order }).catch(e => log(`order card failed: ${e}`)), syncNotice: upsertOrderNotice, sendMessage: prompt => sendWeb({ channel: "web", text: prompt, mode: "default", login: callerLogin(req, peer) }), addLedgerItem: item => ledger.add({ ...item, source: { kind: "conversation", ref: "main" } }) }); if (orderRes) return orderRes;
 		const netOwner = await routeNetworkOwner(req, url, {
 			dataDir: DATA_DIR, broadcast, defaultName: NAME, isAgent, localPort: srv?.port ?? PORT, onRelayChanged: onNetworkRelayChanged, autoReply: netAutoReply,
 			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`net converge alert failed: ${e}`)), convergeModel: spaceModelCall, ledgerItems: () => ledger.list(), addLedgerItem: item => ledger.add(item),

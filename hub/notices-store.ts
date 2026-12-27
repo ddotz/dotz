@@ -16,7 +16,7 @@ import { BRACKET_CHANNEL_TAG, describeOutput, humanLabel, isIssue, itemRefOf, lo
 import { answerRow, fireRow, restored, runKey, taskRunOf } from "./notices-schedule.ts";
 import { resolveItem, type WatchItem } from "./watchitem.ts";
 import type { Closing, Decision, DecisionOpt, Notice, NoticeKind, NoticeTone, OwnerSaid } from "./notices-types.ts";
-import { ledgerOutboxFields, type LedgerNoticePayload } from "./ledger.ts";
+import { ledgerOutboxFields, type LedgerNoticePayload } from "./ledger.ts"; import type { PublicWebOrder } from "./routes-orders.ts";
 import { msg } from "./i18n.ts";
 import { appBlocked, appOf, closedHooks, decisionHooks, repostHooks, orchestratorUp, stampApp, summarizeWatch, unreadHooks, watchLabelOf } from "./notices-wiring.ts";
 import { BACKFILL_DAYS, DAY_MS, FOLD_MS, LOUD, MESSAGE_PREVIEW, NOTICE_CAP, REASK_MS, REPEATS_MAX, REPEAT_TEXT, RESTART_PREFIX, answeredNow, authorOf, clean, closedInfo, repostNote, shownAsStored, unreadDraftRef, coveredByRead, hasChoice, hasExpired, hasExplicitTarget, isAsking, isOpenDecision, keepWatchNewest, laneTone, laterOn, needsAnswer, originOf, refOf, rewrittenDraft, systemTitle, twinOf, typedAnswer, waitKind, waitsOf, wordsClose, wordsOf } from "./notices-rules.ts";
@@ -81,7 +81,7 @@ function trim(): void {
 	if (drop.size) items = items.filter(i => !drop.has(i));
 }
 
-type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName; ledger?: LedgerNoticePayload };
+type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName; ledger?: LedgerNoticePayload; order?: PublicWebOrder };
 // The row a monitor report joins: the watch's newest row when it is under a day old, has the same tone and no card on either side, and neither is a
 // report with nothing new (log). One pass over the list.
 function foldTarget(i: Input, at: string): Notice | undefined {
@@ -136,7 +136,7 @@ export function upsert(i: Input): Notice {
 		if (i.ref) old.ref = i.ref;
 		if (i.watch) old.watch = i.watch;
 		if (i.item) old.item = i.item;
-		if (i.ledger) old.ledger = i.ledger;
+		if (i.ledger) old.ledger = i.ledger; if (i.order) old.order = i.order;
 		if (i.read) old.read = true;
 		else if (reopened || (folded && !closed)) {
 			old.read = false;
@@ -149,7 +149,7 @@ export function upsert(i: Input): Notice {
 		else if (!waits && old.handled === null) old.handled = at;
 		item = old;
 	} else {
-		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, ...(i.msg ? { msg: i.msg } : {}), ...(i.files ? { files: i.files } : {}), ...(i.links ? { links: i.links } : {}), ...(i.key ? { key: i.key } : {}), ...(i.watch ? { watch: i.watch } : {}), ...(i.by ? { by: i.by } : {}), ...(i.ref ? { ref: i.ref } : {}), ...(i.item ? { item: i.item } : {}), ...(i.ledger ? { ledger: i.ledger } : {}), read: i.read === true };
+		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, ...(i.msg ? { msg: i.msg } : {}), ...(i.files ? { files: i.files } : {}), ...(i.links ? { links: i.links } : {}), ...(i.key ? { key: i.key } : {}), ...(i.watch ? { watch: i.watch } : {}), ...(i.by ? { by: i.by } : {}), ...(i.ref ? { ref: i.ref } : {}), ...(i.item ? { item: i.item } : {}), ...(i.ledger ? { ledger: i.ledger } : {}), ...(i.order ? { order: i.order } : {}), read: i.read === true };
 		if (waitKind(item)) item.handled = null;
 		if (!quiet) {
 			items.push(item);

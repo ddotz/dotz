@@ -39,7 +39,7 @@ export function quickChatBlock(tool: string, input: any, conv = process.env.DOTZ
 	if (conv !== "quick") return undefined;
 	const launch = tool === "dotz_lane" && input?.action === "launch";
 	const changes = tool in QUICK_READS && input?.action !== QUICK_READS[tool];
-	if (!launch && !changes && tool !== "dotz_merge" && tool !== "dotz_escalate") return undefined;
+	if (!launch && !changes && tool !== "dotz_merge" && tool !== "dotz_escalate" && tool !== "dotz_order") return undefined;
 	return `orchestrator-guard: the quick chat does not launch sessions, merge, or change settings (${tool}). Hand it to main with dotz_conv send main.`;
 }
 
