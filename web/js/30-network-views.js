@@ -1,3 +1,152 @@
+function netConnSummaryLabel(eff) {
+  if (!eff || !eff.ready) return TX("network.conn.not_ready");
+  if (eff.effectiveDirectUrl && eff.effectiveRelayUrl) return TX("network.conn.ready_both");
+  if (eff.effectiveDirectUrl) {
+    return eff.directSource === "auto" ? TX("network.conn.ready_auto_direct") : TX("network.conn.ready_manual");
+  }
+  return eff.relaySource === "auto" ? TX("network.conn.ready_auto_relay") : TX("network.conn.ready_manual");
+}
+
+function netConnEndpointLine(label, url, source) {
+  if (!url) return null;
+  const srcLabel = source === "auto" ? TX("network.conn.source_auto") : TX("network.conn.source_manual");
+  return el(
+    "div",
+    { class: "row net-id-row" },
+    el("span", { class: `tag${source === "auto" ? " ok" : ""}`, text: `${label} · ${srcLabel}` }),
+    el("code", { class: "net-code-sm", text: url }),
+  );
+}
+
+function netParseQrSvg(svgText) {
+  if (typeof svgText !== "string" || !svgText.trim().startsWith("<svg")) return null;
+  const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+  const root = doc.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg" || root.querySelector("parsererror")) return null;
+  const allowedAttrs = new Set(["viewBox", "width", "height", "fill", "d", "x", "y", "role", "aria-label", "xmlns", "shape-rendering"]);
+  const ns = "http://www.w3.org/2000/svg";
+  const copyAttrs = (src, dst) => {
+    for (const attr of src.attributes) {
+      if (!allowedAttrs.has(attr.name)) continue;
+      if (attr.name === "fill" && /url\s*\(/i.test(attr.value)) continue;
+      dst.setAttribute(attr.name, attr.value);
+    }
+  };
+  const out = document.createElementNS(ns, "svg");
+  copyAttrs(root, out);
+  for (const child of root.children) {
+    const tag = child.localName ? child.localName.toLowerCase() : "";
+    if (tag !== "rect" && tag !== "path") continue;
+    const node = document.createElementNS(ns, tag);
+    copyAttrs(child, node);
+    out.appendChild(node);
+  }
+  out.setAttribute("class", "net-qr-img");
+  return out;
+}
+
+function netAuthHintNode(authHint, onLogin) {
+  if (!authHint) return null;
+  return el(
+    "div",
+    { class: "col" },
+    el("div", { class: "sup", text: TX("network.relay.login_hint", { cmd: authHint }) }),
+    el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "relay-login", text: TX("network.relay.login_btn"), onclick: ev => onLogin(ev.currentTarget) })),
+  );
+}
+
+function netRelayAdvNode(opts) {
+  const { hasOwnRelay, authHint, onProvision, onLogin } = opts;
+  if (hasOwnRelay && !authHint) return null;
+  return el(
+    "div",
+    { class: "col" },
+    !hasOwnRelay ? el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "provision-relay", text: TX("network.relay.provision_btn"), onclick: ev => onProvision(ev.currentTarget) })) : null,
+    netAuthHintNode(authHint, onLogin),
+  );
+}
+
+function netInviteStatusNode(opts) {
+  const { eff, authHint, installHint, onAutoConnect, onProvision, onLogin, onManual } = opts;
+  if (eff && eff.ready) {
+    return el("div", { class: "net-safety-box", "data-net-conn-ready": "1" }, el("div", { class: "heads" }, el("span", { class: "tag ok", text: netConnSummaryLabel(eff) })));
+  }
+  const more = el(
+    "details",
+    { class: "net-adv", ...(authHint ? { open: true } : {}) },
+    el("summary", { class: "sup", text: TX("network.auto.more_options") }),
+    el(
+      "div",
+      { class: "col" },
+      el(
+        "div",
+        { class: "row" },
+        el("button", { type: "button", class: "btn tonal sm", "data-net-act": "provision-relay", text: TX("network.relay.provision_btn"), onclick: ev => onProvision(ev.currentTarget) }),
+        el("button", { type: "button", class: "btn text sm", "data-net-act": "setup-endpoint", text: TX("network.invite.setup_endpoint"), onclick: () => onManual() }),
+      ),
+      netAuthHintNode(authHint, onLogin),
+    ),
+  );
+  return el(
+    "div",
+    { class: "card att net-warn-box", "data-net-conn-ready": "0" },
+    el("div", { class: "sup", text: TX("network.invite.no_endpoint_warn") }),
+    el("div", { class: "row" }, el("button", { type: "button", class: "btn pri sm", "data-net-act": "auto-connect", text: TX("network.auto.connect_btn"), onclick: ev => onAutoConnect(ev.currentTarget) })),
+    installHint ? el("div", { class: "sup", text: TX("network.auto.install_hint", { cmd: installHint }) }) : null,
+    more,
+  );
+}
+
+function netInviteResultNode(r) {
+  const name = (NET.me && NET.me.displayName) || "dotz";
+  const shareText = I18N_LANG === "ko" && r.shareText ? r.shareText : TX("network.invite.share_msg", { name, code: r.code });
+  const qrEl = netParseQrSvg(r.qrSvg);
+  const rawDetails = el(
+    "details",
+    { class: "net-inv-raw" },
+    el("summary", { class: "sup", text: TX("network.invite.raw_code") }),
+    el(
+      "div",
+      { class: "col" },
+      el("code", { class: "net-code", text: r.code }),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-code", text: TX("network.invite.copy_code"), onclick: () => netCopy(r.code) })),
+    ),
+  );
+  return el(
+    "div",
+    { class: "col net-inv-card" },
+    el(
+      "div",
+      { class: "heads" },
+      el("span", { class: "hd", text: TX("network.invite.card_summary", { name }) }),
+      el("span", { class: "sup", text: TX("network.invite.expires", { at: kstStamp(r.invite.expiresAt) }) }),
+    ),
+    qrEl ? el("div", { class: "net-qr-wrap" }, qrEl, el("span", { class: "sup", text: TX("network.invite.qr_hint") })) : null,
+    el("div", { class: "row net-inv-meta" }, el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) })),
+    rawDetails,
+  );
+}
+
+function netProfileConnCard(opts) {
+  const { eff, installHint, onAutoConnect, onPull } = opts;
+  const acts = [];
+  if (!eff.ready) {
+    acts.push(el("button", { type: "button", class: "btn pri sm", "data-net-act": "auto-connect", text: TX("network.auto.connect_btn"), onclick: ev => onAutoConnect(ev.currentTarget) }));
+  }
+  if (eff.effectiveRelayUrl) {
+    acts.push(el("button", { type: "button", class: "btn tonal sm", "data-net-act": "relay-pull", text: TX("network.action.relay_pull"), onclick: ev => onPull(ev.currentTarget) }));
+  }
+  return el(
+    "div",
+    { class: "net-safety-box", "data-net-conn-card": "1" },
+    el("div", { class: "heads" }, el("span", { class: "sup", text: TX("network.conn.status_label") }), el("span", { class: `tag ${eff.ready ? "ok" : "warn"}`, text: netConnSummaryLabel(eff) })),
+    netConnEndpointLine(TX("network.profile.direct_short"), eff.effectiveDirectUrl, eff.directSource),
+    netConnEndpointLine(TX("network.profile.relay_short"), eff.effectiveRelayUrl, eff.relaySource),
+    acts.length ? el("div", { class: "row" }, ...acts) : null,
+    installHint ? el("div", { class: "sup", text: TX("network.auto.install_hint", { cmd: installHint }) }) : null,
+  );
+}
+
 function netPresetLabel(preset) {
   if (preset === "family") return TX("network.preset.family");
   if (preset === "friend") return TX("network.preset.friend");
@@ -26,6 +175,16 @@ function netEntryRoleLabel(from) {
   return TX("network.role.system");
 }
 
+function netReadinessLabel(rd) {
+  const m = rd && rd.method;
+  if (m === "quick_tunnel") return TX("network.transport.quick_tunnel");
+  if (m === "tailscale_funnel") return TX("network.transport.tailscale_funnel");
+  if (m === "direct") return TX("network.transport.direct");
+  if (m === "relay") return TX("network.transport.relay");
+  if (m === "mesh") return TX("network.transport.mesh");
+  return TX("network.transport.none");
+}
+
 function netScopeLabels(policy) {
   if (!policy) return [];
   const out = [];
@@ -34,6 +193,7 @@ function netScopeLabels(policy) {
   if (policy.sharedSpaces) out.push(TX("network.scope.shared_spaces"));
   if (policy.autoReply) out.push(TX("network.scope.auto_reply"));
   if (policy.askBeforeCommit) out.push(TX("network.scope.ask_before_commit"));
+  if (policy.meshRelay) out.push(TX("network.scope.mesh_relay"));
   return out;
 }
 
@@ -54,74 +214,98 @@ function netSafetyLine(c) {
   );
 }
 
+function netTransportPill() {
+  const rd = netReadiness();
+  const label = netReadinessLabel(rd);
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "net-conn-pill",
+      "data-net-act": "transport-pill",
+      "data-net-method": rd.method,
+      "data-net-ready": rd.ready ? "1" : "0",
+      "aria-label": TX("network.transport.aria", { state: label }),
+      onclick: ev => (rd.ready ? netProfileDialog() : netAutoConnect(ev.currentTarget)),
+    },
+    el("span", { class: `dot ${rd.ready ? "pri" : "warn"}`, "aria-hidden": "true" }),
+    el("span", { text: label }),
+  );
+}
+
 function netTopBar() {
+  const readiness = netReadiness();
   const waitCount = NET.threads.filter(t => t.status === "waiting_approval" || (t.pending && t.pending.status === "open")).length;
   const reqCount = NET.contacts.filter(c => c.status === "pending_in").length;
-
   const tabs = segKeep(
     el(
       "div",
       { class: "net-tabs", role: "tablist" },
-      el(
-        "button",
-        {
-          type: "button",
-          role: "tab",
-          class: `net-tab${NET.tab === "threads" ? " on" : ""}`,
-          "aria-selected": String(NET.tab === "threads"),
-          "data-net-tab": "threads",
-          onclick: () => netSetTab("threads"),
-        },
-        el("span", { text: TX("network.tab.threads") }),
-        waitCount ? el("span", { class: "nb unreplied", text: String(waitCount) }) : null,
-      ),
-      el(
-        "button",
-        {
-          type: "button",
-          role: "tab",
-          class: `net-tab${NET.tab === "contacts" ? " on" : ""}`,
-          "aria-selected": String(NET.tab === "contacts"),
-          "data-net-tab": "contacts",
-          onclick: () => netSetTab("contacts"),
-        },
-        el("span", { text: TX("network.tab.contacts") }),
-        reqCount ? el("span", { class: "nb unreplied", text: String(reqCount) }) : null,
-      ),
+      el("button", { type: "button", role: "tab", class: `net-tab${NET.tab === "threads" ? " on" : ""}`, "aria-selected": String(NET.tab === "threads"), "data-net-tab": "threads", onclick: () => netSetTab("threads") }, el("span", { text: TX("network.tab.threads") }), waitCount ? el("span", { class: "nb unreplied", text: String(waitCount) }) : null),
+      el("button", { type: "button", role: "tab", class: `net-tab${NET.tab === "contacts" ? " on" : ""}`, "aria-selected": String(NET.tab === "contacts"), "data-net-tab": "contacts", onclick: () => netSetTab("contacts") }, el("span", { text: TX("network.tab.contacts") }), reqCount ? el("span", { class: "nb unreplied", text: String(reqCount) }) : null),
     ),
   );
-
   const actions = el(
     "div",
     { class: "net-top-acts" },
-    el(
-      "button",
-      {
-        type: "button",
-        class: "btn tonal sm",
-        "data-net-act": "invite-create",
-        onclick: () => netInviteCreateDialog(),
-      },
-      icon("add"),
-      el("span", { text: TX("network.action.invite_create") }),
-    ),
-    el("button", {
-      type: "button",
-      class: "btn tonal sm",
-      "data-net-act": "invite-accept",
-      text: TX("network.action.invite_accept"),
-      onclick: () => netInviteAcceptDialog(),
-    }),
-    el("button", {
-      type: "button",
-      class: "btn text sm",
-      "data-net-act": "profile",
-      text: TX("network.action.profile"),
-      onclick: () => netProfileDialog(),
-    }),
+    readiness && readiness.hasMeshHelper
+      ? el(
+          "button",
+          {
+            type: "button",
+            class: "btn tonal sm net-mesh-btn",
+            "data-net-mesh-pull": "1",
+            onclick: ev => netPullMesh(ev.currentTarget),
+          },
+          icon("refresh"),
+          el("span", { text: TX("network.mesh.pull_btn") }),
+        )
+      : null,
+    el("button", { type: "button", class: `btn ${NET.contacts.length ? "pri" : "tonal"} sm`, "data-net-act": "invite-create", onclick: () => netInviteCreateDialog() }, icon("add"), el("span", { text: TX("network.action.invite_create") })),
+    el("button", { type: "button", class: "btn tonal sm", "data-net-act": "invite-accept", text: TX("network.action.invite_accept"), onclick: () => netInviteAcceptDialog() }),
+    el("button", { type: "button", class: "btn text sm", "data-net-act": "profile", text: TX("network.action.profile"), onclick: () => netProfileDialog() }),
   );
+  return el("div", { class: "net-top" }, el("div", { class: "net-top-head" }, tabs, netTransportPill()), actions);
+}
 
-  return el("div", { class: "net-top" }, tabs, actions);
+function netOnboardingCard() {
+  const rd = netReadiness();
+  const s1Lead = rd.ready ? icon("checkCircle", "net-ob-done-ic") : el("span", { class: "net-ob-num", "aria-hidden": "true", text: "1" });
+  const s1Body = rd.ready
+    ? [el("div", { class: "sup", text: TX("network.onboard.s1_ready_desc") })]
+    : [
+        el("div", { class: "sup", text: TX("network.onboard.s1_desc") }),
+        el("div", { class: "row net-ob-acts" }, el("button", { type: "button", class: "btn pri sm", "data-net-act": "onboard-auto-connect", text: TX("network.onboard.auto_btn"), onclick: ev => netAutoConnect(ev.currentTarget) })),
+        rd.installHint ? el("div", { class: "sup net-ob-hint", text: TX("network.auto.install_hint", { cmd: rd.installHint }) }) : null,
+      ];
+  return el(
+    "section",
+    { class: "card net-onboard", "data-net-onboard": "1" },
+    el("div", { class: "net-ob-head" }, el("h2", { class: "net-ob-title", text: TX("network.onboard.title") }), el("div", { class: "sup", text: TX("network.onboard.subtitle") })),
+    el(
+      "ol",
+      { class: "net-ob-steps" },
+      el("li", { class: `net-ob-step${rd.ready ? " done" : ""}`, "data-net-step": "1" }, s1Lead, el("div", { class: "net-ob-body" }, el("div", { class: "heads" }, el("span", { class: "hd", text: TX("network.onboard.s1_title") }), rd.ready ? el("span", { class: "tag ok", text: netReadinessLabel(rd) }) : null), ...s1Body)),
+      el(
+        "li",
+        { class: "net-ob-step", "data-net-step": "2" },
+        el("span", { class: "net-ob-num", "aria-hidden": "true", text: "2" }),
+        el(
+          "div",
+          { class: "net-ob-body" },
+          el("div", { class: "hd", text: TX("network.onboard.s2_title") }),
+          el("div", { class: "sup", text: TX("network.onboard.s2_desc") }),
+          el(
+            "div",
+            { class: "row net-ob-acts" },
+            el("button", { type: "button", class: `btn ${rd.ready ? "pri" : "tonal"} sm`, "data-net-act": "onboard-invite-create", onclick: () => netInviteCreateDialog() }, icon("add"), el("span", { text: TX("network.onboard.invite_qr_btn") })),
+            el("button", { type: "button", class: "btn tonal sm", "data-net-act": "onboard-invite-accept", text: TX("network.onboard.invite_paste_btn"), onclick: () => netInviteAcceptDialog() }),
+          ),
+        ),
+      ),
+      el("li", { class: "net-ob-step", "data-net-step": "3" }, el("span", { class: "net-ob-num", "aria-hidden": "true", text: "3" }), el("div", { class: "net-ob-body" }, el("div", { class: "hd", text: TX("network.onboard.s3_title") }), el("div", { class: "sup", text: TX("network.onboard.s3_desc") }))),
+    ),
+  );
 }
 
 function netPendingInRow(c) {
@@ -248,12 +432,7 @@ function netContactsView() {
   const pendingIn = NET.contacts.filter(c => c.status === "pending_in");
   const active = NET.contacts.filter(c => c.status === "active");
   const others = NET.contacts.filter(c => c.status === "pending_out" || c.status === "blocked");
-
-  if (!NET.contacts.length) {
-    return emptyNode(TX("network.contacts.empty"), null, {
-      more: [el("div", { class: "sup", text: TX("network.contacts.empty_hint") })],
-    });
-  }
+  if (!NET.contacts.length) return netOnboardingCard();
 
   const out = el("div", { class: "net-contacts" });
   if (pendingIn.length) {
@@ -515,18 +694,11 @@ function netThreadDetail() {
 function netThreadsView() {
   const hasActiveContact = NET.contacts.some(c => c.status === "active");
   if (!NET.threads.length) {
+    if (!NET.contacts.length) return netOnboardingCard();
     return emptyNode(TX("network.threads.empty"), null, {
       more: [
         el("div", { class: "sup", text: TX("network.threads.empty_hint") }),
-        hasActiveContact
-          ? el("button", {
-              type: "button",
-              class: "btn tonal sm",
-              "data-net-act": "new-thread",
-              text: TX("network.action.new_thread"),
-              onclick: () => netStartThreadDialog(),
-            })
-          : null,
+        hasActiveContact ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "new-thread", text: TX("network.action.new_thread"), onclick: () => netStartThreadDialog() }) : null,
       ],
     });
   }

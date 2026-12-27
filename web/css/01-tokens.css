@@ -259,7 +259,9 @@ button.conn:disabled { cursor: default; }
 .menu .mi.more svg { margin-left: auto; width: 14px; height: 14px; }
 .btn, .dc-act, .dc-go, .dc-back { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-15); height: var(--btn-h); padding: 0 var(--sp-4); border: 1px solid transparent; border-radius: var(--r-ctl); color: var(--fg-2); background: transparent; font: 600 var(--fs-body)/var(--lh-body) var(--font); text-decoration: none; white-space: nowrap; max-width: 100%; cursor: pointer; }
 .btn, .dc-go, .dc-act.main { background: var(--accent); color: var(--on-accent); }
-.btn.tonal, .dc-back, .dc-act.alt { background: var(--layer); color: var(--fg); }
+.btn.tonal, .dc-back, .dc-act.alt { background: var(--layer); border-color: var(--line); color: var(--fg); }
+.btn.soft { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); color: var(--accent); }
+@media (hover: hover) { .btn.soft:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); opacity: 1; } }
 .btn.outlined { background: transparent; border-color: var(--line); color: var(--fg-2); }
 .btn.text, .dc-act { background: transparent; color: var(--fg-2); padding: 0 var(--sp-3); }
 .btn.sm { height: var(--btn-h-sm); padding: 0 var(--sp-3); font-size: var(--fs-body); }

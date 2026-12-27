@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getContact, loadNetSettings, type NetContact } from "./net-contacts.ts";
+import { getContact, resolveEffectiveNetSettings, type NetContact } from "./net-contacts.ts";
 import { loadOrCreateIdentity, sealEnvelope, type NetEnvelope } from "./net-crypto.ts";
 import { deliverEnvelope, type DeliveryResult } from "./net-transport.ts";
 import { createSpace, getSpace, patchSpaceState, SpaceError, updateSpace, withSpaceLock } from "./spaces.ts";
@@ -13,6 +13,7 @@ import {
 	cloneKeyClocks,
 	findSpaceBySharedId,
 	generateSpaceKey,
+	INTERNAL_SPACE_KEYS,
 	isPlainObject,
 	macFieldsForMembersUpdate,
 	macFieldsForSnapshot,
@@ -28,6 +29,8 @@ import {
 	sanitizeRemovedItems,
 	seedClocksFromData,
 	sha256Hex,
+	stripInternalSpaceKeys,
+	stripInternalStatePatch,
 	summarizeStatePatch,
 	verifySpaceMac,
 	writeSpaceSharing,
@@ -56,9 +59,9 @@ type InboundLockedResult =
 
 async function deliverToMember(dataDir: string, contact: NetContact, kind: string, payload: unknown, now?: number): Promise<DeliveryResult> {
 	const me = loadOrCreateIdentity(dataDir);
-	const settings = loadNetSettings(dataDir);
+	const settings = resolveEffectiveNetSettings(dataDir);
 	const envelope = sealEnvelope({ sender: me, recipientUserId: contact.userId, recipientKxPub: contact.kxPub, kind, payload, now });
-	return deliverEnvelope({ identity: me, contact, envelope, fallbackRelayUrl: settings.relayUrl, dataDir });
+	return deliverEnvelope({ identity: me, contact, envelope, fallbackRelayUrl: settings.effectiveRelayUrl, dataDir });
 }
 
 async function deliverToOtherMembers(dataDir: string, members: readonly SharedMember[], selfUserId: string, kind: string, payload: unknown, now?: number): Promise<number> {
@@ -112,8 +115,9 @@ export async function shareSpaceWithContact(
 		const memberRole: "editor" | "viewer" = opts.role === "viewer" ? "viewer" : "editor";
 		let sharing = readSpaceSharing(dataDir, opts.spaceId);
 
+		const sharedState = stripInternalSpaceKeys(space.state.data);
 		if (!sharing) {
-			const seeded = seedClocksFromData(space.state.data, { lamport: 1, authorId: me.userId });
+			const seeded = seedClocksFromData(sharedState, { lamport: 1, authorId: me.userId });
 			sharing = {
 				spaceId: space.meta.id,
 				sharedId: `sh_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
@@ -170,7 +174,7 @@ export async function shareSpaceWithContact(
 			html: space.html,
 			htmlHash: sha256Hex(space.html),
 			uiRev: space.meta.uiRev,
-			state: space.state.data,
+			state: sharedState,
 			spaceKey: sharing.spaceKey,
 			keyVersion: sharing.keyVersion,
 			lamport: sharing.lamport,
@@ -267,12 +271,14 @@ export function prepareLocalStateChange(
 ): PreparedSpaceOp | undefined {
 	const sharing = readSpaceSharing(dataDir, opts.spaceId);
 	if (!sharing || sharing.revoked || (sharing.role !== "owner" && sharing.role !== "editor")) return undefined;
+	const cleanPatch = stripInternalStatePatch(opts.patch);
+	if (cleanPatch.empty) return undefined;
 	const me = loadOrCreateIdentity(dataDir);
 	const nowMs = opts.now ?? Date.now();
 	const nowIso = new Date(nowMs).toISOString();
 	const nextLamport = sharing.lamport + 1;
 	const opId = randomUUID();
-	const { opItemClocks, removedItems } = buildLocalStateOpClocks(sharing, opts.patch, opts.prevData, { lamport: nextLamport, authorId: me.userId });
+	const { opItemClocks, removedItems } = buildLocalStateOpClocks(sharing, cleanPatch, opts.prevData, { lamport: nextLamport, authorId: me.userId });
 
 	sharing.lamport = nextLamport;
 	recordSeenOp(sharing, opId);
@@ -284,14 +290,14 @@ export function prepareLocalStateChange(
 		authorName: me.displayName,
 		authorKind,
 		kind: "state",
-		summary: opts.summary?.trim() || summarizeStatePatch(opts.patch),
+		summary: opts.summary?.trim() || summarizeStatePatch(cleanPatch),
 	});
 	writeSpaceSharing(dataDir, sharing);
 
 	const opBody = {
-		...(opts.patch.set !== undefined ? { set: opts.patch.set } : {}),
-		...(opts.patch.unset !== undefined ? { unset: opts.patch.unset } : {}),
-		...(opts.patch.replace !== undefined ? { replace: opts.patch.replace } : {}),
+		...(cleanPatch.set !== undefined ? { set: cleanPatch.set } : {}),
+		...(cleanPatch.unset !== undefined ? { unset: cleanPatch.unset } : {}),
+		...(cleanPatch.replace !== undefined ? { replace: cleanPatch.replace } : {}),
 		...(Object.keys(opItemClocks).length ? { itemClocks: opItemClocks } : {}),
 		...(Object.keys(removedItems).length ? { removedItems } : {}),
 	};
@@ -302,7 +308,7 @@ export function prepareLocalStateChange(
 
 export function prepareLocalUiChange(
 	dataDir: string,
-	opts: { spaceId: string; html: string; title: string; description?: string; uiRev: number; authorKind?: "human" | "agent"; now?: number },
+	opts: { spaceId: string; html: string; title: string; description?: string; uiRev: number; authorKind?: "human" | "agent"; now?: number; htmlChanged?: boolean },
 ): PreparedSpaceOp | undefined {
 	const sharing = readSpaceSharing(dataDir, opts.spaceId);
 	if (!sharing || sharing.revoked || (sharing.role !== "owner" && sharing.role !== "editor")) return undefined;
@@ -311,7 +317,7 @@ export function prepareLocalUiChange(
 	const opId = randomUUID();
 	sharing.lamport += 1;
 	sharing.uiLamport = sharing.lamport;
-	sharing.uiAuthorId = me.userId;
+	if (opts.htmlChanged !== false) sharing.uiAuthorId = me.userId;
 	recordSeenOp(sharing, opId);
 	const authorKind = opts.authorKind ?? "human";
 	pushActivity(sharing, { id: opId, at: new Date(nowMs).toISOString(), authorId: me.userId, authorName: me.displayName, authorKind, kind: "ui", summary: `화면 업데이트 (v${opts.uiRev})` });
@@ -367,7 +373,7 @@ export async function broadcastLocalStateChange(
 
 export async function broadcastLocalUiChange(
 	dataDir: string,
-	opts: { spaceId: string; html: string; title: string; description?: string; uiRev: number; authorKind?: "human" | "agent"; now?: number },
+	opts: { spaceId: string; html: string; title: string; description?: string; uiRev: number; authorKind?: "human" | "agent"; now?: number; htmlChanged?: boolean },
 ): Promise<{ sent: number }> {
 	const prepared = await withSpaceLock(dataDir, opts.spaceId, () => prepareLocalUiChange(dataDir, opts));
 	if (!prepared) return { sent: 0 };
@@ -391,7 +397,7 @@ function handleSpaceInvite(dataDir: string, contact: NetContact, payload: Record
 	const spaceKey = typeof payload.spaceKey === "string" ? payload.spaceKey : "";
 	const keyVersion = typeof payload.keyVersion === "number" && payload.keyVersion >= 1 ? Math.trunc(payload.keyVersion) : 1;
 	if (!sharedId || !title || spaceKey.length < 16) throw new SpaceError("공유 초대 데이터가 올바르지 않아요", 400);
-	const stateData = isPlainObject(payload.state) ? sanitizePlainRecord(payload.state) : {};
+	const stateData = isPlainObject(payload.state) ? stripInternalSpaceKeys(sanitizePlainRecord(payload.state)) : {};
 	const html = assertHtmlValidAndHashed(payload.html, payload.htmlHash, stateData);
 	const role: SpaceRole = payload.role === "viewer" ? "viewer" : "editor";
 	const ownerId = typeof payload.ownerId === "string" && payload.ownerId ? payload.ownerId : contact.userId;
@@ -428,6 +434,7 @@ function handleSpaceInvite(dataDir: string, contact: NetContact, payload: Record
 			curSpace && keyVersion === existing.sharing.keyVersion && lamport < existing.sharing.lamport
 				? mergeSharedStateData(curSpace.state.data, { keyClocks: existing.sharing.keyClocks, itemClocks: existing.sharing.itemClocks }, { lamport, authorId: ownerId, replace: stateData, itemClocks })
 				: { data: stateData, keyClocks, itemClocks };
+		if (curSpace) for (const k of INTERNAL_SPACE_KEYS) if (Object.prototype.hasOwnProperty.call(curSpace.state.data, k)) merged.data[k] = curSpace.state.data[k];
 		const nextState = patchSpaceState(dataDir, existing.spaceId, { replace: merged.data, actor: ownerName });
 		const nextSharing: SpaceSharing = {
 			...existing.sharing,
@@ -501,7 +508,8 @@ function handleSpaceStateOp(dataDir: string, contact: NetContact, payload: Recor
 
 	const current = getSpace(dataDir, spaceId);
 	if (!current) throw new SpaceError("스페이스를 찾지 못했어요", 404);
-	const merged = mergeSharedStateData(current.state.data, { keyClocks: sharing.keyClocks, itemClocks: sharing.itemClocks }, { lamport, authorId, set, unset, replace, itemClocks, removedItems });
+	const cleanOp = stripInternalStatePatch({ set, unset, replace });
+	const merged = mergeSharedStateData(current.state.data, { keyClocks: sharing.keyClocks, itemClocks: sharing.itemClocks }, { lamport, authorId, set: cleanOp.set, unset: cleanOp.unset, replace: cleanOp.replace, itemClocks, removedItems });
 	const authorName = member.displayName || contact.displayName;
 	const nextState = patchSpaceState(dataDir, spaceId, { replace: merged.data, actor: authorName });
 
@@ -643,9 +651,10 @@ function handleSpaceSyncRequest(dataDir: string, contact: NetContact, payload: R
 	const uiLamport = sharing.uiLamport ?? sharing.lamport;
 	const haveKeyVersion = typeof payload.haveKeyVersion === "number" ? Math.trunc(payload.haveKeyVersion) : 0;
 	const includeKey = sharing.ownerId === me.userId && haveKeyVersion < sharing.keyVersion;
+	const sharedState = stripInternalSpaceKeys(space.state.data);
 	const mac = macForSpaceOp(
 		sharing.spaceKey,
-		macFieldsForSnapshot({ sharedId: sharing.sharedId, keyVersion: sharing.keyVersion, lamport: sharing.lamport, uiLamport, title: space.meta.title, description: space.meta.description, htmlHash, uiRev: space.meta.uiRev, state: space.state.data, members: sharing.members }),
+		macFieldsForSnapshot({ sharedId: sharing.sharedId, keyVersion: sharing.keyVersion, lamport: sharing.lamport, uiLamport, title: space.meta.title, description: space.meta.description, htmlHash, uiRev: space.meta.uiRev, state: sharedState, members: sharing.members }),
 	);
 	return {
 		kind: "deliver_snapshot",
@@ -661,7 +670,7 @@ function handleSpaceSyncRequest(dataDir: string, contact: NetContact, payload: R
 			html: space.html,
 			htmlHash,
 			uiRev: space.meta.uiRev,
-			state: space.state.data,
+			state: sharedState,
 			keyClocks: cloneKeyClocks(sharing.keyClocks),
 			itemClocks: cloneItemClocks(sharing.itemClocks),
 			members: [...sharing.members],
@@ -683,7 +692,7 @@ function handleSpaceSnapshot(dataDir: string, contact: NetContact, payload: Reco
 	const { spaceId, sharing } = requireSharedSpace(dataDir, sharedId);
 	if (keyVersion < sharing.keyVersion) throw new SpaceError("오래된 키 버전의 스냅샷이에요", 409);
 
-	const stateData = isPlainObject(payload.state) ? sanitizePlainRecord(payload.state) : {};
+	const stateData = isPlainObject(payload.state) ? stripInternalSpaceKeys(sanitizePlainRecord(payload.state)) : {};
 	const html = assertHtmlValidAndHashed(payload.html, payload.htmlHash, stateData);
 	const members = parseMembers(payload.members);
 	if (members.length === 0) throw new SpaceError("스냅샷 멤버 목록이 비어 있어요", 400);
@@ -712,7 +721,7 @@ function handleSpaceSnapshot(dataDir: string, contact: NetContact, payload: Reco
 	const current = getSpace(dataDir, spaceId);
 	if (!current) throw new SpaceError("스페이스를 찾지 못했어요", 404);
 	const incomingItemClocks = isPlainObject(payload.itemClocks) ? cloneItemClocks(payload.itemClocks as Record<string, Record<string, KeyClock>>) : undefined;
-	const merged = mergeSharedStateData(current.state.data, { keyClocks: sharing.keyClocks, itemClocks: sharing.itemClocks }, { lamport, authorId: contact.userId, replace: stateData, itemClocks: incomingItemClocks });
+	const merged = mergeSharedStateData(current.state.data, { keyClocks: sharing.keyClocks, itemClocks: sharing.itemClocks }, { lamport, authorId: contact.userId, replace: stripInternalSpaceKeys(stateData), itemClocks: incomingItemClocks });
 	const nextState = patchSpaceState(dataDir, spaceId, { replace: merged.data, actor: contact.displayName });
 	if (uiLamport > (sharing.uiLamport ?? 0)) {
 		updateSpace(dataDir, spaceId, { title, description, icon: typeof payload.icon === "string" ? payload.icon : undefined, html, actor: contact.displayName, reason: "shared-snapshot-sync" });

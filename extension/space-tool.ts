@@ -47,16 +47,22 @@ type SpaceToolParams = {
 	reason?: string;
 	refresh?: Record<string, unknown>;
 	includeHtml?: boolean;
+	visual?: boolean;
+	theme?: string;
+	timeoutMs?: number;
 };
 
 const SPACE_DESCRIPTION =
-	"dotz Spaces: smart_create (1-shot), patch_state (appendItem/upsertItem/removeItem/toggleItem), undo, or .dz-* + window.dotzSpace.bind(render); reply [space:<id>].";
+	'dotz Spaces: smart_create, patch_state, undo, or .dz-* + data-dotz-kit="studio" (window.dotzSpace); reply [space:<id>].';
 
 const CONTROL_KEYS = new Set([
 	"action", "id", "prompt", "gatherContext", "title", "description", "icon", "html", "markdown", "path",
 	"archetype", "query", "target", "pinned", "state", "set", "patch", "replace", "unset",
-	"appendItem", "upsertItem", "removeItem", "toggleItem", "baseRev", "snapId", "reason", "refresh", "includeHtml", "data",
+	"appendItem", "upsertItem", "removeItem", "toggleItem", "baseRev", "snapId", "reason", "refresh",
+	"includeHtml", "visual", "theme", "timeoutMs", "data",
 ]);
+
+const ID_ACTIONS = new Set(["get", "update", "patch_state", "undo", "history", "rollback", "delete"]);
 
 const DEFAULT_OUT_CAP = 6000;
 const GET_HTML_CAP = 64_000;
@@ -69,8 +75,15 @@ function pickDefined(obj: Record<string, unknown>): Record<string, unknown> {
 	return out;
 }
 
-function formatOut(value: unknown, cap = DEFAULT_OUT_CAP): { content: [{ type: "text"; text: string }] } {
-	return { content: [{ type: "text", text: JSON.stringify(value, null, 2).slice(0, cap) }] };
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function formatOut(value: unknown, cap = DEFAULT_OUT_CAP, forceError?: boolean): { content: [{ type: "text"; text: string }]; isError?: boolean } {
+	const raw = JSON.stringify(value);
+	const text = raw.length > cap ? `${raw.slice(0, cap)}…[truncated ${raw.length - cap} chars]` : raw;
+	const isErr = forceError === true || (isPlainRecord(value) && ("error" in value || value.ok === false));
+	return isErr ? { content: [{ type: "text", text }], isError: true } : { content: [{ type: "text", text }] };
 }
 
 function sliceHtmlCleanly(html: string, maxChars: number): string {
@@ -80,28 +93,90 @@ function sliceHtmlCleanly(html: string, maxChars: number): string {
 	return lastClose >= Math.floor(maxChars * 0.5) ? head.slice(0, lastClose + 1) : head;
 }
 
-function formatGetOut(value: unknown, includeHtml: boolean): { content: [{ type: "text"; text: string }] } {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return formatOut(value, GET_HTML_CAP);
-	const rec = value as Record<string, unknown>;
-	if (typeof rec.html !== "string") return formatOut(value, GET_HTML_CAP);
-	if (!includeHtml) {
-		const { html, ...rest } = rec;
-		return formatOut({ ...rest, htmlOmitted: true, htmlTotalChars: html.length }, DEFAULT_OUT_CAP);
+function stripHtmlField(obj: Record<string, unknown>, includeHtml: boolean): { value: Record<string, unknown>; hasHtml: boolean } {
+	let out: Record<string, unknown> = obj;
+	let hasHtml = false;
+	if (typeof obj.html === "string") {
+		hasHtml = true;
+		if (!includeHtml) {
+			const { html, ...rest } = obj;
+			out = {
+				...rest,
+				htmlOmitted: true,
+				hasHtml: html.length > 0,
+				htmlBytes: Buffer.byteLength(html),
+				htmlTotalChars: html.length,
+				hint: "Pass includeHtml: true to inspect HTML",
+			};
+		}
 	}
-	const full = JSON.stringify(rec, null, 2);
-	if (full.length <= GET_HTML_CAP) return { content: [{ type: "text", text: full }] };
-	const { html, ...rest } = rec;
-	const metaLen = JSON.stringify({ ...rest, html: "", htmlTruncated: true, htmlTotalChars: html.length }, null, 2).length;
-	const room = Math.max(1024, Math.floor((GET_HTML_CAP - metaLen) * 0.85));
-	const sliced = sliceHtmlCleanly(html, room);
-	return {
-		content: [
-			{
-				type: "text",
-				text: JSON.stringify({ ...rest, html: sliced, htmlTruncated: true, htmlTotalChars: html.length }, null, 2),
-			},
-		],
-	};
+	if (isPlainRecord(out.space) && typeof out.space.html === "string") {
+		const inner = stripHtmlField(out.space, includeHtml);
+		hasHtml = hasHtml || inner.hasHtml;
+		if (!includeHtml) out = { ...out, space: inner.value };
+	}
+	return { value: out, hasHtml };
+}
+
+function formatGetOut(value: unknown, includeHtml: boolean): { content: [{ type: "text"; text: string }]; isError?: boolean } {
+	if (!isPlainRecord(value)) return formatOut(value, GET_HTML_CAP);
+	const stripped = stripHtmlField(value, includeHtml);
+	if (!stripped.hasHtml) return formatOut(value, GET_HTML_CAP);
+	if (!includeHtml) return formatOut(stripped.value, DEFAULT_OUT_CAP);
+	const full = JSON.stringify(value);
+	if (full.length <= GET_HTML_CAP) return formatOut(value, GET_HTML_CAP);
+	const topHtml = typeof value.html === "string" ? value.html : undefined;
+	const nestedSpace = isPlainRecord(value.space) ? value.space : undefined;
+	const nestedHtml = nestedSpace && typeof nestedSpace.html === "string" ? nestedSpace.html : undefined;
+	const html = topHtml ?? nestedHtml ?? "";
+	const { html: _h, ...restBase } = value;
+	const rest: Record<string, unknown> = { ...restBase };
+	if (nestedSpace && typeof nestedSpace.html === "string") {
+		const { html: _sh, ...spaceRest } = nestedSpace;
+		rest.space = spaceRest;
+	}
+	const build = (sliced: string) =>
+		topHtml !== undefined
+			? { ...rest, html: sliced, htmlTruncated: true, htmlTotalChars: html.length }
+			: { ...rest, space: { ...(rest.space as Record<string, unknown>), html: sliced, htmlTruncated: true, htmlTotalChars: html.length } };
+	const metaLen = JSON.stringify(build("")).length;
+	let room = Math.max(0, GET_HTML_CAP - metaLen);
+	let text = JSON.stringify(build(sliceHtmlCleanly(html, room)));
+	while (text.length > GET_HTML_CAP && room > 0) {
+		const over = text.length - GET_HTML_CAP;
+		room = Math.max(0, room - Math.max(over, Math.ceil(room * 0.1)));
+		text = JSON.stringify(build(sliceHtmlCleanly(html, room)));
+	}
+	if (text.length > GET_HTML_CAP) return formatOut(build(""), GET_HTML_CAP);
+	return { content: [{ type: "text", text }] };
+}
+
+function compactArchetypes(value: unknown): unknown {
+	if (!isPlainRecord(value)) return value;
+	const archetypes = value.archetypes ?? value.items;
+	if (archetypes === undefined) return value;
+	const { items: _items, archetypes: _arch, studioKit, ...rest } = value;
+	return pickDefined({ ...rest, archetypes, studioKit });
+}
+
+function compactSmartCreate(value: unknown): unknown {
+	if (!isPlainRecord(value)) return value;
+	const rec: Record<string, unknown> = { ...value };
+	if (isPlainRecord(rec.space)) {
+		if (rec.meta === undefined && rec.space.meta !== undefined) rec.meta = rec.space.meta;
+		if (rec.state === undefined && rec.space.state !== undefined) rec.state = rec.space.state;
+		if (rec.href === undefined && rec.space.href !== undefined) rec.href = rec.space.href;
+		delete rec.space;
+	}
+	if (rec.verify !== undefined && rec.verification !== undefined) delete rec.verification;
+	return rec;
+}
+
+function compactVerify(value: unknown): unknown {
+	if (!isPlainRecord(value)) return value;
+	if (value.static === undefined || value.verification === undefined) return value;
+	const { verification: _dup, ...rest } = value;
+	return rest;
 }
 
 export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => Promise<any>): void {
@@ -113,7 +188,7 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 		label: "Dotz space",
 		description: SPACE_DESCRIPTION,
 		exposure: "search",
-		searchText: "space spaces mini app interactive workspace dashboard tracker checklist planner compare research report deck slides presentation visual board create smart_create undo edit state html canvas",
+		searchText: "space spaces mini app interactive workspace dashboard tracker checklist planner compare research report deck slides presentation visual board studio simulator calculator action create smart_create undo edit state html canvas",
 		parameters: z.object({
 			action: z.enum([
 				"list",
@@ -133,150 +208,176 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 			]),
 			id: z.string().optional(),
 			prompt: z.string().optional(),
+			gatherContext: z.boolean().optional(),
 			title: z.string().optional(),
 			description: z.string().optional(),
+			icon: z.string().optional(),
 			archetype: z.enum(["tracker", "planner", "compare", "research", "dashboard", "report", "deck"]).optional(),
 			html: z.string().optional(),
+			markdown: z.string().optional(),
 			path: z.string().optional(),
+			pinned: z.boolean().optional(),
 			state: z.record(z.string(), anyVal).optional(),
 			set: z.record(z.string(), anyVal).optional(),
+			patch: z.record(z.string(), anyVal).optional(),
 			unset: z.array(z.string()).optional(),
 			replace: z.record(z.string(), anyVal).optional(),
+			appendItem: z.record(z.string(), anyVal).optional(),
+			upsertItem: z.record(z.string(), anyVal).optional(),
+			removeItem: z.record(z.string(), anyVal).optional(),
+			toggleItem: z.record(z.string(), anyVal).optional(),
 			baseRev: z.number().optional(),
 			query: z.string().optional(),
 			target: z.string().optional(),
 			snapId: z.string().optional(),
+			reason: z.string().optional(),
 			refresh: z.record(z.string(), anyVal).optional(),
 			includeHtml: z.boolean().optional(),
+			visual: z.boolean().optional(),
+			theme: z.string().optional(),
+			timeoutMs: z.number().optional(),
 			data: z.record(z.string(), anyVal).optional(),
 		}),
 		async execute(_id: string, raw: SpaceToolParams & { data?: Record<string, unknown> }, signal?: AbortSignal) {
 			const bag = raw.data && typeof raw.data === "object" && !Array.isArray(raw.data) ? raw.data : undefined;
 			const p: SpaceToolParams & Record<string, unknown> = { ...(bag ?? {}), ...raw };
 			const opt = signal ? { signal } : undefined;
-			if (p.action === "archetypes") {
-				return formatOut(await call("/api/spaces/archetypes", opt));
-			}
-			if (p.action === "gather_context") {
-				const query = typeof p.query === "string" ? p.query.trim() : "";
-				if (!query) return formatOut({ error: "컨텍스트를 수집할 query를 입력해 주세요" });
-				const payload = pickDefined({ query, target: p.target });
-				return formatOut(await call("/api/spaces/context", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
-			}
-			if (p.action === "list") {
-				return formatOut(await call("/api/spaces", opt));
-			}
-			if (p.action === "smart_create") {
-				let extraData: Record<string, unknown> | undefined = p.state;
-				if (!extraData && bag) {
-					const kept: Record<string, unknown> = {};
-					for (const [k, v] of Object.entries(bag)) {
-						if (!CONTROL_KEYS.has(k) && v !== undefined) kept[k] = v;
+			try {
+				if (p.action === "archetypes") {
+					return formatOut(compactArchetypes(await call("/api/spaces/archetypes", opt)));
+				}
+				if (p.action === "gather_context") {
+					const query = typeof p.query === "string" ? p.query.trim() : "";
+					if (!query) return formatOut({ error: "컨텍스트를 수집할 query를 입력해 주세요" }, DEFAULT_OUT_CAP, true);
+					const payload = pickDefined({ query, target: p.target });
+					return formatOut(await call("/api/spaces/context", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
+				}
+				if (p.action === "list") {
+					if (process.env.DOTZ_NET_SESSION === "1") {
+						return formatOut({ error: "dotz_space list is blocked in external A2A session (DOTZ_NET_SESSION=1)" }, DEFAULT_OUT_CAP, true);
 					}
-					if (Object.keys(kept).length) extraData = kept;
+					return formatOut(await call("/api/spaces", opt));
 				}
-				const payload = pickDefined({
-					id: p.id,
-					prompt: p.prompt ?? p.query ?? p.title,
-					title: p.title,
-					description: p.description,
-					icon: p.icon,
-					archetype: p.archetype,
-					target: p.target,
-					gatherContext: p.gatherContext,
-					data: extraData,
-					pinned: p.pinned,
-					refresh: p.refresh,
-				});
-				return formatOut(await call("/api/spaces/smart-create", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
-			}
-			if (p.action === "create") {
-				const payload = pickDefined({
-					id: p.id,
-					title: p.title,
-					description: p.description,
-					icon: p.icon,
-					html: p.html,
-					archetype: p.archetype,
-					state: p.state,
-					pinned: p.pinned,
-					refresh: p.refresh,
-				});
-				return formatOut(await call("/api/spaces", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
-			}
-			if (p.action === "from_report") {
-				const payload = pickDefined({
-					...(bag ?? {}),
-					id: p.id,
-					title: p.title,
-					description: p.description,
-					icon: p.icon,
-					archetype: p.archetype,
-					html: p.html,
-					markdown: p.markdown,
-					path: p.path,
-					state: p.state,
-					pinned: p.pinned,
-					refresh: p.refresh,
-				});
-				return formatOut(await call("/api/spaces/from-report", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
-			}
-			const rawId = typeof p.id === "string" ? p.id.trim() : "";
-			if (p.action === "verify") {
-				const payload = pickDefined({ html: p.html, state: p.state });
-				if (rawId) {
-					return formatOut(await call(`/api/spaces/${encodeURIComponent(rawId)}/verify`, { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
+				if (p.action === "smart_create") {
+					let extraData: Record<string, unknown> | undefined = p.state;
+					if (!extraData && bag) {
+						const kept: Record<string, unknown> = {};
+						for (const [k, v] of Object.entries(bag)) {
+							if (!CONTROL_KEYS.has(k) && v !== undefined) kept[k] = v;
+						}
+						if (Object.keys(kept).length) extraData = kept;
+					}
+					const payload = pickDefined({
+						id: p.id,
+						prompt: p.prompt ?? p.query ?? p.title,
+						title: p.title,
+						description: p.description,
+						icon: p.icon,
+						archetype: p.archetype,
+						target: p.target,
+						gatherContext: p.gatherContext,
+						data: extraData,
+						pinned: p.pinned,
+						refresh: p.refresh,
+					});
+					return formatOut(compactSmartCreate(await call("/api/spaces/smart-create", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) })));
 				}
-				if (typeof p.html === "string" && p.html.trim()) {
-					return formatOut(await call("/api/spaces/verify", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
+				if (p.action === "create") {
+					const payload = pickDefined({
+						id: p.id,
+						title: p.title,
+						description: p.description,
+						icon: p.icon,
+						html: p.html,
+						archetype: p.archetype,
+						state: p.state,
+						pinned: p.pinned,
+						refresh: p.refresh,
+					});
+					return formatOut(await call("/api/spaces", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
 				}
-				return formatOut({ error: "검증할 스페이스 id 또는 html을 입력해 주세요" });
-			}
-			if (!rawId) return formatOut({ error: "스페이스 id를 입력해 주세요" });
-			const enc = encodeURIComponent(rawId);
+				if (p.action === "from_report") {
+					const payload = pickDefined({
+						...(bag ?? {}),
+						id: p.id,
+						title: p.title,
+						description: p.description,
+						icon: p.icon,
+						archetype: p.archetype,
+						html: p.html,
+						markdown: p.markdown,
+						path: p.path,
+						state: p.state,
+						pinned: p.pinned,
+						refresh: p.refresh,
+					});
+					return formatOut(await call("/api/spaces/from-report", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
+				}
+				const rawId = typeof p.id === "string" ? p.id.trim() : "";
+				if (p.action === "verify") {
+					const payload = pickDefined({
+						html: p.html,
+						state: p.state,
+						visual: p.visual,
+						theme: p.theme,
+						timeoutMs: p.timeoutMs,
+					});
+					if (rawId) {
+						return formatOut(compactVerify(await call(`/api/spaces/${encodeURIComponent(rawId)}/verify`, { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) })));
+					}
+					if (typeof p.html === "string" && p.html.trim()) {
+						return formatOut(compactVerify(await call("/api/spaces/verify", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) })));
+					}
+					return formatOut({ error: "검증할 스페이스 id 또는 html을 입력해 주세요" }, DEFAULT_OUT_CAP, true);
+				}
+				if (!ID_ACTIONS.has(String(p.action))) {
+					return formatOut({ error: `Invalid action: ${String(p.action)}` }, DEFAULT_OUT_CAP, true);
+				}
+				if (!rawId) return formatOut({ error: "스페이스 id를 입력해 주세요" }, DEFAULT_OUT_CAP, true);
+				const enc = encodeURIComponent(rawId);
 
-			if (p.action === "get") {
-				return formatGetOut(await call(`/api/spaces/${enc}`, opt), p.includeHtml !== false);
-			}
-			if (p.action === "update") {
-				const payload = pickDefined({
-					title: p.title,
-					description: p.description,
-					icon: p.icon,
-					html: p.html,
-					pinned: p.pinned,
-					refresh: p.refresh,
-					reason: p.reason,
-				});
-				return formatOut(await call(`/api/spaces/${enc}`, { method: "PATCH", body: JSON.stringify(payload), ...(opt ?? {}) }));
-			}
-			if (p.action === "patch_state") {
-				const payload = pickDefined({
-					baseRev: p.baseRev,
-					set: p.set,
-					patch: p.patch,
-					unset: p.unset,
-					replace: p.replace,
-					appendItem: p.appendItem,
-					upsertItem: p.upsertItem,
-					removeItem: p.removeItem,
-					toggleItem: p.toggleItem,
-				});
-				return formatOut(await call(`/api/spaces/${enc}/state`, { method: "PATCH", body: JSON.stringify(payload), ...(opt ?? {}) }));
-			}
-			if (p.action === "undo") {
-				return formatOut(await call(`/api/spaces/${enc}/undo`, { method: "POST", body: JSON.stringify({}), ...(opt ?? {}) }));
-			}
-			if (p.action === "history") {
-				return formatOut(await call(`/api/spaces/${enc}/history`, opt));
-			}
-			if (p.action === "rollback") {
-				return formatOut(await call(`/api/spaces/${enc}/rollback`, { method: "POST", body: JSON.stringify({ snapId: p.snapId }), ...(opt ?? {}) }));
-			}
-			if (p.action === "delete") {
+				if (p.action === "get") {
+					return formatGetOut(await call(`/api/spaces/${enc}`, opt), p.includeHtml === true);
+				}
+				if (p.action === "update") {
+					const payload = pickDefined({
+						title: p.title,
+						description: p.description,
+						icon: p.icon,
+						html: p.html,
+						pinned: p.pinned,
+						refresh: p.refresh,
+						reason: p.reason,
+					});
+					return formatOut(await call(`/api/spaces/${enc}`, { method: "PATCH", body: JSON.stringify(payload), ...(opt ?? {}) }));
+				}
+				if (p.action === "patch_state") {
+					const payload = pickDefined({
+						baseRev: p.baseRev,
+						set: p.set,
+						patch: p.patch,
+						unset: p.unset,
+						replace: p.replace,
+						appendItem: p.appendItem,
+						upsertItem: p.upsertItem,
+						removeItem: p.removeItem,
+						toggleItem: p.toggleItem,
+					});
+					return formatOut(await call(`/api/spaces/${enc}/state`, { method: "PATCH", body: JSON.stringify(payload), ...(opt ?? {}) }));
+				}
+				if (p.action === "undo") {
+					return formatOut(await call(`/api/spaces/${enc}/undo`, { method: "POST", body: JSON.stringify({}), ...(opt ?? {}) }));
+				}
+				if (p.action === "history") {
+					return formatOut(await call(`/api/spaces/${enc}/history`, opt));
+				}
+				if (p.action === "rollback") {
+					return formatOut(await call(`/api/spaces/${enc}/rollback`, { method: "POST", body: JSON.stringify({ snapId: p.snapId }), ...(opt ?? {}) }));
+				}
 				return formatOut(await call(`/api/spaces/${enc}`, { method: "DELETE", ...(opt ?? {}) }));
+			} catch (err) {
+				return formatOut({ error: err instanceof Error ? err.message : String(err) }, DEFAULT_OUT_CAP, true);
 			}
-			return formatOut({ error: "지원하지 않는 action이에요" });
 		},
 	});
 }

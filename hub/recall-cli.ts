@@ -133,8 +133,7 @@ async function queryVectors(db: Database, phrases: readonly string[]): Promise<{
 	const { embedder: e, reason } = await loadEmbedder(DATA_DIR);
 	if (!e) return { reason };
 	try {
-		const vecs: Float32Array[] = [];
-		for (const p of phrases) vecs.push(await e.embed(p));
+		const vecs = await Promise.all(phrases.map(p => e.embed(p)));
 		return { vecs };
 	} catch (err) {
 		return { reason: `embedding failed: ${(err instanceof Error ? err.message : String(err)).split("\n")[0]}` };

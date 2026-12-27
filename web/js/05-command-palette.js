@@ -118,7 +118,13 @@ document.addEventListener("keydown", ev => { if ((ev.metaKey || ev.ctrlKey) && !
 
 
 function parseHash(hash = location.hash) {
-  const h = hash.slice(1), i = h.indexOf("/");
+  const h = hash.slice(1);
+  if (h.startsWith("connect=")) {
+    let code = h.slice(8);
+    try { code = decodeURIComponent(code); } catch (err) { void err; }
+    return { view: "network", t: `connect/${code}` };
+  }
+  const i = h.indexOf("/");
   let t = i < 0 ? "" : h.slice(i + 1);
   try { t = decodeURIComponent(t); } catch {}
   const view = i < 0 ? h : h.slice(0, i);

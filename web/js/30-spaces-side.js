@@ -19,7 +19,7 @@ function spSpaceAccess(detail) {
   const revoked = !!(sh && sh.revoked);
   const viewer = !!(sh && sh.role === "viewer");
   const readonly = revoked || viewer;
-  const remoteAuthored = !!(sh && sh.role && sh.role !== "owner");
+  const remoteAuthored = !!(sh && ((sh.role && sh.role !== "owner") || (sh.uiAuthorId && sh.ownerId && sh.uiAuthorId !== sh.ownerId)));
   const untrusted = readonly || remoteAuthored;
   return { revoked, viewer, readonly, remoteAuthored, untrusted };
 }
@@ -36,10 +36,12 @@ function spOpenPrint(id) {
 function spFrameSrc(meta, nonce, opts) {
   const theme = typeof dotzTheme !== "undefined" ? dotzTheme.get() : "light";
   const pick = !(opts && opts.pick === false);
+  const embed = !(opts && opts.embed === false);
   const pickNonce = opts && opts.pickNonce ? String(opts.pickNonce) : "";
   const pickPart = pick ? "pick=1&" : "";
+  const embedPart = embed ? "&embed=1" : "";
   const noncePart = pick && pickNonce ? `&pickNonce=${enc(pickNonce)}` : "";
-  return `/spaces/${enc(meta.id)}/?${pickPart}theme=${enc(theme)}&v=${enc(String(meta.uiRev || 1))}&r=${nonce}${noncePart}`;
+  return `/spaces/${enc(meta.id)}/?${pickPart}theme=${enc(theme)}&v=${enc(String(meta.uiRev || 1))}&r=${nonce}${embedPart}${noncePart}`;
 }
 
 function spPostFrame(frame, msg, transfer) {
@@ -267,6 +269,85 @@ async function spHandleAskAgent(id, reqId, d, ctx) {
   }
 }
 
+function spReplyAction(id, reqId, payload, frame) {
+  if (!reqId) return;
+  spPostFrame(frame, { type: "dotz-space:action-result", id, reqId, ...payload });
+}
+
+function spActionKindLabel(kind) {
+  if (kind === "create_ledger") return TX("spaces.action.kind.create_ledger");
+  if (kind === "draft_mail") return TX("spaces.action.kind.draft_mail");
+  if (kind === "schedule_reminder") return TX("spaces.action.kind.schedule_reminder");
+  if (kind === "share_to_peer") return TX("spaces.action.kind.share_to_peer");
+  return String(kind || "");
+}
+
+function spActionConfirm(action) {
+  return new Promise(res => {
+    let ok = false;
+    const kindLabel = spActionKindLabel(action.kind);
+    const meta = [action.due, action.to || action.contactId].filter(Boolean).join(" \u00B7 ");
+    const body = el(
+      "div",
+      { class: "col sp-ask-body" },
+      el("div", { class: "heads" }, el("span", { class: "tag", text: kindLabel })),
+      el("pre", { class: "sp-ask-preview", text: action.title }),
+      meta ? el("div", { class: "muted", text: meta }) : null,
+      action.detail ? el("pre", { class: "sp-ask-preview sp-ask-ctx", text: action.detail }) : null,
+    );
+    dialog({
+      classic: true,
+      title: TX("spaces.action.title"),
+      body,
+      onclose: () => res(ok),
+      actions: [
+        { label: TX("common.cancel"), onclick: c => c() },
+        { label: TX("spaces.action.confirm"), kind: "pri", onclick: c => { ok = true; c(); } },
+      ],
+    });
+  });
+}
+
+async function spHandleSpaceAction(id, reqId, rawAction, ctx) {
+  const frame = (ctx && ctx.frame) || null;
+  const detail = (ctx && ctx.detail) || null;
+  const access = spSpaceAccess(detail);
+  if (access.readonly || access.untrusted) {
+    spReplyAction(id, reqId, { ok: false, error: "read-only" }, frame);
+    return;
+  }
+  const allowed = new Set(["create_ledger", "draft_mail", "schedule_reminder", "share_to_peer"]);
+  const raw = rawAction && typeof rawAction === "object" ? rawAction : null;
+  const kind = raw && typeof raw.kind === "string" && allowed.has(raw.kind) ? raw.kind : "";
+  const title = raw && typeof raw.title === "string" ? raw.title.trim().slice(0, 200) : "";
+  if (!kind || !title) {
+    spReplyAction(id, reqId, { ok: false, error: TX("spaces.action.failed") }, frame);
+    return;
+  }
+  const action = { kind, title };
+  if (typeof raw.detail === "string" && raw.detail.trim()) action.detail = raw.detail.trim().slice(0, 1000);
+  if (typeof raw.due === "string" && raw.due.trim()) action.due = raw.due.trim().slice(0, 32);
+  if (typeof raw.to === "string" && raw.to.trim()) action.to = raw.to.trim().slice(0, 200);
+  if (typeof raw.contactId === "string" && raw.contactId.trim()) action.contactId = raw.contactId.trim().slice(0, 120);
+  if (typeof raw.itemId === "string" && raw.itemId.trim()) action.itemId = raw.itemId.trim().slice(0, 120);
+  const ok = await spActionConfirm(action);
+  if (!ok) {
+    spReplyAction(id, reqId, { ok: false, error: TX("spaces.ask_agent.denied") }, frame);
+    return;
+  }
+  try {
+    const r = await api(`/api/spaces/${enc(id)}/action`, "POST", { action });
+    const result = r && typeof r === "object" ? (r.result && typeof r.result === "object" ? r.result : r) : { ok: true, kind, summary: "" };
+    const summary = (result && result.summary) || title;
+    toast(TX("spaces.action.done", { summary }));
+    spReplyAction(id, reqId, { ok: true, result }, frame);
+  } catch (e) {
+    const errMsg = (e && e.message) || TX("spaces.action.failed");
+    toast(errMsg, true);
+    spReplyAction(id, reqId, { ok: false, error: errMsg }, frame);
+  }
+}
+
 function spBridgeMessage(ev, ctx) {
   const frame = ctx && ctx.frame;
   if (!frame || !frame.isConnected || ev.source !== frame.contentWindow) return;
@@ -298,6 +379,11 @@ function spBridgeMessage(ev, ctx) {
     }
     return;
   }
+  if (d.type === "dotz-space:action") {
+    if (!id || typeof d.id !== "string" || d.id !== id) return;
+    spHandleSpaceAction(id, d.reqId, d.action, { frame, detail });
+    return;
+  }
   if (d.source !== "dotz-space") return;
   if (!id || typeof d.id !== "string" || d.id !== id) return;
   if (d.kind === "ready") {
@@ -324,28 +410,23 @@ function spBridgeMessage(ev, ctx) {
     spHandleAskAgent(id, d.reqId, d, { frame, title, detail, side: !!ctx.side });
     return;
   }
-  if (d.kind === "load-image") {
-    spHandleLoadImage(id, d.reqId, d, frame);
-    return;
-  }
-  if (d.kind === "render-chart") {
-    spHandleRenderChart(id, d.reqId, d, frame);
-    return;
-  }
-  if (d.kind === "print") {
-    spOpenPrint(id);
-    spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
-    return;
-  }
-  if (d.kind === "download-file") {
-    const ok = spTriggerDownload(d.path);
-    if (d.reqId) spReplyFrame(id, d.reqId, ok ? { ok: true, result: { ok: true } } : { ok: false, error: TX("chat.att.cant_open") }, frame);
-    return;
-  }
   if (d.kind === "context" || d.kind === "set-context") {
+    if (access.untrusted) return;
     const label = String(d.label ?? d.context ?? "").trim().slice(0, 120);
     if (ctx.onContext) ctx.onContext(label);
     if (d.reqId) spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
+    return;
+  }
+  if (d.kind === "load-image" || d.kind === "render-chart" || d.kind === "print" || d.kind === "download-file") {
+    if (access.untrusted) {
+      if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame);
+      return;
+    }
+    if (d.kind === "load-image") return spHandleLoadImage(id, d.reqId, d, frame);
+    if (d.kind === "render-chart") return spHandleRenderChart(id, d.reqId, d, frame);
+    if (d.kind === "print") { spOpenPrint(id); return spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame); }
+    const ok = spTriggerDownload(d.path);
+    if (d.reqId) spReplyFrame(id, d.reqId, ok ? { ok: true, result: { ok: true } } : { ok: false, error: TX("chat.att.cant_open") }, frame);
   }
 }
 
@@ -363,14 +444,15 @@ function spSideSyncPicks() {
 }
 
 async function spUndoState(id, ctx) {
-  if (!id) return;
+  const spaceId = typeof id === "string" ? id : (id && id.id) || "";
+  if (!spaceId) return;
   const btn = ctx && ctx.btn;
   const run = async () => {
     try {
-      const r = await api(`/api/spaces/${enc(id)}/undo`, "POST", {});
+      const r = await api(`/api/spaces/${enc(spaceId)}/undo`, "POST", {});
       if (r && r.state) {
         if (ctx && ctx.onState) ctx.onState(r.state, !!r.canUndo);
-        if (ctx && ctx.frame) spPushState(r.state, ctx.frame, id);
+        if (ctx && ctx.frame) spPushState(r.state, ctx.frame, spaceId);
       }
       toast(TX("spaces.undo.done"));
     } catch (e) {
@@ -391,7 +473,7 @@ function spUndoButton(meta, opts) {
     "aria-label": TX("spaces.undo.btn"),
     title: TX("spaces.undo.btn"),
     text: TX("spaces.undo.btn"),
-    onclick: ev => spUndoState(meta.id, { btn: ev.currentTarget, frame: opts.frame, onState: opts.onState }),
+    onclick: ev => spUndoState(meta.id, { btn: ev.currentTarget, frame: typeof opts.frame === "function" ? opts.frame() : opts.frame, onState: opts.onState }),
   });
 }
 
@@ -422,7 +504,7 @@ function spSideHeader(meta, state, detail) {
           icon("back"),
         )
       : null,
-    el("span", { class: "cv-av app-av", "aria-hidden": "true" }, spIcon(meta.icon)),
+    el("span", { class: "cv-av app-av", "aria-hidden": "true" }, spIcon(meta)),
     el(
       "div",
       { class: "apps-hb" },
@@ -485,10 +567,34 @@ function spSideHeader(meta, state, detail) {
   );
 }
 
+function spSideConverge(detail, frame, prevConv) {
+  if (!detail || !detail.meta || typeof spConvergeBar !== "function") return null;
+  const access = spSpaceAccess(detail);
+  return spConvergeBar(detail.meta, detail.state, {
+    readonly: access.readonly,
+    canUndo: !!detail.canUndo,
+    frame,
+    side: true,
+    open: spConvShouldOpen(prevConv, detail.state, access.readonly),
+    onState: (st, nextUndo) => {
+      if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === detail.meta.id) {
+        SPS.detail.state = st;
+        SPS.detail.canUndo = nextUndo;
+        spSideUpdateHeader();
+      }
+    },
+  });
+}
+
 function spSideUpdateHeader() {
   if (!SPS.id || !SPS.detail || !SPS.detail.meta || canvasPane.hidden) return;
   const old = $(".sp-side-hd", canvasPane);
-  if (old) old.replaceWith(spSideHeader(SPS.detail.meta, SPS.detail.state, SPS.detail));
+  const nextHd = spSideHeader(SPS.detail.meta, SPS.detail.state, SPS.detail);
+  if (old) old.replaceWith(nextHd);
+  const prevConv = $(".sp-conv-bar", canvasPane);
+  const nextConv = spSideConverge(SPS.detail, SPS.frame, prevConv);
+  if (prevConv) nextConv ? prevConv.replaceWith(nextConv) : prevConv.remove();
+  else if (nextConv && nextHd.isConnected) nextHd.after(nextConv);
 }
 
 function spSideRenderError(id, status) {
@@ -535,11 +641,11 @@ function spSideMountFrame(pane, r) {
     class: "apps-frame sp-frame sp-side-frame",
     sandbox: "allow-scripts allow-forms",
     referrerpolicy: "no-referrer",
-    src: spFrameSrc(r.meta, SPS.nonce, { pick: !access.untrusted, pickNonce }),
+    src: spFrameSrc(r.meta, SPS.nonce, { pick: !access.untrusted, pickNonce, embed: true }),
     title: r.meta.title,
   });
   SPS.frame = frame;
-  clear(pane).append(spSideHeader(r.meta, r.state, r), frame);
+  clear(pane).append(spSideHeader(r.meta, r.state, r), spSideConverge(r, frame, null), frame);
 }
 
 async function spaceSideOpen(id, reload = false) {
@@ -592,11 +698,25 @@ async function spSideSyncChanged(id, forceFrame) {
 }
 
 function spSideLive(e) {
-  if (!SPS.id || !e || typeof e !== "object" || e.id !== SPS.id) return;
+  const cid = e && typeof e === "object" ? e.id || e.spaceId || "" : "";
+  if (!SPS.id || cid !== SPS.id) return;
   if (current !== "chat" || canvasPane.hidden) {
     if (e.kind === "space_changed" && e.op === "deleted") {
       spSideReset();
       if (typeof spSideSet === "function") spSideSet("", "", "");
+    }
+    return;
+  }
+  if (e.kind === "space_converged") {
+    if (e.state) {
+      if (SPS.detail) {
+        SPS.detail.state = e.state;
+        if (!e.pending) SPS.detail.canUndo = true;
+      }
+      spPushState(e.state, SPS.frame, SPS.id);
+      spSideUpdateHeader();
+    } else {
+      spSideSyncChanged(SPS.id, false);
     }
     return;
   }

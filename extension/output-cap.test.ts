@@ -2,7 +2,7 @@
 // shell output keeps its head and tail with a note in the middle, small or ranged results and images stay as they are.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync, utimesSync } from "node:fs";
-import { CAP_CHARS, capNotices, capToolResult, installOutputCap, NOTICE_TYPE, PATCH_READ_CAP, READ_CAP } from "./output-cap.ts";
+import { CAP_CHARS, capMcpText, capNotices, capToolResult, DOTZ_MCP_CAP_CHARS, DOTZ_SPACE_HTML_CAP_CHARS, installOutputCap, NOTICE_TYPE, PATCH_READ_CAP, READ_CAP, spillOutput } from "./output-cap.ts";
 
 const lines = (n: number, width = 99) => Array.from({ length: n }, (_, i) => `${String(i + 1).padStart(5, "0")} ${"x".repeat(width - 6)}`).join("\n");
 const text = (t: string) => [{ type: "text", text: t }];
@@ -157,4 +157,78 @@ test("the hook is installed for lane processes only and returns the capped conte
 	expect(cw.context).toBeDefined();
 	const cappedCw = cw.tool_result!({ toolName: "bash", input: { command: "cat big" }, content: text(lines(600)) });
 	expect((cappedCw.content[0].text as string).length).toBeLessThan(CAP_CHARS + 400);
+});
+
+test("spillOutput writes full text once and skips text with an existing Full output marker", () => {
+	const body = `dotz-spill-${lines(200)}`;
+	const file = spillOutput(body);
+	expect(file && existsSync(file)).toBe(true);
+	expect(readFileSync(file!, "utf8")).toBe(body);
+	expect(spillOutput(body)).toBe(file);
+	expect(spillOutput(`${body}\n[Full output: /tmp/existing.log]`)).toBeUndefined();
+});
+
+test("capMcpText enforces 16K default cap, 64K dotz_space includeHtml cap, and spills full output", () => {
+	const short = "a".repeat(DOTZ_MCP_CAP_CHARS);
+	expect(capMcpText("dotz_recall", {}, short)).toBe(short);
+
+	const multi = lines(400);
+	const cappedMulti = capMcpText("dotz_recall", {}, multi);
+	expect(cappedMulti.length).toBeLessThan(DOTZ_MCP_CAP_CHARS + 400);
+	expect(cappedMulti.startsWith(lines(1))).toBe(true);
+	expect(cappedMulti.endsWith(multi.slice(multi.lastIndexOf("\n") + 1))).toBe(true);
+	expect(cappedMulti).toMatch(/\[dotz: \d+ chars of \d+ omitted; full output: \S+ — read in ranges or narrow query\]/);
+	const spillPath = /full output: (\S+)/.exec(cappedMulti)?.[1];
+	expect(spillPath && readFileSync(spillPath, "utf8")).toBe(multi);
+
+	const singleJson = JSON.stringify({ items: Array.from({ length: 600 }, (_, i) => ({ id: i, body: "z".repeat(40) })) });
+	const cappedJson = capMcpText("dotz_network", {}, singleJson);
+	expect(cappedJson.length).toBeLessThan(DOTZ_MCP_CAP_CHARS + 400);
+	expect(cappedJson.startsWith(singleJson.slice(0, 100))).toBe(true);
+	expect(cappedJson.endsWith(singleJson.slice(-100))).toBe(true);
+	const jsonSpill = /full output: (\S+)/.exec(cappedJson)?.[1];
+	expect(jsonSpill && readFileSync(jsonSpill, "utf8")).toBe(singleJson);
+
+	const mediumHtml = `<html>${"h".repeat(40_000)}</html>`;
+	expect(capMcpText("dotz_space", { action: "get", includeHtml: true }, mediumHtml)).toBe(mediumHtml);
+	expect(capMcpText("dotz_space", { action: "get", includeHtml: false }, mediumHtml).length).toBeLessThan(DOTZ_MCP_CAP_CHARS + 400);
+
+	const hugeHtml = `<html>${"h".repeat(80_000)}</html>`;
+	const cappedHtml = capMcpText("dotz_space", { action: "get", includeHtml: true }, hugeHtml);
+	expect(cappedHtml.length).toBeGreaterThan(DOTZ_MCP_CAP_CHARS);
+	expect(cappedHtml.length).toBeLessThan(DOTZ_SPACE_HTML_CAP_CHARS + 400);
+	const htmlSpill = /full output: (\S+)/.exec(cappedHtml)?.[1];
+	expect(htmlSpill && readFileSync(htmlSpill, "utf8")).toBe(hugeHtml);
+});
+
+test("capToolResult caps dotz_* and mcp__dotz__* tools while preserving non-text blocks and dotz_space includeHtml limit", () => {
+	expect(capToolResult("dotz_recall", {}, text("x".repeat(DOTZ_MCP_CAP_CHARS)))).toBeUndefined();
+	expect(capToolResult("mcp__dotz__dotz_recall", {}, text("x".repeat(DOTZ_MCP_CAP_CHARS)))).toBeUndefined();
+
+	const body = lines(400);
+	const image = { type: "image", data: "abc", mimeType: "image/png" };
+	for (const tool of ["dotz_recall", "mcp__dotz__dotz_recall"]) {
+		const out = capToolResult(tool, { query: "test" }, [{ type: "text", text: body }, image])!;
+		expect(out).toHaveLength(2);
+		expect((out[0]!.text as string).length).toBeLessThan(DOTZ_MCP_CAP_CHARS + 400);
+		expect(out[0]!.text as string).toContain("omitted; full output:");
+		expect(out[1]).toBe(image);
+	}
+
+	const html40k = `<html>${"h".repeat(40_000)}</html>`;
+	expect(capToolResult("dotz_space", { includeHtml: true }, text(html40k))).toBeUndefined();
+	expect(capToolResult("mcp__dotz__dotz_space", { includeHtml: true }, text(html40k))).toBeUndefined();
+	const cappedNoFlag = capToolResult("dotz_space", { includeHtml: false }, text(html40k))!;
+	expect((cappedNoFlag[0]!.text as string).length).toBeLessThan(DOTZ_MCP_CAP_CHARS + 400);
+	const cappedHugeHtml = capToolResult("mcp__dotz__dotz_space", { includeHtml: true }, text(`<html>${"h".repeat(80_000)}</html>`))!;
+	expect((cappedHugeHtml[0]!.text as string).length).toBeGreaterThan(DOTZ_MCP_CAP_CHARS);
+	expect((cappedHugeHtml[0]!.text as string).length).toBeLessThan(DOTZ_SPACE_HTML_CAP_CHARS + 400);
+});
+
+test("spillOutput handles concurrent writes for identical payloads cleanly", async () => {
+	const payload = `concurrent-${Date.now()}-${lines(250)}`;
+	const paths = await Promise.all(Array.from({ length: 8 }, () => Promise.resolve().then(() => spillOutput(payload))));
+	expect(paths.every(p => typeof p === "string" && existsSync(p))).toBe(true);
+	expect(new Set(paths).size).toBe(1);
+	expect(readFileSync(paths[0]!, "utf8")).toBe(payload);
 });

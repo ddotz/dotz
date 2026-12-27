@@ -5,11 +5,11 @@ import { reasonOf } from "./reply-reasons.ts";
 import * as discord from "./discord.ts";
 import * as livestatus from "./livestatus.ts";
 import { msg } from "./i18n.ts";
-import { recordCorrection } from "./corrections.ts";
+import { isCorrection, recordCorrection } from "./corrections.ts";
 import { coalesceFor } from "./quick-chat.ts";
 import { recipeAnswer } from "./recipes.ts";
 import { cardAnswerLines } from "./card-answer.ts";
-import { askedText, emit, emitDelivery, eventTarget, isPeerMessage, onEmit, type HubEvent } from "./events.ts";
+import { askedText, broadcast, emit, emitDelivery, eventTarget, historyEvents, isPeerMessage, onEmit, type HubEvent } from "./events.ts";
 import { allNotices, markJudging, openChoices, type ListedChoice } from "./notices.ts";
 import { isCardRelevant } from "./ask-followup.ts";
 import { isDoctorLook } from "./doctor-text.ts";
@@ -27,11 +27,11 @@ import { errorAnswer } from "./orch-error.ts";
 import { drain, restore } from "./queue.ts";
 import { anthropicUsage, quota } from "./providers.ts";
 import { activeModelForQuota, isAnthropicProvider, parseModelTarget } from "./usage-primary.ts";
-import { withTurnLanguage } from "./outlang.ts";
+import { callModel, lookupModel, withTurnLanguage } from "./outlang.ts";
 import { MAIL_TURN_MARK } from "./systemdeny.ts";
 import { channelContext, listSetups } from "./workchannels.ts";
 import { updateNow } from "./update-now.ts";
-import { askFollowup, deliver, awaiting, convOfTarget, lastOwner, refOf, newMid, laneFailed, out, expectReply, rateLimitNotice, turnSource } from "./outbound.ts";
+import { askFollowup, deliver, awaiting, convOfTarget, lastOwner, refOf, newMid, laneFailed, out, expectReply, rateLimitNotice, setOwnerTurnHook, turnSource } from "./outbound.ts";
 import { mailTarget, type MailRecord } from "./mail.ts";
 import { cardLine, ownerIntent, ownerPick } from "./reply-chat.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
@@ -47,7 +47,11 @@ import { authHolds, bareText, cancelReply, waitNotice, type WaitDeps } from "./a
 import { ownerWantsUltrathink } from "./ultrathink.ts";
 import { directRelay } from "./direct-relay.ts";
 import { boundedMap } from "./bounded.ts";
-import { buildProactiveContext } from "./proactive-recall.ts";
+import { buildProactiveContext, migrateProactiveStamp } from "./proactive-recall.ts";
+import { recordNaturalPreference } from "./preference-graph.ts";
+import { enqueueAmbientConversation, type StagedOwnerTurn } from "./ambient-intake.ts";
+import { ledger } from "./ledger.ts";
+import type { ConvergeContextMessage } from "./spaces-converge.ts";
 import { MAIN } from "./session-key.ts";
 
 export { ownerWantsUltrathink };
@@ -58,11 +62,29 @@ export { ownerWantsUltrathink };
 const sentWorkDir = new Map<string, string>();
 const sentChanCtx = new Map<string, string>();
 
-function sessionStamp(target: string): string | undefined {
+function sessionStampInfo(target: string): { stamp?: string; booting: boolean } {
 	const c = convs.forTarget(target);
 	const sf = c?.o.orch.sessionFile;
-	if (!sf) return undefined;
-	return `${sf}|${c.o.orch.ctx?.compaction?.at ?? ""}`;
+	const pending = `pending:${convs.keyOf(target)}`;
+	if (sf) {
+		const stamp = `${sf}|${c.o.orch.ctx?.compaction?.at ?? ""}`;
+		if (sentWorkDir.has(pending)) {
+			if (!sentWorkDir.has(stamp)) sentWorkDir.set(stamp, sentWorkDir.get(pending)!);
+			sentWorkDir.delete(pending);
+		}
+		const prefix = `${pending}|`;
+		for (const [k, v] of [...sentChanCtx.entries()]) {
+			if (!k.startsWith(prefix)) continue;
+			const nextKey = `${stamp}${k.slice(pending.length)}`;
+			if (!sentChanCtx.has(nextKey)) sentChanCtx.set(nextKey, v);
+			sentChanCtx.delete(k);
+		}
+		migrateProactiveStamp(pending, stamp);
+		return { stamp, booting: false };
+	}
+	const realHost = typeof c?.o.orch.sessionFile === "string" || typeof convs.forTarget(MAIN)?.o.orch.sessionFile === "string";
+	if (!realHost) return { stamp: undefined, booting: false };
+	return { stamp: pending, booting: true };
 }
 
 function workDirectory(target: string): string {
@@ -70,9 +92,9 @@ function workDirectory(target: string): string {
 	const list = msg().workChannels(Object.entries(discord.channels.work).sort((a, b) => a[0].localeCompare(b[0])).slice(0, 20).map(([id, name]) => `#${name} ch:${id}${setups.has(id) ? ` (${setups.get(id)!.slice(0, 60)})` : ""}`));
 	const c = convs.forTarget(target);
 	if (c?.o.orch.status === "working" && c.queue.current()?.text.includes(list)) return "";
-	const stamp = sessionStamp(target);
+	const { stamp, booting } = sessionStampInfo(target);
 	if (stamp) {
-		if (sentWorkDir.get(stamp) === list) return "";
+		if (!booting && sentWorkDir.get(stamp) === list) return "";
 		if (sentWorkDir.size > 32) sentWorkDir.clear();
 		sentWorkDir.set(stamp, list);
 	}
@@ -82,10 +104,10 @@ function workDirectory(target: string): string {
 function deltaChannelContext(target: string, chId: string): string {
 	const ctx = channelContext(chId);
 	if (!ctx) return "";
-	const stamp = sessionStamp(target);
+	const { stamp, booting } = sessionStampInfo(target);
 	if (!stamp) return ctx;
 	const key = `${stamp}|${chId}`;
-	if (sentChanCtx.get(key) === ctx) return "";
+	if (!booting && sentChanCtx.get(key) === ctx) return "";
 	if (sentChanCtx.size > 64) sentChanCtx.clear();
 	sentChanCtx.set(key, ctx);
 	return ctx;
@@ -141,23 +163,48 @@ const isMainOwnerChannel = (e: Record<string, any>): boolean => {
 	return eventTarget(e as HubEvent) === MAIN && !isPeerMessage(e as HubEvent);
 };
 
+function missionContextFor(target: string, text: string, project?: string): string {
+	const { stamp } = sessionStampInfo(target);
+	return buildProactiveContext({
+		text,
+		project,
+		dataDir: DATA_DIR,
+		convKey: convs.keyOf(target),
+		sessionStamp: stamp,
+		tz: TZ,
+		includePreferences: false,
+		includeMail: false,
+		includeStatic: false,
+		includeRecall: false,
+		includeSpaces: true,
+		includeMissions: true,
+		maxChars: 550,
+	});
+}
+
 function inboxBody(e: Record<string, any>): string {
 	const m = msg();
 	if (e.kind === "lane_report") return `${m.inboxLaneReport(e.lane)}\n${e.text}`;
 	if (e.kind === "watch") {
 		const ch = e.channels?.[0];
-		const target = typeof e.channel === "string" && e.channel ? e.channel : ch ? `ch:${ch}` : "";
+		const target = typeof e.channel === "string" && e.channel ? e.channel : ch ? `ch:${ch}` : MAIN;
 		if (e.wakeOnly) return [m.inboxWatchOnce(e.watch, e.reason, ch), e.text, ch ? deltaChannelContext(target, ch) : ""].filter(Boolean).join("\n");
-		if (!ch) return `${m.inboxWatchNoChannel(e.watch, e.reason)}\n${e.text}`;
+		if (!ch) return [m.inboxWatchNoChannel(e.watch, e.reason), e.text].filter(Boolean).join("\n");
 		return [m.inboxWatch(e.watch, e.reason, ch), e.text, deltaChannelContext(target, ch)].filter(Boolean).join("\n");
 	}
 	if (e.kind === "mail") {
 		const target = e.thread ? `th:${e.thread}` : e.channel;
-		const home = typeof e.parent === "string" && e.parent.startsWith("ch:") ? deltaChannelContext(target, e.parent.slice(3)) : "";
+		const project = typeof e.parent === "string" && e.parent.startsWith("ch:") ? e.parent : undefined;
+		const home = project ? deltaChannelContext(target, project.slice(3)) : "";
 		return [MAIL_TURN_MARK, m.inboxMail(target), e.text, home].filter(Boolean).join("\n");
 	}
 	if (e.kind === "schedule" && e.quiet) return `${m.inboxCheck(e.ids, e.channel)}\n${e.text}`;
-	if (e.kind === "schedule") return `${m.inboxSchedule(e.id, e.every, e.channel)}\n${e.text}`;
+	if (e.kind === "schedule") {
+		const target = typeof e.channel === "string" && e.channel ? e.channel : MAIN;
+		const project = target.startsWith("ch:") ? target : undefined;
+		const missionCtx = missionContextFor(target, String(e.text ?? ""), project);
+		return [m.inboxSchedule(e.id, e.every, e.channel), e.text, missionCtx].filter(Boolean).join("\n");
+	}
 	const where = e.thread_name ? m.inboxThread(e.thread_name, e.parent_name) : e.channel_name ? ` #${e.channel_name}` : "";
 	const lines = [`[dotz inbox] ${e.channel}${where}${e.message_id ?? e.mid ? ` msg=${e.message_id ?? e.mid}` : ""} from ${e.author ?? "owner"}`];
 	if (e.first) lines.push(m.inboxFirst(e.channel_name));
@@ -180,12 +227,15 @@ function inboxBody(e: Record<string, any>): string {
 	const home = e.parent?.startsWith("ch:") ? e.parent : e.channel;
 	if (!isPeerMessage(e as HubEvent)) {
 		const ownerText = parts.map(p => String(p.text ?? "")).join(" ").trim();
+		const { stamp, booting } = sessionStampInfo(e.channel);
 		const proactive = buildProactiveContext({
 			text: ownerText,
 			project: home?.startsWith("ch:") ? home : typeof e.channel_name === "string" ? e.channel_name : undefined,
 			dataDir: DATA_DIR,
 			convKey: convs.keyOf(e.channel),
-			sessionStamp: sessionStamp(e.channel),
+			sessionStamp: stamp,
+			skipStaticBootstrap: booting,
+			tz: TZ,
 		});
 		if (proactive) lines.push(proactive);
 	}
@@ -204,6 +254,198 @@ function inboxBody(e: Record<string, any>): string {
 const COALESCE_MS = Number(cfg.gateway?.coalesce_ms ?? DEFAULTS.coalesce_ms);
 // Every owner message of every surface is emitted to the inbox first, so the ledger sees them all, lanes and commands included.
 onEmit(e => recordCorrection(e));
+
+function recentContextMessages(target: string, exclude: readonly Record<string, any>[]): ConvergeContextMessage[] {
+	const skipRefs = new Set<string>();
+	for (const e of exclude) {
+		const ref = refOf(e);
+		if (ref) skipRefs.add(ref);
+		if (typeof e.ts === "string" && e.ts) skipRefs.add(e.ts);
+	}
+	const outCtx: ConvergeContextMessage[] = [];
+	for (const ev of historyEvents(target, 16)) {
+		if (ev.kind !== "message" && ev.kind !== "lane_message" && ev.kind !== "out") continue;
+		if (ev.kind === "out" && ev.update_key) continue;
+		const text = typeof ev.text === "string" ? ev.text.trim() : "";
+		if (!text) continue;
+		const evRef = refOf(ev);
+		if ((evRef && skipRefs.has(evRef)) || (typeof ev.ts === "string" && skipRefs.has(ev.ts))) continue;
+		outCtx.push({
+			role: ev.kind === "out" ? "assistant" : "owner",
+			...(typeof ev.author === "string" && ev.author ? { from: ev.author } : {}),
+			text: text.slice(0, 240),
+			...(typeof ev.ts === "string" ? { at: ev.ts } : {}),
+		});
+	}
+	return outCtx.slice(-5);
+}
+
+export type OwnerAmbientStageEntry = StagedOwnerTurn & {
+	promptText: string;
+	armed: boolean;
+	steered?: boolean;
+	deferred?: boolean;
+	waitingRewrite?: boolean;
+};
+
+export function createOwnerAmbientStager() {
+	const byConv = new Map<string, OwnerAmbientStageEntry[]>();
+	const matchesStrictPrompt = (e: OwnerAmbientStageEntry, promptText: string): boolean =>
+		promptText === e.promptText || (e.promptText.length > 0 && promptText.includes(e.promptText));
+	const matchesKey = (e: OwnerAmbientStageEntry, promptText: string): boolean => {
+		const raw = e.key.replace(/^owner:/, "").trim();
+		return raw.length >= 4 && (promptText.includes(e.key) || promptText.includes(`msg=${raw}`));
+	};
+	const matchesBareText = (e: OwnerAmbientStageEntry, promptText: string): boolean => {
+		const trimmed = e.text.trim();
+		return trimmed.length >= 4 && promptText.includes(trimmed);
+	};
+	const matchesPrompt = (e: OwnerAmbientStageEntry, promptText?: string): boolean =>
+		promptText !== undefined && (matchesStrictPrompt(e, promptText) || matchesKey(e, promptText) || matchesBareText(e, promptText));
+	const stage = (convKey: string, turn: StagedOwnerTurn & { promptText: string; steered?: boolean }): void => {
+		const key = String(convKey ?? "").trim();
+		if (!key) return;
+		const list = byConv.get(key) ?? [];
+		if (turn.steered) {
+			const activeSameTarget = [...list].reverse().find(e => e.armed && e.target === turn.target);
+			if (activeSameTarget) {
+				activeSameTarget.key = turn.key || activeSameTarget.key;
+				activeSameTarget.at = turn.at || activeSameTarget.at;
+				activeSameTarget.text = activeSameTarget.text && turn.text ? `${activeSameTarget.text}\n${turn.text}` : turn.text || activeSameTarget.text;
+				if (turn.contextMessages.length) activeSameTarget.contextMessages = [...turn.contextMessages];
+				return;
+			}
+		}
+		if (!byConv.has(key) && byConv.size >= 32) {
+			const oldest = byConv.keys().next().value;
+			if (oldest !== undefined) byConv.delete(oldest);
+		}
+		if (list.length >= 16) list.shift();
+		list.push({ ...turn, contextMessages: [...turn.contextMessages], armed: Boolean(turn.steered) });
+		byConv.set(key, list);
+	};
+	const onTurnStart = (convKey: string, promptText?: string): void => {
+		const key = String(convKey ?? "").trim();
+		const list = key ? byConv.get(key) : undefined;
+		if (!list?.length || !promptText) return;
+		if (list.some(e => e.armed && (matchesStrictPrompt(e, promptText) || matchesKey(e, promptText)))) return;
+		const unarmed = list.filter(e => !e.armed);
+		const match =
+			unarmed.find(e => e.promptText === promptText)
+			?? unarmed.find(e => e.promptText.length > 0 && promptText.includes(e.promptText))
+			?? unarmed.find(e => matchesKey(e, promptText))
+			?? unarmed.find(e => matchesBareText(e, promptText));
+		if (match) {
+			match.armed = true;
+			match.startedAtMs = Date.now();
+		}
+	};
+	const onTurnEnd = (convKey: string, promptText?: string, meta?: { deferredTargets?: string[]; rewritePending?: boolean }): StagedOwnerTurn[] => {
+		const key = String(convKey ?? "").trim();
+		const list = key ? byConv.get(key) : undefined;
+		if (!list?.length) return [];
+		if (meta?.rewritePending) {
+			for (const e of list) {
+				if (e.armed && (matchesPrompt(e, promptText) || e.steered)) e.waitingRewrite = true;
+			}
+			return [];
+		}
+		const deferredTargets = new Set(meta?.deferredTargets ?? []);
+		const ready: StagedOwnerTurn[] = [];
+		const keep: OwnerAmbientStageEntry[] = [];
+		for (const e of list) {
+			if (!e.armed) {
+				keep.push(e);
+			} else if (e.waitingRewrite) {
+				ready.push(e);
+			} else if (e.deferred) {
+				if (!deferredTargets.has(e.target)) ready.push(e);
+				else keep.push(e);
+			} else if (matchesPrompt(e, promptText) || e.steered) {
+				if (deferredTargets.has(e.target)) {
+					e.deferred = true;
+					keep.push(e);
+				} else {
+					ready.push(e);
+				}
+			} else {
+				keep.push(e);
+			}
+		}
+		if (keep.length) byConv.set(key, keep);
+		else byConv.delete(key);
+		return ready;
+	};
+	const clearTarget = (convKey: string, target: string): void => {
+		const key = String(convKey ?? "").trim();
+		const list = key ? byConv.get(key) : undefined;
+		if (!list?.length) return;
+		const keep = list.filter(e => e.target !== target);
+		if (keep.length) byConv.set(key, keep);
+		else byConv.delete(key);
+	};
+	return { stage, onTurnStart, onTurnEnd, clearTarget };
+}
+
+const ownerAmbientStager = createOwnerAmbientStager();
+
+function stageOwnerBurstForAmbient(target: string, events: readonly Record<string, any>[], promptText: string, steered: boolean): void {
+	if (process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1") return;
+	const eligible = events.filter(e => (e.kind === "message" || e.kind === "lane_message") && !isPeerMessage(e as HubEvent) && e.author !== AGENT_AUTHOR && !isButtonPick(e));
+	if (!eligible.length) return;
+	const burstText = eligible.map(e => String(e.text ?? "").trim()).filter(Boolean).join("\n").trim();
+	if (burstText.length < 6 || /^\s*[/!]\S/.test(burstText)) return;
+	for (const ev of eligible) {
+		const evText = String(ev.text ?? "").trim();
+		if (evText.length < 4 || /^\s*[/!]\S/.test(evText)) continue;
+		try { recordNaturalPreference(DATA_DIR, evText, "오너 대화", { skipTone: isCorrection(ev as HubEvent) }); } catch (err) { log(`natural preference record failed: ${(err as Error).message}`); }
+	}
+	const lastEv = eligible[eligible.length - 1]!;
+	const key = `owner:${String(refOf(lastEv) ?? lastEv.ts ?? Date.now())}`;
+	ownerAmbientStager.stage(convs.keyOf(target), {
+		key,
+		target,
+		from: String(lastEv.author ?? "owner"),
+		text: burstText,
+		at: String(lastEv.ts ?? now()),
+		startedAtMs: Date.now(),
+		contextMessages: recentContextMessages(target, eligible),
+		promptText,
+		steered,
+	});
+}
+
+function flushStagedOwnerAmbient(staged: StagedOwnerTurn): void {
+	if (process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1") return;
+	const guardWindowMs = Math.max(20_000, Date.now() - staged.startedAtMs + 5_000);
+	void enqueueAmbientConversation({
+		dataDir: DATA_DIR,
+		signal: {
+			kind: "message",
+			key: staged.key,
+			from: staged.from,
+			text: staged.text,
+			at: staged.at,
+			trust: "owner",
+			speaker: "owner",
+			contextMessages: staged.contextMessages,
+		},
+		broadcast,
+		onAlert: msgText => void out("alert", msgText, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`owner converge alert failed: ${err}`)),
+		onLedgerAdded: item => void out("alert", `[할 일 자동 등록] ${item.what}${item.due ? ` (${item.due})` : ""}`, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`owner ledger alert failed: ${err}`)),
+		ledgerItems: () => ledger.list(),
+		addLedgerItem: item => ledger.add(item),
+		callModel: (system, prompt, o) => callModel(system, prompt, { model: lookupModel(), ...(o ?? {}) }),
+		runRegexPreferences: false,
+		agentGuardWindowMs: guardWindowMs,
+		log: msgText => log(`owner chat: ${msgText}`),
+	});
+}
+
+setOwnerTurnHook((phase, convKey, promptText, meta) => {
+	if (phase === "start") ownerAmbientStager.onTurnStart(convKey, promptText);
+	else for (const item of ownerAmbientStager.onTurnEnd(convKey, promptText, meta)) flushStagedOwnerAmbient(item);
+});
 type Burst = { events: Record<string, any>[]; replyTo?: string; first: number; timer?: ReturnType<typeof setTimeout>; cardsRead?: true };
 export const bursts = new Map<string, Burst>();
 
@@ -243,6 +485,7 @@ export function dropPending(target: string): number {
 		bursts.delete(target);
 	}
 	askFollowup.forget(target);
+	ownerAmbientStager.clearTarget(convs.keyOf(target), target);
 	const n = (b?.events.length ?? 0) + drain(target).length;
 	if (n) log(`${n} message(s) for ${target} not delivered: the owner cancelled`);
 	return n;
@@ -322,6 +565,9 @@ export function flush(target: string): void {
 	if (updateNow()?.hold(promptText, { target, replyTo: b.replyTo, ...(quoted.length ? { quoted } : {}), owner: true }, heldRefs)) return heldForUpdate(target, heldRefs, b.replyTo);
 	waitNotice(inbound, authWait);
 	const steered = deliver(promptText, { target, replyTo: b.replyTo, refs: heldRefs, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf(b.events) });
+	stageOwnerBurstForAmbient(target, b.events, promptText, steered);
+	const curPrompt = convs.forTarget(target)?.queue.current()?.text;
+	if (curPrompt && (curPrompt === promptText || curPrompt.includes(promptText))) ownerAmbientStager.onTurnStart(convs.keyOf(target), curPrompt);
 	askFollowup.asked(target, { key: convs.keyOf(target), refs: [...heldRefs, ...(b.replyTo ? [b.replyTo] : [])], listed: askedIn(merged as HubEvent), said: { ts: String(b.events.at(-1)!.ts), text: b.events.map(e => String(e.text ?? "")).join(" ") } });
 	// Another conversation's message waits for the running turn to end and goes in as its own turn (prompts.ts deliver); a parked
 	// conversation session was started again for it.
@@ -452,7 +698,11 @@ export async function sendWeb(s: WebSend): Promise<void> {
 		if (cancelReply(inbound, authWait)) return;
 		waitNotice(inbound, authWait);
 		const quoted = quotedIdsOf([turn]);
-		const steered = deliver(inboxText(turn), { target: to, replyTo: mid, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf([turn]) });
+		const promptText = inboxText(turn);
+		const steered = deliver(promptText, { target: to, replyTo: mid, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf([turn]) });
+		stageOwnerBurstForAmbient(to, [turn], promptText, steered);
+		const curPrompt = convs.forTarget(to)?.queue.current()?.text;
+		if (curPrompt && (curPrompt === promptText || curPrompt.includes(promptText))) ownerAmbientStager.onTurnStart(convs.keyOf(to), curPrompt);
 		askFollowup.asked(to, { key: convs.keyOf(to), refs: [mid], listed: askedIn(turn), said: { ts: event.ts, text: s.text } });
 		expectReply(to);
 		emitDelivery(to, mid, steered ? "steered" : "queued");

@@ -1,4 +1,4 @@
-import { buildShell } from "./spaces-shell.ts";
+import { buildShell, svgIcon } from "./spaces-shell.ts";
 
 export type ReportTable = {
 	headers: string[];
@@ -103,6 +103,7 @@ export function normalizeReportState(data?: Record<string, unknown>): Record<str
 	const theme = data?.theme === "paper" ? "paper" : "clean";
 	return {
 		...(data ?? {}),
+		...(typeof data?.category === "string" && data.category.trim() ? { category: data.category.trim() } : {}),
 		...(typeof data?.subtitle === "string" && data.subtitle.trim() ? { subtitle: data.subtitle.trim() } : {}),
 		...(typeof data?.author === "string" && data.author.trim() ? { author: data.author.trim() } : {}),
 		...(typeof data?.date === "string" && data.date.trim() ? { date: data.date.trim() } : {}),
@@ -114,54 +115,49 @@ export function normalizeReportState(data?: Record<string, unknown>): Record<str
 	};
 }
 
-export function renderReportSpace(
-	title: string,
-	subtitle?: string,
-	data?: Record<string, unknown>,
-): { html: string; state: Record<string, unknown> } {
-	const state = normalizeReportState({ ...(data ?? {}), ...(subtitle && !data?.subtitle ? { subtitle } : {}) });
-	const html = buildShell({
-		title,
-		subtitle: typeof state.subtitle === "string" ? state.subtitle : subtitle,
-		kit: "editorial",
-		wrapClass: "ed-wrap",
-		headerActionsHtml: [
-			`<button type="button" class="dz-btn" id="rp-theme">용지 테마</button>`,
-			`<button type="button" class="dz-btn" id="rp-print">인쇄 · PDF</button>`,
-			`<button type="button" class="dz-btn dz-btn-primary" id="dz-ask">리포트 보완 요청</button>`,
-		].join(""),
-		bodyHtml: `
-  <div class="ed-meta" id="rp-meta"></div>
-  <section class="dz-kpi-grid" id="rp-metrics"></section>
-  <div class="ed-layout">
-    <details class="ed-toc-box" id="rp-toc-wrap" open data-no-print>
-      <summary class="ed-toc-sum">목차</summary>
-      <ul class="ed-toc-list" id="rp-toc"></ul>
-    </details>
-    <div class="ed-doc">
-      <div class="ed-summary" id="rp-summary" hidden></div>
-      <div id="rp-sections"></div>
-      <section class="ed-sec" id="rp-sources-wrap" hidden>
-        <div class="ed-sec-hd"><h2 class="ed-h2">참고 자료</h2></div>
-        <ul class="ed-sources" id="rp-sources"></ul>
-      </section>
-    </div>
-  </div>`,
-		scriptBody: `
+const REPORT_SCRIPT = `
+var eyebrowEl=document.getElementById("rp-eyebrow");
 var metaEl=document.getElementById("rp-meta");
 var metricsEl=document.getElementById("rp-metrics");
 var tocWrap=document.getElementById("rp-toc-wrap");
 var tocEl=document.getElementById("rp-toc");
+var tocProg=document.getElementById("rp-toc-prog-bar");
 var sumEl=document.getElementById("rp-summary");
 var secsEl=document.getElementById("rp-sections");
 var srcWrap=document.getElementById("rp-sources-wrap");
 var srcEl=document.getElementById("rp-sources");
 var themeBtn=document.getElementById("rp-theme");
-var paperMode=null;
+var themeLbl=document.getElementById("rp-theme-lbl");
+var paperMode=null,activeTocId="",tocObs=null;
 var chartCache={};
 var latestData={sections:[]};
+function cleanHeading(h){
+  var s=String(h||"").trim();
+  var stripped=s.replace(/^\\s*\\d+\\s*[.)]\\s*/,"").trim();
+  return stripped||s;
+}
+function hostOf(u){
+  var raw=String(u||"").trim();
+  if(!raw)return "";
+  try{var p=new URL(raw);return (p.hostname||"").replace(/^www\\./i,"")||raw;}
+  catch(err){var m=/^https?:\\/\\/(?:www\\.)?([^\\/?#]+)/i.exec(raw);return m?m[1]:raw;}
+}
+function calcReadMins(data,sections){
+  var totalChars=String(data.summary||"").replace(/\\s+/g,"").length;
+  for(var i=0;i<sections.length;i++){
+    totalChars+=String(sections[i].heading||"").replace(/\\s+/g,"").length;
+    totalChars+=String(sections[i].body||"").replace(/\\s+/g,"").length;
+    totalChars+=String(sections[i].callout||"").replace(/\\s+/g,"").length;
+  }
+  return Math.max(1,Math.ceil(totalChars/420));
+}
 function isDark(){
-  if(paperMode==="paper")return false;
+  if(paperMode==="paper"){
+    var pt=document.documentElement.dataset.theme;
+    if(pt==="dark")return true;
+    if(pt==="light")return false;
+    return !!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
   var t=document.documentElement.dataset.theme;
   if(t==="dark")return true;
   if(t==="light")return false;
@@ -171,10 +167,9 @@ function applyPaper(mode){
   paperMode=mode==="paper"?"paper":"clean";
   if(paperMode==="paper")document.documentElement.dataset.paper="paper";
   else delete document.documentElement.dataset.paper;
-  themeBtn.textContent=paperMode==="paper"?"기본 테마":"용지 테마";
+  if(themeLbl)themeLbl.textContent=paperMode==="paper"?"스튜디오":"용지 모드";
 }
 function toneLabel(t){return t==="ok"?"정상":t==="warn"?"주의":t==="err"?"경고":"";}
-function toneClass(t){return t==="ok"?"dz-pill-ok":t==="warn"?"dz-pill-warn":t==="err"?"dz-pill-err":"";}
 function formatBody(raw){
   var text=String(raw||"").trim();
   if(!text)return "";
@@ -211,6 +206,37 @@ function renderTableHtml(tbl){
   var head=hs.length?"<thead><tr>"+hs.map(function(h){return "<th>"+S.esc(h)+"</th>";}).join("")+"</tr></thead>":"";
   var body=rs.length?"<tbody>"+rs.map(function(r){return "<tr>"+(Array.isArray(r)?r:[]).map(function(c){return "<td>"+S.esc(c)+"</td>";}).join("")+"</tr>";}).join("")+"</tbody>":"";
   return '<div class="ed-table-wrap"><table class="ed-table">'+head+body+"</table></div>";
+}
+function setActiveToc(id){
+  if(!id||id===activeTocId)return;
+  activeTocId=id;
+  var links=tocEl.querySelectorAll(".ed-toc-link");
+  for(var i=0;i<links.length;i++){
+    var isCur=links[i].getAttribute("data-toc-id")===id;
+    if(isCur)links[i].setAttribute("aria-current","true");
+    else links[i].removeAttribute("aria-current");
+  }
+}
+function updateReadProgress(){
+  if(!tocProg)return;
+  var maxScroll=Math.max(1,document.documentElement.scrollHeight-window.innerHeight);
+  var r=Math.max(0,Math.min(1,window.scrollY/maxScroll));
+  tocProg.style.transform="scaleX("+r.toFixed(3)+")";
+}
+function watchSections(sections){
+  if(tocObs){try{tocObs.disconnect();}catch(e){void e;}tocObs=null;}
+  if(sections.length<2||typeof IntersectionObserver!=="function")return;
+  tocObs=new IntersectionObserver(function(entries){
+    for(var i=0;i<entries.length;i++){
+      if(entries[i].isIntersecting){
+        var sid=entries[i].target.getAttribute("data-sec-id");
+        if(sid)setActiveToc(sid);
+        break;
+      }
+    }
+  },{rootMargin:"-10% 0px -70% 0px",threshold:0});
+  var nodes=secsEl.querySelectorAll("[data-sec-id]");
+  for(var j=0;j<nodes.length;j++)tocObs.observe(nodes[j]);
 }
 function hydrateChartsAndImages(sections){
   var dark=isDark();
@@ -249,10 +275,22 @@ function hydrateChartsAndImages(sections){
 function paint(){
   var data=latestData||{};
   if(paperMode===null)applyPaper(data.theme==="paper"?"paper":"clean");
+  var sections=Array.isArray(data.sections)?data.sections:[];
+  var sources=Array.isArray(data.sources)?data.sources:[];
+  var headMain=document.querySelector(".dz-head-main");
+  if(eyebrowEl&&headMain&&eyebrowEl.parentNode!==headMain)headMain.insertBefore(eyebrowEl,headMain.firstChild);
+  if(eyebrowEl){
+    var cat=typeof data.category==="string"&&data.category.trim()?data.category.trim():"에디토리얼 리포트";
+    eyebrowEl.innerHTML='<span class="ed-eyebrow-rule" aria-hidden="true"></span><span>'+S.esc(cat)+'</span>';
+  }
+  var mins=calcReadMins(data,sections);
   var metaParts=[];
-  if(data.author)metaParts.push("작성: "+S.esc(data.author));
-  if(data.date)metaParts.push("기준일: "+S.esc(data.date));
-  metaEl.innerHTML=metaParts.map(function(x){return "<span>"+x+"</span>";}).join("");
+  if(data.author)metaParts.push('<span class="ed-meta-item">'+S.esc(data.author)+'</span>');
+  if(data.date)metaParts.push('<span class="ed-meta-item">'+ic("calendar")+S.esc(data.date)+'</span>');
+  metaParts.push('<span class="ed-meta-item">'+ic("clock")+'약 '+mins+'분 읽기</span>');
+  if(sections.length)metaParts.push('<span class="ed-meta-item">'+sections.length+'개 섹션</span>');
+  if(sources.length)metaParts.push('<span class="ed-meta-item">참고 자료 '+sources.length+'건</span>');
+  metaEl.innerHTML=metaParts.join("");
   var metrics=Array.isArray(data.metrics)?data.metrics:[];
   metricsEl.hidden=!metrics.length;
   metricsEl.innerHTML=metrics.map(function(m){
@@ -261,47 +299,52 @@ function paint(){
     var val=hasDiff
       ?'<span class="dz-diff"><span class="dz-old">'+S.esc(m.prev)+unit+'</span><span class="dz-arr">→</span><span class="dz-new">'+S.esc(m.value)+unit+'</span></span>'
       :'<span>'+S.esc(m.value)+unit+'</span>';
-    var badge=m.tone?' <span class="dz-dot dz-dot-'+S.esc(m.tone)+'" aria-label="'+S.esc(toneLabel(m.tone))+'" title="'+S.esc(toneLabel(m.tone))+'"></span>':"";
-    return '<div class="dz-kpi"><div class="dz-kpi-val">'+val+'</div><div class="dz-kpi-lbl">'+S.esc(m.label)+badge+'</div></div>';
+    var badge=m.tone?'<span class="dz-dot dz-dot-'+S.esc(m.tone)+'" aria-label="'+S.esc(toneLabel(m.tone))+'" title="'+S.esc(toneLabel(m.tone))+'"></span>':"";
+    return '<div class="dz-kpi"><div class="dz-kpi-lbl">'+S.esc(m.label)+badge+'</div><div class="dz-kpi-val">'+val+'</div></div>';
   }).join("");
   if(data.summary){
     sumEl.hidden=false;
-    sumEl.innerHTML=formatBody(data.summary);
+    sumEl.innerHTML='<div class="ed-summary-kicker"><span>핵심 요약</span><span>약 '+mins+'분 분량</span></div><div class="ed-summary-body">'+formatBody(data.summary)+'</div>';
   }else{
     sumEl.hidden=true;
     sumEl.innerHTML="";
   }
-  var sections=Array.isArray(data.sections)?data.sections:[];
   tocWrap.hidden=sections.length<2;
   tocEl.innerHTML=sections.map(function(sec,idx){
-    return '<li><a class="ed-toc-link" href="#sec-'+S.esc(sec.id)+'" data-toc="'+S.esc(sec.heading)+'">'+(idx+1)+". "+S.esc(sec.heading)+'</a></li>';
+    var clean=cleanHeading(sec.heading);
+    var num=(idx+1<10?"0":"")+(idx+1);
+    return '<li><a class="ed-toc-link" href="#sec-'+S.esc(sec.id)+'" data-toc-id="'+S.esc(sec.id)+'" data-toc="'+S.esc(clean)+'"'+(idx===0&&!activeTocId?' aria-current="true"':'')+'><span class="ed-toc-num">'+num+'</span><span>'+S.esc(clean)+'</span></a></li>';
   }).join("");
   if(!sections.length){
     secsEl.innerHTML='<section class="ed-sec"><div class="dz-empty">아직 작성된 리포트 섹션이 없어요.</div></section>';
   }else{
-    secsEl.innerHTML=sections.map(function(sec){
-      var callout=sec.callout?'<div class="ed-callout">'+S.esc(sec.callout)+'</div>':"";
+    secsEl.innerHTML=sections.map(function(sec,idx){
+      var clean=cleanHeading(sec.heading);
+      var num=(idx+1<10?"0":"")+(idx+1);
+      var callout=sec.callout?'<blockquote class="ed-callout"><span class="ed-callout-q" aria-hidden="true">“</span><div class="ed-callout-tx">'+S.esc(sec.callout)+'</div></blockquote>':"";
       var table=renderTableHtml(sec.table);
       var chart=sec.chart?'<div class="ed-chart" id="rp-chart-'+S.esc(sec.id)+'"><div class="dz-empty" style="padding:12px">차트를 불러오는 중이에요</div></div>':"";
-      var fig=sec.imagePath?'<figure class="ed-fig"><img id="rp-img-'+S.esc(sec.id)+'" alt="'+S.esc(sec.caption||sec.heading)+'" hidden>'+(sec.caption?'<figcaption class="ed-figcap">'+S.esc(sec.caption)+'</figcaption>':"")+'</figure>':"";
-      return '<section class="ed-sec" id="sec-'+S.esc(sec.id)+'">'
-        +'<div class="ed-sec-hd"><h2 class="ed-h2">'+S.esc(sec.heading)+'</h2>'
+      var fig=sec.imagePath?'<figure class="ed-fig"><img id="rp-img-'+S.esc(sec.id)+'" alt="'+S.esc(sec.caption||clean)+'" hidden>'+(sec.caption?'<figcaption class="ed-figcap">'+S.esc(sec.caption)+'</figcaption>':"")+'</figure>':"";
+      return '<section class="ed-sec" id="sec-'+S.esc(sec.id)+'" data-sec-id="'+S.esc(sec.id)+'">'
+        +'<div class="ed-sec-hd"><div class="ed-sec-title"><span class="ed-sec-num">'+num+'</span><h2 class="ed-h2">'+S.esc(clean)+'</h2></div>'
         +'<button type="button" class="dz-btn dz-btn-ghost" data-ask-sec="'+S.esc(sec.id)+'" data-no-print>수정 요청</button></div>'
         +(sec.body?'<div class="ed-prose">'+formatBody(sec.body)+'</div>':"")
         +callout+table+chart+fig
         +'</section>';
     }).join("");
     hydrateChartsAndImages(sections);
+    watchSections(sections);
   }
-  var sources=Array.isArray(data.sources)?data.sources:[];
   srcWrap.hidden=!sources.length;
   srcEl.innerHTML=sources.map(function(s,idx){
-    var note=s.note?" — "+S.esc(s.note):"";
-    var url=s.url?' <span class="dz-sub">('+S.esc(s.url)+')</span>':"";
-    return '<li class="ed-source-item">'+(idx+1)+". "+S.esc(s.title)+note+url+'</li>';
+    var note=s.note?'<span class="dz-sub">'+S.esc(s.note)+'</span>':"";
+    var url=s.url?'<button type="button" class="dz-host-pill" data-copy-url="'+S.esc(s.url)+'" title="'+S.esc(s.url)+'">'+ic("link")+'<span>'+S.esc(hostOf(s.url))+' ↗</span></button>':"";
+    return '<li class="ed-source-item"><span class="ed-source-idx">['+(idx+1)+']</span><span>'+S.esc(s.title)+'</span>'+note+url+'</li>';
   }).join("");
+  updateReadProgress();
 }
 var store=S.bind(function(data){latestData=data||{sections:[]};paint();});
+window.addEventListener("scroll",updateReadProgress,{passive:true});
 themeBtn.addEventListener("click",function(){
   applyPaper(paperMode==="paper"?"clean":"paper");
   hydrateChartsAndImages(Array.isArray(latestData.sections)?latestData.sections:[]);
@@ -311,7 +354,22 @@ document.getElementById("rp-print").addEventListener("click",function(){
 });
 tocEl.addEventListener("click",function(e){
   var a=e.target.closest("[data-toc]");
-  if(a&&typeof S.setContext==="function")S.setContext("섹션: "+a.getAttribute("data-toc"));
+  if(!a)return;
+  var sid=a.getAttribute("data-toc-id");
+  if(sid){
+    e.preventDefault();
+    setActiveToc(sid);
+    var target=document.getElementById("sec-"+sid);
+    if(target)target.scrollIntoView({behavior:"smooth",block:"start"});
+  }
+  if(typeof S.setContext==="function")S.setContext("섹션: "+a.getAttribute("data-toc"));
+});
+srcEl.addEventListener("click",function(e){
+  var b=e.target.closest("[data-copy-url]");
+  if(!b)return;
+  var u=b.getAttribute("data-copy-url")||"";
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});
+  else S.toast(u);
 });
 secsEl.addEventListener("click",function(e){
   var btn=e.target.closest("[data-ask-sec]");
@@ -320,8 +378,8 @@ secsEl.addEventListener("click",function(e){
   var secs=Array.isArray(latestData.sections)?latestData.sections:[];
   var sec=secs.find(function(x){return x.id===sid;});
   if(!sec)return;
-  if(typeof S.setContext==="function")S.setContext("섹션: "+sec.heading);
-  S.askAgent('"'+sec.heading+'" 섹션의 내용을 보완하고 다듬어 주세요.',{section:sec}).then(
+  if(typeof S.setContext==="function")S.setContext("섹션: "+cleanHeading(sec.heading));
+  S.askAgent('"'+cleanHeading(sec.heading)+'" 섹션의 내용을 보완하고 다듬어 주세요.',{section:sec}).then(
     function(){S.toast("섹션 수정을 요청했어요");},
     function(){S.toast("요청을 보내지 못했어요");}
   );
@@ -331,7 +389,45 @@ document.getElementById("dz-ask").addEventListener("click",function(){
     function(){S.toast("에이전트에게 보완을 요청했어요");},
     function(){S.toast("요청을 보내지 못했어요");}
   );
-});`,
+});
+`.trim();
+
+export function renderReportSpace(
+	title: string,
+	subtitle?: string,
+	data?: Record<string, unknown>,
+): { html: string; state: Record<string, unknown> } {
+	const state = normalizeReportState({ ...(data ?? {}), ...(subtitle && !data?.subtitle ? { subtitle } : {}) });
+	const html = buildShell({
+		title,
+		subtitle: typeof state.subtitle === "string" ? state.subtitle : subtitle,
+		kit: "editorial",
+		wrapClass: "ed-wrap",
+		headerActionsHtml: [
+			`<button type="button" class="dz-btn" id="rp-theme">${svgIcon("sun")}<span id="rp-theme-lbl">용지 모드</span></button>`,
+			`<button type="button" class="dz-btn" id="rp-print">${svgIcon("print")}<span>인쇄</span></button>`,
+			`<button type="button" class="dz-btn dz-btn-primary" id="dz-ask">${svgIcon("spark")}<span>보완 요청</span></button>`,
+		].join(""),
+		bodyHtml: `
+  <div class="ed-eyebrow" id="rp-eyebrow"></div>
+  <div class="ed-meta" id="rp-meta"></div>
+  <section class="dz-kpi-grid ed-kpi-strip" id="rp-metrics"></section>
+  <div class="ed-layout">
+    <details class="ed-toc-box" id="rp-toc-wrap" open data-no-print>
+      <summary class="ed-toc-sum">목차</summary>
+      <div class="ed-toc-prog" aria-hidden="true"><div class="ed-toc-prog-bar" id="rp-toc-prog-bar"></div></div>
+      <ul class="ed-toc-list" id="rp-toc"></ul>
+    </details>
+    <div class="ed-doc">
+      <div class="ed-summary" id="rp-summary" hidden></div>
+      <div id="rp-sections"></div>
+      <section class="ed-sec" id="rp-sources-wrap" hidden>
+        <div class="ed-sec-hd"><h2 class="ed-h2">참고 자료</h2></div>
+        <ul class="ed-sources" id="rp-sources"></ul>
+      </section>
+    </div>
+  </div>`,
+		scriptBody: REPORT_SCRIPT,
 	});
 	return { html, state };
 }

@@ -1,25 +1,29 @@
 // Real wiring of the KakaoTalk web routes and the live watcher inside the gateway (hub/routes.ts and hub/main.ts import this).
 // Tests build createKakaoWeb / createLive with fakes instead.
 import { useReplies } from "../reply-actions.ts";
+import { statSync } from "node:fs";
 import { hostname } from "node:os";
 import { enableKakaoApp, ensureKakaoVoice } from "../../features/reply-drafts/lib/kakao-voice.ts";
 import { HEADINGS, loadSettings, loadStyle, profileBullets } from "../../features/reply-drafts/lib/settings.ts";
+import { enqueueAmbientConversation } from "../ambient-intake.ts";
 import { featureEnabled } from "../app-feature-flags.ts";
 import { cfg, DATA_DIR, log, styleJudgeOn } from "../config.ts";
 import { broadcast, subscriberCount } from "../events.ts";
+import { ledger } from "../ledger.ts";
 import { resolveName } from "../machine-name.ts";
 import { settleSoon } from "../notices-drafts.ts";
+import { out } from "../outbound.ts";
 import { peerHeaders, peerTokenFor } from "../peer-auth.ts";
 import { knownComputers } from "../peers.ts";
 import { claimLease, postLease } from "../send-lease.ts";
 import { getSecret } from "./creds.ts";
-import { type KakaoDb, sqlcipherDb } from "./db.ts";
+import { type KakaoDb, messages, ownerNames, ownUserId, rooms, sqlcipherDb } from "./db.ts";
 import { callReplyModel, replyDefault } from "../reply-model.ts";
 import { callModel, lookupModel } from "../outlang.ts";
 import { lessonOfEdit, replyLearning } from "../reply-mail.ts";
 import { kakaoAdapter } from "./reply-adapter.ts";
 import { type DraftModel, type StyleHint, type VoiceSource } from "./draft.ts";
-import { createLive } from "./live.ts";
+import { createLive, selectKakaoAmbientBurst } from "./live.ts";
 import { readDrafts } from "./send.ts";
 import { defaultRunner, type KakaoConfig, kakaoPaths } from "./types.ts";
 import { createKakaoWeb, readConfig } from "./web.ts";
@@ -37,27 +41,114 @@ const openDb = async (config: KakaoConfig): Promise<KakaoDb> => {
 	return opened.db;
 };
 
+let configCache: { sig: string; value: KakaoConfig | undefined } | undefined;
+let draftsCache: { sig: string; value: ReturnType<typeof readDrafts> } | undefined;
+
+const statFileSig = (file: string): string => {
+	try {
+		const st = statSync(file, { bigint: true });
+		return `${st.ino}|${st.mtimeNs}|${st.size}`;
+	} catch (err) {
+		void err;
+		return "missing";
+	}
+};
+
+const cachedConfig = (): KakaoConfig | undefined => {
+	const sig = statFileSig(paths.config);
+	if (configCache && configCache.sig === sig) return configCache.value;
+	const value = readConfig(paths);
+	configCache = { sig, value };
+	return value;
+};
+
+const cachedDrafts = (): ReturnType<typeof readDrafts> => {
+	const sig = statFileSig(paths.drafts);
+	if (draftsCache && draftsCache.sig === sig) return draftsCache.value;
+	const value = readDrafts(paths);
+	draftsCache = { sig, value };
+	return value;
+};
+
+async function handleKakaoRoomAmbient(chatId: string, latestLogId: string): Promise<void> {
+	if (process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1") return;
+	const c = cachedConfig();
+	if (!c?.enabled || !(c.watch_chats ?? []).includes(chatId)) return;
+	try {
+		const db = await openDb(c);
+		const me = c.userId !== undefined ? String(c.userId) : await ownUserId(db);
+		if (!me) return;
+		const [roomRows, rawMsgs] = await Promise.all([rooms(db, chatId), messages(db, chatId, 12, me)]);
+		const room = roomRows[0];
+		const roomName = room?.name || chatId;
+		const roomKind = room?.kind ?? "direct";
+		const names = roomKind === "open" ? await ownerNames(db, chatId, me) : [];
+		const selected = selectKakaoAmbientBurst({ messages: rawMsgs, latestLogId, roomKind, me, ownerNames: names });
+		if (!selected) return;
+		const { newest, prev, latestText, allFromMe } = selected;
+		await enqueueAmbientConversation({
+			dataDir: DATA_DIR,
+			signal: {
+				kind: "kakao",
+				key: `kakao:${chatId}:${newest.logId || latestLogId}`,
+				subject: roomName,
+				from: allFromMe ? "owner" : (newest.sender || "상대방"),
+				text: latestText,
+				at: new Date(newest.ms).toISOString(),
+				trust: allFromMe ? "owner" : "external",
+				speaker: allFromMe ? "owner" : "other",
+				contextMessages: prev.slice(-5).map(m => ({
+					role: m.fromMe ? "owner" : "other",
+					from: m.fromMe ? "owner" : (m.sender || "상대방"),
+					text: m.body.slice(0, 240),
+					at: new Date(m.ms).toISOString(),
+				})),
+			},
+			broadcast,
+			onAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`kakao ambient alert failed: ${err}`)),
+			...(allFromMe ? {
+				onLedgerAdded: item => void out("alert", `[할 일 자동 등록] ${item.what}${item.due ? ` (${item.due})` : ""}`, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`kakao ledger alert failed: ${err}`)),
+				ledgerItems: () => ledger.list(),
+				addLedgerItem: item => ledger.add(item),
+			} : {}),
+			callModel: (system, prompt, o) => callModel(system, prompt, { model: lookupModel(), ...(o ?? {}) }),
+			log: msg => log(`kakao ambient ${chatId}: ${msg}`),
+		});
+	} catch (err) {
+		log(`kakao ambient ${chatId} failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`);
+	}
+}
+
 let onOwn: (chatId: string) => void = () => {};
 let onAutoDraft: (chatId: string) => void = () => {};
 const live = createLive({
 	paths,
-	readConfig: () => readConfig(paths),
+	readConfig: cachedConfig,
 	openDb,
 	subscribers: subscriberCount,
 	broadcast,
 	hasPendingDrafts: () => {
-		const c = readConfig(paths);
-		return c?.enabled === true && readDrafts(paths).some(d => d.status === "pending" && (c.watch_chats ?? []).includes(d.chatId));
+		const c = cachedConfig();
+		return c?.enabled === true && cachedDrafts().some(d => d.status === "pending" && (c.watch_chats ?? []).includes(d.chatId));
+	},
+	ambient: {
+		enabled: () => {
+			if (process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1") return false;
+			const c = cachedConfig();
+			return c?.enabled === true && (c.watch_chats?.length ?? 0) > 0;
+		},
+		settleMs: () => 6_000,
+		onTrigger: (chatId, latestLogId) => void handleKakaoRoomAmbient(chatId, latestLogId),
 	},
 	autoDraft: {
 		rooms: () => {
-			const c = readConfig(paths);
+			const c = cachedConfig();
 			if (!c?.enabled || !featureEnabled(DATA_DIR, "kakao", "reply_draft")) return [];
 			const watched = new Set(c.watch_chats ?? []);
 			return (c.auto_draft_chats ?? []).filter(id => watched.has(id));
 		},
 		settleMs: () => {
-			const sec = readConfig(paths)?.settle_seconds;
+			const sec = cachedConfig()?.settle_seconds;
 			return Math.min(Math.max(3, sec ?? 8), 15) * 1000;
 		},
 		onTrigger: chatId => onAutoDraft(chatId),

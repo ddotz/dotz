@@ -69,9 +69,16 @@ test("makeRoute full middleware chain isolates /api/net/* while protecting owner
 	expect(agentShareRes.status).toBe(403);
 	expect(((await agentShareRes.json()) as { code?: string }).code).toBe("owner_only");
 
-	const invRes = await fetch(`${base}/api/network/invites`, {
+	const agentInvRes = await fetch(`${base}/api/network/invites`, {
 		method: "POST",
 		headers: agentHeaders,
+		body: JSON.stringify({ note: "makeRoute 검증" }),
+	});
+	expect(agentInvRes.status).toBe(403);
+	expect(((await agentInvRes.json()) as { code?: string }).code).toBe("owner_only");
+
+	const invRes = await ownerCall("/api/network/invites", {
+		method: "POST",
 		body: JSON.stringify({ note: "makeRoute 검증" }),
 	});
 	expect(invRes.status).toBe(201);

@@ -3,7 +3,7 @@
 // (extension/index.ts) and the Claude Code deny hook (hub/runtime/claude-deny-hook.ts).
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 export { netSessionBlock } from "./net-guard.ts";
 export { projectWriteBlock } from "./project-write-guard.ts";
 export { secretIn } from "./secret-scan.ts";
@@ -99,4 +99,77 @@ export function codeLockReason(tool: string, input: Record<string, unknown> | un
 	const home = homedir();
 	const names = [dir, root].flatMap(d => (d.startsWith(`${home}/`) ? [d, `~${d.slice(home.length)}`, `$HOME${d.slice(home.length)}`] : [d]));
 	return inside(String(input?.cwd ?? cwd), root) || names.some(n => text.includes(n)) ? CODE_LOCK_REASON : undefined;
+}
+
+/** Matches irreversible outbound zele mail/calendar mutations (including optional global flags before mail/cal). */
+export const OUTBOUND_ZELE_MUTATION_RE =
+	/\bzele\s+(?:(?:--?[\w-]+=(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:\s+(?!-|(?:mail|cal)\b)(?:"[^"]*"|'[^']*'|[^\s;&|]+))?)\s+)*(?:mail\s+(?:(?:--?[\w-]+=(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:\s+(?!-|(?:send|reply|forward|delete|trash)\b)(?:"[^"]*"|'[^']*'|[^\s;&|]+))?)\s+)*(?:send|reply|forward|delete|trash)|cal\s+(?:(?:--?[\w-]+=(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:\s+(?!-|(?:create|add|update|edit|delete|remove)\b)(?:"[^"]*"|'[^']*'|[^\s;&|]+))?)\s+)*(?:create|add|update|edit|delete|remove))\b/i;
+
+function expandSimpleShellVars(command: string): string {
+	const vars = new Map<string, string>();
+	for (const m of command.matchAll(/(?:^|[;&|\s])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/g)) {
+		vars.set(m[1]!, m[2]!.replace(/^['"]|['"]$/g, ""));
+	}
+	if (!vars.size) return command;
+	return command.replace(/'[^']*'|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, braced: string | undefined, bare: string | undefined) => {
+		const name = braced ?? bare;
+		if (!name) return whole;
+		return vars.get(name) ?? whole;
+	});
+}
+
+function stripBenignShellQuotes(command: string): string {
+	return command
+		.replace(/\\([a-zA-Z0-9_-])/g, "$1")
+		.replace(/"([^"\s]*)"|'([^'\s]*)'/g, (_, dq: string | undefined, sq: string | undefined) => dq ?? sq ?? "");
+}
+
+export function isOutboundZeleMutation(command: string): boolean {
+	if (OUTBOUND_ZELE_MUTATION_RE.test(command)) return true;
+	const expanded = expandSimpleShellVars(command);
+	if (expanded !== command && OUTBOUND_ZELE_MUTATION_RE.test(expanded)) return true;
+	const normalized = stripBenignShellQuotes(expanded);
+	return normalized !== expanded && OUTBOUND_ZELE_MUTATION_RE.test(normalized);
+}
+
+const NON_CODING_URL_RE = /https?:\/\/\S+/gi;
+const NON_CODING_CODE_RE =
+	/(?:^|[\s`'"])[\w./-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|swift|rb|php|c|cc|cpp|h|hpp|cs|css|scss|vue|svelte|sql|sh|bash|zsh|toml|ya?ml|lock)\b|(?<![\w./:-])(?:src|hub|web|extension|scripts|packages|tests|components|lib)\/|\b(?:git\s+(?:diff|apply|commit|rebase|merge|status|log|checkout|branch|push)|bun\s+(?:test|run|install)|npm\s+(?:test|run)|pytest|vitest|jest|cargo\s+(?:test|build|check)|tsc|eslint|biome|webpack|vite|docker|dockerfile|worktree|codebase|refactor|typecheck|stack\s*trace|compile|build\s+error|unit\s+test|e2e\s+test|pull\s+request|merge\s+conflict|PR\s*#?\d+)\b|코드\s*(?:수정|리팩토링|리뷰|변경|구현)|버그\s*(?:수정|재현|원인)|테스트\s*(?:작성|추가|실행|통과|수정)|타입\s*체크|컴파일|빌드\s*(?:오류|에러|실패)|커밋|머지|워크트리|풀\s*리퀘스트|리포지토리|저장소\s*수정/i;
+const NON_CODING_SYSOPS_RE =
+	/\b(?:gateway|hub\.log|hub\.pid|daemon|launchctl|tailscale|crontab|cron\b|dotz_(?:watch|schedule|lane|channel|peer|recall|config|auth)|dotz\s+(?:status|restart|config|logs?|gateway)|systemctl|brew\s+(?:install|upgrade|services)|disk\s+usage|free\s+disk|memory\s+usage|cpu\s+usage|port\s+\d+|lsof|pgrep|ps\s+aux|uptime|health\s*check|restart\s+gateway|check\s+logs?|make\s+\S+\.html)\b|게이트웨이\s*(?:상태|재시작|로그|점검)|디스크\s*(?:용량|정리)|프로세스\s*(?:확인|종료)|시스템\s*(?:상태|로그|점검)|dotz\s*(?:설정|로그|상태|재시작)/i;
+const NON_CODING_SHORT_RE =
+	/\b(?:research|compare|recommend|pricing|quote|cheapest|booking|reserve|itinerary|contract|lease|loan|tax|legal|policy|terms|eligibility|refund|negotiate|inquiry|vendor|competitor|strategy|fact[- ]?check|critic)\b|조사|리서치|비교|추천|최저가|가격|견적|예약|일정|계약|전세|월세|대출|세금|법률|약관|자격|환불|협상|문의|전략|반증|교차\s*검증|사실\s*확인|구매|신청/i;
+const NON_CODING_MIN_BODY_CHARS = 28;
+
+export function hasGitRepoOutside(cwd: string, dataDir: string): boolean {
+	if (!cwd) return false;
+	const home = real(dataDir);
+	let cur = resolve(cwd);
+	for (;;) {
+		if (statSync(join(cur, ".git"), { throwIfNoEntry: false })) return real(cur) !== home;
+		const parent = dirname(cur);
+		if (parent === cur) return false;
+		cur = parent;
+	}
+}
+
+export function isNonCodingMissionText(
+	brief: string,
+	opts: { isCodeRepo?: boolean; env?: Record<string, string | undefined> } = {},
+): boolean {
+	const env = opts.env ?? process.env;
+	if (env.DOTZ_LANE) return false;
+	if (env.DOTZ_ORCHESTRATOR !== "1" && !env.DOTZ_CONV) return false;
+	if (opts.isCodeRepo) return false;
+	const withoutUrls = brief.replace(NON_CODING_URL_RE, " ");
+	if (NON_CODING_CODE_RE.test(withoutUrls)) return false;
+	if (NON_CODING_SYSOPS_RE.test(withoutUrls)) return false;
+	if (NON_CODING_SHORT_RE.test(withoutUrls)) return true;
+	const body = brief
+		.split(/\r?\n/)
+		.filter(line => !/^\s*(?:done when|acceptance|estimate|완료 조건|완료 기준)\s*:/i.test(line))
+		.join(" ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return body.length >= NON_CODING_MIN_BODY_CHARS;
 }

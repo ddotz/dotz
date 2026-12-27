@@ -47,7 +47,7 @@ import { listMonitors } from "./monitors.ts";
 import { type DecisionSend, type Notice, openDecisionNotices, listNotices, dismissedAlertAts, readConversationNotices, unreadCount } from "./notices.ts";
 import { createDeps, createProject, loadProjects, ProjectCreateError, saveProject } from "./projects.ts";
 import { deleteProject, planDelete, ProjectDeleteError } from "./projectdelete.ts";
-import { listSchedules } from "./schedule.ts";
+import { addSchedule, listSchedules } from "./schedule.ts";
 import { answerRunDecision } from "./schedule-fire.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import { laneTodo, openMonitor, readTodo } from "./todo.ts";
@@ -84,11 +84,13 @@ import { desk } from "./remote-desktop.ts";
 import { listedFileRoute } from "./listed-files.ts";
 import { routeApps } from "./routes-apps.ts";
 import { routeSpaces, routeVisualPreview } from "./routes-spaces.ts";
-import { routeNetworkOwner, routeNetworkPublic } from "./routes-network.ts";
+import { noteOrchestratorSpaceTouch } from "./ambient-intake.ts";
+import { deliverA2AProposalForSpace, routeNetworkOwner, routeNetworkPublic } from "./routes-network.ts";
+import { quickTunnelHost } from "./net-auto-tunnel.ts";
 import { listContacts } from "./net-contacts.ts";
 import { listThreads } from "./net-a2a.ts";
 import { trackTimer } from "./shutdown.ts";
-import { callModel } from "./outlang.ts";
+import { callModel, lookupModel } from "./outlang.ts";
 import { ledger } from "./ledger.ts";
 import { routeLanes } from "./routes-lanes.ts";
 import { escalations } from "./escalate.ts";
@@ -96,6 +98,7 @@ import { routeNotices } from "./routes-notices.ts";
 import { addInputDiag } from "./input-diag.ts";
 import { routeSettings } from "./routes-settings.ts";
 import { routeMail, unrepliedMailList } from "./routes-mail.ts";
+import { routeRecall } from "./routes-recall.ts";
 import { routeSend, viaOf } from "./routes-send.ts";
 import { reasonOf } from "./reply-reasons.ts";
 import { commentsRoute } from "./comments/gateway.ts";
@@ -308,6 +311,10 @@ function stateResponse(req: Request, url: URL): Response {
 	return new Response(`${baseJson.slice(0, -1)},"work_now":${Date.now()}}`, { status: 200, headers: { "Content-Type": "application/json", ETag: etag, "Cache-Control": "no-cache" } });
 }
 
+export const spaceModelCall =
+	process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1"
+		? undefined
+		: (system: string, text: string, opts?: { timeoutMs?: number }) => callModel(system, text, { model: lookupModel(), ...(opts ?? {}) });
 export const netAutoReply = {
 	callModel: (system: string, text: string, opts?: { timeoutMs?: number }) => callModel(system, text, opts),
 	ledgerItems: () => ledger.list().map(x => ({ due: x.due, state: x.state })),
@@ -359,7 +366,7 @@ const lastTurnStart = (items: ReturnType<typeof activityItems>): string | undefi
 const runningChildren = (source: string) =>
 	(subagentLists()[source] || []).filter(s => s.status === "running").map(s => ({ name: s.id, description: s.description || s.agent }));
 
-type RestartHooks = { /** This node's tailnet name (tests); default `tailscale status`. */ tailnetName?: () => Promise<string | undefined>; busyNow: () => string[]; restartGateway: (o?: { auto?: boolean; by?: RestartBy }) => string; restartGatewayNow: () => string; mailDeps?: () => MailDeps; /** One mail reconcile round of at most `limit` mails (hub/mail-reconcile.ts); absent = not wired in this process. */ mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }> };
+type RestartHooks = { /** This node's tailnet name (tests); default `tailscale status`. */ tailnetName?: () => Promise<string | undefined>; busyNow: () => string[]; restartGateway: (o?: { auto?: boolean; by?: RestartBy }) => string; restartGatewayNow: () => string; mailDeps?: () => MailDeps; /** One mail reconcile round of at most `limit` mails (hub/mail-reconcile.ts); absent = not wired in this process. */ mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }>; onNetworkRelayChanged?: () => void };
 // A card's answer to where its question came from (chat, session, project chat, mail or login request): the bot's turn.
 export async function deliverAnswer(a: Parameters<DecisionSend>[0] & { login: string; via?: ReturnType<typeof viaOf> }): Promise<void> {
 	if (a.to.startsWith(RUN_DECISION)) return void answerRunDecision(a.to.slice(RUN_DECISION.length), a.action);
@@ -524,7 +531,7 @@ async function workerActionRoute(req: Request, url: URL, peer: PeerCheck, id: st
 	return json({ ok: true, to });
 }
 
-export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
+export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile, onNetworkRelayChanged }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
 	lastCardSync = 0;
 	const setupGate = createSetupGate({ dir: DATA_DIR, localHeaders: () => localLogin.sessionHeaders(), restart: () => void restartGatewayNow(), providers: routeSettings, log });
 	setOnboardDeps(
@@ -537,7 +544,13 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 	);
 	const handle = async (req: Request, srv?: Server<unknown>): Promise<Response> => {
 		const url = new URL(req.url);
-		const tailnet = await entryHost(req, srv?.port ?? PORT, tailnetName, webAccess.hostname()); if (tailnet instanceof Response) return tailnet;
+		const activeQtHost = quickTunnelHost().toLowerCase().replace(/:\d+$/, "").replace(/\.+$/, "");
+		const reqHost = (req.headers.get("host") ?? "").toLowerCase().replace(/:\d+$/, "").replace(/\.+$/, "");
+		const isQtReq = Boolean(activeQtHost && reqHost === activeQtHost);
+		if (isQtReq && !url.pathname.startsWith("/api/net/")) return new Response("forbidden", { status: 403 });
+		const qtHost = url.pathname.startsWith("/api/net/") ? quickTunnelHost() : "";
+		const rawTailnet = await entryHost(req, srv?.port ?? PORT, tailnetName, webAccess.hostname(), qtHost ? [qtHost] : []); if (rawTailnet instanceof Response) return rawTailnet;
+		const tailnet = isQtReq ? false : rawTailnet;
 		const pub = publicPreambleRoute(req, url, tailnet);
 		if (pub) return pub;
 		const netPub = await routeNetworkPublic(req, url, {
@@ -545,7 +558,9 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			broadcast,
 			defaultName: NAME,
 			remoteKey: srv?.requestIP(req)?.address,
+			cfHostname: webAccess.hostname(),
 			autoReply: netAutoReply,
+			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`net converge alert failed: ${e}`)), convergeModel: spaceModelCall, ledgerItems: () => ledger.list(),
 		});
 		if (netPub) return netPub;
 		const devices = webAccess.devices();
@@ -650,27 +665,22 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (appsResponse) return appsResponse;
 		const isAgent = agentCall(req, peer);
 		const spacesResponse = await routeSpaces(req, url, {
-			dataDir: DATA_DIR,
-			broadcast,
-			fileRoots,
-			listedFiles: sentFiles,
-			actor: callerLogin(req, peer),
-			isAgent,
-			historyOf: (target, limit = 30) =>
-				historyEvents(target, limit)
-					.filter(e => typeof e.text === "string" && e.text.trim().length > 0)
-					.map(e => ({ role: e.kind === "message" || e.kind === "lane_message" ? "owner" : "assistant", text: e.text, ts: e.ts })),
+			dataDir: DATA_DIR, broadcast, fileRoots, listedFiles: sentFiles, actor: callerLogin(req, peer), isAgent,
+			historyOf: (target, limit = 30) => historyEvents(target, limit).filter(e => typeof e.text === "string" && e.text.trim().length > 0).map(e => ({ role: e.kind === "message" || e.kind === "lane_message" ? "owner" : "assistant", text: e.text, ts: e.ts })),
 			ledgerItems: () => ledger.list().map(x => ({ id: x.id, what: x.what, due: x.due, next: x.next, state: x.state })),
+			addLedgerItem: item => ledger.add(item),
+			addSchedule: item => addSchedule(item),
+			sendMessage: prompt => sendWeb({ channel: "web", text: prompt, mode: "default", login: callerLogin(req, peer) }),
+			deliverToPeer: o => deliverA2AProposalForSpace({ dataDir: DATA_DIR, defaultName: NAME, broadcast, ...o }),
+			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`space alert failed: ${e}`)),
+			callModel: spaceModelCall, onAgentSpaceTouch: noteOrchestratorSpaceTouch,
 		});
 		if (spacesResponse) return spacesResponse;
 		const visualPreview = await routeVisualPreview(req, url, { dataDir: DATA_DIR, fileRoots, listedFiles: sentFiles });
 		if (visualPreview) return visualPreview;
 		const netOwner = await routeNetworkOwner(req, url, {
-			dataDir: DATA_DIR,
-			broadcast,
-			defaultName: NAME,
-			isAgent,
-			autoReply: netAutoReply,
+			dataDir: DATA_DIR, broadcast, defaultName: NAME, isAgent, localPort: srv?.port ?? PORT, onRelayChanged: onNetworkRelayChanged, autoReply: netAutoReply,
+			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`net converge alert failed: ${e}`)), convergeModel: spaceModelCall, ledgerItems: () => ledger.list(), addLedgerItem: item => ledger.add(item),
 		});
 		if (netOwner) return netOwner;
 		const noticesResponse = await routeNotices(req, url, agentCall(req, peer));
@@ -755,6 +765,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			if (r) return r;
 		}
 		if (url.pathname === "/api/media-models") { const r = await mediaModelsRoute(req, url); if (r) return r; }
+		if (url.pathname === "/api/recall") { const r = await routeRecall(req, url, { dataDir: DATA_DIR }); if (r) return r; }
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer/file") {
 			const [f] = messageFiles([{ path: url.searchParams.get("path") ?? "" }]);
 			if (!f) return listedFileRoute(req, url, fileRoots(), () => bgWork.list(), { noLoose: true });

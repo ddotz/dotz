@@ -6,6 +6,7 @@ import {
 	isSpaceArchetype,
 	renderArchetypeSpace,
 	SPACE_ARCHETYPES,
+	STUDIO_KIT_SPEC,
 } from "./spaces-archetypes.ts";
 import { verifySpaceHtml } from "./spaces-verify.ts";
 
@@ -189,4 +190,113 @@ test("renderArchetypeSpace escapes untrusted title and subtitle cleanly", () => 
 	expect(rendered.html).toContain("&lt;img src=x");
 	const verified = verifySpaceHtml(rendered.html, rendered.state);
 	expect(verified.ok).toBe(true);
+});
+
+test("redesign keeps form IDs, collapsible drawers, embed bootstrap, report TOC dedup, and deck auto theme", () => {
+	const tr = renderArchetypeSpace("tracker", { title: "체크" });
+	expect(tr.html).toContain('id="tr-form"');
+	expect(tr.html).toContain('id="tr-board"');
+	expect(tr.html).toContain('location.search.indexOf("embed=1")');
+
+	const pl = renderArchetypeSpace("planner", { title: "일정" });
+	expect(pl.html).toContain('id="pl-form" hidden');
+	expect(pl.html).toContain('id="pl-add-btn"');
+
+	const cp = renderArchetypeSpace("compare", { title: "비교" });
+	expect(cp.html).toContain('id="cp-form" hidden');
+	expect(cp.html).toContain('id="cp-verdict"');
+	expect(cp.html).toContain('id="cp-table-wrap"');
+
+	const rs = renderArchetypeSpace("research", { title: "리서치" });
+	expect(rs.html).toContain('id="rs-form" hidden');
+	expect(rs.html).toContain("hostOf(");
+
+	const db = renderArchetypeSpace("dashboard", { title: "현황" });
+	expect(db.html).toContain("buildBarChart");
+	expect(db.html).toContain('id="db-filters"');
+
+	const rp = renderArchetypeSpace("report", {
+		title: "리포트",
+		data: { sections: [{ id: "s1", heading: "1. 핵심 성과 요약", body: "내용" }] },
+	});
+	expect(rp.html).toContain("function cleanHeading(");
+
+	const dk = renderArchetypeSpace("deck", { title: "발표" });
+	expect(dk.state.theme).toBe("auto");
+	expect(dk.html).toContain('THEMES=["auto","paper","dark"]');
+	expect(dk.html).toContain("dk-thumb-t");
+});
+
+test("core archetypes include distinct moods, kanban stages, planner reorder/budget rail, and compare studio controls", () => {
+	const tr = renderArchetypeSpace("tracker", {
+		title: "작업",
+		data: {
+			items: [
+				{ id: "1", text: "설계", status: "doing" },
+				{ id: "2", text: "배포", done: true },
+			],
+		},
+	});
+	expect(tr.html).toContain('data-mood="focus"');
+	expect(tr.html).toContain("data-stage");
+	expect(tr.state.items).toEqual([
+		{ id: "1", text: "설계", status: "doing", done: false },
+		{ id: "2", text: "배포", status: "done", done: true },
+	]);
+
+	const pl = renderArchetypeSpace("planner", { title: "여행" });
+	expect(pl.html).toContain('data-mood="travel"');
+	expect(pl.html).toContain("pl-layout");
+	expect(pl.html).toContain("pl-seg-bar");
+	expect(pl.html).toContain('data-move="up"');
+	expect(pl.html).toContain('data-move="down"');
+
+	const cp = renderArchetypeSpace("compare", { title: "노트북" });
+	expect(cp.html).toContain('data-mood="commerce"');
+	expect(cp.html).toContain('id="cp-sort"');
+	expect(cp.html).toContain("data-crit");
+	expect(cp.html).toContain("scoreRing(");
+	expect(cp.html).toContain("data-act-ledger");
+	expect(cp.html).toContain("원장에 결정 등록");
+	expect(cp.html).toContain("S.runAction");
+
+	expect(pl.html).toContain('id="pl-remind-btn"');
+	expect(pl.html).toContain("리마인더 등록");
+	expect(pl.html).toContain("schedule_reminder");
+
+	expect(tr.html).toContain("data-ledger");
+	expect(tr.html).toContain("원장에 등록");
+	expect(tr.html).toContain("create_ledger");
+
+	expect(STUDIO_KIT_SPEC.htmlAttr).toBe('data-dotz-kit="studio"');
+	expect(STUDIO_KIT_SPEC.layoutClasses).toContain(".st-shell");
+	expect(STUDIO_KIT_SPEC.jsApi.global).toBe("window.dotzStudio");
+	expect(STUDIO_KIT_SPEC.actionsApi.method).toBe("window.dotzSpace.runAction(action)");
+});
+
+test("planner preserves cancelled/status/note and excludes cancelled cost; compare parsePrice handles compound KRW and non-unit text", () => {
+	const pl = renderArchetypeSpace("planner", {
+		title: "오사카 일정",
+		data: {
+			days: [{ id: "day-1", label: "1일차", items: [{ id: "p-1", time: "15:00", title: "호텔 체크인", cost: 200_000, done: false, cancelled: true, status: "cancelled", note: "자동 감지: 예약 취소" }] }],
+		},
+	});
+	const pItem = ((pl.state.days as Array<{ items: Record<string, unknown>[] }>)[0]!.items)[0]!;
+	expect(pItem).toMatchObject({ id: "p-1", cancelled: true, status: "cancelled", note: "자동 감지: 예약 취소" });
+	expect(pl.html).toContain("취소됨");
+	expect(pl.html).toContain("arr[j].cancelled===true");
+	expect(pl.html).toContain("items[c].cancelled===true");
+	expect(pl.html).toContain("pl-note");
+
+	const cp = renderArchetypeSpace("compare", { title: "매물 비교" });
+	const fnMatch = /function parsePrice\(raw\)\{[\s\S]*?\n\}/.exec(cp.html);
+	expect(fnMatch).not.toBeNull();
+	const parsePrice = new Function(`${fnMatch![0]}; return parsePrice;`)() as (v: unknown) => number | null;
+	expect(parsePrice("7억 2천만원")).toBe(720_000_000);
+	expect(parsePrice("7억 2,500만원")).toBe(725_000_000);
+	expect(parsePrice("3만 5천원")).toBe(35_000);
+	expect(parsePrice("54만원")).toBe(540_000);
+	expect(parsePrice("1200원 (만족도 높음)")).toBe(1200);
+	expect(parsePrice("만족도 9.5")).toBe(9.5);
+	expect(parsePrice("$1,299 (만족도 1위)")).toBe(1299);
 });

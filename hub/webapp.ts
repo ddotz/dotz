@@ -38,6 +38,38 @@ const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
 	js: new Set(Object.values(APP_CHUNKS).flatMap(c => c.js)),
 	css: new Set(Object.values(APP_CHUNKS).flatMap(c => c.css)),
 };
+const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = { network: "network.", spaces: "spaces.", harness: "system." };
+let lazyI18nHit: { key: string; byChunk: Record<string, Set<string>>; allLazy: Set<string> } | undefined;
+function lazyI18nMap(catalog: Catalog): { byChunk: Record<string, Set<string>>; allLazy: Set<string> } {
+	const avail = moduleFiles("js");
+	const key = `${filesKey("js")}#${Object.keys(catalog).length}`;
+	if (lazyI18nHit && lazyI18nHit.key === key) return lazyI18nHit;
+	const availSet = new Set(avail);
+	const htmlPath = join(WEB_DIR, "index.html");
+	let html = committedText("index.html") ?? "";
+	if (!html) { try { html = readFileSync(htmlPath, "utf8"); } catch (err) { void err; } }
+	const coreText = `${joined("js", coreFiles("js"))}\n${html}`;
+	const chunkTexts = Object.fromEntries(Object.keys(APP_CHUNKS).map(name => [name, joined("js", APP_CHUNKS[name]!.js.filter(f => availSet.has(f)))]));
+	const byChunk: Record<string, Set<string>> = {};
+	const allLazy = new Set<string>();
+	for (const [chunk, prefix] of Object.entries(CHUNK_I18N_PREFIX)) {
+		const own = chunkTexts[chunk] ?? "";
+		if (!own) { byChunk[chunk] = new Set(); continue; }
+		const others = Object.entries(chunkTexts).filter(([n]) => n !== chunk).map(([, t]) => t).join("\n");
+		const set = new Set<string>();
+		for (const k of Object.keys(catalog)) {
+			if (!k.startsWith(prefix)) continue;
+			if (!coreText.includes(k) && !others.includes(k) && own.includes(k)) { set.add(k); allLazy.add(k); }
+		}
+		byChunk[chunk] = set;
+	}
+	lazyI18nHit = { key, byChunk, allLazy };
+	return lazyI18nHit;
+}
+export function coreI18nView(view: View): View {
+	const { allLazy } = lazyI18nMap(view.catalog);
+	return { lang: view.lang, catalog: Object.fromEntries(Object.entries(view.catalog).filter(([k]) => !allLazy.has(k))) };
+}
 const CHUNK_META_JSON = JSON.stringify(Object.fromEntries(Object.entries(APP_CHUNKS).map(([k, c]) => [k, { css: c.css.length > 0 }])));
 const jsMinifier = new Bun.Transpiler({ loader: "js", minifyWhitespace: true });
 const minifyJs = (src: string, keepStrict: boolean): string => `${keepStrict ? '"use strict";\n' : ""}${jsMinifier.transformSync(src)}`;
@@ -67,9 +99,9 @@ let appLang = "ko";
 export const setAppLang = (code: string): void => {
 	appLang = code.trim() || "ko";
 };
-let viewHit: { key: string; view: View; consts: string } | undefined;
+let viewHit: { key: string; view: View; consts: string; coreConsts: string } | undefined;
 /** The catalog the page carries and a key that changes with it (committed tree or file stamps, language, provider revision). */
-function i18nView(): { key: string; view: View; consts: string } {
+function i18nView(): { key: string; view: View; consts: string; coreConsts: string } {
 	const snap = committed();
 	let stamp = snap ? snap.tree : "";
 	let reader: Reader;
@@ -81,7 +113,7 @@ function i18nView(): { key: string; view: View; consts: string } {
 	const key = `${appLang}#${catalogRevision()}#${ownerStamp()}#${stamp}`;
 	if (viewHit && viewHit.key === key) return viewHit;
 	const view = resolveView(appLang, reader);
-	viewHit = { key, view, consts: injectedConsts(view) };
+	viewHit = { key, view, consts: injectedConsts(view), coreConsts: injectedConsts(coreI18nView(view)) };
 	return viewHit;
 }
 setWebView(() => i18nView().view);
@@ -124,7 +156,7 @@ export function bundle(kind: Kind): { text: string; etag: string } {
 	const raw = joined(kind, coreFiles(kind));
 	const text =
 		kind === "js"
-			? `"use strict";\nconst WEB_BUILD = "${webBuild(true)}";\n${v.consts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(raw.replace('"use strict";', ""), false)}`
+			? `"use strict";\nconst WEB_BUILD = "${webBuild(true)}";\n${v.coreConsts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(raw.replace('"use strict";', ""), false)}`
 			: minifyCss(raw);
 	const next = { key, text, etag: `W/"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"` };
 	cache[kind] = next;
@@ -136,12 +168,20 @@ export function chunkBundle(name: string, kind: Kind): { text: string; etag: str
 	if (!spec || !spec[kind].length) return undefined;
 	const files = spec[kind];
 	const cacheKey = `${name}.${kind}`;
+	const i18nPrefix = kind === "js" ? CHUNK_I18N_PREFIX[name] : undefined;
+	const i18nV = i18nPrefix ? i18nView() : undefined;
 	const snap = committed();
-	const key = snap ? snap.tree : files.map(f => { const st = statSync(join(WEB_DIR, kind, f)); return `${f}:${st.size}:${st.mtimeMs}`; }).join("|");
+	const baseKey = snap ? snap.tree : files.map(f => { const st = statSync(join(WEB_DIR, kind, f)); return `${f}:${st.size}:${st.mtimeMs}`; }).join("|");
+	const key = i18nV ? `${baseKey}#${i18nV.key}` : baseKey;
 	const hit = chunkCache.get(cacheKey);
 	if (hit && hit.key === key) return hit;
 	const raw = joined(kind, files);
-	const text = kind === "js" ? minifyJs(raw, false) : minifyCss(raw);
+	const i18nHead = i18nPrefix && i18nV ? (() => {
+		const keys = lazyI18nMap(i18nV.view.catalog).byChunk[name];
+		if (!keys?.size) return "";
+		return `Object.assign(I18N,${JSON.stringify(Object.fromEntries(Object.entries(i18nV.view.catalog).filter(([k]) => keys.has(k))))});\n`;
+	})() : "";
+	const text = kind === "js" ? `${i18nHead}${minifyJs(raw, false)}` : minifyCss(raw);
 	const next = { key, text, etag: `W/"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"` };
 	chunkCache.set(cacheKey, next);
 	return next;

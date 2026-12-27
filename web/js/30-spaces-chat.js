@@ -21,9 +21,27 @@ const SP_ARCH_KEYS = {
   report: "spaces.arch.report",
   deck: "spaces.arch.deck",
 };
+const SP_ARCH_ICONS = {
+  tracker: "checkCircle",
+  planner: "lanes",
+  compare: "compare",
+  research: "search",
+  dashboard: "usage",
+  report: "notes",
+  deck: "slides",
+};
+const SP_CODE_FENCE_RE = /```[\s\S]*?(?:```|$)/g;
+const SP_CODE_LOG_RE = /\b(?:git\s+(?:status|diff|commit|push|pull|rebase|merge|checkout|branch|stash|log)|diff\s+--git|stack\s*trace|traceback|typeerror|referenceerror|syntaxerror|exit\s+code\s+\d|segfault)\b|^\s*(?:@@\s*-\d+|\+\+\+\s+[ab]\/|---\s+[ab]\/|at\s+\S+\s*\([^)]+:\d+:\d+\))/im;
 
 function spArchLabel(arch) {
   return SP_ARCH_KEYS[arch] ? TX(SP_ARCH_KEYS[arch]) : String(arch || "");
+}
+
+function spArchIcon(s) {
+  const meta = typeof s === "string" ? { archetype: s } : s || {};
+  if (meta.icon && meta.icon !== "spaces" && typeof ICONS === "object" && ICONS[meta.icon]) return meta.icon;
+  if (meta.archetype && SP_ARCH_ICONS[meta.archetype]) return SP_ARCH_ICONS[meta.archetype];
+  return "spaces";
 }
 
 function spRelTime(iso) {
@@ -39,19 +57,6 @@ function spRelTime(iso) {
   const days = Math.floor(hrs / 24);
   if (days < 7) return TX("spaces.time.day_ago", { n: days });
   return kstShort(iso);
-}
-
-function spFreshnessText(meta, state) {
-  const updatedAt = (state && state.updatedAt) || (meta && (meta.stateUpdatedAt || meta.updatedAt || meta.createdAt)) || "";
-  if (!updatedAt) return "";
-  const ms = Date.parse(updatedAt);
-  const actor = String((state && state.updatedBy) || (meta && meta.updatedBy) || "").toLowerCase();
-  const isAgent = !!actor && actor !== "human" && actor !== "owner" && actor !== "web";
-  if (isAgent && Number.isFinite(ms) && Date.now() - ms < 120_000) {
-    return TX("spaces.fresh.agent_just_now");
-  }
-  const when = spRelTime(updatedAt);
-  return when ? TX("spaces.fresh.updated", { when }) : "";
 }
 
 function spMessageBody(text, tgt) {
@@ -111,14 +116,14 @@ function spChatCardMeta(meta) {
 function spChatCardFill(btn, id) {
   const meta = SPC.cache.get(id) || null;
   const title = (meta && meta.title) || id;
-  const icName = meta && ICONS[meta.icon] ? meta.icon : "spaces";
+  const icName = spArchIcon(meta);
   const failed = !meta && SPC.fail;
   btn.dataset.retry = failed ? "1" : "";
   btn.setAttribute("aria-label", failed ? TX("spaces.card.retry") : TX("spaces.card.open_aria", { title }));
   const updatedAt = meta && (meta.stateUpdatedAt || meta.updatedAt || meta.createdAt);
   const when = meta && (meta.summaryLine || meta.description) && updatedAt ? spRelTime(updatedAt) : "";
   clear(btn).append(
-    el("span", { class: "sp-cc-ic", "aria-hidden": "true" }, icon(icName)),
+    el("span", { class: "sp-cc-ic", "aria-hidden": "true", ...(meta && meta.archetype ? { "data-arch": meta.archetype } : {}) }, icon(icName)),
     el(
       "span",
       { class: "sp-cc-tx" },
@@ -200,6 +205,47 @@ function spaceCardsNode(ids) {
   return el("div", { class: "sp-chat-cards" }, ...cards);
 }
 
+function spConvertNode(text, existingSpaces) {
+  if (Array.isArray(existingSpaces) && existingSpaces.length) return null;
+  const raw = String(text ?? "").trim();
+  if (raw.length < 280) return null;
+  let codeLen = 0;
+  const plain = raw.replace(SP_CODE_FENCE_RE, m => {
+    codeLen += m.length;
+    return "\n";
+  });
+  if (codeLen / raw.length > 0.4 || SP_CODE_LOG_RE.test(raw)) return null;
+  let tableRows = 0;
+  let listItems = 0;
+  let headings = 0;
+  for (const line of plain.split(/\r?\n/)) {
+    if (/^\s*\|.+\|\s*$/.test(line)) tableRows++;
+    if (/^\s*(?:[-*\u2022]\s+|\[\s*[xX ]?\s*\]\s+|\d+[.)]\s+)\S/.test(line)) listItems++;
+    if (/^\s*#{1,3}\s+\S/.test(line)) headings++;
+  }
+  if (tableRows < 2 && listItems < 3 && headings < 2) return null;
+  return el(
+    "div",
+    { class: "sp-open-as-row" },
+    el(
+      "button",
+      {
+        class: "sp-open-as-btn",
+        type: "button",
+        onclick: ev => {
+          const btn = ev.currentTarget;
+          loadChunk("spaces").then(
+            () => typeof spConvertOpen === "function" && spConvertOpen(raw, btn),
+            e => toast((e && e.message) || TX("spaces.detail_failed"), true),
+          );
+        },
+      },
+      icon("spaces"),
+      el("span", { text: TX("spaces.chat.open_as_space") }),
+    ),
+  );
+}
+
 function spSideSet(id, title, subContext) {
   SPC.sideId = String(id || "");
   SPC.sideTitle = String(title || "");
@@ -224,69 +270,26 @@ function spFollowupsSet(items) {
   SPC.followups = Array.isArray(items) ? items : [];
 }
 
+function spPromoClear() {
+  SPC.promo = null;
+  SPC.promoTarget = "";
+  const bar = $("#sp-promo");
+  if (bar) { bar.hidden = true; clear(bar); }
+}
+
 function spPromoRender() {
   const bar = $("#sp-promo");
   if (!bar) return;
   const p = SPC.promo;
-  if (!p || current !== "chat" || SPC.promoTarget !== target || isMailT(target)) {
+  if (!p || p.confidence !== "high" || current !== "chat" || SPC.promoTarget !== target || isMailT(target)) {
     bar.hidden = true;
     clear(bar);
     return;
   }
-  clear(bar).append(
-    el(
-      "div",
-      { class: "sp-promo-main" },
-      icon("spaces", "sp-promo-ic"),
-      el("span", { class: "sp-promo-tx", text: TX("spaces.promo.ask", { title: p.title }) }),
-    ),
-    el(
-      "div",
-      { class: "sp-promo-acts" },
-      p.archetype ? el("span", { class: "tag sp-promo-tag", text: spArchLabel(p.archetype) }) : null,
-      el("button", {
-        class: "btn tonal sm sp-promo-go",
-        type: "button",
-        text: TX("spaces.promo.create"),
-        onclick: ev => spPromoCreate(p, ev.currentTarget),
-      }),
-      el(
-        "button",
-        {
-          class: "ib sp-promo-x",
-          type: "button",
-          "aria-label": TX("spaces.promo.dismiss"),
-          title: TX("spaces.promo.dismiss"),
-          onclick: () => spPromoDismiss(p),
-        },
-        icon("close"),
-      ),
-    ),
+  loadChunk("spaces").then(
+    () => typeof spPromoMount === "function" && SPC.promo === p && spPromoMount(bar, p, spPromoClear),
+    err => { void err; },
   );
-  bar.hidden = false;
-}
-
-async function spPromoCreate(p, btn) {
-  const body = spMessageBody(p.prompt, target);
-  await busy(btn, async () => {
-    await api("/api/message", "POST", body);
-    SPC.promo = null;
-    SPC.promoTarget = "";
-    spPromoRender();
-    api("/api/spaces/proactive/dismiss", "POST", { key: p.key, snoozeHours: 24 }).catch(err => {
-      void err;
-    });
-    toast(TX("spaces.promo.sent"));
-  });
-}
-
-function spPromoDismiss(p) {
-  SPC.promo = null;
-  SPC.promoTarget = "";
-  spPromoRender();
-  api("/api/spaces/proactive/dismiss", "POST", { key: p.key }).catch(err => {
-    void err;
-  });
 }
 
 function spProactiveLoad(conv) {
@@ -296,7 +299,7 @@ function spProactiveLoad(conv) {
     .then(r => {
       SPC.followups = Array.isArray(r.followups) ? r.followups : [];
       if (conv === target && current === "chat" && !isMailT(conv)) {
-        SPC.promo = r.promotion && r.promotion.key ? r.promotion : null;
+        SPC.promo = r.promotion && r.promotion.key && r.promotion.confidence === "high" ? r.promotion : null;
         SPC.promoTarget = SPC.promo ? conv : "";
         spPromoRender();
       }

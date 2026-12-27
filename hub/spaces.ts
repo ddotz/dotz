@@ -59,6 +59,7 @@ export type SpaceSummary = SpaceMeta & {
 	htmlBytes: number;
 	href: string;
 	summaryLine?: string;
+	pendingConvergeCount?: number;
 };
 export type SpaceDetail = { meta: SpaceMeta; state: SpaceState; html: string; href: string };
 export type SpaceInspection =
@@ -89,6 +90,7 @@ let snapSeq = 0;
 let stageSeq = 0;
 const spaceLocks = new Map<string, Promise<unknown>>();
 const watchIndexCache = new Map<string, Map<string, SpaceSummary[]>>();
+const spaceSummaryCache = new Map<string, Map<string, { sig: string; space: SpaceSummary }>>();
 
 export function withSpaceLock<T>(dataDir: string, id: string, fn: () => Promise<T> | T): Promise<T> {
 	const key = `${resolve(dataDir)}::${id}`;
@@ -368,41 +370,41 @@ export function slugifySpaceId(title: string, taken: ReadonlySet<string>): strin
 }
 
 export function loadSpaces(dataDir: string): { spaces: SpaceSummary[]; errors: { id: string; dir: string; reason: string }[] } {
-	const root = spacesRoot(dataDir);
-	if (!existsSync(root)) {
-		updateWatchIndex(dataDir, []);
-		return { spaces: [], errors: [] };
-	}
-	const spaces: SpaceSummary[] = [];
-	const errors: { id: string; dir: string; reason: string }[] = [];
+	const root = spacesRoot(dataDir), rootKey = resolve(dataDir);
+	if (!existsSync(root)) { spaceSummaryCache.delete(rootKey); updateWatchIndex(dataDir, []); return { spaces: [], errors: [] }; }
+	let cache = spaceSummaryCache.get(rootKey);
+	if (!cache) { if (spaceSummaryCache.size >= 16) spaceSummaryCache.clear(); spaceSummaryCache.set(rootKey, (cache = new Map())); }
+	const spaces: SpaceSummary[] = [], errors: { id: string; dir: string; reason: string }[] = [], seen = new Set<string>();
+	const cloneSummary = (sp: SpaceSummary): SpaceSummary => ({ ...sp, ...(sp.refresh ? { refresh: { ...sp.refresh } } : {}) });
 	for (const entry of readdirSync(root, { withFileTypes: true })) {
 		if (!entry.isDirectory() || entry.name.startsWith(".tmp-")) continue;
-		const id = entry.name;
-		const dir = join(root, id);
-		if (!isValidId(id)) {
-			errors.push({ id, dir, reason: "invalid space id" });
-			continue;
-		}
+		const id = entry.name, dir = join(root, id);
+		if (!isValidId(id)) { errors.push({ id, dir, reason: "invalid space id" }); continue; }
 		try {
+			const stM = statSync(join(dir, "space.json"), { bigint: true }), stS = statSync(join(dir, "state.json"), { bigint: true }), stH = statSync(join(dir, "index.html"), { bigint: true });
+			if (!stH.isFile()) throw new Error("missing index.html");
+			const sig = `${stM.ino}:${stM.mtimeNs}:${stM.size}|${stS.ino}:${stS.mtimeNs}:${stS.size}|${stH.ino}:${stH.mtimeNs}:${stH.size}`;
+			seen.add(id);
+			const hit = cache.get(id);
+			if (hit && hit.sig === sig) { spaces.push(cloneSummary(hit.space)); continue; }
 			const meta = parseMeta(parseJsonFile(join(dir, "space.json")), id);
 			const state = parseState(parseJsonFile(join(dir, "state.json")));
-			const st = statSync(join(dir, "index.html"));
-			if (!st.isFile()) throw new Error("missing index.html");
 			const archetype = inferArchetype(meta.archetype, state.data);
 			const summaryLine = summarizeSpaceData(state.data, archetype);
-			spaces.push({
-				...meta,
-				...(archetype ? { archetype } : {}),
-				...(summaryLine ? { summaryLine } : {}),
-				stateRev: state.rev,
-				stateUpdatedAt: state.updatedAt,
-				htmlBytes: st.size,
-				href: spaceHref(id),
-			});
+			const pendingConvergeCount = Array.isArray(state.data._pendingConverge) ? state.data._pendingConverge.length : 0;
+			const summary: SpaceSummary = {
+				...meta, ...(archetype ? { archetype } : {}), ...(summaryLine ? { summaryLine } : {}),
+				...(pendingConvergeCount > 0 ? { pendingConvergeCount } : {}),
+				stateRev: state.rev, stateUpdatedAt: state.updatedAt, htmlBytes: Number(stH.size), href: spaceHref(id),
+			};
+			cache.set(id, { sig, space: summary });
+			spaces.push(cloneSummary(summary));
 		} catch (err) {
+			cache.delete(id);
 			errors.push({ id, dir, reason: err instanceof Error ? err.message : "corrupt space" });
 		}
 	}
+	for (const k of cache.keys()) if (!seen.has(k)) cache.delete(k);
 	spaces.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : a.updatedAt !== b.updatedAt ? b.updatedAt.localeCompare(a.updatedAt) : a.title.localeCompare(b.title, "ko")));
 	updateWatchIndex(dataDir, spaces);
 	return { spaces, errors };

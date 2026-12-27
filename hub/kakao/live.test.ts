@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type KakaoDb, sqliteDb } from "./db.ts";
 import { addMessage, BASE_LOG, BASE_TIME, bplistOfInts, makeFixtureDb, OWNER, ROOM } from "./fixture.ts";
-import { createLive, type LiveDeps } from "./live.ts";
+import { AMBIENT_POLL_MS, createLive, type LiveDeps, selectKakaoAmbientBurst } from "./live.ts";
 import { type KakaoConfig, kakaoPaths } from "./types.ts";
 
 const id = (n: number) => String(BASE_LOG + BigInt(n));
@@ -78,7 +78,13 @@ function setup(over: Partial<KakaoConfig> = {}, stat = false, extra: Partial<Liv
 		// Sets a room's read positions (member user id, last-read logId number): the database change behind kakao_read.
 		marks: (chat: number, members: [number, number][]) =>
 			w.query("UPDATE NTChatRoom SET watermarkKeys = ?, watermarkValues = ? WHERE chatId = ?").run(bplistOfInts(members.map(m => m[0])), bplistOfInts(members.map(m => BASE_LOG + BigInt(m[1]))), BigInt(chat)),
-		add: (n: number, chat: number, author = 2001) => addMessage(w, { logId: BASE_LOG + BigInt(n), chatId: chat, authorId: author, message: BODY, sentAt: BASE_TIME + n * 10 }),
+		add: (n: number, chat: number, author = 2001, message = BODY, attachment?: string) =>
+			addMessage(w, { logId: BASE_LOG + BigInt(n), chatId: chat, authorId: author, message, sentAt: BASE_TIME + n * 10, attachment }),
+		addOpenRoom: (chat: number, linkId: number, name = "Open Lounge") => {
+			w.query("INSERT INTO NTOpenLink VALUES (?, ?)").run(linkId, name);
+			w.query("INSERT INTO NTChatRoom VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(BigInt(chat), 1, name, 20, 0, BASE_TIME + 80, null, null, null, linkId);
+			w.query("INSERT INTO NTUser VALUES (?, ?, ?, ?, ?)").run(OWNER, linkId, null, "Owner", "Owner");
+		},
 		fire: async () => {
 			const due = [...timers.values()];
 			timers.clear();
@@ -373,5 +379,183 @@ describe("live watcher", () => {
 		await t.fire();
 		expect(triggered).toEqual([DIRECT]);
 		t.live.stop();
+	});
+
+	test("ambient keeps statTick active with subscribers=0, debounces new messages in a normal watched room, and fires onTrigger after settleMs", async () => {
+		const triggered: { chatId: string; logId: string }[] = [];
+		const nowMs = (BASE_TIME + 200) * 1000;
+		const t = setup({ watch_chats: [DIRECT] }, true, {
+			now: () => nowMs,
+			ambient: {
+				enabled: () => true,
+				settleMs: () => 6000,
+				onTrigger: (chatId, logId) => void triggered.push({ chatId, logId }),
+			},
+		});
+		await t.live.sync();
+		t.sub.n = 0;
+
+		t.add(9, ROOM.direct, 2001, "오사카 호텔 예약 확정");
+		t.st.sig = "amb-1";
+		await t.fireStat();
+		expect(t.st.calls).toBe(1);
+		expect([...t.timers.values()].map(x => x.ms)).toEqual([6000]);
+		expect(triggered).toEqual([]);
+
+		t.add(10, ROOM.direct, 2001, "체크인은 15시야");
+		t.st.sig = "amb-2";
+		await t.fireStat();
+		expect([...t.timers.values()].map(x => x.ms)).toEqual([6000]);
+		expect(triggered).toEqual([]);
+
+		await t.fire();
+		expect(triggered).toEqual([{ chatId: DIRECT, logId: id(10) }]);
+		t.live.stop();
+	});
+
+	test("ambient ignores strangers in an open chat room when owner is not mentioned, and fires when owner speaks or is mentioned", async () => {
+		const OPEN_ID = 106;
+		const OPEN = String(OPEN_ID);
+		const triggered: { chatId: string; logId: string }[] = [];
+		const nowMs = (BASE_TIME + 200) * 1000;
+		const t = setup({ watch_chats: [OPEN] }, true, {
+			now: () => nowMs,
+			ambient: {
+				enabled: () => true,
+				settleMs: () => 6000,
+				onTrigger: (chatId, logId) => void triggered.push({ chatId, logId }),
+			},
+		});
+		t.addOpenRoom(OPEN_ID, 500, "Open Lounge");
+		await t.live.sync();
+		t.sub.n = 0;
+
+		t.add(9, OPEN_ID, 2002, "안녕하세요 다들 오늘 뭐하세요");
+		t.st.sig = "open-stranger";
+		await t.fireStat();
+		expect(t.timers.size).toBe(0);
+		await t.fire();
+		expect(triggered).toEqual([]);
+
+		t.add(10, OPEN_ID, 2002, "@Owner 내일 3시 모임 확정이에요");
+		t.st.sig = "open-mention";
+		await t.fireStat();
+		expect([...t.timers.values()].map(x => x.ms)).toEqual([6000]);
+		await t.fire();
+		expect(triggered).toEqual([{ chatId: OPEN, logId: id(10) }]);
+
+		t.add(11, OPEN_ID, OWNER, "네 확인했습니다 내일 뵐게요");
+		t.st.sig = "open-owner";
+		await t.fireStat();
+		expect([...t.timers.values()].map(x => x.ms)).toEqual([6000]);
+		await t.fire();
+		expect(triggered).toEqual([
+			{ chatId: OPEN, logId: id(10) },
+			{ chatId: OPEN, logId: id(11) },
+		]);
+		t.live.stop();
+	});
+
+	test("ambient-only mode polls at AMBIENT_POLL_MS (5000ms) instead of 500ms statPollMs", async () => {
+		const t = setup({ watch_chats: [DIRECT] }, true, {
+			ambient: { enabled: () => true, settleMs: () => 6000, onTrigger: () => {} },
+		});
+		t.sub.n = 0;
+		await t.live.sync();
+		expect([...t.st.timers.values()].map(x => x.ms)).toEqual([AMBIENT_POLL_MS]);
+		await t.fireStat();
+		expect([...t.st.timers.values()].map(x => x.ms)).toEqual([AMBIENT_POLL_MS]);
+		t.sub.n = 1;
+		await t.fireStat();
+		expect([...t.st.timers.values()].map(x => x.ms)).toEqual([500]);
+		t.live.stop();
+	});
+
+	test("selectKakaoAmbientBurst anchors on latestLogId and blocks open-chat ack pop fallback to unmentioned strangers", () => {
+		const ownerMsg = {
+			logId: "100",
+			chatId: DIRECT,
+			authorId: String(OWNER),
+			sender: "Owner",
+			text: "다음 주 금요일 도쿄 호텔 확정하자",
+			type: 1,
+			sentAt: BASE_TIME + 10,
+			fromMe: true,
+		};
+		const fastPeerReply = {
+			logId: "101",
+			chatId: DIRECT,
+			authorId: "2001",
+			sender: "Peer",
+			text: "좋아 예약 걸어둘게",
+			type: 1,
+			sentAt: BASE_TIME + 12,
+			fromMe: false,
+		};
+		const anchored = selectKakaoAmbientBurst({
+			messages: [ownerMsg, fastPeerReply],
+			latestLogId: "100",
+			roomKind: "direct",
+			me: String(OWNER),
+			ownerNames: ["Owner"],
+		});
+		expect(anchored?.allFromMe).toBe(true);
+		expect(anchored?.newest.logId).toBe("100");
+		expect(anchored?.latestText).toBe("다음 주 금요일 도쿄 호텔 확정하자");
+
+		const unmentionedStranger = {
+			logId: "200",
+			chatId: "106",
+			authorId: "2002",
+			sender: "Stranger",
+			text: "내일 점심 뭐 먹을까요",
+			type: 1,
+			sentAt: BASE_TIME + 20,
+			fromMe: false,
+		};
+		const ownerAck = {
+			logId: "201",
+			chatId: "106",
+			authorId: String(OWNER),
+			sender: "Owner",
+			text: "ㅋㅋ",
+			type: 1,
+			sentAt: BASE_TIME + 25,
+			fromMe: true,
+		};
+		expect(
+			selectKakaoAmbientBurst({
+				messages: [unmentionedStranger, ownerAck],
+				latestLogId: "201",
+				roomKind: "open",
+				me: String(OWNER),
+				ownerNames: ["Owner"],
+			}),
+		).toBeUndefined();
+
+		expect(
+			selectKakaoAmbientBurst({
+				messages: [unmentionedStranger],
+				latestLogId: "200",
+				roomKind: "open",
+				me: String(OWNER),
+				ownerNames: ["Owner"],
+			}),
+		).toBeUndefined();
+
+		const mentionedStranger = {
+			...unmentionedStranger,
+			logId: "202",
+			text: "@Owner 내일 회의 3시로 옮길게요",
+		};
+		const openHit = selectKakaoAmbientBurst({
+			messages: [unmentionedStranger, mentionedStranger],
+			latestLogId: "202",
+			roomKind: "open",
+			me: String(OWNER),
+			ownerNames: ["Owner"],
+		});
+		expect(openHit?.allFromMe).toBe(false);
+		expect(openHit?.newest.logId).toBe("202");
 	});
 });

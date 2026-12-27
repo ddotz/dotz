@@ -418,12 +418,13 @@ class ClaudeProcess implements AgentProcess {
 // hook off. Written at every spawn so the hook path and data dir follow the run.
 // A process with the coding harness also gets `enabledPlugins` for the payload plugin: a repo's .claude/settings(.local).json, which the lane
 // itself can write, cannot switch it off (--settings wins over project and local settings).
-function writeSettings(dir: string, name: string, dataDir: string, harness = false): string {
+function writeSettings(dir: string, name: string, dataDir: string, harness = false, netSession = false): string {
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, name);
 	// Any exit other than 0 (allow) becomes 2 (block): a hook that crashes or fails to load must not let the command through.
 	const command = `DOTZ_DIR=${shq(dataDir)} ${shq(process.execPath)} ${shq(DENY_HOOK)} || exit 2`;
-	const settings = { disableAllHooks: false, ...(harness ? { enabledPlugins: { [`${HARNESS_PLUGIN}@inline`]: true } } : {}), hooks: { PreToolUse: [{ matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command, timeout: 10 }] }] } };
+	const matcher = netSession ? ".*" : "Bash|Edit|Write|MultiEdit|NotebookEdit";
+	const settings = { disableAllHooks: false, ...(harness ? { enabledPlugins: { [`${HARNESS_PLUGIN}@inline`]: true } } : {}), hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout: 10 }] }] } };
 	writeAtomic(file, `${JSON.stringify(settings, null, 2)}\n`);
 	return file;
 }
@@ -573,7 +574,16 @@ const base: RuntimeAdapter = {
 	start(o) {
 		if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
-		const settings = o.lane ? writeSettings(o.lane.dir, "claude-settings.json", dataDir, Boolean(o.codingHarness)) : writeSettings(join(dataDir, "runtime"), o.crossWorker ? "claude-cross-worker-settings.json" : "claude-orchestrator-settings.json", dataDir, Boolean(o.codingHarness));
+		const netSession = (o.env?.DOTZ_NET_SESSION ?? process.env.DOTZ_NET_SESSION) === "1";
+		const settings = o.lane
+			? writeSettings(o.lane.dir, "claude-settings.json", dataDir, Boolean(o.codingHarness), netSession)
+			: writeSettings(
+				join(dataDir, "runtime"),
+				netSession ? "claude-net-settings.json" : o.crossWorker ? "claude-cross-worker-settings.json" : "claude-orchestrator-settings.json",
+				dataDir,
+				Boolean(o.codingHarness),
+				netSession,
+			);
 		// lane.workerModel has no counterpart: the model itself picks the model of each Agent-tool call (an env override and
 		// a --agents definition were both ignored by claude 2.1.296), so workers are not pinned to the lane's worker model.
 		// The CLI compacts itself at a token count (100k..1M); keepRecent has no counterpart.

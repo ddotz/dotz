@@ -451,3 +451,335 @@ function spMenu(anchor, meta, opts) {
     },
   });
 }
+
+async function spPrefsDialog() {
+  const catOrder = ["compare_criteria", "travel_style", "decision_habit", "communication_tone"];
+  const catLabels = {
+    compare_criteria: TX("spaces.prefs.cat.compare_criteria"),
+    travel_style: TX("spaces.prefs.cat.travel_style"),
+    decision_habit: TX("spaces.prefs.cat.decision_habit"),
+    communication_tone: TX("spaces.prefs.cat.communication_tone"),
+  };
+
+  let addCat = catOrder[0];
+  const catSel = selectButton({
+    label: TX("spaces.prefs.title"),
+    items: catOrder.map(k => ({ value: k, label: catLabels[k] })),
+    value: addCat,
+    onPick: v => {
+      addCat = v;
+    },
+  });
+  catSel.setAttribute("data-pref-add-cat", "1");
+  catSel.classList.add("sp-pref-add-cat");
+
+  const addInput = el("input", {
+    class: "fi sp-pref-add-in",
+    type: "text",
+    "data-pref-add-input": "1",
+    maxlength: "160",
+    placeholder: TX("spaces.prefs.add_placeholder"),
+    "aria-label": TX("spaces.prefs.add_placeholder"),
+    autocomplete: "off",
+  });
+  const addBtn = el("button", {
+    class: "btn pri sp-pref-add-btn",
+    type: "submit",
+    "data-pref-add-submit": "1",
+    text: TX("spaces.prefs.add_btn"),
+  });
+  const listBox = el("div", { class: "sp-pref-body col" }, emptyNode(TX("common.loading"), null, { compact: true }));
+
+  async function patchPref(item, patch, okMsg, btn) {
+    await busy(btn, async () => {
+      await api(`/api/preferences/${enc(item.id)}`, "PATCH", patch);
+      toast(okMsg);
+      await load();
+    });
+  }
+
+  async function deletePref(item, btn) {
+    await busy(btn, async () => {
+      await api(`/api/preferences/${enc(item.id)}`, "DELETE");
+      toast(TX("spaces.prefs.deleted_toast"));
+      await load();
+    });
+  }
+
+  async function addPref(ev) {
+    ev.preventDefault();
+    const signal = addInput.value.trim();
+    if (!signal) {
+      addInput.focus();
+      return;
+    }
+    const category = catSel.value || addCat;
+    await busy(addBtn, async () => {
+      try {
+        await api("/api/preferences", "POST", { category, signal, pinned: true });
+      } catch (err) {
+        throw new Error((err && err.message) || TX("spaces.prefs.add_failed"));
+      }
+      addInput.value = "";
+      toast(TX("spaces.prefs.added_toast"));
+      await load();
+    });
+  }
+
+  const addForm = el("form", { class: "sp-pref-add", onsubmit: addPref }, catSel, addInput, addBtn);
+  const box = el("div", { class: "sp-pref-box col" }, addForm, listBox);
+  dialog({
+    classic: true,
+    wide: true,
+    title: TX("spaces.prefs.title"),
+    body: box,
+    actions: [{ label: TX("common.close"), onclick: c => c() }],
+  });
+
+  function prefRow(item) {
+    const pct = Math.round((Number(item.weight) || 0) * 100);
+    const metaText = TX("spaces.prefs.meta", { weight: pct, count: Number(item.count) || 1 });
+    const sub = item.evidence ? `${metaText} \u00B7 ${item.evidence}` : metaText;
+    return el(
+      "div",
+      { class: `li sp-pref-row${item.muted ? " is-muted" : ""}`, "data-pref-id": item.id },
+      el(
+        "span",
+        { class: "tx" },
+        el(
+          "div",
+          { class: "heads" },
+          el("span", { class: "hd", text: item.signal || "" }),
+          item.pinned ? el("span", { class: "tag pri", text: TX("spaces.prefs.pinned_tag") }) : null,
+          item.muted ? el("span", { class: "tag off", text: TX("spaces.prefs.muted_tag") }) : null,
+        ),
+        el("div", { class: "sup", text: sub }),
+      ),
+      el(
+        "span",
+        { class: "li-end sp-pref-acts" },
+        el("button", {
+          type: "button",
+          class: `btn ${item.pinned ? "soft" : "tonal"} inrow`,
+          "data-pref-pin": item.id,
+          text: item.pinned ? TX("spaces.prefs.unpin") : TX("spaces.prefs.pin"),
+          onclick: ev =>
+            patchPref(
+              item,
+              { pinned: !item.pinned },
+              item.pinned ? TX("spaces.prefs.unpin_toast") : TX("spaces.prefs.pin_toast"),
+              ev.currentTarget,
+            ),
+        }),
+        el("button", {
+          type: "button",
+          class: "btn text inrow",
+          "data-pref-mute": item.id,
+          text: item.muted ? TX("spaces.prefs.unmute") : TX("spaces.prefs.mute"),
+          onclick: ev =>
+            patchPref(
+              item,
+              { muted: !item.muted },
+              item.muted ? TX("spaces.prefs.unmute_toast") : TX("spaces.prefs.mute_toast"),
+              ev.currentTarget,
+            ),
+        }),
+        el("button", {
+          type: "button",
+          class: "btn text inrow err-t",
+          "data-pref-del": item.id,
+          text: TX("common.delete"),
+          onclick: ev => deletePref(item, ev.currentTarget),
+        }),
+      ),
+    );
+  }
+
+  async function load() {
+    try {
+      const r = await api("/api/preferences");
+      const items = r && Array.isArray(r.items) ? r.items : [];
+      if (!items.length) {
+        clear(listBox).append(
+          emptyNode(TX("spaces.prefs.empty"), null, {
+            compact: true,
+            more: [el("div", { class: "sup", text: TX("spaces.prefs.empty_hint") })],
+          }),
+        );
+        return;
+      }
+      const grouped = new Map();
+      for (const cat of catOrder) grouped.set(cat, []);
+      for (const it of items) {
+        const key = catLabels[it.category] ? it.category : "decision_habit";
+        grouped.get(key).push(it);
+      }
+      const nodes = [];
+      for (const cat of catOrder) {
+        const list = grouped.get(cat) || [];
+        if (!list.length) continue;
+        nodes.push(el("div", { class: "sec sp-pref-sec", text: catLabels[cat] }));
+        nodes.push(el("div", { class: "list sp-pref-list" }, ...list.map(prefRow)));
+      }
+      clear(listBox).append(...nodes);
+    } catch (err) {
+      void err;
+      clear(listBox).append(emptyNode(TX("spaces.prefs.load_failed"), () => load(), { compact: true }));
+    }
+  }
+
+  await load();
+}
+
+function spFreshnessText(meta, state) {
+  const updatedAt = (state && state.updatedAt) || (meta && (meta.stateUpdatedAt || meta.updatedAt || meta.createdAt)) || "";
+  if (!updatedAt) return "";
+  const ms = Date.parse(updatedAt);
+  const actor = String((state && state.updatedBy) || (meta && meta.updatedBy) || "").toLowerCase();
+  const isAgent = !!actor && actor !== "human" && actor !== "owner" && actor !== "web";
+  if (isAgent && Number.isFinite(ms) && Date.now() - ms < 120_000) return TX("spaces.fresh.agent_just_now");
+  const when = spRelTime(updatedAt);
+  return when ? TX("spaces.fresh.updated", { when }) : "";
+}
+
+async function spConvertOpen(text, btn) {
+  const reqTarget = typeof target === "string" && target ? target : MAIN;
+  await busy(btn, async () => {
+    const r = await api("/api/spaces/smart-create", "POST", { prompt: String(text || "").slice(0, 1800), target: reqTarget, gatherContext: false });
+    const meta = (r && r.space && r.space.meta) || (r && r.meta);
+    if (!meta || !meta.id) return;
+    if (typeof spListLoad === "function") spListLoad();
+    if (typeof narrowChat === "function" && narrowChat()) go("space", meta.id);
+    else spOpenBeside(meta.id);
+    toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
+  });
+}
+
+async function spResolvePending(spaceId, pendingId, action, rowEl, opts, targetItemId) {
+  const btns = rowEl ? [...rowEl.querySelectorAll("button")] : [];
+  btns.forEach(b => (b.disabled = true));
+  try {
+    const body = targetItemId ? { pendingId, action, targetItemId } : { pendingId, action };
+    const r = await api(`/api/spaces/${enc(spaceId)}/converge/resolve`, "POST", body);
+    if (r && r.state) {
+      spPushState(r.state, opts && opts.frame, spaceId);
+      if (opts && opts.onState) opts.onState(r.state, action === "apply" ? true : !!(r && r.canUndo));
+    }
+    toast(action === "apply" ? TX("spaces.converge.applied_toast") : TX("spaces.converge.dismissed_toast"));
+  } catch (e) {
+    btns.forEach(b => (b.disabled = false));
+    toast((e && e.message) || TX("spaces.converge.resolve_failed"), true);
+  }
+}
+
+function spConvShouldOpen(prevConv, state, readonly) {
+  const nextCnt = !readonly && state && state.data && Array.isArray(state.data._pendingConverge) ? state.data._pendingConverge.length : 0;
+  if (!prevConv) return nextCnt > 0 ? true : undefined;
+  const prevCnt = Number(prevConv.dataset.pendingCount || "0");
+  return nextCnt > prevCnt ? true : !!prevConv.open;
+}
+
+function spConvergeBar(meta, state, opts) {
+  const readonly = !!(opts && opts.readonly);
+  const rawPend = !readonly && state && state.data && Array.isArray(state.data._pendingConverge) ? state.data._pendingConverge : [];
+  const pending = rawPend.filter(it => it && typeof it === "object" && typeof it.id === "string" && it.id.trim() && typeof it.summary === "string" && it.summary.trim());
+  const rawLog = state && state.data && Array.isArray(state.data._convergeLog) ? state.data._convergeLog : [];
+  const log = rawLog.filter(it => it && typeof it === "object" && typeof it.summary === "string" && it.summary.trim());
+  if (!pending.length && !log.length) return null;
+  const latest = pending.length ? pending[pending.length - 1] : log[log.length - 1];
+  const recent = log.slice(-5).reverse();
+  const canUndo = !readonly && !!(opts && opts.canUndo);
+  const isOpen = opts && opts.open !== undefined ? !!opts.open : pending.length > 0;
+  const pendingNode = pending.length
+    ? el(
+        "ul",
+        { class: "sp-conv-pend-list" },
+        ...pending.map(it => {
+          const metaTxt = [it.from, it.at ? spRelTime(it.at) || kstStamp(it.at) : ""].filter(Boolean).join(" · ");
+          const cands = Array.isArray(it.ambiguousCandidates) ? it.ambiguousCandidates.filter(c => typeof c === "string" && c.trim()) : [];
+          const row = el(
+            "li",
+            { class: "sp-conv-pend-item", "data-pending-id": it.id },
+            el(
+              "div",
+              { class: "sp-conv-pend-info" },
+              el("span", {
+                class: "tag pri sp-conv-pend-tag",
+                text: it.reason === "external_destructive" || it.reason === "external_signal" ? TX("spaces.converge.reason_external") : TX("spaces.converge.reason_review"),
+              }),
+              el("span", { class: "sp-conv-txt", text: it.summary }),
+              metaTxt ? el("span", { class: "sp-conv-at", title: it.at ? kstStamp(it.at) : "", text: metaTxt }) : null,
+            ),
+            el(
+              "div",
+              { class: "sp-conv-pend-acts" },
+              ...(cands.length
+                ? cands.map(c => el("button", { type: "button", class: "btn soft inrow sp-conv-apply", "data-sp-converge-apply": it.id, "data-sp-converge-candidate": c, text: c, onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts, c) }))
+                : [el("button", { type: "button", class: "btn soft inrow sp-conv-apply", "data-sp-converge-apply": it.id, text: TX("spaces.converge.apply"), onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts) })]),
+              el("button", {
+                type: "button",
+                class: "btn text inrow sp-conv-dismiss",
+                "data-sp-converge-dismiss": it.id,
+                text: TX("spaces.converge.dismiss"),
+                onclick: () => spResolvePending(meta.id, it.id, "dismiss", row, opts),
+              }),
+            ),
+          );
+          return row;
+        }),
+      )
+    : null;
+  return el(
+    "details",
+    {
+      class: `sp-conv-bar${opts && opts.side ? " is-side" : ""}${pending.length ? " has-pending" : ""}`,
+      "data-sp-converge": "1",
+      "data-pending-count": String(pending.length),
+      ...(isOpen ? { open: true } : {}),
+    },
+    el(
+      "summary",
+      { class: "sp-conv-sum" },
+      icon("spark", "sp-conv-ic"),
+      el("span", {
+        class: "sp-conv-cnt",
+        text: pending.length ? TX("spaces.converge.card_pending", { count: pending.length }) : TX("spaces.converge.banner", { count: log.length }),
+      }),
+      el("span", { class: "sp-conv-latest", text: latest.summary }),
+      icon("drop", "sp-conv-chev"),
+    ),
+    el(
+      "div",
+      { class: "sp-conv-body" },
+      pendingNode,
+      pending.length && log.length ? el("div", { class: "sp-conv-subsec", text: TX("spaces.converge.banner", { count: log.length }) }) : null,
+      log.length
+        ? el(
+            "ul",
+            { class: "sp-conv-list" },
+            ...recent.map(it =>
+              el(
+                "li",
+                { class: "sp-conv-item" },
+                el("span", { class: "sp-conv-txt", text: it.summary }),
+                it.at ? el("span", { class: "sp-conv-at", title: kstStamp(it.at), text: spRelTime(it.at) || kstStamp(it.at) }) : null,
+              ),
+            ),
+          )
+        : null,
+      log.length && canUndo
+        ? el(
+            "div",
+            { class: "sp-conv-acts" },
+            el("button", {
+              type: "button",
+              class: "btn tonal inrow sp-conv-undo",
+              "data-sp-converge-undo": "1",
+              text: TX("spaces.undo.btn"),
+              onclick: ev => spUndoState(meta.id, { btn: ev.currentTarget, frame: opts.frame, onState: opts.onState }),
+            }),
+          )
+        : null,
+    ),
+  );
+}

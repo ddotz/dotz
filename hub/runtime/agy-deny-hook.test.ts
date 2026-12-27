@@ -1,11 +1,14 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cfg } from "../config.ts";
+import * as providers from "../providers.ts";
+import { workerRoutesOf } from "../worker-routes.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { AGY_ORCHESTRATOR_ASYNC, installPlugin, WORKER_AGENT } from "./agy-launch.ts";
 import { agySubagentModelLabel, agyWorkerRoutePlan } from "./agy-routes.ts";
-import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS } from "./agy-subagents.ts";
+import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, pollSubagentTranscript, readDeltaLines, scanParentTranscript, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { BG_TASK_RE } from "./agy-updates.ts";
 
 test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and research-split delegation rules concisely", () => {
@@ -217,7 +220,8 @@ test("agyDenyReason blocks flash_lite, flash, pro, and arbitrary non-inherit Mod
 	const plan = agyWorkerRoutePlan("lane", { model: "agy/gemini-4-neon:high", env: {}, lane: { name: "l1", dir: data, workerModel: "agy/gemini-helium:high", compactAt: 300_000, keepRecent: 30_000 } }, catalog);
 	expect(plan?.standard).toBe("Gemini Helium (High)");
 	expect(plan?.allowed).toContain("Gemini Helium (High)");
-	expect(plan?.line).toContain("AGY worker routing");
+	expect(plan?.line).toContain("AGY worker routing (auto):");
+	expect(plan?.line).not.toContain("quota=");
 });
 
 test("agyDenyReason allows standalone rg/grep/find/ls in subagents while keeping sleep, curl, and policy denies enforced", async () => {
@@ -671,4 +675,237 @@ test("installPlugin adds catch-all PreToolUse hook for DOTZ_NET_SESSION=1 and BG
 
 	expect(BG_TASK_RE.exec("Tool is running as a background task with task id: sess-1/task_99\\")?.slice(1)).toEqual(["sess-1/task_99"]);
 	expect(BG_TASK_RE.exec("background task with task id: plain.task-1\\n")?.slice(1)).toEqual(["plain.task-1"]);
+});
+
+test("readDeltaLines reads only appended complete lines, holds partial trailing writes, detects truncation, and skips unchanged files", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-delta-"));
+	const file = join(dir, "tx.jsonl");
+	const l1 = JSON.stringify({ type: "USER_INPUT", content: "hi" });
+	const l2 = JSON.stringify({ type: "PLANNER_RESPONSE", input_tokens: 1000, cache_read_tokens: 2000 });
+	writeFileSync(file, `${l1}\n`);
+
+	const d1 = readDeltaLines(file, 0)!;
+	expect(d1.reset).toBe(true);
+	expect(d1.lines.map(x => x.raw)).toEqual([l1]);
+	expect(d1.nextOffset).toBe(Buffer.byteLength(`${l1}\n`));
+
+	const dSame = readDeltaLines(file, d1.nextOffset)!;
+	expect(dSame.reset).toBe(false);
+	expect(dSame.lines).toEqual([]);
+	expect(dSame.nextOffset).toBe(d1.nextOffset);
+
+	const half = l2.slice(0, 15);
+	appendFileSync(file, half);
+	const dPartial = readDeltaLines(file, d1.nextOffset)!;
+	expect(dPartial.reset).toBe(false);
+	expect(dPartial.lines).toEqual([]);
+	expect(dPartial.nextOffset).toBe(d1.nextOffset);
+
+	appendFileSync(file, `${l2.slice(15)}\n`);
+	const dComplete = readDeltaLines(file, dPartial.nextOffset)!;
+	expect(dComplete.reset).toBe(false);
+	expect(dComplete.lines.map(x => x.raw)).toEqual([l2]);
+	expect(dComplete.nextOffset).toBe(Buffer.byteLength(`${l1}\n${l2}\n`));
+
+	const l3 = JSON.stringify({ type: "CHECKPOINT", content: "fresh" });
+	writeFileSync(file, `${l3}\n`);
+	const dTrunc = readDeltaLines(file, dComplete.nextOffset)!;
+	expect(dTrunc.reset).toBe(true);
+	expect(dTrunc.lines.map(x => x.raw)).toEqual([l3]);
+	expect(dTrunc.nextOffset).toBe(Buffer.byteLength(`${l3}\n`));
+
+	const subFile = join(dir, "sub.jsonl");
+	writeFileSync(subFile, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 20_000, cache_read_tokens: 250_000, tool_calls: [{ name: "read_file", args: {} }] })}\n`);
+	const tracked: TrackedSubagent = { id: "s1", transcript: subFile, status: "running" };
+	expect(pollSubagentTranscript(tracked, false, 260_000)).toMatchObject({ status: "running", tool: "read_file", ctxTokens: 270_000, ctxWarn: true });
+	const off1 = tracked.pollState?.offset ?? 0;
+	expect(off1).toBeGreaterThan(0);
+	appendFileSync(subFile, `${JSON.stringify({ type: "CHECKPOINT", content: "compacted" })}\n${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "all done" })}\n`);
+	expect(pollSubagentTranscript(tracked, false, 260_000)).toEqual({ status: "done" });
+	expect(tracked.pollState?.offset).toBeGreaterThan(off1);
+
+	const parentFile = join(dir, "parent.jsonl");
+	const convId = "33333333-3333-3333-3333-333333333333";
+	const pState: ParentSubState = { replied: new Set(), aborted: new Set() };
+	writeFileSync(parentFile, `${JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created the following subagent:\n{"conversationId":"${convId}","logAbsoluteUri":"file://${subFile}"}` })}\n`);
+	const ps1 = scanParentTranscript(parentFile, pState.stamp, pState)!;
+	pState.stamp = ps1.stamp;
+	expect(ps1.created).toEqual([{ convId, transcript: subFile }]);
+	const pOff1 = pState.offset ?? 0;
+	appendFileSync(parentFile, `${JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${convId} content=done` })}\n`);
+	const ps2 = scanParentTranscript(parentFile, pState.stamp, pState)!;
+	expect(ps2.created).toEqual([]);
+	expect(ps2.replied.has(convId)).toBe(true);
+	expect(pState.offset).toBeGreaterThan(pOff1);
+	rmSync(dir, { recursive: true, force: true });
+});
+
+test("agyWorkerRoutePlan stays invariant across normal and critical quota to preserve agy prompt prefix cache", () => {
+	const catalog = [
+		{ selector: "agy/gemini-4-neon", name: "Gemini Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+		{ selector: "agy/gemini-helium", name: "Gemini Helium", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+		{ selector: "agy/gemini-lithium", name: "Gemini Lithium", provider: "agy", reasoning: true, thinking: ["medium", "high"] },
+	];
+	const savedModels = cfg.models;
+	const resetsAt = Date.now() + 3_600_000;
+	const quotaOf = (remaining: number) => [
+		{
+			provider: "agy",
+			limits: [{ id: "agy:gemini:5h", label: "Gemini", window: "5h", used: 100 - remaining, limit: 100, remaining, unit: "percent", resets_at: resetsAt, status: "ok" }],
+		},
+	];
+	let quotaState = quotaOf(90);
+	const quotaSpy = spyOn(providers, "heldQuota").mockImplementation(() => quotaState);
+	try {
+		cfg.models = { ...savedModels, workers: { model: "agy/gemini-helium", thinking: "high" } };
+		const normalRoutes = workerRoutesOf("agy/gemini-helium:high", undefined, catalog);
+		const normalPlan = agyWorkerRoutePlan("orchestrator", { model: "agy/gemini-4-neon:high", env: {} }, catalog);
+		quotaState = quotaOf(2);
+		const criticalRoutes = workerRoutesOf("agy/gemini-helium:high", undefined, catalog);
+		const criticalPlan = agyWorkerRoutePlan("orchestrator", { model: "agy/gemini-4-neon:high", env: {} }, catalog);
+
+		expect(criticalRoutes.standard.selector).not.toBe(normalRoutes.standard.selector);
+		expect(normalPlan).toBeDefined();
+		expect(criticalPlan).toEqual(normalPlan);
+		expect(criticalPlan?.line).toBe(normalPlan?.line);
+		expect(criticalPlan?.standard).toBe(normalPlan?.standard);
+		expect(criticalPlan?.hard).toBe(normalPlan?.hard);
+		expect(criticalPlan?.allowed).toEqual(normalPlan?.allowed);
+	} finally {
+		quotaSpy.mockRestore();
+		cfg.models = savedModels;
+	}
+});
+
+test("agyDenyReason blocks outbound zele mail/calendar mutations in subagents and cross-workers while allowing reads and orchestrator", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-agy-zele-"));
+	const savedCw = process.env.DOTZ_CROSS_WORKER;
+	try {
+		delete process.env.DOTZ_CROSS_WORKER;
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele mail send --to a@b.com --subject hi" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele --account work mail send --to a@b.com --subject hi" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele --json mail send --to a@b.com --subject hi" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele -v mail reply msg-1" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele --quiet cal delete evt123" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele mail --account a@b.com send --to x@y.com" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele cal --account a@b.com create --title dinner" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "S=send; zele mail $S --to a@b.com" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: 'zele "mail" "send" --to a@b.com' } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele 'mail' 'send' --to a@b.com" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele m\\ail send --to a@b.com" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: 'A=m; zele "${A}ail" send --to a@b.com' } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele -a personal cal create --title dinner" } }, dir, dir, undefined, true)).toContain("irreversible outbound mail or calendar mutations");
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele mail draft --to a@b.com --subject hi" } }, dir, dir, undefined, true)).toBeUndefined();
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele mail list" } }, dir, dir, undefined, true)).toBeUndefined();
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele cal list" } }, dir, dir, undefined, true)).toBeUndefined();
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele mail search resort" } }, dir, dir, undefined, true)).toBeUndefined();
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele cal events --today" } }, dir, dir, undefined, true)).toBeUndefined();
+		// Main orchestrator is allowed (handles owner-approved actions / draft flow)
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele cal create --title approved" } }, dir, dir, undefined, false)).toBeUndefined();
+
+		process.env.DOTZ_CROSS_WORKER = "cw_test";
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "zele mail delete m-1" } }, dir, dir, undefined, false)).toContain("irreversible outbound mail or calendar mutations");
+	} finally {
+		if (savedCw === undefined) delete process.env.DOTZ_CROSS_WORKER;
+		else process.env.DOTZ_CROSS_WORKER = savedCw;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("claude-deny-hook enforces DOTZ_NET_SESSION=1 isolation and outbound zele guard on Claude subagents", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-claude-deny-"));
+	const hookPath = join(import.meta.dir, "claude-deny-hook.ts");
+	const invoke = async (payload: Record<string, unknown>, env: Record<string, string | undefined> = {}) => {
+		const merged: Record<string, string | undefined> = { ...process.env, DOTZ_DIR: dir, ...env };
+		if (env.DOTZ_NET_SESSION === undefined) delete merged.DOTZ_NET_SESSION;
+		if (env.DOTZ_NET_THREAD === undefined) delete merged.DOTZ_NET_THREAD;
+		if (env.DOTZ_CROSS_WORKER === undefined) delete merged.DOTZ_CROSS_WORKER;
+		const proc = Bun.spawn([process.execPath, hookPath], {
+			stdin: new Response(JSON.stringify(payload)),
+			stdout: "pipe",
+			stderr: "pipe",
+			env: merged,
+		});
+		const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+		return { code, stderr };
+	};
+	try {
+		const netBlockedRead = await invoke({ tool_name: "Read", tool_input: { file_path: "/etc/passwd" } }, { DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1" });
+		expect(netBlockedRead.code).toBe(2);
+		expect(netBlockedRead.stderr).toContain("DOTZ_NET_SESSION=1");
+
+		const netBlockedThreads = await invoke({ tool_name: "mcp__dotz__dotz_network", tool_input: { action: "threads", threadId: "thr_1" } }, { DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1" });
+		expect(netBlockedThreads.code).toBe(2);
+
+		const netAllowedReply = await invoke({ tool_name: "mcp__dotz__dotz_network", tool_input: { action: "reply", threadId: "thr_1", text: "ok" } }, { DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1" });
+		expect(netAllowedReply.code).toBe(0);
+
+		const subBlockedFlags = await invoke({ tool_name: "Bash", agent_id: "agent-1", tool_input: { command: "zele --json mail send --to a@b.com" } });
+		expect(subBlockedFlags.code).toBe(2);
+		expect(subBlockedFlags.stderr).toContain("irreversible outbound mail or calendar mutations");
+
+		const subBlockedMid = await invoke({ tool_name: "Bash", transcript_path: "/tmp/proj/subagents/agent-2.jsonl", tool_input: { command: "zele mail --account a@b.com send --to x@y.com" } });
+		expect(subBlockedMid.code).toBe(2);
+
+		const subBlockedVar = await invoke({ tool_name: "Bash", agent_id: "agent-1", tool_input: { command: "S=send; zele mail $S" } });
+		expect(subBlockedVar.code).toBe(2);
+
+		const subAllowedRead = await invoke({ tool_name: "Bash", agent_id: "agent-1", tool_input: { command: "zele mail list" } });
+		expect(subAllowedRead.code).toBe(0);
+
+		const mainAllowed = await invoke({ tool_name: "Bash", tool_input: { command: "zele cal create --title approved" } });
+		expect(mainAllowed.code).toBe(0);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("readDeltaLines never resets on >128KB normal growth and preserves pollSubagentTranscript and scanParentTranscript state", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-delta-growth-"));
+	try {
+		const subFile = join(dir, "sub-grow.jsonl");
+		const firstLine = JSON.stringify({ type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: sess-1/task_bg" });
+		writeFileSync(subFile, `${firstLine}\n`);
+		const tracked: TrackedSubagent = { id: "s-grow", transcript: subFile, status: "running" };
+		pollSubagentTranscript(tracked, false, 260_000);
+		expect(tracked.pollState?.openTasks.has("sess-1/task_bg")).toBe(true);
+		const off1 = tracked.pollState!.offset;
+
+		const bigPayload = "x".repeat(40_000);
+		const growthLines = [
+			JSON.stringify({ type: "GENERIC", status: "DONE", content: bigPayload }),
+			JSON.stringify({ type: "GENERIC", status: "DONE", content: bigPayload }),
+			JSON.stringify({ type: "GENERIC", status: "DONE", content: bigPayload }),
+			JSON.stringify({ type: "GENERIC", status: "DONE", content: bigPayload }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "waiting for bg" }),
+		];
+		appendFileSync(subFile, `${growthLines.join("\n")}\n`);
+		const delta = readDeltaLines(subFile, off1, 131_072)!;
+		expect(delta.reset).toBe(false);
+		expect(delta.lines).toHaveLength(growthLines.length);
+
+		const patch = pollSubagentTranscript(tracked, false, 260_000);
+		expect(patch).toBeUndefined();
+		expect(tracked.pollState?.openTasks.has("sess-1/task_bg")).toBe(true);
+		expect(tracked.status).toBe("running");
+
+		const parentFile = join(dir, "parent-grow.jsonl");
+		const convId = "44444444-4444-4444-4444-444444444444";
+		const pState: ParentSubState = { replied: new Set(), aborted: new Set() };
+		writeFileSync(parentFile, `${JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created the following subagent:\n{"conversationId":"${convId}"}` })}\n`);
+		const ps1 = scanParentTranscript(parentFile, pState.stamp, pState)!;
+		pState.stamp = ps1.stamp;
+		expect(pState.seen?.has(convId)).toBe(true);
+		expect(pState.live?.has(convId)).toBe(true);
+
+		const hugeParentLines = Array.from({ length: 8 }, () => JSON.stringify({ type: "GENERIC", status: "DONE", content: bigPayload }));
+		hugeParentLines.push(JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${convId} content=finished` }));
+		appendFileSync(parentFile, `${hugeParentLines.join("\n")}\n`);
+		const ps2 = scanParentTranscript(parentFile, pState.stamp, pState)!;
+		expect(ps2.replied.has(convId)).toBe(true);
+		expect(pState.seen?.has(convId)).toBe(true);
+		expect(pState.live?.has(convId)).toBe(false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

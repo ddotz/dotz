@@ -36,9 +36,10 @@ import { callRules, expandCellVars, OMO_PROJECTS, readPaths, workerTrail } from 
 import { dataDir, expensiveMatch, type GuardConfig, GUARD_DEFAULTS, installedOriginal, isMain, loadGuardConfig, loadLookupModel, logOnce, omoProviderName, payloadHolding, stateDir, statePath as stateFile, SUB_COMPACT_STOP, SUB_COMPACT_WRAP_UP } from "./guard-config.ts";
 import { debug } from "./guard-debug.ts";
 import { BUDGET_MARKER, budgetLine as briefBudgetLine, checkOmoTaskInput as briefCheckOmoTask, checkTaskInput as briefCheckTask, checkoutRoots, gitTop, isOmoTaskInput, livePin, LOOKUP_PIN, ownWorkerPin, pinOmoTaskModel, shouldIsolate, addProjectFooter } from "./guard-brief.ts";
-export { addProjectFooter, FOLDER_RULES_MARKER, livePin, LOOKUP_PIN, ownWorkerPin, pinOmoTaskModel, PROJECT_MARKER, projectFooter, relativizeRoots, shouldIsolate } from "./guard-brief.ts";
+export { addProjectFooter, FOLDER_RULES_MARKER, isNonCodingMissionBrief, livePin, LOOKUP_PIN, NON_CODING_MARKER, nonCodingMissionFooter, ownWorkerPin, pinOmoTaskModel, PROJECT_MARKER, projectFooter, relativizeRoots, shouldIsolate } from "./guard-brief.ts";
 import { applyDirsOf, GIT_APPLY, GIT_APPLY_NAMED, GIT_APPLY_RE, patchIsApplied, patchLanded } from "./guard-patches.ts";
 import { createLongGuard, deletionBlock } from "./guard-long.ts";
+import { OUTBOUND_ZELE_MUTATION_RE } from "./guard-net.ts";
 import { createRepeatGuard, type RepeatCtx, type RepeatEvent } from "./guard-repeat.ts";
 import { dotzCallBlock, installDotzGate, installDotzRules, netSessionBlock, subagentCallBlock, type WorkerRunning } from "./guard-dotz.ts";
 import { assignRoutes, readRoutes, sessionFileOf } from "./worker-route.ts";
@@ -64,6 +65,7 @@ const EXTERNAL_COMMANDS: [RegExp, string][] = [
 	[/\bcurl\b(?![^|;&]*(localhost|127\.0\.0\.1))[^|;&]*(-X\s*(POST|PUT|PATCH|DELETE)\b|--data\b|\s-d\s|--form\b|-F\s)/i, "outbound HTTP write"],
 	[/\b(ssh|scp|rsync)\s+(?!-V\b)[^|;&]*\S+:/, "remote host"],
 	[/\bssh\s+(-\S+\s+)*[A-Za-z0-9._-]+(\s|$)/, "remote host"],
+	[OUTBOUND_ZELE_MUTATION_RE, "outbound mail/calendar mutation"],
 ];
 
 // `extra`: the owner's own patterns (`guard.external_commands`), regex sources matched case-insensitively.
@@ -560,8 +562,8 @@ export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): 
 			debug({ phase: "deletion-block", agent: ctx?.agent?.id });
 			return { block: true, reason: removal };
 		}
-		if (ctx?.agent?.kind === "sub" && tool === "bash") {
-			const kind = externalAction(expandShellVars(String(event?.input?.command ?? "")));
+		if (ctx?.agent?.kind === "sub" && (tool === "bash" || tool === "eval")) {
+			const kind = externalAction(expandShellVars(shellText(event?.input)));
 			if (kind) {
 				debug({ phase: "sub-external-block", agent: ctx.agent.id, kind });
 				return { block: true, reason: `orchestrator-guard: workers do not run external-impact commands (${kind}). Finish the rest of the task, and list the exact command under "External actions needed" in your final answer; the orchestrator decides whether to run it.` };

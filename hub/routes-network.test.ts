@@ -1,11 +1,31 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRelayHandler } from "../extras/cf-net-relay/worker.ts";
+import { cfg } from "./config.ts";
+import { setQuickTunnelForTest, stopQuickTunnel } from "./net-auto-tunnel.ts";
+import { loadNetSettings, resolveEffectiveNetSettings, saveNetSettings } from "./net-contacts.ts";
+import { makeRoute } from "./routes.ts";
 import { loadOrCreateIdentity, sealEnvelope } from "./net-crypto.ts";
-import { createRateLimiter } from "./net-transport.ts";
-import { routeNetworkOwner, routeNetworkPublic, type NetworkRouteDeps } from "./routes-network.ts";
+import {
+	checkRelayProvisionStatus,
+	parseWorkersDevUrl,
+	provisionUserRelay,
+	startWranglerLogin,
+	stopRelayLogin,
+} from "./net-relay-provision.ts";
+import { createRateLimiter, startNetworkBackgroundSync } from "./net-transport.ts";
+import {
+	createRelayEnvelopeHandler,
+	deliverA2AProposalForSpace,
+	installNetworkAutoHeal,
+	routeNetworkOwner,
+	routeNetworkPublic,
+	type NetworkRouteDeps,
+} from "./routes-network.ts";
+import { advance } from "./runtime/test-clock.ts";
+import { writeSecretFile } from "./secretbox.ts";
 
 const OWNER_TOKEN = "test-owner-secret";
 const AGENT_TOKEN = "test-agent-secret";
@@ -374,31 +394,122 @@ test("2-node E2E: invite -> direct approve -> verify -> A2A thread -> owner-only
 	}
 });
 
-test("routeNetworkPublic enforces cf-connecting-ip and separate per-sender rate-limit buckets", async () => {
-	const node = startNode("RL", {
-		rateLimiter: createRateLimiter(10),
-		senderRateLimiter: createRateLimiter(2),
+test("routeNetworkPublic gates cf-connecting-ip by host, uses x-forwarded-for on loopback, applies senderRate post-auth, and enforces Slowloris read timeout", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("RLAlice", {
+		rateLimiter: createRateLimiter(20),
+		senderRateLimiter: createRateLimiter(3),
+		remoteKey: "127.0.0.1",
+		readTimeoutMs: 30,
 	});
+	const bob = startNode("RLBob");
 	try {
-		const body = JSON.stringify({ v: 1, envelopeId: "e1", from: "dotz:aaaaaaaaaaaaaaaa" });
-		for (let i = 0; i < 2; i++) {
-			const r = await fetch(`${node.baseUrl}/api/net/inbox`, {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const inv = await alice.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+		await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv.data.code }) });
+		const bobId = (await bob.ownerCall("/api/network/me")).data.identity.userId as string;
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, { method: "POST", body: "{}" });
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir, "RLAlice");
+		const bobIdent = loadOrCreateIdentity(bob.dataDir, "RLBob");
+
+		const spoofBody = JSON.stringify({ v: 1, envelopeId: "spoof", from: bobId, to: aliceIdent.userId });
+		for (let i = 0; i < 4; i++) {
+			const r = await fetch(`${alice.baseUrl}/api/net/inbox`, {
 				method: "POST",
-				headers: { "content-type": "application/json", "cf-connecting-ip": `198.51.100.${i + 1}` },
-				body,
+				headers: { "content-type": "application/json", "x-forwarded-for": `198.51.100.${i + 1}` },
+				body: spoofBody,
 				signal: AbortSignal.timeout(5000),
 			});
 			expect(r.status).not.toBe(429);
 		}
-		const limitedSender = await fetch(`${node.baseUrl}/api/net/inbox`, {
+
+		for (let i = 0; i < 2; i++) {
+			const signed = sealEnvelope({ sender: bobIdent, recipientUserId: aliceIdent.userId, recipientKxPub: aliceIdent.kxPub, kind: "ping", payload: { i } });
+			const r = await fetch(`${alice.baseUrl}/api/net/inbox`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-forwarded-for": `198.51.100.${20 + i}` },
+				body: JSON.stringify(signed),
+				signal: AbortSignal.timeout(5000),
+			});
+			expect(r.status).toBe(200);
+		}
+		const thirdSigned = sealEnvelope({ sender: bobIdent, recipientUserId: aliceIdent.userId, recipientKxPub: aliceIdent.kxPub, kind: "ping", payload: { i: 3 } });
+		const limitedSender = await fetch(`${alice.baseUrl}/api/net/inbox`, {
 			method: "POST",
-			headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.99" },
-			body,
+			headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.99" },
+			body: JSON.stringify(thirdSigned),
 			signal: AbortSignal.timeout(5000),
 		});
 		expect(limitedSender.status).toBe(429);
+
+		const directRate = createRateLimiter(1);
+		const dirTmp = mkdtempSync(join(tmpdir(), "dotz-rl-ip-"));
+		try {
+			const nonCf1 = await routeNetworkPublic(
+				new Request("https://node.tail123.ts.net/api/net/inbox", {
+					method: "POST",
+					headers: { host: "node.tail123.ts.net", "content-type": "application/json", "cf-connecting-ip": "1.1.1.1" },
+					body: "{}",
+				}),
+				new URL("https://node.tail123.ts.net/api/net/inbox"),
+				{ dataDir: dirTmp, broadcast: () => undefined, rateLimiter: directRate, remoteKey: "127.0.0.1" },
+			);
+			expect(nonCf1?.status).not.toBe(429);
+			const nonCf2 = await routeNetworkPublic(
+				new Request("https://node.tail123.ts.net/api/net/inbox", {
+					method: "POST",
+					headers: { host: "node.tail123.ts.net", "content-type": "application/json", "cf-connecting-ip": "2.2.2.2" },
+					body: "{}",
+				}),
+				new URL("https://node.tail123.ts.net/api/net/inbox"),
+				{ dataDir: dirTmp, broadcast: () => undefined, rateLimiter: directRate, remoteKey: "127.0.0.1" },
+			);
+			expect(nonCf2?.status).toBe(429);
+
+			setQuickTunnelForTest("https://rl-qt-1111.trycloudflare.com");
+			const cfRate = createRateLimiter(1);
+			for (const ip of ["203.0.113.10", "203.0.113.11"]) {
+				const cfRes = await routeNetworkPublic(
+					new Request("https://rl-qt-1111.trycloudflare.com/api/net/inbox", {
+						method: "POST",
+						headers: { host: "rl-qt-1111.trycloudflare.com", "content-type": "application/json", "cf-connecting-ip": ip },
+						body: "{}",
+					}),
+					new URL("https://rl-qt-1111.trycloudflare.com/api/net/inbox"),
+					{ dataDir: dirTmp, broadcast: () => undefined, rateLimiter: cfRate, remoteKey: "127.0.0.1" },
+				);
+				expect(cfRes?.status).not.toBe(429);
+			}
+
+			const hangingStream = new ReadableStream<Uint8Array>({
+				start(ctrl) {
+					ctrl.enqueue(new TextEncoder().encode('{"partial":'));
+				},
+			});
+			const slowPromise = routeNetworkPublic(
+				new Request("https://rl-qt-1111.trycloudflare.com/api/net/inbox", {
+					method: "POST",
+					headers: { host: "rl-qt-1111.trycloudflare.com", "content-type": "application/json", "cf-connecting-ip": "203.0.113.88" },
+					body: hangingStream,
+				}),
+				new URL("https://rl-qt-1111.trycloudflare.com/api/net/inbox"),
+				{ dataDir: dirTmp, broadcast: () => undefined, readTimeoutMs: 25, remoteKey: "127.0.0.1" },
+			);
+			await advance(30);
+			const slowRes = await slowPromise;
+			expect(slowRes?.status).toBe(408);
+		} finally {
+			await stopQuickTunnel();
+			rmSync(dirTmp, { recursive: true, force: true });
+		}
 	} finally {
-		node.cleanup();
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}
 });
 
@@ -448,6 +559,773 @@ test("contact mutations emit net_event and thread SSE broadcasts cap entries at 
 	} finally {
 		alice.cleanup();
 		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("relay provisioning helpers: status detection, URL parsing, auth-required 412, secret token deploy, and test-safe login", async () => {
+	const homeDir = mkdtempSync(join(tmpdir(), "dotz-cf-home-"));
+	const dataDir = mkdtempSync(join(tmpdir(), "dotz-cf-data-"));
+	try {
+		expect(parseWorkersDevUrl("Published dotz-net-relay\n  https://dotz-net-relay.demo-acct.workers.dev\n")).toBe(
+			"https://dotz-net-relay.demo-acct.workers.dev",
+		);
+		expect(parseWorkersDevUrl("http://dotz-net-relay.demo-acct.workers.dev")).toBeUndefined();
+		expect(parseWorkersDevUrl("https://evil.example.com")).toBeUndefined();
+
+		const noAuth = checkRelayProvisionStatus({ dataDir, homeDir, env: {}, which: bin => (bin === "bunx" ? "/usr/bin/bunx" : null) });
+		expect(noAuth).toEqual({ available: true, authenticated: false, authSource: "none" });
+
+		const unauthedRes = await provisionUserRelay({
+			dataDir,
+			homeDir,
+			env: {},
+			which: bin => (bin === "bunx" ? "/usr/bin/bunx" : null),
+		});
+		expect(unauthedRes.ok).toBe(false);
+		if (!unauthedRes.ok) {
+			expect(unauthedRes.status).toBe(412);
+			expect(unauthedRes.code).toBe("cf_auth_required");
+			expect(unauthedRes.loginHint).toBe("bunx wrangler login");
+		}
+
+		mkdirSync(join(dataDir, "secrets"), { recursive: true });
+		writeFileSync(join(dataDir, "secrets", "cloudflare"), JSON.stringify({ code: "cf-synthetic-token" }));
+		const secretStatus = checkRelayProvisionStatus({ dataDir, homeDir, env: {}, which: bin => (bin === "wrangler" ? "/usr/bin/wrangler" : null) });
+		expect(secretStatus).toEqual({ available: true, authenticated: true, authSource: "secret" });
+
+		let seenToken = "";
+		let seenArgv: readonly string[] = [];
+		const okRes = await provisionUserRelay({
+			dataDir,
+			homeDir,
+			env: {},
+			which: bin => (bin === "wrangler" ? "/usr/bin/wrangler" : null),
+			run: async (argv, _limitMs, opts) => {
+				seenArgv = argv;
+				seenToken = opts?.env?.CLOUDFLARE_API_TOKEN ?? "";
+				return { code: 0, stdout: "Deployed dotz-net-relay\nhttps://dotz-net-relay.demo-user.workers.dev\n", stderr: "", timedOut: false };
+			},
+		});
+		expect(seenArgv).toEqual(["wrangler", "deploy"]);
+		expect(seenToken).toBe("cf-synthetic-token");
+		expect(okRes.ok).toBe(true);
+		if (okRes.ok) {
+			expect(okRes.relayUrl).toBe("https://dotz-net-relay.demo-user.workers.dev");
+			expect(okRes.effective.effectiveRelayUrl).toBe("https://dotz-net-relay.demo-user.workers.dev");
+			expect(okRes.effective.relaySource).toBe("auto");
+			expect(okRes.effective.ready).toBe(true);
+		}
+
+		mkdirSync(join(homeDir, ".wrangler", "config"), { recursive: true });
+		writeFileSync(join(homeDir, ".wrangler", "config", "default.toml"), 'oauth_token = "wrangler-demo-oauth"\n');
+		const oauthDir = mkdtempSync(join(tmpdir(), "dotz-cf-oauth-"));
+		try {
+			const oauthStatus = checkRelayProvisionStatus({ dataDir: oauthDir, homeDir, env: {}, which: bin => (bin === "bunx" ? "/usr/bin/bunx" : null) });
+			expect(oauthStatus).toEqual({ available: true, authenticated: true, authSource: "wrangler" });
+		} finally {
+			rmSync(oauthDir, { recursive: true, force: true });
+		}
+
+		const loginRes = await startWranglerLogin({ env: { NODE_ENV: "test" } });
+		expect(loginRes).toEqual({ ok: true, status: 200, started: false, loginHint: "bunx wrangler login" });
+	} finally {
+		rmSync(homeDir, { recursive: true, force: true });
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("routes: /api/network/me effective & relayProvision, owner-only provision/login routes, and zero-config peer relay accept", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+	const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+	let aliceRelayChanges = 0;
+	let bobRelayChanges = 0;
+	let allowProvision = false;
+
+	const alice = startNode("AliceZero", {
+		onRelayChanged: () => {
+			aliceRelayChanges++;
+		},
+		relayProvisioner: {
+			status: () => ({ available: true, authenticated: allowProvision, authSource: allowProvision ? "wrangler" : "none" }),
+			provision: async dataDir => {
+				if (!allowProvision) {
+					return { ok: false, status: 412, code: "cf_auth_required", error: "Cloudflare 계정에 먼저 로그인해 주세요", loginHint: "bunx wrangler login" };
+				}
+				const settings = saveNetSettings(dataDir, { relayUrl, relayOrigin: "auto" });
+				return { ok: true, status: 200, relayUrl, settings, effective: resolveEffectiveNetSettings(dataDir) };
+			},
+			login: async () => ({ ok: true, status: 200, started: true, loginHint: "bunx wrangler login" }),
+		},
+	});
+	const bob = startNode("BobZero", {
+		onRelayChanged: () => {
+			bobRelayChanges++;
+		},
+	});
+
+	try {
+		const meBefore = await alice.ownerCall("/api/network/me");
+		expect(meBefore.status).toBe(200);
+		expect(meBefore.data.effective.ready).toBe(false);
+		expect(meBefore.data.readiness.ready).toBe(false);
+		expect(meBefore.data.readiness.method).toBe("none");
+		expect(meBefore.data.relayProvision).toEqual({ available: true, authenticated: false, authSource: "none" });
+
+		const agentProv = await alice.agentCall("/api/network/relay/provision", { method: "POST", body: "{}" });
+		expect(agentProv.status).toBe(403);
+		expect(agentProv.data.code).toBe("owner_only");
+
+		const agentLogin = await alice.agentCall("/api/network/relay/login", { method: "POST", body: "{}" });
+		expect(agentLogin.status).toBe(403);
+		expect(agentLogin.data.code).toBe("owner_only");
+
+		const prov412 = await alice.ownerCall("/api/network/relay/provision", { method: "POST", body: "{}" });
+		expect(prov412.status).toBe(412);
+		expect(prov412.data.code).toBe("cf_auth_required");
+		expect(prov412.data.loginHint).toBe("bunx wrangler login");
+
+		const ownerLogin = await alice.ownerCall("/api/network/relay/login", { method: "POST", body: "{}" });
+		expect(ownerLogin.status).toBe(200);
+		expect(ownerLogin.data.started).toBe(true);
+
+		allowProvision = true;
+		const provOk = await alice.ownerCall("/api/network/relay/provision", { method: "POST", body: "{}" });
+		expect(provOk.status).toBe(200);
+		expect(provOk.data.ok).toBe(true);
+		expect(provOk.data.relayUrl).toBe(relayUrl);
+		expect(provOk.data.effective.ready).toBe(true);
+		expect(provOk.data.effective.relaySource).toBe("auto");
+		expect(aliceRelayChanges).toBe(1);
+		expect(alice.events.some((e: any) => e.kind === "net_event" && e.event === "settings_updated")).toBe(true);
+
+		const inv = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "릴레이 전용" }) });
+		expect(inv.status).toBe(201);
+		expect(inv.data.invite.profile.endpoints.relayUrl).toBe(relayUrl);
+
+		const pastedMsg = `안녕! dotz 초대 보내요:\n${inv.data.code}\n여기에 붙여넣어줘`;
+		const bobAcc = await bob.ownerCall("/api/network/invites/accept", {
+			method: "POST",
+			body: JSON.stringify({ code: pastedMsg }),
+		});
+		expect(bobAcc.status).toBe(201);
+		expect(bobAcc.data.delivery).toEqual({ ok: true, via: "relay" });
+		expect(bobRelayChanges).toBe(1);
+
+		const bobMe = await bob.ownerCall("/api/network/me");
+		expect(bobMe.data.effective.effectiveRelayUrl).toBe(relayUrl);
+		expect(bobMe.data.effective.relaySource).toBe("auto");
+
+		const alicePull = await alice.ownerCall("/api/network/relay/pull", { method: "POST", body: "{}" });
+		expect(alicePull.status).toBe(200);
+		expect(alicePull.data.pulled).toBe(1);
+
+		const bobId = bobMe.data.identity.userId as string;
+		const approve = await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, {
+			method: "POST",
+			body: JSON.stringify({ policy: { preset: "friend" } }),
+		});
+		expect(approve.status).toBe(200);
+		expect(approve.data.delivery).toEqual({ ok: true, via: "relay" });
+
+		const bobPull = await bob.ownerCall("/api/network/relay/pull", { method: "POST", body: "{}" });
+		expect(bobPull.status).toBe(200);
+		expect(bobPull.data.pulled).toBe(1);
+
+		const bobContacts = await bob.ownerCall("/api/network/contacts");
+		expect(bobContacts.data.items[0].status).toBe("active");
+	} finally {
+		relayServer.stop(true);
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("POST /api/network/connect/auto (owner-only) & invite qrSvg/shareText", async () => {
+	const node = startNode("AutoUser", {
+		autoConnector: async () => {
+			setQuickTunnelForTest("https://bright-oak-4242.trycloudflare.com");
+			return {
+				ok: true,
+				status: 200,
+				url: "https://bright-oak-4242.trycloudflare.com",
+				method: "quick_tunnel",
+			};
+		},
+	});
+	try {
+		const agentRes = await node.agentCall("/api/network/connect/auto", { method: "POST", body: "{}" });
+		expect(agentRes.status).toBe(403);
+		expect(agentRes.data.code).toBe("owner_only");
+
+		const ownerRes = await node.ownerCall("/api/network/connect/auto", { method: "POST", body: "{}" });
+		expect(ownerRes.status).toBe(200);
+		expect(ownerRes.data.ok).toBe(true);
+		expect(ownerRes.data.method).toBe("quick_tunnel");
+		expect(ownerRes.data.directUrl).toBe("https://bright-oak-4242.trycloudflare.com");
+		expect(ownerRes.data.effective.ready).toBe(true);
+		expect(ownerRes.data.effective.effectiveDirectUrl).toBe("https://bright-oak-4242.trycloudflare.com");
+		expect(node.events.some((e: any) => e.kind === "net_event" && e.event === "settings_updated")).toBe(true);
+
+		const invRes = await node.ownerCall("/api/network/invites", {
+			method: "POST",
+			body: JSON.stringify({ note: "QR 테스트" }),
+		});
+		expect(invRes.status).toBe(201);
+		expect(typeof invRes.data.qrSvg).toBe("string");
+		expect(invRes.data.qrSvg.startsWith("<svg ")).toBe(true);
+		expect(typeof invRes.data.shareText).toBe("string");
+		expect(invRes.data.shareText).toContain(invRes.data.code);
+		expect(invRes.data.shareText).toContain("QR 테스트");
+	} finally {
+		await stopQuickTunnel();
+		node.cleanup();
+	}
+});
+
+test("security isolation: Quick Tunnel headers allow /api/net/* only and block all owner routes without auth", async () => {
+	const route = makeRoute({
+		tailnetName: async () => "demo.tail0001.ts.net",
+		busyNow: () => [],
+		restartGateway: () => "",
+		restartGatewayNow: () => "",
+	});
+	const fakeSrv = {
+		port: 7420,
+		requestIP: () => ({ address: "127.0.0.1", family: "IPv4", port: 54321 }),
+	} as any;
+	setQuickTunnelForTest("https://iso-check-9999.trycloudflare.com");
+	const cfHeaders = {
+		"cf-ray": "9999aaaa-ICN",
+		"cf-connecting-ip": "203.0.113.42",
+		"x-forwarded-for": "203.0.113.42",
+	};
+	try {
+		const netInbox = await route(
+			new Request("http://iso-check-9999.trycloudflare.com/api/net/inbox", {
+				method: "POST",
+				headers: { host: "iso-check-9999.trycloudflare.com", "content-type": "application/json", ...cfHeaders },
+				body: JSON.stringify({ v: 1, envelopeId: "probe", from: "dotz:aaaaaaaaaaaaaaaa" }),
+			}),
+			fakeSrv,
+		);
+		expect(netInbox.headers.get("x-dotz-net")).toBe("1");
+		expect(netInbox.status).toBe(403);
+
+		const netAccept = await route(
+			new Request("http://iso-check-9999.trycloudflare.com/api/net/invite/accept", {
+				method: "POST",
+				headers: { host: "iso-check-9999.trycloudflare.com", "content-type": "application/json", ...cfHeaders },
+				body: JSON.stringify({ v: 1 }),
+			}),
+			fakeSrv,
+		);
+		expect(netAccept.headers.get("x-dotz-net")).toBe("1");
+		expect(netAccept.status).toBe(400);
+
+		for (const blockedPath of ["/", "/api/state", "/api/network/me", "/api/spaces", "/api/peer-info", "/local-login"]) {
+			const viaTunnelHost = await route(
+				new Request(`http://iso-check-9999.trycloudflare.com${blockedPath}`, {
+					method: "GET",
+					headers: { host: "iso-check-9999.trycloudflare.com", ...cfHeaders },
+				}),
+				fakeSrv,
+			);
+			expect([401, 403]).toContain(viaTunnelHost.status);
+		}
+
+		for (const ownerPath of ["/", "/api/state", "/api/network/me", "/api/spaces"]) {
+			const spoofedLoopback = await route(
+				new Request(`http://127.0.0.1:7420${ownerPath}`, {
+					method: "GET",
+					headers: { host: "127.0.0.1:7420", ...cfHeaders },
+				}),
+				fakeSrv,
+			);
+			expect([401, 403]).toContain(spoofedLoopback.status);
+		}
+	} finally {
+		await stopQuickTunnel();
+	}
+});
+
+test("POST /api/network/connect/auto self-heals peers via endpoint_update and GET /api/network/me exposes readiness + POST /api/network/mesh/pull", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	let onAliceUpdated!: () => void;
+	const aliceUpdated = new Promise<void>(resolve => {
+		onAliceUpdated = resolve;
+	});
+	const alice = startNode("AliceAutoHeal", {
+		broadcast: ev => {
+			if ((ev as any)?.event === "contact_updated") onAliceUpdated();
+		},
+	});
+	const newUrl = "https://self-heal-9001.trycloudflare.com";
+	const bob = startNode("BobAutoHeal", {
+		autoConnector: async () => {
+			setQuickTunnelForTest(newUrl);
+			return { ok: true, status: 200, url: newUrl, method: "quick_tunnel" };
+		},
+	});
+
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const inv = await alice.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+		await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv.data.code }) });
+		const bobId = (await bob.ownerCall("/api/network/me")).data.identity.userId as string;
+		const aliceId = (await alice.ownerCall("/api/network/me")).data.identity.userId as string;
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, {
+			method: "POST",
+			body: JSON.stringify({ policy: { preset: "family" } }),
+		});
+		await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/policy`, {
+			method: "PATCH",
+			body: JSON.stringify({ preset: "family" }),
+		});
+
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: "" }) });
+		const meMesh = await bob.ownerCall("/api/network/me");
+		expect(meMesh.status).toBe(200);
+		expect(meMesh.data.readiness).toMatchObject({ ready: true, method: "mesh", hasMeshHelper: true });
+
+		const autoRes = await bob.ownerCall("/api/network/connect/auto", { method: "POST", body: "{}" });
+		expect(autoRes.status).toBe(200);
+		await Promise.race([
+			aliceUpdated,
+			new Promise<never>((_, reject) => {
+				const t = setTimeout(() => reject(new Error("endpoint_update not received")), 4000);
+				t.unref?.();
+			}),
+		]);
+
+		const aliceContacts = await alice.ownerCall("/api/network/contacts");
+		expect(aliceContacts.data.items[0].endpoints.directUrl).toBe(newUrl);
+
+		const meQuick = await bob.ownerCall("/api/network/me");
+		expect(meQuick.data.readiness).toMatchObject({ ready: true, method: "quick_tunnel", hasMeshHelper: true });
+
+		const meshPull = await bob.ownerCall("/api/network/mesh/pull", { method: "POST", body: "{}" });
+		expect(meshPull.status).toBe(200);
+		expect(meshPull.data).toMatchObject({ ok: true, helpersContacted: 1, pulled: 0, processed: 0, errors: [] });
+	} finally {
+		await stopQuickTunnel();
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("deliverA2AProposalForSpace seals and delivers a2a_proposal over Direct, Mesh, and Relay", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("AliceSpaceProp");
+	const bob = startNode("BobSpaceProp");
+	const carol = startNode("CarolSpaceProp");
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+
+	try {
+		const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		await carol.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: carol.baseUrl }) });
+
+		const invAB = await alice.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+		await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: invAB.data.code }) });
+		const bobId = (await bob.ownerCall("/api/network/me")).data.identity.userId as string;
+		const aliceId = (await alice.ownerCall("/api/network/me")).data.identity.userId as string;
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, { method: "POST", body: JSON.stringify({ policy: { preset: "friend" } }) });
+
+		const directRes = await deliverA2AProposalForSpace({
+			dataDir: alice.dataDir,
+			defaultName: "AliceSpaceProp",
+			broadcast: () => undefined,
+			contactId: bobId,
+			kind: "a2a_proposal",
+			payload: { threadId: "sp-direct-1", topic: "주말 캠핑", text: "토요일 출발 어때요?" },
+			allowLoopback: true,
+		});
+		expect(directRes).toEqual({ ok: true, via: "direct" });
+		const bobThreads1 = (await bob.ownerCall("/api/network/threads")).data.items as Array<{ id: string; entries: Array<{ text: string; kind: string }> }>;
+		expect(bobThreads1.some(t => t.id === "sp-direct-1" && t.entries[0]?.kind === "proposal" && t.entries[0]?.text === "토요일 출발 어때요?")).toBe(true);
+
+		const invCA = await carol.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+		await alice.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: invCA.data.code }) });
+		await carol.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/approve`, { method: "POST", body: JSON.stringify({ policy: { preset: "family" } }) });
+		const carolId = (await carol.ownerCall("/api/network/me")).data.identity.userId as string;
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(carolId)}/policy`, { method: "PATCH", body: JSON.stringify({ preset: "family" }) });
+
+		const invCB = await carol.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+		await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: invCB.data.code }) });
+		await carol.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, { method: "POST", body: JSON.stringify({ policy: { preset: "family" } }) });
+		await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(carolId)}/policy`, { method: "PATCH", body: JSON.stringify({ preset: "family" }) });
+
+		const contactsPath = join(alice.dataDir, "network", "contacts.json");
+		const aliceContacts = JSON.parse(readFileSync(contactsPath, "utf8")) as Array<{ userId: string; endpoints: { directUrl?: string; relayUrl?: string } }>;
+		for (const c of aliceContacts) {
+			if (c.userId === bobId) c.endpoints = { directUrl: "http://127.0.0.1:1" };
+		}
+		writeFileSync(contactsPath, JSON.stringify(aliceContacts, null, 2));
+
+		const meshRes = await deliverA2AProposalForSpace({
+			dataDir: alice.dataDir,
+			defaultName: "AliceSpaceProp",
+			broadcast: () => undefined,
+			contactId: bobId,
+			kind: "a2a_proposal",
+			payload: { threadId: "sp-mesh-2", topic: "장보기 공유", text: "우유랑 계란 같이 살까요?" },
+			allowLoopback: true,
+		});
+		expect(meshRes).toEqual({ ok: true, via: "mesh", helperId: carolId });
+
+		const bgBob = startNetworkBackgroundSync({
+			dataDir: bob.dataDir,
+			defaultName: "BobSpaceProp",
+			getRelayUrl: () => undefined,
+			onEnvelope: createRelayEnvelopeHandler({ dataDir: bob.dataDir, defaultName: "BobSpaceProp", broadcast: () => undefined }),
+			minPollMs: 60_000,
+			allowLoopback: true,
+		});
+		await bgBob.triggerNow();
+		bgBob.stop();
+		const bobThreads2 = (await bob.ownerCall("/api/network/threads")).data.items as Array<{ id: string; entries: Array<{ text: string; kind: string }> }>;
+		expect(bobThreads2.some(t => t.id === "sp-mesh-2" && t.entries[0]?.text === "우유랑 계란 같이 살까요?")).toBe(true);
+
+		saveNetSettings(alice.dataDir, { relayUrl });
+		saveNetSettings(bob.dataDir, { relayUrl });
+		const relayRes = await deliverA2AProposalForSpace({
+			dataDir: alice.dataDir,
+			defaultName: "AliceSpaceProp",
+			broadcast: () => undefined,
+			contactId: bobId,
+			kind: "a2a_proposal",
+			payload: { threadId: "sp-relay-3", topic: "일정 제안", text: "화요일 오후 3시 어때요?" },
+			allowLoopback: true,
+		});
+		expect(relayRes).toEqual({ ok: true, via: "relay" });
+
+		const pullRes = await bob.ownerCall("/api/network/relay/pull", { method: "POST", body: "{}" });
+		expect(pullRes.status).toBe(200);
+		expect(pullRes.data.pulled).toBe(1);
+		const bobThreads3 = (await bob.ownerCall("/api/network/threads")).data.items as Array<{ id: string; entries: Array<{ text: string; kind: string }> }>;
+		expect(bobThreads3.some(t => t.id === "sp-relay-3" && t.entries[0]?.kind === "proposal" && t.entries[0]?.text === "화요일 오후 3시 어때요?")).toBe(true);
+	} finally {
+		relayServer.stop(true);
+		alice.cleanup();
+		bob.cleanup();
+		carol.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("security & reliability hardening: agent guards, QR overflow, replay retry, peerRelayUrl clearing, autoTunnel opt-in, sealed CF secret, and stopRelayLogin", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const ledgerWrites: unknown[] = [];
+	const alice = startNode("HardAlice", {
+		addLedgerItem: item => { ledgerWrites.push(item); return { id: "x" } as any; },
+	});
+	const bob = startNode("HardBob", {
+		autoConnector: async opts => {
+			if (opts.entryCheckDisabled) return { ok: false, status: 403, code: "entry_check_disabled", error: "blocked" };
+			setQuickTunnelForTest("https://hard-optin-4444.trycloudflare.com");
+			return { ok: true, status: 200, url: "https://hard-optin-4444.trycloudflare.com", method: "quick_tunnel" };
+		},
+	});
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+	const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+	const homeDir = mkdtempSync(join(tmpdir(), "dotz-cf-iso-home-"));
+	const customDataDir = mkdtempSync(join(tmpdir(), "dotz-cf-iso-data-"));
+
+	try {
+		const agentInv = await alice.agentCall("/api/network/invites", { method: "POST", body: "{}" });
+		expect(agentInv.status).toBe(403);
+		expect(agentInv.data.code).toBe("owner_only");
+
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl, relayUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+
+		const longUrl = `https://example.com/${"a".repeat(520)}`;
+		const bigInv = await alice.ownerCall("/api/network/invites", {
+			method: "POST",
+			body: JSON.stringify({ directUrl: longUrl, relayUrl: longUrl, note: "n".repeat(120) }),
+		});
+		expect(bigInv.status).toBe(201);
+		expect(bigInv.data.qrSvg).toBeUndefined();
+
+		const inv = await alice.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+		await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv.data.code }) });
+		const aliceId = (await alice.ownerCall("/api/network/me")).data.identity.userId as string;
+		const bobId = (await bob.ownerCall("/api/network/me")).data.identity.userId as string;
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, { method: "POST", body: "{}" });
+
+		expect(loadNetSettings(bob.dataDir).peerRelayUrl).toBe(relayUrl);
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ relayUrl: "" }) });
+		expect(loadNetSettings(bob.dataDir).peerRelayUrl).toBeUndefined();
+
+		saveNetSettings(bob.dataDir, { peerRelayUrl: relayUrl });
+		await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/block`, { method: "POST", body: JSON.stringify({ blocked: true }) });
+		expect(loadNetSettings(bob.dataDir).peerRelayUrl).toBeUndefined();
+		await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/block`, { method: "POST", body: JSON.stringify({ blocked: false }) });
+
+		const delDir = mkdtempSync(join(tmpdir(), "dotz-del-peer-relay-"));
+		try {
+			const invDel = await alice.ownerCall("/api/network/invites", { method: "POST", body: "{}" });
+			const bobDel = startNode("DelBob");
+			try {
+				await bobDel.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: invDel.data.code }) });
+				expect(loadNetSettings(bobDel.dataDir).peerRelayUrl).toBe(relayUrl);
+				await bobDel.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}`, { method: "DELETE" });
+				expect(loadNetSettings(bobDel.dataDir).peerRelayUrl).toBeUndefined();
+			} finally {
+				bobDel.cleanup();
+			}
+		} finally {
+			rmSync(delDir, { recursive: true, force: true });
+		}
+
+		const thrRes = await alice.ownerCall("/api/network/threads", {
+			method: "POST",
+			body: JSON.stringify({ contactId: bobId, topic: "권한 테스트", text: "안녕하세요" }),
+		});
+		const tid = thrRes.data.thread.id as string;
+		expect(ledgerWrites.length).toBe(0);
+
+		const agentStatus = await alice.agentCall(`/api/network/threads/${encodeURIComponent(tid)}/status`, {
+			method: "POST",
+			body: JSON.stringify({ status: "paused" }),
+		});
+		expect(agentStatus.status).toBe(403);
+		expect(agentStatus.data.code).toBe("owner_only");
+
+		await alice.ownerCall(`/api/network/threads/${encodeURIComponent(tid)}/status`, {
+			method: "POST",
+			body: JSON.stringify({ status: "paused" }),
+		});
+		const agentSendPaused = await alice.agentCall(`/api/network/threads/${encodeURIComponent(tid)}/send`, {
+			method: "POST",
+			body: JSON.stringify({ text: "에이전트 우회 전송" }),
+		});
+		expect(agentSendPaused.status).toBe(403);
+		expect(agentSendPaused.data.code).toBe("owner_only");
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir, "HardAlice");
+		const bobIdent = loadOrCreateIdentity(bob.dataDir, "HardBob");
+		const failingSpaceEnv = sealEnvelope({
+			sender: bobIdent,
+			recipientUserId: aliceIdent.userId,
+			recipientKxPub: aliceIdent.kxPub,
+			kind: "space_sync",
+			payload: { spaceId: "nonexistent-space-retry" },
+		});
+		const failRes1 = await fetch(`${alice.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(failingSpaceEnv),
+			signal: AbortSignal.timeout(5000),
+		});
+		expect(failRes1.status).toBeGreaterThanOrEqual(400);
+		const failRes2 = await fetch(`${alice.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(failingSpaceEnv),
+			signal: AbortSignal.timeout(5000),
+		});
+		expect(failRes2.status).toBeGreaterThanOrEqual(400);
+
+		(cfg.web as { entry_check?: boolean }).entry_check = false;
+		try {
+			const blockedAuto = await bob.ownerCall("/api/network/connect/auto", { method: "POST", body: "{}" });
+			expect(blockedAuto.status).toBe(403);
+			expect(blockedAuto.data.code).toBe("entry_check_disabled");
+		} finally {
+			delete (cfg.web as { entry_check?: boolean }).entry_check;
+		}
+
+		const okAuto = await bob.ownerCall("/api/network/connect/auto", { method: "POST", body: "{}" });
+		expect(okAuto.status).toBe(200);
+		expect(loadNetSettings(bob.dataDir).autoTunnel).toBe(true);
+
+		const healEvents: any[] = [];
+		installNetworkAutoHeal({ dataDir: bob.dataDir, defaultName: "HardBob", localPort: 7420, broadcast: ev => healEvents.push(ev), webAccessMode: "local" });
+
+		mkdirSync(join(homeDir, ".dotz", "secrets"), { recursive: true });
+		writeFileSync(join(homeDir, ".dotz", "secrets", "cloudflare"), "home-only-token");
+		const isolatedStatus = checkRelayProvisionStatus({ dataDir: customDataDir, homeDir, env: {}, which: () => "/usr/bin/wrangler" });
+		expect(isolatedStatus.authenticated).toBe(false);
+
+		mkdirSync(join(customDataDir, "secrets"), { recursive: true });
+		writeSecretFile(join(customDataDir, "secrets", "cloudflare"), JSON.stringify({ token: "sealed-cf-token-xyz" }));
+		let capturedTok = "";
+		const sealedProv = await provisionUserRelay({
+			dataDir: customDataDir,
+			homeDir,
+			env: {},
+			which: () => "/usr/bin/wrangler",
+			run: async (_argv, _ms, o) => {
+				capturedTok = o?.env?.CLOUDFLARE_API_TOKEN ?? "";
+				return { code: 0, stdout: "https://dotz-net-relay.sealed.workers.dev\n", stderr: "", timedOut: false };
+			},
+		});
+		expect(sealedProv.ok).toBe(true);
+		expect(capturedTok).toBe("sealed-cf-token-xyz");
+
+		let loginKilled = false;
+		let resolveLoginExit!: (code: number) => void;
+		const loginExited = new Promise<number>(r => { resolveLoginExit = r; });
+		let loginCode: number | null = null;
+		const loginStart = await startWranglerLogin({
+			env: {},
+			which: () => "/usr/bin/wrangler",
+			spawn: () =>
+				({
+					get exitCode() { return loginCode; },
+					exited: loginExited,
+					kill() {
+						loginKilled = true;
+						loginCode = 0;
+						resolveLoginExit(0);
+					},
+					unref() {},
+				}) as unknown as Bun.Subprocess,
+		});
+		expect(loginStart.started).toBe(true);
+		await stopRelayLogin();
+		expect(loginKilled).toBe(true);
+	} finally {
+		await stopQuickTunnel();
+		relayServer.stop(true);
+		alice.cleanup();
+		bob.cleanup();
+		rmSync(homeDir, { recursive: true, force: true });
+		rmSync(customDataDir, { recursive: true, force: true });
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("routeNetworkPublic uses rightmost non-loopback X-Forwarded-For, honors runtime cfHostname, and deduplicates concurrent envelope replays", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const dirRl = mkdtempSync(join(tmpdir(), "dotz-xff-rl-"));
+	const alice = startNode("ConcAlice");
+	const bob = startNode("ConcBob");
+	try {
+		const xffLimiter = createRateLimiter(2);
+		for (let i = 0; i < 2; i++) {
+			const res = await routeNetworkPublic(
+				new Request("https://proxy.example.com/api/net/inbox", {
+					method: "POST",
+					headers: {
+						host: "proxy.example.com",
+						"content-type": "application/json",
+						"x-forwarded-for": `198.51.100.${i + 1}, 203.0.113.9`,
+					},
+					body: "{}",
+				}),
+				new URL("https://proxy.example.com/api/net/inbox"),
+				{ dataDir: dirRl, broadcast: () => undefined, rateLimiter: xffLimiter, remoteKey: "127.0.0.1" },
+			);
+			expect(res?.status).not.toBe(429);
+		}
+		const blockedXff = await routeNetworkPublic(
+			new Request("https://proxy.example.com/api/net/inbox", {
+				method: "POST",
+				headers: {
+					host: "proxy.example.com",
+					"content-type": "application/json",
+					"x-forwarded-for": "198.51.100.99, 203.0.113.9, 127.0.0.1",
+				},
+				body: "{}",
+			}),
+			new URL("https://proxy.example.com/api/net/inbox"),
+			{ dataDir: dirRl, broadcast: () => undefined, rateLimiter: xffLimiter, remoteKey: "127.0.0.1" },
+		);
+		expect(blockedXff?.status).toBe(429);
+
+		const cfLimiter = createRateLimiter(1);
+		for (const ip of ["203.0.113.21", "203.0.113.22"]) {
+			const res = await routeNetworkPublic(
+				new Request("https://runtime-cf.example.com/api/net/inbox", {
+					method: "POST",
+					headers: {
+						host: "runtime-cf.example.com",
+						"content-type": "application/json",
+						"cf-connecting-ip": ip,
+					},
+					body: "{}",
+				}),
+				new URL("https://runtime-cf.example.com/api/net/inbox"),
+				{ dataDir: dirRl, broadcast: () => undefined, rateLimiter: cfLimiter, remoteKey: "127.0.0.1", cfHostname: "runtime-cf.example.com" },
+			);
+			expect(res?.status).not.toBe(429);
+		}
+		const cfBlocked = await routeNetworkPublic(
+			new Request("https://runtime-cf.example.com/api/net/inbox", {
+				method: "POST",
+				headers: {
+					host: "runtime-cf.example.com",
+					"content-type": "application/json",
+					"cf-connecting-ip": "203.0.113.21",
+				},
+				body: "{}",
+			}),
+			new URL("https://runtime-cf.example.com/api/net/inbox"),
+			{ dataDir: dirRl, broadcast: () => undefined, rateLimiter: cfLimiter, remoteKey: "127.0.0.1", cfHostname: "runtime-cf.example.com" },
+		);
+		expect(cfBlocked?.status).toBe(429);
+
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const inv = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv.data.code }) });
+		const pending = (await alice.ownerCall("/api/network/contacts")).data.items.find((c: { status: string }) => c.status === "pending_in");
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(pending.userId)}/approve`, { method: "POST", body: "{}" });
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir, "ConcAlice");
+		const bobIdent = loadOrCreateIdentity(bob.dataDir, "ConcBob");
+		const env = sealEnvelope({
+			sender: bobIdent,
+			recipientUserId: aliceIdent.userId,
+			recipientKxPub: aliceIdent.kxPub,
+			kind: "a2a_message",
+			payload: { threadId: "th-conc-1", topic: "동시성", text: "중복 방지 메시지" },
+		});
+		const payloadBody = JSON.stringify(env);
+		const [r1, r2] = await Promise.all([
+			fetch(`${alice.baseUrl}/api/net/inbox`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: payloadBody,
+				signal: AbortSignal.timeout(5000),
+			}),
+			fetch(`${alice.baseUrl}/api/net/inbox`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: payloadBody,
+				signal: AbortSignal.timeout(5000),
+			}),
+		]);
+		expect(r1.status).toBe(200);
+		expect(r2.status).toBe(200);
+
+		const threads = (await alice.ownerCall("/api/network/threads")).data.items as Array<{ id: string; autoTurns: number; entries: unknown[] }>;
+		const th = threads.find(t => t.id === "th-conc-1");
+		expect(th).toBeDefined();
+		expect(th!.entries).toHaveLength(1);
+		expect(th!.autoTurns).toBe(1);
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
+		rmSync(dirRl, { recursive: true, force: true });
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}

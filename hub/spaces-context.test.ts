@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { upsertPreference } from "./preference-graph.ts";
 import { createSpace } from "./spaces.ts";
 import { gatherSpaceContext } from "./spaces-context.ts";
 
@@ -71,4 +72,69 @@ test("gatherSpaceContext strictly enforces tight maxChars bound", () => {
 	});
 	expect(res.packet.length).toBeLessThanOrEqual(320);
 	expect(res.sources.conversation).toBeGreaterThan(0);
+});
+
+test("gatherSpaceContext injects [Owner Preferences] section for active preferences", () => {
+	upsertPreference(dir, { category: "compare_criteria", signal: "선호 후보 기준: 긴 배터리, 저소음", weight: 0.9, pinned: true });
+	upsertPreference(dir, { category: "compare_criteria", signal: "숨길 기준", weight: 1, muted: true });
+
+	const res = gatherSpaceContext({
+		dataDir: dir,
+		query: "노트북 비교표",
+		maxChars: 1200,
+	});
+
+	expect(res.sources.preferences).toBe(1);
+	expect(res.packet).toContain("[Owner Preferences]");
+	expect(res.packet).toContain("긴 배터리");
+	expect(res.packet).not.toContain("숨길 기준");
+	expect(res.sources.recall).toBe(0);
+});
+
+test("gatherSpaceContext loads recent mails and upcoming schedules from dataDir and filters paused schedules", () => {
+	const soonAt = new Date(Date.now() + 2 * 86_400_000).toISOString();
+	const farAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+	writeFileSync(join(dir, "mail-conversations.json"), JSON.stringify([
+		{
+			key: "m-quote-1",
+			source: "zele",
+			id: "1",
+			subject: "오피스 인테리어 견적서",
+			from: "vendor-a@example.test",
+			at: new Date(Date.now() - 86_400_000).toISOString(),
+			summary: "총 견적 3,200만원",
+			todo: ["도면 검토 회신"],
+		},
+		{
+			key: "m-unrelated",
+			source: "zele",
+			id: "2",
+			subject: "주간 뉴스레터",
+			from: "news@example.test",
+			at: new Date(Date.now() - 86_400_000).toISOString(),
+			summary: "이번 주 소식",
+		},
+	]));
+	writeFileSync(join(dir, "schedules.json"), JSON.stringify([
+		{ id: "s1", name: "인테리어 현장 미팅", text: "업체A 실측 방문", at: soonAt, created: new Date().toISOString() },
+		{ id: "s2", name: "중지된 알림", text: "인테리어 확인", at: soonAt, created: new Date().toISOString(), paused: true },
+		{ id: "s3", name: "먼 일정", text: "세금 준비", at: farAt, created: new Date().toISOString() },
+	]));
+
+	const res = gatherSpaceContext({
+		dataDir: dir,
+		query: "오피스 인테리어 견적 비교",
+		maxChars: 2400,
+	});
+
+	expect(res.sources.mail).toBe(1);
+	expect(res.sources.schedules).toBe(1);
+	expect(res.packet).toContain("[Related Mail]");
+	expect(res.packet).toContain("오피스 인테리어 견적서");
+	expect(res.packet).toContain("도면 검토 회신");
+	expect(res.packet).not.toContain("주간 뉴스레터");
+	expect(res.packet).toContain("[Upcoming Schedules]");
+	expect(res.packet).toContain("인테리어 현장 미팅");
+	expect(res.packet).not.toContain("중지된 알림");
+	expect(res.packet).not.toContain("먼 일정");
 });

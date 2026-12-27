@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,8 +7,10 @@ import {
 	approveContact,
 	assertSafeRemoteOrigin,
 	assertSafeRemoteOriginAsync,
+	autoDirectUrl,
 	buildInviteAccept,
 	createInvite,
+	extractInviteCode,
 	getContact,
 	isBlockedIp,
 	listContacts,
@@ -19,9 +21,11 @@ import {
 	presetPolicy,
 	receiveInviteAccept,
 	removeContact,
+	resolveEffectiveNetSettings,
 	saveNetSettings,
 	setContactBlocked,
 	setContactVerified,
+	updateContactEndpoints,
 	updateContactPolicy,
 	type ContactStatus,
 	type NetInviteRecord,
@@ -29,6 +33,7 @@ import {
 	type RelationPreset,
 } from "./net-contacts.ts";
 import { loadOrCreateIdentity } from "./net-crypto.ts";
+import { setWebBase, webBase } from "./weblink.ts";
 
 function makeTempDir(): string {
 	return mkdtempSync(join(tmpdir(), "dotz-net-contacts-"));
@@ -60,6 +65,10 @@ test("assertSafeRemoteOrigin and DNS lookup guard block SSRF, private, Tailscale
 		"https://[fd7a:115c:a1e0::1]",
 		"https://[fe80::1]",
 		"https://box.local",
+		"https://localhost.",
+		"https://sub.localhost..",
+		"https://box.local.",
+		"https://metadata.",
 		"https://metadata.google.internal",
 	];
 	for (const bad of blockedUrls) {
@@ -168,8 +177,12 @@ test("contact approval, re-accept preserves active status, verification toggle, 
 
 		const preset: RelationPreset = "family";
 		expect(presetPolicy(preset).sharedSpaces).toBe(true);
+		expect(presetPolicy(preset).meshRelay).toBe(true);
 		expect(presetPolicy("friend").autoReply).toBe(true);
+		expect(presetPolicy("friend").meshRelay).toBe(false);
 		expect(presetPolicy("colleague").autoReply).toBe(false);
+		expect(presetPolicy("colleague").meshRelay).toBe(false);
+		expect(presetPolicy("custom").meshRelay).toBe(false);
 
 		const approved = approveContact(dirA, bob.userId, { preset: "friend" });
 		expect(approved.status).toBe("active");
@@ -194,9 +207,26 @@ test("contact approval, re-accept preserves active status, verification toggle, 
 		const activated = activateOutboundContact(dirB, alice.userId);
 		expect(activated?.status).toBe("active");
 
-		const patched = updateContactPolicy(dirA, bob.userId, { preferences: true, customNotes: "저녁 약속 선호" });
+		const patched = updateContactPolicy(dirA, bob.userId, { preferences: true, customNotes: "저녁 약속 선호", meshRelay: true });
 		expect(patched.policy.preferences).toBe(true);
 		expect(patched.policy.customNotes).toBe("저녁 약속 선호");
+		expect(patched.policy.meshRelay).toBe(true);
+
+		const epUpdated = updateContactEndpoints(dirA, bob.userId, {
+			directUrl: "https://bob-new.example/",
+			relayUrl: "https://relay-bob.example/",
+		});
+		expect(epUpdated.endpoints).toEqual({
+			directUrl: "https://bob-new.example",
+			relayUrl: "https://relay-bob.example",
+		});
+		const epPartial = updateContactEndpoints(dirA, bob.userId, { directUrl: "https://bob-v2.example" });
+		expect(epPartial.endpoints).toEqual({
+			directUrl: "https://bob-v2.example",
+			relayUrl: "https://relay-bob.example",
+		});
+		expect(() => updateContactEndpoints(dirA, bob.userId, { directUrl: "http://169.254.169.254" }, { allowLoopback: false })).toThrow(NetContactError);
+		expect(() => updateContactEndpoints(dirA, "dotz:aaaaaaaaaaaaaaaa", { directUrl: "https://ok.example" })).toThrow(NetContactError);
 
 		const blocked = setContactBlocked(dirA, bob.userId, true);
 		expect(blocked.status).toBe("blocked");
@@ -210,6 +240,96 @@ test("contact approval, re-accept preserves active status, verification toggle, 
 		expect(removeContact(dirA, bob.userId)).toBe(false);
 		expect(listContacts(dirA).length).toBe(0);
 	} finally {
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+	}
+});
+
+test("autoDirectUrl and resolveEffectiveNetSettings detect public HTTPS endpoints and reject tailnet/local hosts", () => {
+	const dir = makeTempDir();
+	const prevWebBase = webBase();
+	try {
+		expect(
+			autoDirectUrl({
+				webBaseUrl: "https://my-box.tail9999.ts.net",
+				cloudflareHostname: "tunnel.example.com",
+				publicUrl: "https://fallback.example.com",
+			}),
+		).toBe("https://tunnel.example.com");
+
+		expect(
+			autoDirectUrl({
+				webBaseUrl: "http://127.0.0.1:7420",
+				cloudflareHostname: "",
+				publicUrl: "https://192.168.1.50",
+			}),
+		).toBeUndefined();
+
+		expect(
+			autoDirectUrl({
+				webBaseUrl: "https://10.0.0.1",
+				cloudflareHostname: "box.local",
+				publicUrl: "https://public.example.com/dotz/",
+			}),
+		).toBe("https://public.example.com/dotz");
+
+		writeFileSync(join(dir, "web-access.json"), JSON.stringify({ mode: "cloudflare", hostname: "wa.example.com" }));
+		setWebBase(undefined);
+		const effAuto = resolveEffectiveNetSettings(dir);
+		expect(effAuto.effectiveDirectUrl).toBe("https://wa.example.com");
+		expect(effAuto.directSource).toBe("auto");
+		expect(effAuto.relaySource).toBe("none");
+		expect(effAuto.ready).toBe(true);
+
+		setWebBase("https://live.example.com/");
+		const { invite } = createInvite(dir, { note: "zero-config" });
+		expect(invite.profile.endpoints.directUrl).toBe("https://live.example.com");
+
+		saveNetSettings(dir, { relayUrl: "https://dotz-net-relay.demo.workers.dev", relayOrigin: "auto" });
+		const effRelay = resolveEffectiveNetSettings(dir);
+		expect(effRelay.effectiveRelayUrl).toBe("https://dotz-net-relay.demo.workers.dev");
+		expect(effRelay.relaySource).toBe("auto");
+		expect(effRelay.ready).toBe(true);
+
+		saveNetSettings(dir, { directUrl: "https://manual.example.com" });
+		const effManual = resolveEffectiveNetSettings(dir);
+		expect(effManual.effectiveDirectUrl).toBe("https://manual.example.com");
+		expect(effManual.directSource).toBe("manual");
+	} finally {
+		setWebBase(prevWebBase);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("parseInviteCode extracts codes from URLs, encoded hashes, and pasted chat messages, and buildInviteAccept falls back to peer relay", () => {
+	const dirA = makeTempDir();
+	const dirB = makeTempDir();
+	const prevWebBase = webBase();
+	try {
+		setWebBase(undefined);
+		loadOrCreateIdentity(dirA, "Alice");
+		loadOrCreateIdentity(dirB, "Bob");
+		saveNetSettings(dirA, { relayUrl: "https://dotz-net-relay.alice.workers.dev" });
+		const { code, invite } = createInvite(dirA, { note: "chat share" });
+
+		expect(extractInviteCode(code)).toBe(code);
+		expect(parseInviteCode(`https://app.example.com/#connect=${code}`).nonce).toBe(invite.nonce);
+		expect(parseInviteCode(`https://app.example.com/?invite=${encodeURIComponent(code)}&ref=1`).nonce).toBe(invite.nonce);
+		expect(parseInviteCode(`100% 무료 연결! https://app.example.com/#connect=${encodeURIComponent(code)}`).nonce).toBe(invite.nonce);
+		expect(parseInviteCode(`안녕! dotz 초대 보내요:\n${code}\n붙여넣어줘!`).nonce).toBe(invite.nonce);
+		expect(() => parseInviteCode("초대 코드 없는 일반 텍스트")).toThrow(NetContactError);
+
+		const { req } = buildInviteAccept(dirB, invite);
+		expect(req.from.endpoints.relayUrl).toBe("https://dotz-net-relay.alice.workers.dev");
+
+		saveNetSettings(dirB, { autoTunnel: true, peerRelayUrl: "https://dotz-net-relay.alice.workers.dev" });
+		expect(loadNetSettings(dirB).autoTunnel).toBe(true);
+		expect(loadNetSettings(dirB).peerRelayUrl).toBe("https://dotz-net-relay.alice.workers.dev");
+		saveNetSettings(dirB, { autoTunnel: false, peerRelayUrl: "" });
+		expect(loadNetSettings(dirB).autoTunnel).toBeUndefined();
+		expect(loadNetSettings(dirB).peerRelayUrl).toBeUndefined();
+	} finally {
+		setWebBase(prevWebBase);
 		rmSync(dirA, { recursive: true, force: true });
 		rmSync(dirB, { recursive: true, force: true });
 	}

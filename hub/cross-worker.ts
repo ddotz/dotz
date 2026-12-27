@@ -8,6 +8,7 @@ import { limitsNow, REFRESH_MS } from "./limits.ts";
 import { classifyProviderError } from "./provider-errors.ts";
 import { defaultForRole } from "./role-defaults.ts";
 import { resolveModelRuntime, runningModelFor, runtimeById, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
+import { hasGitRepoOutside, isNonCodingMissionText } from "./codeguard.ts";
 import { parseRuntimeId } from "./runtime/runtime-id.ts";
 import type { AgentProcess, RuntimeId } from "./runtime/types.ts";
 
@@ -54,6 +55,9 @@ export const CROSS_WORKER_SYSTEM_NOTE =
 export const CROSS_WORKER_READONLY_NOTE =
 	"You are a focused read-only cross-runtime worker. Do NOT modify, create, or delete any files or run mutating commands. Inspect directly and return a conclusion-first, concise summary (under 3KB) with exact file paths and evidence.";
 
+export const CROSS_WORKER_NON_CODING_NOTE =
+	"Non-coding discipline: verify primary sources over snippets, surface hidden caveats and uncollected sources with reasons, run a short bun/python script instead of mental arithmetic for multi-number/date/rule math, separate verified facts from estimates, self-critique gaps, and stop before irreversible external actions.";
+
 const GUARDRAIL_CAP = 500;
 const BLOCKED_RULE_RE = /\b(?:secret|password|token|api[_ -]?key|credential|cookie)\b/i;
 
@@ -75,16 +79,26 @@ function compactRulesSummary(): string {
 	}
 }
 
-export function buildCrossWorkerSystemNote(mode: CrossWorkerMode): string {
+export function buildCrossWorkerSystemNote(
+	mode: CrossWorkerMode,
+	opts?: { source?: string; cwd?: string; prompt?: string },
+): string {
 	const base = mode === "readonly" ? CROSS_WORKER_READONLY_NOTE : CROSS_WORKER_SYSTEM_NOTE;
+	const nonCoding =
+		opts?.prompt &&
+		isNonCodingMissionText(opts.prompt, {
+			isCodeRepo: hasGitRepoOutside(opts.cwd ?? "", DATA_DIR),
+			env: opts.source?.startsWith("lane:") ? { DOTZ_LANE: opts.source.slice(5) } : { DOTZ_ORCHESTRATOR: "1" },
+		});
+	const withNonCoding = nonCoding ? `${base}\n\n${CROSS_WORKER_NON_CODING_NOTE}` : base;
 	const lang = cfg.identity?.language?.trim();
 	const rules = compactRulesSummary();
 	const parts: string[] = [];
 	if (lang) parts.push(`Reply language: ${lang}.`);
 	if (rules) parts.push(`Core rules: ${rules}`);
-	if (!parts.length) return base;
+	if (!parts.length) return withNonCoding;
 	const suffix = `\n\nGuardrails: ${parts.join(" ")}`.slice(0, GUARDRAIL_CAP);
-	return `${base}${suffix}`;
+	return `${withNonCoding}${suffix}`;
 }
 
 type ActiveRun = CrossWorkerRun & { proc?: AgentProcess };
@@ -350,6 +364,11 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 	let spendTokens = 0;
 	let peakUsageTokens = 0;
 	const deadlineAt = Date.now() + timeoutMs;
+	const toolTrail: string[] = [];
+	const textTrail: string[] = [];
+	const nativeSteer = runtimeById(runtimeId).caps.steer === "native";
+	const wrapUpNote =
+		"[dotz cross-worker] Approaching turn/tool budget — stop starting new lookups now and return your synthesized findings (conclusions, verified facts, uncollected sources, and any saved temp-file paths).";
 
 	const timer = setTimeout(() => {
 		if (settled) return;
@@ -384,6 +403,8 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 				settled = false;
 				turns = 0;
 				toolCalls = 0;
+				toolTrail.length = 0;
+				textTrail.length = 0;
 			}
 			let proc: AgentProcess;
 			try {
@@ -409,6 +430,19 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 				}
 			}, watchInterval);
 			idleWatch.unref?.();
+			let wrapUpSent = false;
+			const maybeSteerWrapUp = (): void => {
+				if (wrapUpSent || !nativeSteer) return;
+				const nearTurns = maxTurns >= 5 && turns >= maxTurns - 2;
+				const nearTools = maxToolCalls >= 10 && toolCalls >= Math.floor(maxToolCalls * 0.85);
+				if (!nearTurns && !nearTools) return;
+				wrapUpSent = true;
+				try {
+					proc.send(wrapUpNote, "steer");
+				} catch (err) {
+					log(`cross-worker ${run.id} wrap-up steer skipped: ${(err as Error).message}`);
+				}
+			};
 			try {
 				proc.refreshSession();
 				proc.send(text, "prompt");
@@ -419,6 +453,11 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 						emitSubagent("running", { transcript: capturedSession });
 					} else if (ev.type === "activity" && ev.row.type === "tool_call") {
 						toolCalls++;
+						const step = (ev.row.intent || ev.row.text || ev.row.tool || "").replace(/\s+/g, " ").trim().slice(0, 120);
+						if (step) {
+							toolTrail.push(step);
+							if (toolTrail.length > 12) toolTrail.shift();
+						}
 						emitSubagent("running", {
 							...(capturedSession ? { transcript: capturedSession } : {}),
 							...(ev.row.tool ? { tool: ev.row.tool } : {}),
@@ -430,18 +469,27 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 							proc.kill(true);
 							break;
 						}
+						maybeSteerWrapUp();
 					} else if (ev.type === "assistant") {
 						if (ev.stop === "error") {
 							lastError = ev.error.text;
 						} else {
 							turns++;
-							if (ev.text) finalText = ev.text;
+							if (ev.text) {
+								finalText = ev.text;
+								const snippet = ev.text.trim().slice(0, 500);
+								if (snippet) {
+									textTrail.push(snippet);
+									if (textTrail.length > 4) textTrail.shift();
+								}
+							}
 							if (turns > maxTurns) {
 								lastError = `exceeded max turns (${maxTurns})`;
 								run.status = "aborted";
 								proc.kill(true);
 								break;
 							}
+							maybeSteerWrapUp();
 						}
 					} else if (ev.type === "spend") {
 						spendTokens += ev.tokens;
@@ -494,7 +542,17 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 		} else if (lastError) {
 			run.error = lastError;
 		}
-		if (finalText && !run.output) run.output = capOutput(finalText);
+		if ((run.status === "aborted" || run.status === "failed") && !settled && toolTrail.length > 0) {
+			const parts: string[] = [`[Partial progress before ${run.error ?? run.status}]`];
+			parts.push(`Recent tool steps:\n${toolTrail.map(s => `- ${s}`).join("\n")}`);
+			const notes = textTrail.length ? textTrail.join("\n---\n") : finalText.trim();
+			if (notes) parts.push(`Recent notes:\n${notes}`);
+			run.output = capOutput(parts.join("\n\n"));
+		} else if (finalText && !run.output) {
+			run.output = capOutput(finalText);
+		} else if (!run.output && (run.status === "aborted" || run.status === "failed") && textTrail.length) {
+			run.output = capOutput(`[Partial progress before ${run.error ?? run.status}]\n\nRecent notes:\n${textTrail.join("\n---\n")}`);
+		}
 		if (resume && sessionKey && run.status !== "done") sessions.delete(sessionKey);
 		if (run.output && run.output.length > DEFAULT_INLINE_CHARS) formatCrossWorkerResult(run);
 		const failIntent = (run.status === "failed" || run.status === "aborted") && run.error ? `error: ${run.error}` : undefined;
@@ -565,7 +623,7 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 	trimHistory();
 
 	const env: Record<string, string> = { DOTZ_ROOT, DOTZ_CROSS_WORKER: id, DOTZ_CROSS_WORKER_MODE: mode, PI_CACHE_RETENTION: "short" };
-	const systemNote = buildCrossWorkerSystemNote(mode);
+	const systemNote = buildCrossWorkerSystemNote(mode, { source, cwd, prompt: text });
 	const spawnProc = (resumeRef?: string): AgentProcess =>
 		adapter.start({
 			role: "lane",

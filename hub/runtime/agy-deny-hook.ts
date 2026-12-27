@@ -7,9 +7,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { codeLockReason, netSessionBlock } from "../codeguard.ts";
-import { projectWriteBlock } from "../project-write-guard.ts";
-import { lockedCodeDir } from "../selfupdate-local.ts";
+import { isOutboundZeleMutation } from "../codeguard.ts";
 import { decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
 
 const HOOK_DEADLINE_MS = 8000;
@@ -26,6 +24,8 @@ function hasPluginFiles(dataDir: string): boolean {
 }
 
 export { EDIT_TOOLS };
+const EDIT_TOOL_SET = new Set(EDIT_TOOLS);
+const GUARDED_TOOLS = new Set(["invoke_subagent", "manage_subagents", "manage_task", "run_command", ...EDIT_TOOLS]);
 const PATH_ARGS = ["TargetFile", "AbsolutePath", "FilePath", "Path"];
 const RESTART_PENDING_FILE = "restart-pending.json";
 const RESTART_HELD_FILE = "restart-held";
@@ -57,6 +57,8 @@ const subagentModelDeny = (raw: string) =>
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
 const CURL_TIMEOUT_DENY = "비-로컬 curl 호출에는 --max-time <초> (또는 -m <초>) 타임아웃을 지정하세요. (예: curl --max-time 15 ...)";
 const CROSS_WORKER_READONLY_DENY = "읽기 전용 크로스 워커(readonly)에서는 파일을 수정하거나 생성할 수 없어요.";
+const SUBAGENT_EXT_MUTATION_DENY =
+	"Blocked by dotz: subagents and cross-workers cannot run irreversible outbound mail or calendar mutations; prepare a draft and return it to the orchestrator.";
 const SLEEP_DURATION = /^(?:\d+(?:\.\d+)?|\.\d+|infinity)[smhd]?$/i;
 const LOOPBACK_URL = /^(?:(?:https?|ftp):\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::(?:\d+|\$\{?[A-Za-z_]\w*\}?))?(?:[/?#]|$)/i;
 const CURL_SHORT_WITH_ARG = new Set(["A", "b", "c", "d", "D", "e", "E", "F", "H", "K", "m", "o", "r", "T", "u", "w", "x", "X", "z"]);
@@ -618,6 +620,20 @@ function parallelSubagentDenyReason(
 	return undefined;
 }
 
+function rulesDenyReason(command: string, dataDir: string): string | undefined {
+	const rules = join(dataDir, "RULES.md");
+	if (!existsSync(rules)) return undefined;
+	const section = readFileSync(rules, "utf8").split(/^## Blocked commands\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+	for (const m of section.matchAll(/^- deny:\s*(.+)\s+\|\s+(.+?)\s*$/gm)) {
+		try {
+			if (new RegExp(m[1]!, "i").test(command)) return `Blocked by the owner's rule (${rules}): ${m[2]!.trim()}. Do not work around it; report it if the task needs it.`;
+		} catch {
+			continue;
+		}
+	}
+	return undefined;
+}
+
 export async function agyDenyReason(
 	call: Call,
 	cwd: string,
@@ -627,49 +643,82 @@ export async function agyDenyReason(
 	now = Date.now(),
 	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number; hardLimit?: number },
 ): Promise<string | undefined> {
-	const netBlock = netSessionBlock(call.name ?? "", call.args);
-	if (netBlock) return netBlock;
+	const name = call.name ?? "";
+	if (process.env.DOTZ_NET_SESSION === "1") {
+		const { netSessionBlock } = await import("../net-guard.ts");
+		const netBlock = netSessionBlock(name, call.args);
+		if (netBlock) return netBlock;
+	}
+	if (!GUARDED_TOOLS.has(name)) return undefined;
 	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
-	if (call.name === "invoke_subagent") {
+	if (name === "invoke_subagent") {
 		return (
 			restartHoldReason(dataDir, lane) ??
 			subagentModelDenyReason(call.args) ??
 			parallelSubagentDenyReason(call.args, subagentCtx?.conversationId, dataDir, lane, isSubagent, isCrossWorker, subagentCtx?.geminiDir, now)
 		);
 	}
-	if (call.name === "manage_subagents") {
+	if (name === "manage_subagents") {
 		if (lane) return undefined;
 		const action = String(call.args?.Action ?? call.args?.action ?? "").trim().toLowerCase();
 		return action === "list" ? SUBAGENT_POLL_DENY : undefined;
 	}
-	if (call.name === "manage_task") return taskPollDenyReason(call.args ?? {}, dataDir, now);
+	if (name === "manage_task") return taskPollDenyReason(call.args ?? {}, dataDir, now);
 	const args = call.args ?? {};
-	const locked = lockedCodeDir(dataDir);
 	const checkSubagentCtx = () =>
 		isSubagent && subagentCtx?.conversationId
 			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit, subagentCtx.hardLimit)
 			: undefined;
-	if (call.name === "run_command") {
+	if (name === "run_command") {
 		const command = String(args.CommandLine ?? "");
 		const at = typeof args.Cwd === "string" ? resolve(cwd, args.Cwd) : cwd;
-		const lock = locked ? codeLockReason("bash", { command, cwd: at }, at, locked) : undefined;
-		if (lock) return lock;
+		const [{ lockedCodeDir }, { prepareCommitIdentity, publicPostDeny, systemDeny }, { projectWriteBlock }, { blockedByFeatures }] = await Promise.all([
+			import("../selfupdate-local.ts"),
+			import("../systemdeny.ts"),
+			import("../project-write-guard.ts"),
+			import("../featuredirs.ts"),
+		]);
+		const locked = lockedCodeDir(dataDir);
+		if (locked) {
+			const { codeLockReason } = await import("../codeguard.ts");
+			const lock = codeLockReason("bash", { command, cwd: at }, at, locked);
+			if (lock) return lock;
+		}
+		const system = systemDeny(command);
+		if (system) return `Blocked by dotz: ${system}.`;
+		const projWrite = projectWriteBlock({ tool: "bash", input: { command }, cwd: at, dataDir });
+		if (projWrite) return projWrite;
+		const post = publicPostDeny(command, dataDir, at);
+		if (post) return `Blocked by dotz: ${post}.`;
 		if (denyPluginsTouched || hasPluginFiles(dataDir)) {
 			denyPluginsTouched = true;
-			const { loadDenyPlugins } = await import("../plugins.ts");
+			const { loadDenyPlugins, pluginDeny } = await import("../plugins.ts");
 			await loadDenyPlugins(dataDir);
+			const plugin = pluginDeny(command, dataDir);
+			if (plugin) return plugin;
 		}
-		const { denyReason } = await import("./claude-deny-hook.ts");
-		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent || isCrossWorker) ?? checkSubagentCtx();
+		const rule = rulesDenyReason(command, dataDir);
+		if (rule) return rule;
+		const feature = blockedByFeatures(dataDir, command);
+		if (feature) return `Blocked by the owner's feature (${join(dataDir, "features", feature.id, "feature.md")}): ${feature.reason}. Do not work around it; report it if the task needs it.`;
+		const prepared = prepareCommitIdentity(command, dataDir, at);
+		if (prepared) return `Blocked by dotz: ${prepared}`;
+		if ((isSubagent || isCrossWorker) && isOutboundZeleMutation(command)) return SUBAGENT_EXT_MUTATION_DENY;
+		return agyCommandHygieneReason(command, isSubagent || isCrossWorker) ?? checkSubagentCtx();
 	}
-	if (!EDIT_TOOLS.includes(call.name ?? "")) return undefined;
+	if (!EDIT_TOOL_SET.has(name)) return undefined;
 	if (process.env.DOTZ_CROSS_WORKER_MODE === "readonly") return CROSS_WORKER_READONLY_DENY;
-	const projWrite = projectWriteBlock({ tool: call.name ?? "", input: args, cwd, dataDir, lane });
+	const [{ projectWriteBlock }, { lockedCodeDir }] = await Promise.all([import("../project-write-guard.ts"), import("../selfupdate-local.ts")]);
+	const projWrite = projectWriteBlock({ tool: name, input: args, cwd, dataDir, lane });
 	if (projWrite) return projWrite;
+	const locked = lockedCodeDir(dataDir);
 	if (locked) {
 		const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
-		const lock = typeof raw === "string" ? codeLockReason("write", { path: isAbsolute(raw) ? raw : resolve(cwd, raw) }, cwd, locked) : undefined;
-		if (lock) return lock;
+		if (typeof raw === "string") {
+			const { codeLockReason } = await import("../codeguard.ts");
+			const lock = codeLockReason("write", { path: isAbsolute(raw) ? raw : resolve(cwd, raw) }, cwd, locked);
+			if (lock) return lock;
+		}
 	}
 	return checkSubagentCtx();
 }
@@ -682,6 +731,10 @@ if (import.meta.main) {
 	setTimeout(() => deny("dotz could not check this command in time, so it is blocked. Report it if the task needs it."), HOOK_DEADLINE_MS);
 	try {
 		const input = JSON.parse(await Bun.stdin.text()) as { cwd?: string; toolCall?: Call; conversationId?: string; rootConversationId?: string };
+		if (process.env.DOTZ_NET_SESSION !== "1" && !GUARDED_TOOLS.has(input.toolCall?.name ?? "")) {
+			console.log(JSON.stringify({ decision: "allow" }));
+			process.exit(0);
+		}
 		const isSubagent = Boolean(input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId);
 		const reason = await agyDenyReason(
 			input.toolCall ?? {},

@@ -46,7 +46,26 @@ const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
 
 const jsTranspiler = new Bun.Transpiler({ loader: "js" });
 
+const BAD_CALC_RE =
+	/(?:^|[\s:(>₩$€¥])(?:NaN|Infinity|-Infinity)(?=$|[\s,.)<%원만원억엔달러])|\b(?:undefined|null)\s*(?:원|만\s*원|억\s*원|천\s*원|%|달러|엔|유로|KRW|USD|JPY|EUR)\b/i;
+
 function lintArchetypeStructure(html: string, state: Record<string, unknown> | undefined, warnings: string[]): void {
+	const visibleHtml = html.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+	let hasBadCalc = BAD_CALC_RE.test(visibleHtml);
+	if (!hasBadCalc && state) {
+		const walk = (v: unknown, depth = 0): boolean => {
+			if (depth > 8 || v == null) return false;
+			if (typeof v === "number") return !Number.isFinite(v);
+			if (typeof v === "string") return BAD_CALC_RE.test(v);
+			if (Array.isArray(v)) return v.some(x => walk(x, depth + 1));
+			if (typeof v === "object") return Object.values(v as Record<string, unknown>).some(x => walk(x, depth + 1));
+			return false;
+		};
+		hasBadCalc = walk(state);
+	}
+	if (hasBadCalc) {
+		warnings.push("계산 결과에 NaN/Infinity/undefined 값이 포함되어 있어요");
+	}
 	if (!state) return;
 	const isDeck = /<html\b[^>]*\bdata-dotz-kit\s*=\s*["']?deck\b/i.test(html) || Array.isArray(state.slides);
 	if (isDeck && Array.isArray(state.slides)) {
@@ -82,6 +101,21 @@ function lintArchetypeStructure(html: string, state: Record<string, unknown> | u
 					break;
 				}
 			}
+		}
+	}
+	const audit = state.evidenceAudit && typeof state.evidenceAudit === "object" && !Array.isArray(state.evidenceAudit)
+		? (state.evidenceAudit as Record<string, unknown>)
+		: undefined;
+	const verdict = typeof audit?.verdictLevel === "string" ? audit.verdictLevel : undefined;
+	const uncollected = Array.isArray(state.uncollectedSources) ? state.uncollectedSources : [];
+	const provisional = state.provisional === true || state.verified === false || uncollected.length > 0 || (Boolean(verdict) && verdict !== "verified");
+	if (provisional || uncollected.length > 0) {
+		const serialized = JSON.stringify(state);
+		if (provisional && /확정\s*(?:최저가|결론|최적안)|guaranteed\s+lowest/i.test(serialized)) {
+			warnings.push("미수집 출처 또는 잠정 상태에서 확정 최저가/결론 표현이 포함되어 있어요");
+		}
+		if (uncollected.length > 0 && !/uncollectedSources|미수집|누락\s*출처|확인\s*불가|blocked_bot|login_required/i.test(html)) {
+			warnings.push("미수집 출처가 존재하지만 화면에 누락 안내가 표시되지 않았어요");
 		}
 	}
 }

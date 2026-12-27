@@ -7,6 +7,8 @@ import { jsonZod } from "../extension/schema.ts";
 import { findSubagent, subagentDetail } from "./activity.ts";
 import { cfg, DATA_DIR } from "./config.ts";
 import {
+	buildCrossWorkerSystemNote,
+	CROSS_WORKER_NON_CODING_NOTE,
 	CROSS_WORKER_READONLY_NOTE,
 	CROSS_WORKER_SYSTEM_NOTE,
 	CrossWorkerBusyError,
@@ -1077,6 +1079,126 @@ describe("GET /api/runtimes/:id SSOT and extension dotz_worker tool", () => {
 			releases.splice(0).forEach(r => r());
 			shutdownCrossWorkers();
 			setMachineProbe(() => ({ totalGb: 64, availableGb: 56, cpus: 16 }));
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("buildCrossWorkerSystemNote attaches non-coding discipline only to orchestrator non-coding briefs and never to coding lanes or code tasks", () => {
+		const nonRepoDir = mkdtempSync(join(tmpdir(), "dotz-cw-nc-"));
+		try {
+			const nc = buildCrossWorkerSystemNote("readonly", {
+				source: "orchestrator",
+				cwd: nonRepoDir,
+				prompt: "엄마 칠순 한정식 룸 후보와 예산·알레르기 조건을 반증 검토해줘",
+			});
+			expect(nc).toStartWith(CROSS_WORKER_READONLY_NOTE);
+			expect(nc).toContain(CROSS_WORKER_NON_CODING_NOTE);
+
+			const codingLane = buildCrossWorkerSystemNote("readonly", {
+				source: "lane:fix-pricing",
+				cwd: nonRepoDir,
+				prompt: "Compare vendor pricing quotes and audit caveats",
+			});
+			expect(codingLane).not.toContain(CROSS_WORKER_NON_CODING_NOTE);
+
+			const codingBrief = buildCrossWorkerSystemNote("edit", {
+				source: "orchestrator",
+				cwd: nonRepoDir,
+				prompt: "Fix rounding bug in src/pricing.ts and run bun test",
+			});
+			expect(codingBrief).not.toContain(CROSS_WORKER_NON_CODING_NOTE);
+		} finally {
+			rmSync(nonRepoDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cross-worker steers wrap-up near turn/tool budget and preserves partial tool trail when aborted without final text", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-trail-"));
+		try {
+			const sent: Array<{ text: string; mode: string }> = [];
+			adapters.omo = {
+				...makeControlledAdapter((_o, push, close) => {
+					queueMicrotask(() => {
+						push({ type: "assistant", text: "step 1", stop: "other" });
+						push({ type: "assistant", text: "step 2", stop: "other" });
+						push({ type: "assistant", text: "step 3 triggers wrap-up", stop: "other" });
+						push({ type: "assistant", text: "final synthesized report", stop: "stop" });
+						push({ type: "turn_end" });
+						close();
+					});
+				}),
+				start(opts) {
+					const proc = makeControlledAdapter((_o, push, close) => {
+						queueMicrotask(() => {
+							push({ type: "assistant", text: "step 1", stop: "other" });
+							push({ type: "assistant", text: "step 2", stop: "other" });
+							push({ type: "assistant", text: "step 3 triggers wrap-up", stop: "other" });
+							push({ type: "assistant", text: "final synthesized report", stop: "stop" });
+							push({ type: "turn_end" });
+							close();
+						});
+					}).start(opts);
+					const origSend = proc.send.bind(proc);
+					proc.send = (text, mode) => {
+						sent.push({ text, mode });
+						origSend(text, mode);
+					};
+					return proc;
+				},
+			};
+			const wrapped = await runCrossWorker({
+				prompt: "deep multi-source comparison",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				maxTurns: 5,
+			});
+			expect(wrapped.status).toBe("done");
+			expect(wrapped.output).toBe("final synthesized report");
+			expect(sent.some(m => m.mode === "steer" && m.text.includes("Approaching turn/tool budget"))).toBe(true);
+
+			adapters.omo = makeControlledAdapter((_o, push) => {
+				queueMicrotask(() => {
+					push({ type: "activity", row: { type: "tool_call", tool: "bash", intent: "Fetched law.go.kr article 95-2" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "bash", intent: "Ran bun -e tax calculation" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "bash", intent: "Extra call past limit" } });
+				});
+			});
+			const aborted = await runCrossWorker({
+				prompt: "hard research aborted mid-tool-loop",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				maxTurns: 2,
+				maxToolCalls: 2,
+			});
+			expect(aborted.status).toBe("aborted");
+			expect(aborted.output).toContain("Partial progress before exceeded max tool calls");
+			expect(aborted.output).toContain("Fetched law.go.kr article 95-2");
+			expect(aborted.output).toContain("Ran bun -e tax calculation");
+
+			adapters.omo = makeControlledAdapter((_o, push) => {
+				queueMicrotask(() => {
+					push({ type: "assistant", text: "항공권 가격을 조회하고 있습니다...", stop: "other" });
+					push({ type: "activity", row: { type: "tool_call", tool: "bash", intent: "Fetched ANA fare table" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "bash", intent: "Checked JAL baggage rule" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "bash", intent: "Extra call past limit" } });
+				});
+			});
+			const abortedWithNote = await runCrossWorker({
+				prompt: "compare fares with brief intermediate text before abort",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				maxTurns: 4,
+				maxToolCalls: 2,
+			});
+			expect(abortedWithNote.status).toBe("aborted");
+			expect(abortedWithNote.output).toContain("Partial progress before exceeded max tool calls");
+			expect(abortedWithNote.output).toContain("Fetched ANA fare table");
+			expect(abortedWithNote.output).toContain("Checked JAL baggage rule");
+			expect(abortedWithNote.output).toContain("항공권 가격을 조회하고 있습니다...");
+		} finally {
 			rmSync(workDir, { recursive: true, force: true });
 		}
 	});

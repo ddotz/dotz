@@ -1,9 +1,11 @@
-import { buildShell } from "./spaces-shell.ts";
+import { buildShell, svgIcon } from "./spaces-shell.ts";
 
 export const DECK_LAYOUTS = ["cover", "section", "bullets", "twoCol", "stats", "table", "chart", "image", "quote"] as const;
 export type DeckLayout = (typeof DECK_LAYOUTS)[number];
 
 const DECK_LAYOUT_SET = new Set<string>(DECK_LAYOUTS);
+
+const FS_ICON = `<svg class="dz-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>`;
 
 function isObj(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -73,7 +75,7 @@ export function normalizeDeckState(title: string, subtitle?: string, data?: Reco
 	const safeSlides = slides.length
 		? slides
 		: [{ id: "s-1", layout: "cover" as DeckLayout, title: title.trim() || "프레젠테이션", ...(subtitle?.trim() ? { subtitle: subtitle.trim() } : {}) }];
-	const theme = data?.theme === "paper" || data?.theme === "dark" ? data.theme : "clean";
+	const theme = data?.theme === "paper" || data?.theme === "dark" ? data.theme : "auto";
 	return {
 		...(data ?? {}),
 		...(subtitle?.trim() && !data?.subtitle ? { subtitle: subtitle.trim() } : {}),
@@ -83,58 +85,34 @@ export function normalizeDeckState(title: string, subtitle?: string, data?: Reco
 	};
 }
 
-export function renderDeckSpace(
-	title: string,
-	subtitle?: string,
-	data?: Record<string, unknown>,
-): { html: string; state: Record<string, unknown> } {
-	const state = normalizeDeckState(title, subtitle, data);
-	const html = buildShell({
-		title,
-		subtitle: typeof state.subtitle === "string" ? state.subtitle : subtitle,
-		kit: "deck",
-		wrapClass: "dk-wrap",
-		headerActionsHtml: [
-			`<button type="button" class="dz-btn" id="dk-theme">테마</button>`,
-			`<button type="button" class="dz-btn" id="dk-grid-btn">전체 보기</button>`,
-			`<button type="button" class="dz-btn" id="dk-notes-btn">노트</button>`,
-			`<button type="button" class="dz-btn" id="dk-pptx" hidden>PPTX</button>`,
-			`<button type="button" class="dz-btn" id="dk-print">인쇄 · PDF</button>`,
-			`<button type="button" class="dz-btn dz-btn-primary" id="dz-ask">이 슬라이드 수정</button>`,
-		].join(""),
-		bodyHtml: `
-  <div class="dk-bar" data-no-print>
-    <div class="dk-nav">
-      <button type="button" class="dz-btn" id="dk-prev" aria-label="이전 슬라이드">이전</button>
-      <span class="dk-count" id="dk-count">1 / 1</span>
-      <button type="button" class="dz-btn" id="dk-next" aria-label="다음 슬라이드">다음</button>
-    </div>
-    <span class="dz-sub" style="margin:0">방향키 · G 전체보기 · N 노트</span>
-  </div>
-  <section class="dk-stage" id="dk-stage" tabindex="0" aria-live="polite"></section>
-  <div class="dk-strip" id="dk-strip" data-no-print></div>
-  <div class="dk-grid" id="dk-grid" hidden data-no-print></div>
-  <aside class="dk-notes" id="dk-notes" hidden data-no-print></aside>
-  <div class="dk-print-all" id="dk-print-all"></div>`,
-		scriptBody: `
+const DECK_SCRIPT = `
 var stageEl=document.getElementById("dk-stage");
 var stripEl=document.getElementById("dk-strip");
 var gridEl=document.getElementById("dk-grid");
 var notesEl=document.getElementById("dk-notes");
 var countEl=document.getElementById("dk-count");
+var kindEl=document.getElementById("dk-kind");
 var printEl=document.getElementById("dk-print-all");
 var themeBtn=document.getElementById("dk-theme");
+var themeLbl=document.getElementById("dk-theme-lbl");
+var gridBtn=document.getElementById("dk-grid-btn");
+var notesBtn=document.getElementById("dk-notes-btn");
+var fsBtn=document.getElementById("dk-fs-btn");
+var fsLbl=document.getElementById("dk-fs-lbl");
 var pptxBtn=document.getElementById("dk-pptx");
-var curIdx=0,showGrid=false,showNotes=false,deckTheme=null;
+var curIdx=0,showGrid=false,showNotes=false,isPresenting=false,deckTheme=null;
 var latestData={slides:[]};
 var chartCache={};
-var THEMES=["clean","paper","dark"];
-var THEME_LBL={clean:"기본",paper:"용지",dark:"다크"};
+var THEMES=["auto","paper","dark"];
+var THEME_LBL={auto:"자동",paper:"용지",dark:"슬레이트"};
+var KIND_LBL={cover:"표지",section:"구분",bullets:"핵심",twoCol:"비교",stats:"지표",table:"표",chart:"차트",image:"이미지",quote:"인용"};
+function pad2(n){return (n<10?"0":"")+n;}
 function applyDeckTheme(t){
-  deckTheme=THEMES.indexOf(t)>=0?t:"clean";
-  if(deckTheme==="clean")delete document.documentElement.dataset.deckTheme;
+  var norm=t==="paper"||t==="dark"?t:"auto";
+  deckTheme=norm;
+  if(deckTheme==="auto")delete document.documentElement.dataset.deckTheme;
   else document.documentElement.dataset.deckTheme=deckTheme;
-  themeBtn.textContent="테마: "+THEME_LBL[deckTheme];
+  if(themeLbl)themeLbl.textContent=THEME_LBL[deckTheme];
 }
 function isDarkDeck(){
   if(deckTheme==="dark")return true;
@@ -144,21 +122,57 @@ function isDarkDeck(){
   if(t==="light")return false;
   return !!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);
 }
+function setPresenting(on){
+  isPresenting=!!on;
+  if(isPresenting){
+    showGrid=false;
+    document.documentElement.dataset.deckFs="1";
+    if(document.documentElement.requestFullscreen&&!document.fullscreenElement){
+      try{document.documentElement.requestFullscreen().catch(function(){});}catch(e){void e;}
+    }
+  }else{
+    delete document.documentElement.dataset.deckFs;
+    if(document.fullscreenElement&&document.exitFullscreen){
+      try{document.exitFullscreen().catch(function(){});}catch(e){void e;}
+    }
+  }
+  if(fsBtn)fsBtn.setAttribute("aria-pressed",isPresenting?"true":"false");
+  if(fsLbl)fsLbl.textContent=isPresenting?"종료":"전체 화면";
+  paint();
+}
+function thumbViz(layout){
+  if(layout==="cover")return '<span class="dk-viz-bar" style="width:36%"></span><span class="dk-viz-bar" style="width:14%;opacity:.35"></span>';
+  if(layout==="stats")return '<span class="dk-viz-bar" style="flex:1"></span><span class="dk-viz-bar" style="flex:1"></span><span class="dk-viz-bar" style="flex:1"></span>';
+  if(layout==="twoCol")return '<span class="dk-viz-bar" style="flex:1"></span><span class="dk-viz-bar" style="flex:1"></span>';
+  if(layout==="quote")return '<span class="dk-viz-bar" style="width:46%;margin:0 auto"></span>';
+  if(layout==="section")return '<span class="dk-viz-bar" style="width:28%;margin:0 auto"></span>';
+  if(layout==="chart")return '<span class="dk-viz-bar" style="width:22%"></span><span class="dk-viz-bar" style="width:42%"></span><span class="dk-viz-bar" style="width:28%"></span>';
+  return '<span class="dk-viz-bar" style="width:68%"></span><span class="dk-viz-bar" style="width:20%;opacity:.4"></span>';
+}
 function colHtml(col){
   if(!col)return "";
   var h=col.heading?'<div class="dk-col-h">'+S.esc(col.heading)+'</div>':"";
   var b=col.body?'<div>'+S.esc(col.body)+'</div>':"";
-  var ls=Array.isArray(col.bullets)&&col.bullets.length?'<ul class="dk-bullets">'+col.bullets.map(function(x){return '<li>'+S.esc(x)+'</li>';}).join("")+'</ul>':"";
+  var ls=Array.isArray(col.bullets)&&col.bullets.length?'<ul class="dk-bullets">'+col.bullets.map(function(x,idx){return '<li class="dk-bullet-item"><span class="dk-bullet-idx">'+pad2(idx+1)+'</span><span>'+S.esc(x)+'</span></li>';}).join("")+'</ul>':"";
   return '<div class="dk-col">'+h+b+ls+'</div>';
 }
-function slideBodyHtml(sl,prefix){
+function slideBodyHtml(sl,prefix,idx,total){
   var layout=sl.layout||"bullets";
   var head='<h2 class="dk-slide-title">'+S.esc(sl.title||"")+'</h2>'+(sl.subtitle?'<p class="dk-slide-sub">'+S.esc(sl.subtitle)+'</p>':"");
-  if(layout==="cover"||layout==="section")return head;
+  if(layout==="cover"){
+    return '<div class="dk-cover-top"><span class="dk-cover-rule" aria-hidden="true"></span><span class="dk-cover-meta">총 '+total+'장</span></div>'+head;
+  }
+  if(layout==="section"){
+    return '<div class="dk-section-num">'+pad2(idx+1)+'</div><div class="dk-section-rule" aria-hidden="true"></div>'+head;
+  }
   if(layout==="quote"){
-    return (sl.title?'<div class="dk-slide-sub">'+S.esc(sl.title)+'</div>':"")
-      +'<blockquote class="dk-quote">“'+S.esc(sl.quote||sl.subtitle||"")+'”</blockquote>'
-      +(sl.author?'<div class="dk-quote-by">— '+S.esc(sl.author)+'</div>':"");
+    return '<div class="dk-quote-wrap">'
+      +(sl.title?'<div class="dk-slide-sub">'+S.esc(sl.title)+'</div>':"")
+      +'<div class="dk-quote-mark" aria-hidden="true">“</div>'
+      +'<blockquote class="dk-quote">'+S.esc(sl.quote||sl.subtitle||"")+'</blockquote>'
+      +'<div class="dk-quote-rule" aria-hidden="true"></div>'
+      +(sl.author?'<div class="dk-quote-by">'+S.esc(sl.author)+'</div>':"")
+      +'</div>';
   }
   if(layout==="twoCol"){
     return head+'<div class="dk-two">'+colHtml(sl.left)+colHtml(sl.right)+'</div>';
@@ -184,7 +198,7 @@ function slideBodyHtml(sl,prefix){
     return head+'<div class="dk-media"><img id="'+prefix+'-img-'+S.esc(sl.id)+'" alt="'+S.esc(sl.caption||sl.title)+'" hidden>'+(sl.caption?'<div class="dk-slide-sub">'+S.esc(sl.caption)+'</div>':"")+'</div>';
   }
   var bs=Array.isArray(sl.bullets)?sl.bullets:[];
-  return head+(bs.length?'<ul class="dk-bullets">'+bs.map(function(b){return '<li>'+S.esc(b)+'</li>';}).join("")+'</ul>':"");
+  return head+(bs.length?'<ul class="dk-bullets">'+bs.map(function(b,i){return '<li class="dk-bullet-item"><span class="dk-bullet-idx">'+pad2(i+1)+'</span><span>'+S.esc(b)+'</span></li>';}).join("")+'</ul>':"");
 }
 function hydrateSlideMedia(sl,prefix){
   if(sl.chart&&typeof S.renderChart==="function"){
@@ -217,30 +231,39 @@ function hydrateSlideMedia(sl,prefix){
 }
 function paint(){
   var data=latestData||{};
-  if(deckTheme===null)applyDeckTheme(data.theme||"clean");
+  if(deckTheme===null)applyDeckTheme(data.theme||"auto");
   var slides=Array.isArray(data.slides)&&data.slides.length?data.slides:[{id:"s-1",layout:"cover",title:"프레젠테이션"}];
   if(curIdx<0)curIdx=0;
   if(curIdx>=slides.length)curIdx=slides.length-1;
   var cur=slides[curIdx];
-  countEl.textContent=(curIdx+1)+" / "+slides.length;
+  var ratio=slides.length?(curIdx+1)/slides.length:1;
+  countEl.textContent=pad2(curIdx+1)+" / "+pad2(slides.length);
+  if(kindEl)kindEl.textContent=KIND_LBL[cur.layout||"bullets"]||"슬라이드";
   pptxBtn.hidden=!data.sourcePptx;
+  gridBtn.setAttribute("aria-pressed",showGrid?"true":"false");
+  notesBtn.setAttribute("aria-pressed",showNotes?"true":"false");
   stageEl.className="dk-stage"+(cur.layout==="cover"?" dk-cover":cur.layout==="section"?" dk-section":"");
-  stageEl.innerHTML=slideBodyHtml(cur,"st");
+  var foot='<div class="dk-stage-foot" data-no-print><div class="dk-stage-prog" role="progressbar" aria-valuenow="'+(curIdx+1)+'" aria-valuemin="1" aria-valuemax="'+slides.length+'"><div class="dk-stage-prog-bar" style="transform:scaleX('+ratio+')"></div></div><span class="dk-stage-num">'+pad2(curIdx+1)+' / '+pad2(slides.length)+'</span></div>';
+  stageEl.innerHTML=slideBodyHtml(cur,"st",curIdx,slides.length)+foot;
   hydrateSlideMedia(cur,"st");
   if(typeof S.setContext==="function")S.setContext("슬라이드 "+(curIdx+1)+"/"+slides.length+": "+cur.title);
   var thumbs=slides.map(function(sl,i){
+    var ly=sl.layout||"bullets";
+    var kind=KIND_LBL[ly]||"슬라이드";
+    var label=String(sl.title||("슬라이드 "+(i+1))).trim();
     return '<button type="button" class="dk-thumb" data-go="'+i+'" aria-current="'+(i===curIdx?"true":"false")+'">'
-      +'<span class="dk-thumb-n">'+(i+1)+'</span>'
-      +'<span class="dk-thumb-t">'+S.esc(sl.title)+'</span></button>';
+      +'<span class="dk-thumb-hd"><span class="dk-thumb-n">'+pad2(i+1)+'</span><span class="dk-thumb-kind">'+S.esc(kind)+'</span></span>'
+      +'<span class="dk-thumb-t">'+S.esc(label)+'</span>'
+      +'<span class="dk-thumb-viz" aria-hidden="true">'+thumbViz(ly)+'</span></button>';
   }).join("");
-  stripEl.hidden=showGrid;
+  stripEl.hidden=showGrid||isPresenting;
   stripEl.innerHTML=thumbs;
-  gridEl.hidden=!showGrid;
+  gridEl.hidden=!showGrid||isPresenting;
   gridEl.innerHTML=thumbs;
   notesEl.hidden=!showNotes;
   notesEl.textContent=cur.notes?cur.notes:"이 슬라이드에는 발표자 노트가 없어요.";
-  printEl.innerHTML=slides.map(function(sl){
-    return '<section class="dk-print-slide'+(sl.layout==="cover"?" dk-cover":sl.layout==="section"?" dk-section":"")+'">'+slideBodyHtml(sl,"pr")+'</section>';
+  printEl.innerHTML=slides.map(function(sl,i){
+    return '<section class="dk-print-slide'+(sl.layout==="cover"?" dk-cover":sl.layout==="section"?" dk-section":"")+'">'+slideBodyHtml(sl,"pr",i,slides.length)+'</section>';
   }).join("");
   for(var i=0;i<slides.length;i++)hydrateSlideMedia(slides[i],"pr");
 }
@@ -258,8 +281,18 @@ themeBtn.addEventListener("click",function(){
   applyDeckTheme(next);
   paint();
 });
-document.getElementById("dk-grid-btn").addEventListener("click",function(){showGrid=!showGrid;paint();});
-document.getElementById("dk-notes-btn").addEventListener("click",function(){showNotes=!showNotes;paint();});
+gridBtn.addEventListener("click",function(){if(isPresenting)setPresenting(false);showGrid=!showGrid;paint();});
+notesBtn.addEventListener("click",function(){showNotes=!showNotes;paint();});
+fsBtn.addEventListener("click",function(){setPresenting(!isPresenting);});
+document.addEventListener("fullscreenchange",function(){
+  if(!document.fullscreenElement&&isPresenting){
+    isPresenting=false;
+    delete document.documentElement.dataset.deckFs;
+    if(fsBtn)fsBtn.setAttribute("aria-pressed","false");
+    if(fsLbl)fsLbl.textContent="전체 화면";
+    paint();
+  }
+});
 document.getElementById("dk-print").addEventListener("click",function(){
   if(typeof S.print==="function")S.print().catch(function(){S.toast("인쇄 화면을 열지 못했어요");});
 });
@@ -292,7 +325,9 @@ document.addEventListener("keydown",function(e){
   else if(e.key==="ArrowLeft"){e.preventDefault();step(-1);}
   else if(e.key==="Home"){e.preventDefault();curIdx=0;paint();}
   else if(e.key==="End"){e.preventDefault();curIdx=Math.max(0,(latestData.slides||[]).length-1);paint();}
-  else if(e.key==="g"||e.key==="G"){showGrid=!showGrid;paint();}
+  else if(e.key==="f"||e.key==="F"){e.preventDefault();setPresenting(!isPresenting);}
+  else if(e.key==="Escape"){if(isPresenting)setPresenting(false);else if(showGrid){showGrid=false;paint();}}
+  else if(e.key==="g"||e.key==="G"){if(isPresenting)setPresenting(false);showGrid=!showGrid;paint();}
   else if(e.key==="n"||e.key==="N"){showNotes=!showNotes;paint();}
 });
 document.getElementById("dz-ask").addEventListener("click",function(){
@@ -303,7 +338,45 @@ document.getElementById("dz-ask").addEventListener("click",function(){
     function(){S.toast("슬라이드 수정을 요청했어요");},
     function(){S.toast("요청을 보내지 못했어요");}
   );
-});`,
+});
+`.trim();
+
+export function renderDeckSpace(
+	title: string,
+	subtitle?: string,
+	data?: Record<string, unknown>,
+): { html: string; state: Record<string, unknown> } {
+	const state = normalizeDeckState(title, subtitle, data);
+	const html = buildShell({
+		title,
+		subtitle: typeof state.subtitle === "string" ? state.subtitle : subtitle,
+		kit: "deck",
+		wrapClass: "dk-wrap",
+		headerActionsHtml: "",
+		bodyHtml: `
+  <div class="dk-bar" data-no-print>
+    <div class="dk-nav">
+      <button type="button" class="dz-icon-btn" id="dk-prev" aria-label="이전 슬라이드" title="이전 슬라이드">${svgIcon("chevL")}</button>
+      <span class="dk-count" id="dk-count">01 / 01</span>
+      <button type="button" class="dz-icon-btn" id="dk-next" aria-label="다음 슬라이드" title="다음 슬라이드">${svgIcon("chevR")}</button>
+      <span class="dk-kind-pill" id="dk-kind">표지</span>
+    </div>
+    <div class="dk-tools">
+      <button type="button" class="dz-btn dz-btn-ghost" id="dk-theme">${svgIcon("sun")}<span id="dk-theme-lbl">자동</span></button>
+      <button type="button" class="dz-btn dz-btn-ghost" id="dk-grid-btn" aria-pressed="false">${svgIcon("grid")}<span>전체</span></button>
+      <button type="button" class="dz-btn dz-btn-ghost" id="dk-notes-btn" aria-pressed="false">${svgIcon("note")}<span>노트</span></button>
+      <button type="button" class="dz-btn dz-btn-ghost" id="dk-fs-btn" aria-pressed="false">${FS_ICON}<span id="dk-fs-lbl">전체 화면</span></button>
+      <button type="button" class="dz-btn dz-btn-ghost" id="dk-pptx" hidden>PPTX</button>
+      <button type="button" class="dz-icon-btn" id="dk-print" aria-label="인쇄 및 PDF 저장" title="인쇄 및 PDF">${svgIcon("print")}</button>
+      <button type="button" class="dz-btn dz-btn-primary" id="dz-ask">${svgIcon("spark")}<span>수정</span></button>
+    </div>
+  </div>
+  <section class="dk-stage" id="dk-stage" tabindex="0" aria-live="polite"></section>
+  <div class="dk-strip" id="dk-strip" data-no-print></div>
+  <div class="dk-grid" id="dk-grid" hidden data-no-print></div>
+  <aside class="dk-notes" id="dk-notes" hidden data-no-print></aside>
+  <div class="dk-print-all" id="dk-print-all"></div>`,
+		scriptBody: DECK_SCRIPT,
 	});
 	return { html, state };
 }

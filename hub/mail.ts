@@ -14,6 +14,7 @@ import { trackBox, type MailboxWhy, type Placed } from "./mailbox.ts";
 import { withSenderAddress } from "./reply-draft.ts";
 import { fillMailLines, mailCueText, mailLinesOf, mailLineText, parseMailLines, type DraftBrief } from "./mail-lines.ts";
 import { isFailedSummary, needsHubSummary, shownSummary } from "./mail-summary.ts";
+import { enqueueAmbientConversation } from "./ambient-intake.ts";
 
 /** One attached file of a mail. `file` is relative to the mail files folder (`<key>/<n>/<name>`); it never leaves that folder. */
 export type MailAttachment = { name: string; type: string; size: number; file: string; cid?: string; /** a picture the HTML body shows (cid:), not a file of the mail */ inline?: true };
@@ -56,7 +57,7 @@ export type MailDeps = {
 	summarize?: (key: string, hint: { body?: string }) => void;
 	onSummary?: (key: string) => void;
 	/** Where a new mail goes (hub/routes-mailbox.ts placeMail), asked once per new record; `quiet` / `mute` say which notices to hold back. */ placeMail?: (m: { key: string; source: string; id: string; account?: string; from?: string; to?: string; subject: string; summary?: string; body?: string }) => Placed;
-	/** Closes waiting reply drafts of an answered mail key and notifies after recording an outgoing mail. */ answerDrafts?: (key: string, opts?: { at?: string; how?: "external" | "new-mail" }) => unknown; onOutgoing?: (out: { key: string; source: string; id: string; subject: string; from: string; to?: string; cc?: string; at: string; account?: string; summary?: string; body?: string }, info: { repliedKeys: string[]; closedRefs: string[] }) => void;
+	/** Closes waiting reply drafts of an answered mail key and notifies after recording an outgoing mail. */ answerDrafts?: (key: string, opts?: { at?: string; how?: "external" | "new-mail" }) => unknown; onOutgoing?: (out: { key: string; source: string; id: string; subject: string; from: string; to?: string; cc?: string; at: string; account?: string; summary?: string; body?: string }, info: { repliedKeys: string[]; closedRefs: string[] }) => void; broadcast?: (ev: unknown) => void; onConvergeAlert?: (text: string) => void; convergeModel?: (system: string, text: string, opts?: { timeoutMs?: number }) => Promise<{ text?: string; error?: string }>;
 	now?: () => string;
 };
 
@@ -791,8 +792,8 @@ async function post(m: MailInput, key: string, target: string, deps: MailDeps, r
 	} catch (error) {
 		log(`mail ${key}: reply draft offer failed: ${(error as Error).message}`);
 	}
-	if (!summary) {
-		if (!selfSent(cue) && !place?.quiet && !m.list) deps.summarize?.(key, { ...(m.body ? { body: m.body } : {}) });
-	} else deps.onSummary?.(key);
+	const willSummarize = !summary && !selfSent(cue) && !place?.quiet && !m.list && Boolean(deps.summarize);
+	if (willSummarize) deps.summarize!(key, { ...(m.body ? { body: m.body } : {}) }); else if (summary) deps.onSummary?.(key);
+	if (!willSummarize && !selfSent(cue) && !place?.quiet && !m.list && !replyExclusion(cue)) void enqueueAmbientConversation({ dataDir: DATA_DIR, signal: { kind: "mail", key: `mail:${key}`, subject: m.subject, from: m.from, text: mailText(m), at, trust: "external", speaker: "other" }, attachments: attachments.filter(a => !a.inline), broadcast: deps.broadcast, onAlert: deps.onConvergeAlert, callModel: summary ? deps.convergeModel : undefined, log: msg => log(`mail ${key}: ${msg}`) });
 	return { ok: true, key, target, ...(thread ? { thread } : {}) };
 }

@@ -32,7 +32,15 @@
   .sp-promo-acts { justify-content: flex-end; flex-wrap: wrap; }
 }
 
+.sp-open-as-row { display: flex; align-items: center; justify-content: flex-start; margin-top: var(--sp-2); }
+.sp-open-as-btn { display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--chip-h); padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; }
+.sp-open-as-btn .ic { width: 14px; height: 14px; color: var(--fg-3); }
+@media (hover: hover) {
+  .sp-open-as-btn:hover { background: var(--hover); border-color: var(--line-2); color: var(--fg); }
+  .sp-open-as-btn:hover .ic { color: var(--fg); }
+}
+
 @media (pointer: coarse) {
   .sp-chat-card { min-height: 44px; }
-  .sp-promo-go, .sp-promo-x { min-height: 44px; min-width: 44px; }
+  .sp-promo-go, .sp-promo-x, .sp-open-as-btn { min-height: 44px; min-width: 44px; }
 }

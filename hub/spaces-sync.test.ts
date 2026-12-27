@@ -14,12 +14,13 @@ import {
 	broadcastLocalUiChange,
 	macForSpaceOp,
 	mergeSharedStateData,
+	prepareLocalStateChange,
 	readSpaceSharing,
 	requestSpaceSync,
 	sha256Hex,
 	type KeyClock,
 } from "./spaces-sync.ts";
-import { canonicalJson, macFieldsForMembersUpdate, macFieldsForUiUpdate } from "./spaces-sync-core.ts";
+import { canonicalJson, macFieldsForMembersUpdate, macFieldsForStateOp, macFieldsForUiUpdate } from "./spaces-sync-core.ts";
 
 const OWNER_TOKEN = "test-owner-secret";
 
@@ -753,6 +754,169 @@ test("spaces-sync releases withSpaceLock before remote HTTP delivery and returns
 	} finally {
 		releaseGate();
 		slowPeer.stop(true);
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("internal converge keys are stripped outbound and blocked/preserved inbound across invite, state_op, and snapshot", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("alice-priv");
+	const bob = startNode("bob-priv");
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const { joinerId: bobId } = await connectPair(alice, bob, bob.baseUrl, true);
+		const space = renderArchetypeSpace("tracker", { title: "공유 체크리스트", data: { items: [{ id: "t1", text: "준비", done: false }] } });
+		const privateState = {
+			...space.state,
+			_pendingConverge: [{ id: "p1", sigKey: "k1", summary: "비밀 메일 제안", op: { spaceId: "priv-s", op: "tracker_add", text: "비밀", confidence: 0.9, certainty: "confirmed", summary: "비밀" } }],
+			_convergedKeys: ["secret-mail-1"],
+			_convergeLog: [{ at: "2026-12-26T00:00:00.000Z", key: "secret-mail-1", summary: "비밀 로그" }],
+		};
+		await alice.ownerCall("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({ id: "priv-s", title: "공유 체크리스트", html: space.html, state: privateState }),
+		});
+
+		const shareRes = await alice.ownerCall("/api/spaces/priv-s/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: bobId, role: "editor" }),
+		});
+		expect(shareRes.status).toBe(200);
+		const bobSpaces = (await bob.ownerCall("/api/spaces")).data.items;
+		const bobSpaceId = bobSpaces[0].id as string;
+		const bobInitial = (await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}`)).data.state.data;
+		expect(bobInitial._pendingConverge).toBeUndefined();
+		expect(bobInitial._convergedKeys).toBeUndefined();
+		expect(bobInitial._convergeLog).toBeUndefined();
+
+		const noop = prepareLocalStateChange(alice.dataDir, {
+			spaceId: "priv-s",
+			patch: { set: { _pendingConverge: [{ id: "p2" }], _convergedKeys: ["k2"], _convergeLog: [] } },
+			prevData: privateState,
+		});
+		expect(noop).toBeUndefined();
+
+		const mixed = prepareLocalStateChange(alice.dataDir, {
+			spaceId: "priv-s",
+			patch: { set: { note: "공개 메모", _pendingConverge: [{ id: "p3" }], _convergedKeys: ["k3"] } },
+			prevData: privateState,
+		});
+		expect(mixed).toBeDefined();
+		expect((mixed!.payload.set as Record<string, unknown>).note).toBe("공개 메모");
+		expect((mixed!.payload.set as Record<string, unknown>)._pendingConverge).toBeUndefined();
+		expect((mixed!.payload.set as Record<string, unknown>)._convergedKeys).toBeUndefined();
+
+		const bobIdent = loadOrCreateIdentity(bob.dataDir);
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir);
+		const bobSharing = readSpaceSharing(bob.dataDir, bobSpaceId)!;
+		const spoofSet = {
+			note: "밥이 수정",
+			_pendingConverge: [{ id: "spoof", sigKey: "sk", summary: "악성 제안", op: { spaceId: "priv-s", op: "tracker_add", text: "spoof", confidence: 0.99, certainty: "confirmed", summary: "spoof" } }],
+			_convergedKeys: ["spoof-key"],
+			_convergeLog: [{ at: "2026-12-26T00:00:00.000Z", key: "spoof", summary: "spoof" }],
+		};
+		const spoofLamport = bobSharing.lamport + 5;
+		const spoofOpId = "spoof-op-1";
+		const spoofEnv = sealEnvelope({
+			sender: bobIdent,
+			recipientUserId: aliceIdent.userId,
+			recipientKxPub: aliceIdent.kxPub,
+			kind: "space_state_op",
+			payload: {
+				opId: spoofOpId,
+				sharedId: bobSharing.sharedId,
+				keyVersion: bobSharing.keyVersion,
+				lamport: spoofLamport,
+				authorId: bobIdent.userId,
+				authorName: "bob",
+				set: spoofSet,
+				mac: macForSpaceOp(
+					bobSharing.spaceKey,
+					macFieldsForStateOp({ sharedId: bobSharing.sharedId, keyVersion: bobSharing.keyVersion, opId: spoofOpId, lamport: spoofLamport, authorId: bobIdent.userId, set: spoofSet }),
+				),
+			},
+		});
+		const spoofRes = await fetch(`${alice.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(spoofEnv),
+		});
+		expect(spoofRes.status).toBe(200);
+		const aliceAfterSpoof = (await alice.ownerCall("/api/spaces/priv-s")).data.state.data;
+		expect(aliceAfterSpoof.note).toBe("밥이 수정");
+		expect(aliceAfterSpoof._pendingConverge).toEqual(privateState._pendingConverge);
+		expect(aliceAfterSpoof._convergedKeys).toEqual(["secret-mail-1"]);
+		expect(aliceAfterSpoof._convergeLog).toEqual(privateState._convergeLog);
+
+		const snapRes = await requestSpaceSync(bob.dataDir, bobSpaceId);
+		expect(snapRes.ok).toBe(true);
+		const bobAfterSnap = (await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}`)).data.state.data;
+		expect(bobAfterSnap._pendingConverge).toBeUndefined();
+		expect(bobAfterSnap._convergedKeys).toBeUndefined();
+		expect(bobAfterSnap._convergeLog).toBeUndefined();
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("metadata-only PATCH and rollback preserve remote sharing.uiAuthorId without trust laundering", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("TrustAlice");
+	const bob = startNode("TrustBob");
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const { inviterId: aliceId, joinerId: bobId } = await connectPair(alice, bob, bob.baseUrl, true);
+		const baseSpace = renderArchetypeSpace("tracker", { title: "신뢰 검증 스페이스", data: { items: [{ id: "t1", text: "항목", done: false }] } });
+		await alice.ownerCall("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({ id: "trust-sp", title: "신뢰 검증 스페이스", html: baseSpace.html, state: baseSpace.state }),
+		});
+		expect((await alice.ownerCall("/api/spaces/trust-sp/share", {
+			method: "POST",
+			body: JSON.stringify({ contactId: bobId, role: "editor" }),
+		})).status).toBe(200);
+
+		const bobSpaceId = (await bob.ownerCall("/api/spaces")).data.items[0].id as string;
+		const remoteHtml = "<!doctype html><html><body><main><h1>Remote Bob UI v2</h1></main></body></html>";
+		expect((await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ title: "밥이 바꾼 화면", html: remoteHtml }),
+		})).status).toBe(200);
+		expect(readSpaceSharing(alice.dataDir, "trust-sp")?.uiAuthorId).toBe(bobId);
+
+		const metaOnlyPatch = await alice.ownerCall("/api/spaces/trust-sp", {
+			method: "PATCH",
+			body: JSON.stringify({ title: "제목만 수정", description: "설명만 수정" }),
+		});
+		expect(metaOnlyPatch.status).toBe(200);
+		expect(readSpaceSharing(alice.dataDir, "trust-sp")?.uiAuthorId).toBe(bobId);
+
+		const historyItems = (await alice.ownerCall("/api/spaces/trust-sp/history")).data.items as Array<{ id: string }>;
+		expect(historyItems.length).toBeGreaterThan(0);
+		const rollbackRes = await alice.ownerCall("/api/spaces/trust-sp/rollback", {
+			method: "POST",
+			body: JSON.stringify({ snapId: historyItems[0]!.id }),
+		});
+		expect(rollbackRes.status).toBe(200);
+		expect(readSpaceSharing(alice.dataDir, "trust-sp")?.uiAuthorId).toBe(bobId);
+
+		const ownerHtmlPatch = await alice.ownerCall("/api/spaces/trust-sp", {
+			method: "PATCH",
+			body: JSON.stringify({ html: "<!doctype html><html><body><main><h1>Owner Fresh UI</h1></main></body></html>" }),
+		});
+		expect(ownerHtmlPatch.status).toBe(200);
+		expect(readSpaceSharing(alice.dataDir, "trust-sp")?.uiAuthorId).toBe(aliceId);
+	} finally {
 		alice.cleanup();
 		bob.cleanup();
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;

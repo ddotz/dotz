@@ -5,9 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GUARD_DEFAULTS, guardConfigFrom, installedOriginal, loadGuardConfig } from "./guard-config.ts";
+import { isOutboundZeleMutation, netSessionBlock } from "./guard-net.ts";
 import { cfg } from "../hub/config.ts";
 import { LOOKUP_MODEL, ORCHESTRATOR_WORKERS, omoSelector, writeOrchestratorProfile } from "../hub/runtime/omo.ts";
-import { stateSummary, addProjectFooter, FOLDER_RULES_MARKER, PROJECT_MARKER, budgetLine, budgetProblem, checkOmoTaskInput, livePin, LOOKUP_PIN, ownWorkerPin, pinOmoTaskModel, checkTaskInput, estimateFrom, expensiveModel, expensiveTaskModel, externalAction, installGuard, laneMergeBlock, relativizeRoots, settleFromText, sharedWriteBlock, shouldIsolate, shellText, stateOwner, trimWaitOutput } from "./guard.ts";
+import { stateSummary, addProjectFooter, FOLDER_RULES_MARKER, NON_CODING_MARKER, PROJECT_MARKER, budgetLine, budgetProblem, checkOmoTaskInput, livePin, LOOKUP_PIN, nonCodingMissionFooter, ownWorkerPin, pinOmoTaskModel, checkTaskInput, estimateFrom, expensiveModel, expensiveTaskModel, externalAction, installGuard, laneMergeBlock, relativizeRoots, settleFromText, sharedWriteBlock, shouldIsolate, shellText, stateOwner, trimWaitOutput } from "./guard.ts";
 
 let dir: string;
 beforeAll(() => {
@@ -193,6 +194,11 @@ test("hooks: workers cannot run external-impact commands and a second compaction
 	const ctx = { agent: { kind: "sub", id: "w2" }, sessionManager: { getSessionId: () => "ext" } };
 	const push = await handlers.tool_call[0]({ toolName: "bash", input: { command: "git push origin x" } }, ctx);
 	expect(push.reason).toContain("External actions needed");
+	const evalSend = await handlers.tool_call[0]({ toolName: "eval", input: { code: 'await sh("zele mail send --to a@b.com --subject hi")' } }, ctx);
+	expect(evalSend.block).toBe(true);
+	expect(evalSend.reason).toContain("outbound mail/calendar mutation");
+	const evalRead = await handlers.tool_call[0]({ toolName: "eval", input: { code: 'const x = 85 * 24; console.log(x);' } }, ctx);
+	expect(evalRead).toBeUndefined();
 	const own = await handlers.tool_call[0]({ toolName: "bash", input: { command: "deploy-tool prod" } }, ctx);
 	expect(own.block).toBe(true);
 	handlers.session_compact[0]({}, ctx);
@@ -719,4 +725,77 @@ test("addProjectFooter auto-appends headless/unfocused browser testing footer id
 	const plain = { prompt: "Refactor parser helper.\nDone when: bun test passes" };
 	addProjectFooter(plain, "main", dir, dir);
 	expect(plain.prompt).not.toContain("[orchestrator-guard: browser-testing]");
+});
+
+test("nonCodingMissionFooter applies only to orchestrator non-coding missions and never leaks into coding lanes, repos, or code briefs", () => {
+	const orchEnv = { DOTZ_ORCHESTRATOR: "1" };
+	const laneEnv = { DOTZ_ORCHESTRATOR: "1", DOTZ_LANE: "feat-pricing" };
+	const repoDir = join(dir, "code-repo");
+	mkdirSync(repoDir, { recursive: true });
+	Bun.spawnSync(["git", "init", "-q"], { cwd: repoDir });
+
+	const travel = { prompt: "10월 신혼여행 발리 항공권과 리조트 총액·취소 규정 조사\nDone when: 후보별 1차 출처와 미수집 사유 정리" };
+	addProjectFooter(travel, "web", dir, dir, orchEnv);
+	const once = travel.prompt;
+	expect(once).toContain(NON_CODING_MARKER);
+	expect(once).toContain("bun/python script");
+	addProjectFooter(travel, "web", dir, dir, orchEnv);
+	expect(travel.prompt).toBe(once);
+
+	const critic = { tasks: [{ task: "전세 인상 대응 전략의 빈틈과 누락 변수를 반증 검토해줘\nAcceptance: 결론을 뒤집는 누락 목록 반환" }] };
+	addProjectFooter(critic, "web", dir, dir, orchEnv);
+	expect(critic.tasks[0].task).toContain(NON_CODING_MARKER);
+	expect(critic.tasks[0].task).toContain("temp file");
+
+	// Works across completely unseen everyday non-coding domains without a domain whitelist
+	for (const unseenNonCoding of [
+		"엄마 칠순 케이크랑 답례품 후보 3곳 알아보고 당일 배송 가능 여부 확인해줘\nDone when: 후보 3곳 배송 조건 정리",
+		"이사 전 전기·가스·수도 해지 및 전입신고 절차 확인해서 순서대로 정리해줘\nDone when: 기관별 연락처와 마감일 정리",
+		"강아지 슬개골 탈구 수술 잘하는 서울 동물병원 3곳과 예상 비용 알아봐줘\nDone when: 병원별 조건 정리",
+		"리조트 공홈 https://resort.example/web/rates 와 법령 https://law.go.kr/lib/doc 확인해줘\nDone when: 조건 정리",
+	]) {
+		expect(nonCodingMissionFooter(unseenNonCoding, { cwd: dir, data: dir, env: orchEnv }), unseenNonCoding).toContain(NON_CODING_MARKER);
+	}
+
+	// Zero impact on coding paths and simple system-ops checks
+	expect(nonCodingMissionFooter("Compare vendor pricing quotes\nDone when: table ready", { cwd: dir, data: dir, env: laneEnv })).toBeUndefined();
+	expect(nonCodingMissionFooter("Compare vendor pricing quotes\nDone when: table ready", { cwd: dir, data: dir, env: {} })).toBeUndefined();
+	expect(nonCodingMissionFooter("Compare vendor pricing quotes\nDone when: table ready", { cwd: repoDir, data: dir, env: orchEnv })).toBeUndefined();
+	for (const nonTarget of [
+		"Compare pricing calculation in src/pricing.ts and fix rounding bug\nDone when: bun test passes",
+		"Review PR #42 for hotel booking policy handler in hub/routes.ts\nDone when: comments listed",
+		"리팩토링: 결제 금액 비교 로직의 테스트 수정\nDone when: 테스트 통과",
+		"Check gateway health status\nDone when: status printed",
+		"Check why hub.log shows 502 errors and report the cause\nDone when: cause stated",
+		"look up x\nDone when: y",
+	]) {
+		expect(nonCodingMissionFooter(nonTarget, { cwd: dir, data: dir, env: orchEnv }), nonTarget).toBeUndefined();
+	}
+
+	// Worker external-impact guard blocks direct outbound mail/calendar mutations (including global flags) while allowing drafts and read-only lookups
+	expect(externalAction("zele mail send --to a@b.com --subject hi")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele --account work mail send --to a@b.com --subject hi")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele mail delete msg-1")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele cal create --title meeting")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele -a personal cal delete ev-9")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele mail draft --to a@b.com --subject hi")).toBeUndefined();
+	expect(externalAction("zele mail search invoice")).toBeUndefined();
+	expect(externalAction("zele cal events --today --all")).toBeUndefined();
+	expect(externalAction("zele --json mail send --to a@b.com")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele mail --account a@b.com send --to x@y.com")).toBe("outbound mail/calendar mutation");
+	expect(externalAction("zele cal --account a@b.com create --title sync")).toBe("outbound mail/calendar mutation");
+	expect(isOutboundZeleMutation("S=send; zele mail $S")).toBe(true);
+	expect(isOutboundZeleMutation("zele mail list")).toBe(false);
+	expect(isOutboundZeleMutation("zele cal list")).toBe(false);
+});
+
+test("DOTZ_NET_SESSION=1 blocks dotz_space list, dotz_network threads, and fails closed when DOTZ_NET_THREAD is unset", () => {
+	const scoped = { DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1", DOTZ_NET_SHARED_SPACES: "sp_1" };
+	expect(netSessionBlock("dotz_space", { action: "list" }, scoped)).toContain("DOTZ_NET_SESSION=1");
+	expect(netSessionBlock("dotz_space", { action: "list", id: "sp_1" }, scoped)).toContain("DOTZ_NET_SESSION=1");
+	expect(netSessionBlock("dotz_space", { action: "get", id: "sp_1" }, scoped)).toBeUndefined();
+	expect(netSessionBlock("dotz_network", { action: "threads" }, scoped)).toContain("DOTZ_NET_SESSION=1");
+	expect(netSessionBlock("dotz_network", { action: "threads", threadId: "thr_1" }, scoped)).toContain("DOTZ_NET_SESSION=1");
+	expect(netSessionBlock("dotz_network", { action: "reply", threadId: "thr_1", text: "hi" }, scoped)).toBeUndefined();
+	expect(netSessionBlock("dotz_network", { action: "reply", threadId: "thr_1", text: "hi" }, { DOTZ_NET_SESSION: "1" })).toContain("DOTZ_NET_THREAD");
 });

@@ -78,6 +78,29 @@ export const MAX_SEEN_OPS = 500;
 const MAX_ACTIVITY = 200;
 const VALID_ROLES = new Set<SpaceRole>(["owner", "editor", "viewer"]);
 const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const INTERNAL_SPACE_KEYS = new Set(["_pendingConverge", "_convergedKeys", "_convergeLog"]);
+
+export function stripInternalSpaceKeys(v: Record<string, unknown>): Record<string, unknown> {
+	const out = nullRecord<unknown>();
+	for (const k of Object.keys(v)) {
+		if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) continue;
+		out[k] = v[k];
+	}
+	return out;
+}
+
+export function stripInternalStatePatch(patch: {
+	set?: Record<string, unknown>;
+	unset?: string[];
+	replace?: Record<string, unknown>;
+}): { set?: Record<string, unknown>; unset?: string[]; replace?: Record<string, unknown>; empty: boolean } {
+	if (isPlainObject(patch.replace)) return { replace: stripInternalSpaceKeys(patch.replace), empty: false };
+	const set = isPlainObject(patch.set) ? stripInternalSpaceKeys(patch.set) : undefined;
+	const unset = Array.isArray(patch.unset) ? patch.unset.filter(k => isSafeKey(k) && !INTERNAL_SPACE_KEYS.has(k)) : undefined;
+	const hasSet = Boolean(set && Object.keys(set).length > 0);
+	const hasUnset = Boolean(unset && unset.length > 0);
+	return { ...(hasSet ? { set } : {}), ...(hasUnset ? { unset } : {}), empty: !hasSet && !hasUnset };
+}
 
 export function isSafeKey(key: unknown): key is string {
 	return typeof key === "string" && key.length > 0 && !PROTO_KEYS.has(key);
@@ -212,7 +235,7 @@ function maxItemClock(map?: Record<string, KeyClock>): KeyClock | undefined {
 export function cloneKeyClocks(clocks: Record<string, KeyClock>): Record<string, KeyClock> {
 	const out = nullRecord<KeyClock>();
 	for (const k of Object.keys(clocks)) {
-		if (!isSafeKey(k)) continue;
+		if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) continue;
 		const v = clocks[k];
 		if (v && typeof v.lamport === "number" && Number.isFinite(v.lamport) && typeof v.authorId === "string") {
 			out[k] = { lamport: Math.trunc(v.lamport), authorId: v.authorId };
@@ -224,7 +247,7 @@ export function cloneKeyClocks(clocks: Record<string, KeyClock>): Record<string,
 export function cloneItemClocks(clocks: Record<string, Record<string, KeyClock>>): Record<string, Record<string, KeyClock>> {
 	const out = nullRecord<Record<string, KeyClock>>();
 	for (const field of Object.keys(clocks)) {
-		if (!isSafeKey(field)) continue;
+		if (!isSafeKey(field) || INTERNAL_SPACE_KEYS.has(field)) continue;
 		const map = clocks[field];
 		if (!isPlainObject(map)) continue;
 		const inner = nullRecord<KeyClock>();
@@ -244,7 +267,7 @@ export function seedClocksFromData(data: Record<string, unknown>, baseClock: Key
 	const keyClocks = nullRecord<KeyClock>();
 	const itemClocks = nullRecord<Record<string, KeyClock>>();
 	for (const k of Object.keys(data)) {
-		if (!isSafeKey(k)) continue;
+		if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) continue;
 		const v = data[k];
 		if (isIdObjectArray(v)) {
 			const map = nullRecord<KeyClock>();
@@ -428,7 +451,7 @@ export function buildLocalStateOpClocks(
 	const removedItems = nullRecord<string[]>();
 
 	const recordFieldClock = (k: string, v: unknown) => {
-		if (!isSafeKey(k)) return;
+		if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) return;
 		const prevVal = prevData ? prevData[k] : undefined;
 		const prevIsIdArr = isIdObjectArray(prevVal);
 		const nextIsIdArr = isIdObjectArray(v);
@@ -470,7 +493,7 @@ export function buildLocalStateOpClocks(
 		for (const k of Object.keys(patch.replace)) recordFieldClock(k, patch.replace[k]);
 		if (prevData) {
 			for (const k of Object.keys(prevData)) {
-				if (!isSafeKey(k) || Object.prototype.hasOwnProperty.call(patch.replace, k)) continue;
+				if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k) || Object.prototype.hasOwnProperty.call(patch.replace, k)) continue;
 				sharing.keyClocks[k] = { ...clock };
 				delete sharing.itemClocks[k];
 			}
@@ -481,7 +504,7 @@ export function buildLocalStateOpClocks(
 		}
 		if (Array.isArray(patch.unset)) {
 			for (const k of patch.unset) {
-				if (!isSafeKey(k)) continue;
+				if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) continue;
 				sharing.keyClocks[k] = { ...clock };
 				delete sharing.itemClocks[k];
 			}
@@ -649,7 +672,7 @@ export function mergeSharedStateData(
 	const opClock: KeyClock = { lamport: incoming.lamport, authorId: incoming.authorId };
 
 	const deleteKeyIfNewer = (k: string) => {
-		if (!isSafeKey(k)) return;
+		if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) return;
 		const effective = maxClock(keyClocks[k], maxItemClock(itemClocks[k]));
 		if (!effective || compareClock(opClock, effective) > 0) {
 			delete data[k];
@@ -659,7 +682,7 @@ export function mergeSharedStateData(
 	};
 
 	const applyEntry = (k: string, v: unknown) => {
-		if (!isSafeKey(k)) return;
+		if (!isSafeKey(k) || INTERNAL_SPACE_KEYS.has(k)) return;
 		const curVal = data[k];
 		const baseIsIdArr = isIdObjectArray(curVal);
 		const inIsIdArr = isIdObjectArray(v);

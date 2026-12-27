@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { bundle, setAppLang } from "./webapp.ts";
+import { bundle, chunkBundle, coreI18nView, setAppLang } from "./webapp.ts";
 import { diskReader, fillPage, formatter, injectedConsts, mapReader, resolveView, setCatalogProvider, webText, type View } from "./web-i18n.ts";
 
 afterEach(() => { setAppLang("ko"); setCatalogProvider(undefined); });
@@ -44,12 +44,19 @@ test("the language is ko for ko and en for the rest, until a provider has a cata
 test("the bundle carries the catalog right after WEB_BUILD, and the language follows setAppLang", () => {
 	const ko = bundle("js").text;
 	expect(ko.startsWith('"use strict";\nconst WEB_BUILD = "')).toBe(true);
-	expect(ko.split("\n")[2]).toBe(injectedConsts(resolveView("ko", diskReader())));
+	expect(ko.split("\n")[2]).toBe(injectedConsts(coreI18nView(resolveView("ko", diskReader()))));
+	const koNet = chunkBundle("network", "js")?.text ?? "";
+	expect(koNet).toContain('Object.assign(I18N,{"network.');
+	expect(chunkBundle("spaces", "js")?.text ?? "").toContain('Object.assign(I18N,{"spaces.');
+	expect(chunkBundle("harness", "js")?.text ?? "").toContain('Object.assign(I18N,{"system.');
 	setAppLang("en");
 	const en = bundle("js").text;
-	expect(en.split("\n")[2]).toBe(injectedConsts(resolveView("en", diskReader())));
+	expect(en.split("\n")[2]).toBe(injectedConsts(coreI18nView(resolveView("en", diskReader()))));
 	expect(en.split("\n")[2]).toContain('const I18N_LANG = "en"');
 	expect(en).not.toBe(ko);
+	const enNet = chunkBundle("network", "js")?.text ?? "";
+	expect(enNet).toContain('Object.assign(I18N,{"network.');
+	expect(enNet).not.toBe(koNet);
 });
 
 test("the English page is lang=en and holds no Hangul outside comments", () => {

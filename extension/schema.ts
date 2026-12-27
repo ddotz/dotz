@@ -21,7 +21,10 @@ export const jsonZod = {
 	boolean: () => make({ type: "boolean" }),
 	enum: (values: readonly string[]) => make({ type: "string", enum: [...values] }),
 	array: (item: Schema) => make({ type: "array", items: toJson(item) }),
-	record: (_key: Schema, value: Schema) => make({ type: "object", additionalProperties: toJson(value) }),
+	record: (_key: Schema, value: Schema) => {
+		const val = toJson(value);
+		return make(Object.keys(val).length === 0 ? { type: "object" } : { type: "object", additionalProperties: val });
+	},
 	object: (shape: Record<string, Schema>) => {
 		const properties = Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, toJson(v)]));
 		const required = Object.entries(shape).filter(([, v]) => !v.isOptional).map(([k]) => k);

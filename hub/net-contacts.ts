@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "./atomic.ts";
+import { cfg } from "./config.ts";
 import {
 	assertValidPublicKeys,
 	canonicalJson,
@@ -18,6 +19,7 @@ import {
 	type NetEndpoints,
 	type NetProfile,
 } from "./net-crypto.ts";
+import { cfBase, webBase } from "./weblink.ts";
 
 export type RelationPreset = "family" | "friend" | "colleague" | "custom";
 
@@ -29,6 +31,7 @@ export type SharePolicy = {
 	customNotes: string;
 	autoReply: boolean;
 	askBeforeCommit: boolean;
+	meshRelay?: boolean;
 };
 
 export type ContactStatus = "pending_in" | "pending_out" | "active" | "blocked";
@@ -39,6 +42,7 @@ export type NetContact = {
 	signPub: string;
 	kxPub: string;
 	endpoints: NetEndpoints;
+	endpointsUpdatedAt?: string;
 	status: ContactStatus;
 	safetyNumber: string;
 	verified?: boolean;
@@ -77,6 +81,30 @@ export type NetSettings = {
 	displayName?: string;
 	directUrl?: string;
 	relayUrl?: string;
+	relayOrigin?: "manual" | "auto";
+	peerRelayUrl?: string;
+	autoTunnel?: boolean;
+};
+
+export type EndpointSource = "manual" | "auto" | "none";
+
+export type EffectiveNetSettings = {
+	displayName?: string;
+	directUrl?: string;
+	relayUrl?: string;
+	effectiveDirectUrl?: string;
+	effectiveRelayUrl?: string;
+	directSource: EndpointSource;
+	relaySource: EndpointSource;
+	ready: boolean;
+};
+
+export type AutoDirectOpts = {
+	dataDir?: string;
+	webBaseUrl?: string;
+	cloudflareHostname?: string;
+	publicUrl?: string;
+	allowLoopback?: boolean;
 };
 
 export type SafeOriginOpts = {
@@ -87,24 +115,28 @@ export type SafeOriginOpts = {
 
 export class NetContactError extends Error {
 	readonly status: number;
+	readonly code?: string;
 
-	constructor(message: string, status = 400) {
+	constructor(message: string, status = 400, code?: string) {
 		super(message);
 		this.name = "NetContactError";
 		this.status = status;
+		this.code = code;
 	}
 }
 
 const INVITE_PREFIX = "dotz-invite:v1:";
+const INVITE_TOKEN_RE = /dotz-invite:v1:[A-Za-z0-9_-]+/;
+const INVITE_ENCODED_RE = /dotz-invite%3Av1%3A[A-Za-z0-9_-]+/i;
 const ACCEPT_MAX_SKEW_MS = 300_000;
 const PRESETS = new Set<RelationPreset>(["family", "friend", "colleague", "custom"]);
 const BLOCKED_HOST_SUFFIXES = [".local", ".internal", ".home.arpa", ".lan", ".localdomain"];
 
 const PRESET_MAP: Record<RelationPreset, Omit<SharePolicy, "preset" | "preferences" | "customNotes" | "askBeforeCommit">> = {
-	family: { availability: true, sharedSpaces: true, autoReply: true },
-	friend: { availability: true, sharedSpaces: false, autoReply: true },
-	colleague: { availability: true, sharedSpaces: false, autoReply: false },
-	custom: { availability: false, sharedSpaces: false, autoReply: false },
+	family: { availability: true, sharedSpaces: true, autoReply: true, meshRelay: true },
+	friend: { availability: true, sharedSpaces: false, autoReply: true, meshRelay: false },
+	colleague: { availability: true, sharedSpaces: false, autoReply: false, meshRelay: false },
+	custom: { availability: false, sharedSpaces: false, autoReply: false, meshRelay: false },
 };
 
 function netFile(dataDir: string, name: string): string {
@@ -212,8 +244,12 @@ export function isBlockedIp(ip: string, allowLoopback = false): boolean {
 	return v6 ? isBlockedIpv6Groups(v6, allowLoopback) : true;
 }
 
+function normalizeBareHost(hostname: string): string {
+	return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
 function isLoopbackHost(hostname: string): boolean {
-	const bare = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	const bare = normalizeBareHost(hostname);
 	if (bare === "localhost" || bare.endsWith(".localhost")) return true;
 	const v4 = parseIpv4Bytes(bare);
 	if (v4) return v4[0] === 127;
@@ -240,7 +276,7 @@ export function assertSafeRemoteOrigin(raw: string, opts?: SafeOriginOpts): stri
 	if (parsed.username || parsed.password) throw new NetContactError(`${label}에 인증 정보를 포함할 수 없어요`, 400);
 	if (parsed.search || parsed.hash) throw new NetContactError(`${label}에 쿼리나 해시를 포함할 수 없어요`, 400);
 	const allowLoopback = isLoopbackAllowed(opts);
-	const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	const bareHost = normalizeBareHost(parsed.hostname);
 	if (!bareHost || bareHost.includes("%")) throw new NetContactError(`${label} 호스트가 올바르지 않아요`, 400);
 	const loopback = isLoopbackHost(bareHost);
 	if (parsed.protocol === "http:") {
@@ -266,7 +302,7 @@ export function assertSafeRemoteOrigin(raw: string, opts?: SafeOriginOpts): stri
 export async function assertSafeRemoteOriginAsync(raw: string, opts?: SafeOriginOpts): Promise<string> {
 	const normalized = assertSafeRemoteOrigin(raw, opts);
 	const allowLoopback = isLoopbackAllowed(opts);
-	const bareHost = new URL(normalized).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	const bareHost = normalizeBareHost(new URL(normalized).hostname);
 	if (isIP(bareHost) !== 0) {
 		if (isBlockedIp(bareHost, allowLoopback)) {
 			throw new NetContactError(`${opts?.label ?? "원격 주소"}에 허용되지 않는 IP 주소예요`, 400);
@@ -279,10 +315,10 @@ export async function assertSafeRemoteOriginAsync(raw: string, opts?: SafeOrigin
 		const lookupFn = opts?.lookup ?? ((h: string, o: { all: true }) => dnsLookup(h, o));
 		records = await lookupFn(bareHost, { all: true });
 	} catch {
-		throw new NetContactError(`${opts?.label ?? "원격 주소"} 호스트 DNS 조회에 실패했어요`, 400);
+		throw new NetContactError(`${opts?.label ?? "원격 주소"} 호스트 DNS 조회에 실패했어요`, 400, "dns_error");
 	}
 	if (!Array.isArray(records) || records.length === 0) {
-		throw new NetContactError(`${opts?.label ?? "원격 주소"} 호스트를 확인할 수 없어요`, 400);
+		throw new NetContactError(`${opts?.label ?? "원격 주소"} 호스트를 확인할 수 없어요`, 400, "dns_error");
 	}
 	for (const rec of records) {
 		if (isBlockedIp(rec.address, allowLoopback)) {
@@ -310,35 +346,12 @@ function sanitizeEndpoints(endpoints?: NetEndpoints, opts?: SafeOriginOpts): Net
 
 function inviteSignText(inv: Omit<SignedInvite, "sig">): string {
 	const p = inv.profile;
-	return canonicalJson([
-		"dotz-invite:v1",
-		inv.v,
-		inv.nonce,
-		inv.expiresAt,
-		p.userId,
-		p.signPub,
-		p.kxPub,
-		p.displayName,
-		p.endpoints.directUrl ?? "",
-		p.endpoints.relayUrl ?? "",
-		inv.note ?? "",
-	]);
+	return canonicalJson(["dotz-invite:v1", inv.v, inv.nonce, inv.expiresAt, p.userId, p.signPub, p.kxPub, p.displayName, p.endpoints.directUrl ?? "", p.endpoints.relayUrl ?? "", inv.note ?? ""]);
 }
 
 function acceptSignText(req: Omit<InviteAcceptRequest, "sig">): string {
 	const p = req.from;
-	return canonicalJson([
-		"dotz-accept:v1",
-		req.v,
-		req.nonce,
-		p.userId,
-		p.signPub,
-		p.kxPub,
-		p.displayName,
-		p.endpoints.directUrl ?? "",
-		p.endpoints.relayUrl ?? "",
-		req.sentAt,
-	]);
+	return canonicalJson(["dotz-accept:v1", req.v, req.nonce, p.userId, p.signPub, p.kxPub, p.displayName, p.endpoints.directUrl ?? "", p.endpoints.relayUrl ?? "", req.sentAt]);
 }
 
 function validateProfile(raw: unknown): NetProfile {
@@ -388,12 +401,85 @@ function mergePolicy(current: SharePolicy, patch?: Partial<SharePolicy>): ShareP
 		customNotes: typeof patch.customNotes === "string" ? patch.customNotes.slice(0, 500) : base.customNotes,
 		autoReply: typeof patch.autoReply === "boolean" ? patch.autoReply : base.autoReply,
 		askBeforeCommit: typeof patch.askBeforeCommit === "boolean" ? patch.askBeforeCommit : base.askBeforeCommit,
+		meshRelay: typeof patch.meshRelay === "boolean" ? patch.meshRelay : (base.meshRelay ?? false),
 	};
 }
 
 export function presetPolicy(preset: RelationPreset): SharePolicy {
 	const flags = PRESET_MAP[preset] ?? PRESET_MAP.custom;
 	return { preset, ...flags, preferences: false, customNotes: "", askBeforeCommit: true };
+}
+
+function isTailnetOnlyHost(hostname: string): boolean {
+	const bare = normalizeBareHost(hostname);
+	return bare === "ts.net" || bare.endsWith(".ts.net");
+}
+
+function readCloudflareAccessHost(dataDir?: string): string | undefined {
+	if (!dataDir) return undefined;
+	const file = join(dataDir, "web-access.json");
+	if (!existsSync(file)) return undefined;
+	try {
+		const raw = JSON.parse(readFileSync(file, "utf8")) as { mode?: unknown; hostname?: unknown };
+		if (raw.mode === "cloudflare" && typeof raw.hostname === "string" && raw.hostname.trim()) {
+			return cfBase(raw.hostname);
+		}
+	} catch (err) {
+		void err;
+	}
+	return undefined;
+}
+
+export function autoDirectUrl(opts?: AutoDirectOpts): string | undefined {
+	const wb = opts && "webBaseUrl" in opts ? opts.webBaseUrl : webBase();
+	const cf =
+		opts && "cloudflareHostname" in opts
+			? cfBase(opts.cloudflareHostname)
+			: (readCloudflareAccessHost(opts?.dataDir) ?? cfBase(cfg.web?.cloudflare?.hostname));
+	const pub =
+		opts && "publicUrl" in opts
+			? opts.publicUrl
+			: (cfg.web as { public_url?: string } | undefined)?.public_url;
+	const candidates = [wb, cf, pub];
+	for (const raw of candidates) {
+		if (typeof raw !== "string" || !raw.trim()) continue;
+		try {
+			const safe = assertSafeRemoteOrigin(raw, { allowLoopback: opts?.allowLoopback ?? false });
+			const host = new URL(safe).hostname;
+			if (isTailnetOnlyHost(host)) continue;
+			return safe;
+		} catch (err) {
+			void err;
+		}
+	}
+	return undefined;
+}
+
+let autoTunnelUrlProvider: (() => string | undefined) | undefined;
+
+export function registerAutoTunnelUrlProvider(fn: (() => string | undefined) | undefined): void {
+	autoTunnelUrlProvider = fn;
+}
+
+export function resolveEffectiveNetSettings(dataDir: string, opts?: AutoDirectOpts): EffectiveNetSettings {
+	const settings = loadNetSettings(dataDir);
+	const manualDirect = settings.directUrl;
+	const detectedDirect = manualDirect ? undefined : (autoDirectUrl({ dataDir, ...opts }) ?? autoTunnelUrlProvider?.());
+	const effectiveDirectUrl = manualDirect ?? detectedDirect;
+	const directSource: EndpointSource = manualDirect ? "manual" : detectedDirect ? "auto" : "none";
+	const savedRelay = settings.relayUrl;
+	const effectiveRelayUrl = savedRelay ?? settings.peerRelayUrl;
+	const relaySource: EndpointSource = savedRelay ? (settings.relayOrigin === "auto" ? "auto" : "manual") : settings.peerRelayUrl ? "auto" : "none";
+	return {
+		displayName: settings.displayName,
+		directUrl: settings.directUrl,
+		relayUrl: settings.relayUrl,
+		effectiveDirectUrl,
+		effectiveRelayUrl,
+		directSource,
+		relaySource,
+		ready: Boolean(effectiveDirectUrl || effectiveRelayUrl),
+	};
 }
 
 export function loadNetSettings(dataDir: string): NetSettings {
@@ -410,8 +496,23 @@ export function saveNetSettings(dataDir: string, patch: NetSettings): NetSetting
 	}
 	if (patch.relayUrl !== undefined) {
 		const normalized = normalizeUrl(patch.relayUrl, "릴레이 주소");
-		if (normalized) next.relayUrl = normalized;
-		else delete next.relayUrl;
+		if (normalized) {
+			next.relayUrl = normalized;
+			if (patch.relayOrigin === "auto") next.relayOrigin = "auto";
+			else delete next.relayOrigin;
+		} else {
+			delete next.relayUrl;
+			delete next.relayOrigin;
+		}
+	}
+	if (patch.peerRelayUrl !== undefined) {
+		const normalized = normalizeUrl(patch.peerRelayUrl, "릴레이 주소");
+		if (normalized) next.peerRelayUrl = normalized;
+		else delete next.peerRelayUrl;
+	}
+	if (typeof patch.autoTunnel === "boolean") {
+		if (patch.autoTunnel) next.autoTunnel = true;
+		else delete next.autoTunnel;
 	}
 	saveJsonState(netFile(dataDir, "settings.json"), next);
 	return next;
@@ -454,7 +555,7 @@ export function createInvite(
 	opts?: { ttlHours?: number; note?: string; directUrl?: string; relayUrl?: string; now?: number },
 ): { code: string; invite: SignedInvite } {
 	const me = loadOrCreateIdentity(dataDir);
-	const settings = loadNetSettings(dataDir);
+	const effective = resolveEffectiveNetSettings(dataDir);
 	const nowMs = opts?.now ?? Date.now();
 	const ttlHours = Math.max(1, Math.min(168, opts?.ttlHours ?? 24));
 	const nonce = randomBytes(16).toString("base64url");
@@ -462,8 +563,8 @@ export function createInvite(
 	const expiresAt = new Date(nowMs + ttlHours * 3_600_000).toISOString();
 	const note = typeof opts?.note === "string" && opts.note.trim() ? opts.note.trim().slice(0, 120) : undefined;
 	const endpoints = sanitizeEndpoints({
-		directUrl: opts?.directUrl ?? settings.directUrl,
-		relayUrl: opts?.relayUrl ?? settings.relayUrl,
+		directUrl: opts?.directUrl ?? effective.effectiveDirectUrl,
+		relayUrl: opts?.relayUrl ?? effective.effectiveRelayUrl,
 	});
 	const unsigned: Omit<SignedInvite, "sig"> = {
 		v: 1,
@@ -479,12 +580,29 @@ export function createInvite(
 	return { code: `${INVITE_PREFIX}${Buffer.from(JSON.stringify(invite), "utf8").toString("base64url")}`, invite };
 }
 
+export function extractInviteCode(raw: string): string | null {
+	if (typeof raw !== "string") return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const direct = INVITE_TOKEN_RE.exec(trimmed);
+	if (direct) return direct[0];
+	const encoded = INVITE_ENCODED_RE.exec(trimmed);
+	if (encoded) {
+		try { return decodeURIComponent(encoded[0]); } catch (err) { void err; }
+	}
+	try {
+		const fromDecoded = INVITE_TOKEN_RE.exec(decodeURIComponent(trimmed));
+		if (fromDecoded) return fromDecoded[0];
+	} catch (err) { void err; }
+	return null;
+}
+
 export function parseInviteCode(code: string, now?: number): SignedInvite {
-	const trimmed = typeof code === "string" ? code.trim() : "";
-	if (!trimmed.startsWith(INVITE_PREFIX)) throw new NetContactError("초대 코드 형식이 올바르지 않아요", 400);
+	const extracted = extractInviteCode(code);
+	if (!extracted) throw new NetContactError("초대 코드 형식이 올바르지 않아요", 400);
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(Buffer.from(trimmed.slice(INVITE_PREFIX.length), "base64url").toString("utf8"));
+		parsed = JSON.parse(Buffer.from(extracted.slice(INVITE_PREFIX.length), "base64url").toString("utf8"));
 	} catch {
 		throw new NetContactError("초대 코드를 해석하지 못했어요", 400);
 	}
@@ -504,42 +622,25 @@ export function parseInviteCode(code: string, now?: number): SignedInvite {
 	return { ...unsigned, sig: obj.sig };
 }
 
-export function buildInviteAccept(
+function upsertInviteContact(
 	dataDir: string,
-	invite: SignedInvite,
-	endpoints?: NetEndpoints,
-	now?: number,
-): { req: InviteAcceptRequest; contact: NetContact } {
-	const me = loadOrCreateIdentity(dataDir);
-	if (invite.profile.userId === me.userId) throw new NetContactError("자신의 초대 코드는 수락할 수 없어요", 400);
-	const settings = loadNetSettings(dataDir);
-	const myEndpoints = sanitizeEndpoints({
-		directUrl: endpoints?.directUrl ?? settings.directUrl,
-		relayUrl: endpoints?.relayUrl ?? settings.relayUrl,
-	});
-	const nowMs = now ?? Date.now();
-	const nowIso = new Date(nowMs).toISOString();
-	const unsigned: Omit<InviteAcceptRequest, "sig"> = {
-		v: 1,
-		nonce: invite.nonce,
-		from: publicProfile(me, myEndpoints),
-		sentAt: nowMs,
-	};
-	const req: InviteAcceptRequest = { ...unsigned, sig: signBytes(me.signPriv, acceptSignText(unsigned)) };
-
-	const contacts = listContacts(dataDir);
-	const idx = contacts.findIndex(c => c.userId === invite.profile.userId);
-	if (idx >= 0 && contacts[idx]!.status === "blocked") throw new NetContactError("차단된 연락처와는 연결할 수 없어요", 409);
+	contacts: NetContact[],
+	idx: number,
+	me: ReturnType<typeof loadOrCreateIdentity>,
+	profile: NetProfile,
+	defaultStatus: "pending_in" | "pending_out",
+	nowIso: string,
+): NetContact {
 	const existing = idx >= 0 ? contacts[idx]! : undefined;
-	const sameKeys = Boolean(existing && existing.signPub === invite.profile.signPub && existing.kxPub === invite.profile.kxPub);
+	const sameKeys = Boolean(existing && existing.signPub === profile.signPub && existing.kxPub === profile.kxPub);
 	const contact: NetContact = {
-		userId: invite.profile.userId,
-		displayName: invite.profile.displayName,
-		signPub: invite.profile.signPub,
-		kxPub: invite.profile.kxPub,
-		endpoints: invite.profile.endpoints,
-		status: existing?.status === "active" ? "active" : "pending_out",
-		safetyNumber: safetyNumber(me.signPub, invite.profile.signPub, me.kxPub, invite.profile.kxPub),
+		userId: profile.userId,
+		displayName: profile.displayName,
+		signPub: profile.signPub,
+		kxPub: profile.kxPub,
+		endpoints: profile.endpoints,
+		status: existing?.status === "active" ? "active" : defaultStatus,
+		safetyNumber: safetyNumber(me.signPub, profile.signPub, me.kxPub, profile.kxPub),
 		...(sameKeys && existing?.verified ? { verified: true, ...(existing.verifiedAt ? { verifiedAt: existing.verifiedAt } : {}) } : {}),
 		policy: existing ? existing.policy : presetPolicy("custom"),
 		createdAt: existing?.createdAt ?? nowIso,
@@ -548,7 +649,29 @@ export function buildInviteAccept(
 	if (idx >= 0) contacts[idx] = contact;
 	else contacts.push(contact);
 	saveContacts(dataDir, contacts);
-	return { req, contact };
+	return contact;
+}
+
+export function buildInviteAccept(
+	dataDir: string,
+	invite: SignedInvite,
+	endpoints?: NetEndpoints,
+	now?: number,
+): { req: InviteAcceptRequest; contact: NetContact } {
+	const me = loadOrCreateIdentity(dataDir);
+	if (invite.profile.userId === me.userId) throw new NetContactError("자신의 초대 코드는 수락할 수 없어요", 400);
+	const effective = resolveEffectiveNetSettings(dataDir);
+	const myEndpoints = sanitizeEndpoints({
+		directUrl: endpoints?.directUrl ?? effective.effectiveDirectUrl,
+		relayUrl: endpoints?.relayUrl ?? effective.effectiveRelayUrl ?? invite.profile.endpoints.relayUrl,
+	});
+	const nowMs = now ?? Date.now();
+	const unsigned: Omit<InviteAcceptRequest, "sig"> = { v: 1, nonce: invite.nonce, from: publicProfile(me, myEndpoints), sentAt: nowMs };
+	const req: InviteAcceptRequest = { ...unsigned, sig: signBytes(me.signPriv, acceptSignText(unsigned)) };
+	const contacts = listContacts(dataDir);
+	const idx = contacts.findIndex(c => c.userId === invite.profile.userId);
+	if (idx >= 0 && contacts[idx]!.status === "blocked") throw new NetContactError("차단된 연락처와는 연결할 수 없어요", 409);
+	return { req, contact: upsertInviteContact(dataDir, contacts, idx, me, invite.profile, "pending_out", new Date(nowMs).toISOString()) };
 }
 
 export function receiveInviteAccept(
@@ -556,6 +679,7 @@ export function receiveInviteAccept(
 	req: InviteAcceptRequest,
 	now?: number,
 	maxSkewMs = ACCEPT_MAX_SKEW_MS,
+	onVerified?: (senderUserId: string) => void,
 ): NetContact {
 	if (!req || req.v !== 1 || typeof req.nonce !== "string" || !req.nonce || typeof req.sentAt !== "number" || !Number.isFinite(req.sentAt) || typeof req.sig !== "string") {
 		throw new NetContactError("초대 수락 요청 형식이 올바르지 않아요", 400);
@@ -568,40 +692,18 @@ export function receiveInviteAccept(
 	if (!verifyBytes(from.signPub, acceptSignText({ v: 1, nonce: req.nonce, from, sentAt: req.sentAt }), req.sig)) {
 		throw new NetContactError("초대 수락 서명 검증에 실패했어요", 401);
 	}
-
 	const invites = listInvites(dataDir);
 	const record = invites.find(i => i.nonce === req.nonce);
 	if (!record) throw new NetContactError("유효하지 않은 초대 코드예요", 404);
 	if (record.usedBy) throw new NetContactError("이미 사용된 초대 코드예요", 409);
 	if (Date.parse(record.expiresAt) <= nowMs) throw new NetContactError("만료된 초대 코드예요", 410);
-
 	const contacts = listContacts(dataDir);
 	const idx = contacts.findIndex(c => c.userId === from.userId);
 	if (idx >= 0 && contacts[idx]!.status === "blocked") throw new NetContactError("차단된 사용자의 요청이에요", 403);
-
+	onVerified?.(from.userId);
 	record.usedBy = from.userId;
 	saveInvites(dataDir, invites.filter(i => Date.parse(i.expiresAt) > nowMs));
-
-	const nowIso = new Date(nowMs).toISOString();
-	const existing = idx >= 0 ? contacts[idx]! : undefined;
-	const sameKeys = Boolean(existing && existing.signPub === from.signPub && existing.kxPub === from.kxPub);
-	const contact: NetContact = {
-		userId: from.userId,
-		displayName: from.displayName,
-		signPub: from.signPub,
-		kxPub: from.kxPub,
-		endpoints: from.endpoints,
-		status: existing?.status === "active" ? "active" : "pending_in",
-		safetyNumber: safetyNumber(me.signPub, from.signPub, me.kxPub, from.kxPub),
-		...(sameKeys && existing?.verified ? { verified: true, ...(existing.verifiedAt ? { verifiedAt: existing.verifiedAt } : {}) } : {}),
-		policy: existing ? existing.policy : presetPolicy("custom"),
-		createdAt: existing?.createdAt ?? nowIso,
-		updatedAt: nowIso,
-	};
-	if (idx >= 0) contacts[idx] = contact;
-	else contacts.push(contact);
-	saveContacts(dataDir, contacts);
-	return contact;
+	return upsertInviteContact(dataDir, contacts, idx, me, from, "pending_in", new Date(nowMs).toISOString());
 }
 
 export function approveContact(dataDir: string, userId: string, policy?: Partial<SharePolicy>): NetContact {
@@ -629,6 +731,35 @@ export function updateContactPolicy(dataDir: string, userId: string, patch: Part
 		policy: mergePolicy(current.policy, patch),
 		updatedAt: new Date().toISOString(),
 	}));
+}
+
+export function updateContactEndpoints(
+	dataDir: string,
+	userId: string,
+	endpoints: NetEndpoints,
+	opts?: SafeOriginOpts & { endpointsUpdatedAt?: string },
+): NetContact {
+	const hasDirect = endpoints.directUrl !== undefined;
+	const hasRelay = endpoints.relayUrl !== undefined;
+	const directUrl = hasDirect ? normalizeUrl(endpoints.directUrl, "직접 연결 주소", opts) : undefined;
+	const relayUrl = hasRelay ? normalizeUrl(endpoints.relayUrl, "릴레이 주소", opts) : undefined;
+	return mutateContact(dataDir, userId, current => {
+		const next: NetEndpoints = { ...current.endpoints };
+		if (hasDirect) {
+			if (directUrl) next.directUrl = directUrl;
+			else delete next.directUrl;
+		}
+		if (hasRelay) {
+			if (relayUrl) next.relayUrl = relayUrl;
+			else delete next.relayUrl;
+		}
+		return {
+			...current,
+			endpoints: next,
+			...(opts?.endpointsUpdatedAt ? { endpointsUpdatedAt: opts.endpointsUpdatedAt } : {}),
+			updatedAt: new Date().toISOString(),
+		};
+	});
 }
 
 export function setContactVerified(dataDir: string, userId: string, verified: boolean): NetContact {

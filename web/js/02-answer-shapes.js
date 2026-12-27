@@ -14,7 +14,7 @@ const answerNode = (text, { cls = "md", shaped = false, lead = true, spec } = {}
 function answerParts({ text, files, spaces }, o = {}) {
   const spList = Array.isArray(spaces) ? spaces : [];
   const md = answerNode(text, { ...o, shaped: files.length > 0 || spList.length > 0 }), ev = files.length || spList.length ? md.querySelector(":scope > .ans-ev:last-child") : null;
-  return [md, ...ansFiles(files), typeof spaceCardsNode === "function" ? spaceCardsNode(spList) : null, ev].filter(Boolean);
+  return [md, ...ansFiles(files), typeof spaceCardsNode === "function" ? spaceCardsNode(spList) : null, typeof spConvertNode === "function" ? spConvertNode(text, spList) : null, ev].filter(Boolean);
 }
 const ansRow = (key, value) => `<div class="rc-row"><span class="rc-k">${inline(key)}</span><span class="rc-w">${value}</span></div>`;
 // The answer's one bold thing is its first sentence, drawn only when a shape below it carries the rest. A first line with no sentence end counts when it

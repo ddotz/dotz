@@ -1,6 +1,8 @@
 import { appendFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { paths } from "./config.ts";
 import { eventTarget, historyEvents, isPeerMessage, type HubEvent } from "./events.ts";
+import { recordCommunicationTonePreference } from "./preference-graph.ts";
 
 export const SCAN_CHARS = 400;   // a long message is a brief: a correction says so at its start, and a word deep in a brief is not one
 const BRIEF_CHARS = 300;
@@ -66,5 +68,11 @@ export function correctionEntry(e: HubEvent, events: readonly HubEvent[]): Corre
 
 /** One write of one line, so a line is never interleaved or half there. */
 export function recordCorrection(e: HubEvent, file = paths.corrections): void {
-	if (isCorrection(e)) appendFileSync(file, `${JSON.stringify(correctionEntry(e, historyEvents(eventTarget(e) ?? "main", 40)))}\n`);
+	if (!isCorrection(e)) return;
+	appendFileSync(file, `${JSON.stringify(correctionEntry(e, historyEvents(eventTarget(e) ?? "main", 40)))}\n`);
+	try {
+		recordCommunicationTonePreference(dirname(file), e.text, "오너 교정");
+	} catch (err) {
+		void err;
+	}
 }

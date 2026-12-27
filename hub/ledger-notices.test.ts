@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { feed, items, resetNoticesForTest, resolveLedgerNoticeItem } from "./notices-store.ts";
+import { feed, items, resetNoticesForTest } from "./notices-store.ts";
+import { resolveLedgerNoticeItem } from "./notices-signals.ts";
 
 describe("ledger notices dedup and item resolution", () => {
 	beforeEach(() => {

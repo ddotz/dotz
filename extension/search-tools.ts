@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { McpTool } from "./mcp-server.ts";
@@ -10,6 +11,7 @@ const MAX_WALK_VISITED = 20_000;
 const SKIP_DIRS = new Set([".git", "node_modules"]);
 const SENSITIVE_FILES = /^(?:\.env(?:\..+)?|\.(?:netrc|npmrc|zsh_history|bash_history)|id_(?:rsa|ed25519|ecdsa)(?:\.pub)?)$/i;
 const SENSITIVE_EXTS = /\.(?:pem|key|p12|pfx|keychain|keychain-db)$/i;
+const RG_SECURITY_GLOBS = ["--glob", "!**/.git/**", "--glob", "!**/node_modules/**", "--glob", "!**/secrets/**", "--glob", "!.env*", "--glob", "!*.pem", "--glob", "!*.key"];
 
 function canonicalPath(p: string): string {
 	const abs = resolve(p);
@@ -145,11 +147,18 @@ async function runRipgrepStream(
 	cwd: string,
 	onLine: (line: string) => boolean,
 	signal?: AbortSignal,
-): Promise<{ code: number; stderr: string; truncated: boolean }> {
+): Promise<{ code: number; stderr: string; truncated: boolean; timedOut: boolean }> {
 	const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	const proc = Bun.spawn(args, { cwd, stdout: "pipe", stderr: "pipe", signal: combined });
-	const stderrP = new Response(proc.stderr).text();
+	const stderrP = new Response(proc.stderr).text().catch(err => {
+		void err;
+		return "";
+	});
+	const exitedP = proc.exited.catch(err => {
+		void err;
+		return -1;
+	});
 	const decoder = new TextDecoder();
 	let buf = "";
 	let truncated = false;
@@ -173,9 +182,15 @@ async function runRipgrepStream(
 		if (!truncated && buf) {
 			if (onLine(buf)) truncated = true;
 		}
+	} catch (err) {
+		if (timeout.aborted || signal?.aborted) {
+			truncated = true;
+		} else {
+			throw err;
+		}
 	} finally {
 		reader.releaseLock();
-		if (truncated) {
+		if (truncated || timeout.aborted || signal?.aborted) {
 			try {
 				await proc.stdout.cancel();
 			} catch (e) {
@@ -183,8 +198,10 @@ async function runRipgrepStream(
 			}
 		}
 	}
-	const [stderr, code] = await Promise.all([stderrP, proc.exited]);
-	return { code: truncated ? 0 : code, stderr, truncated };
+	const [stderr, code] = await Promise.all([stderrP, exitedP]);
+	const timedOut = timeout.aborted && !signal?.aborted;
+	if (timedOut || signal?.aborted) truncated = true;
+	return { code: truncated ? 0 : code, stderr, truncated, timedOut };
 }
 
 function makeGlobMatcher(globPattern?: string): ((shown: string, file: string) => boolean) | undefined {
@@ -548,24 +565,7 @@ async function executeSearch(
 		const searchArgs = singleTarget
 			? [singleIsFile ? basename(singleTarget) : "."]
 			: searchable.map(t => relative(runCwd, t) || ".");
-		const args = [
-			rgBin,
-			"--color=never",
-			"--max-filesize",
-			"1M",
-			"--glob",
-			"!**/.git/**",
-			"--glob",
-			"!**/node_modules/**",
-			"--glob",
-			"!**/secrets/**",
-			"--glob",
-			"!.env*",
-			"--glob",
-			"!*.pem",
-			"--glob",
-			"!*.key",
-		];
+		const args = [rgBin, "--color=never", "--max-filesize", "1M", ...RG_SECURITY_GLOBS];
 		if (filesOnly) {
 			args.push("--files-with-matches");
 		} else if (count) {
@@ -669,6 +669,81 @@ async function executeSearch(
 	return { content: [{ type: "text", text: formatLines(lines, truncated, "no matches") }] };
 }
 
+async function findWithRg(rgBin: string, target: string, glob: Bun.Glob | undefined, maxDepth: number, maxResults: number, dataDir: string, home: string, signal?: AbortSignal): Promise<{ results: string[]; truncated: boolean } | undefined> {
+	const args = [rgBin, "--files", "--hidden", "--no-ignore", "--color=never", "--sort=path", "--max-depth", String(maxDepth), ...RG_SECURITY_GLOBS];
+	const results: string[] = [];
+	try {
+		const ran = await runRipgrepStream(args, target, line => {
+			const rel = line.startsWith("./") ? line.slice(2) : line;
+			if (!rel || rel.split(sep).length > maxDepth) return false;
+			const abs = resolve(target, rel);
+			if (isRestrictedSearchPath(abs, dataDir, home) || hasSkippedDir(abs)) return false;
+			if (glob && !glob.match(rel) && !glob.match(basename(rel))) return false;
+			if (results.length >= maxResults) return true;
+			results.push(rel);
+			return false;
+		}, signal);
+		if (ran.timedOut || signal?.aborted) return { results, truncated: true };
+		return ran.code === 0 || ran.code === 1 ? { results, truncated: ran.truncated } : undefined;
+	} catch (e) {
+		if (signal?.aborted) return { results, truncated: true };
+		if (e instanceof Error) return undefined;
+		throw e;
+	}
+}
+
+async function executeFind(rgBin: string | null, p: Record<string, unknown>, dataDir: string, home: string, signal?: AbortSignal): Promise<{ content: { type: string; text: string }[]; isError?: boolean }> {
+	const target = resolveTarget(p.path, process.cwd());
+	if (isRestrictedSearchPath(target, dataDir, home)) return { content: [{ type: "text", text: `find refused: ${target} is a restricted secret path` }], isError: true };
+	let st;
+	try { st = await stat(target); } catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "ENOTDIR") return { content: [{ type: "text", text: `path not found: ${target}` }], isError: true };
+		throw e;
+	}
+	if (!st.isDirectory()) return { content: [{ type: "text", text: basename(target) }] };
+	const pattern = typeof p.pattern === "string" && p.pattern.trim() ? p.pattern.trim() : undefined;
+	const glob = pattern ? new Bun.Glob(pattern) : undefined;
+	const type = p.type === "file" || p.type === "dir" ? p.type : "all";
+	const maxDepth = clampInt(p.max_depth, 6, 1, 12);
+	const maxResults = clampInt(p.max_results, 100, 1, 300);
+
+	if (rgBin && type === "file") {
+		const rgOut = await findWithRg(rgBin, target, glob, maxDepth, maxResults, dataDir, home, signal);
+		if (rgOut) return { content: [{ type: "text", text: formatLines(rgOut.results, rgOut.truncated, "no matching files") }] };
+	}
+
+	const roots = restrictedRoots(dataDir, home);
+	const deadline = Date.now() + SEARCH_TIMEOUT_MS;
+	const results: string[] = [];
+	let truncated = false, visited = 0, head = 0;
+	const queue: Array<{ dir: string; real: string; depth: number }> = [{ dir: target, real: canonicalPath(target), depth: 0 }];
+	while (head < queue.length && !truncated) {
+		if (signal?.aborted || Date.now() >= deadline) { truncated = true; break; }
+		const { dir, real, depth } = queue[head++]!;
+		let entries;
+		try {
+			entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "ENOTDIR") continue;
+			throw e;
+		}
+		for (const entry of entries) {
+			if (++visited > MAX_WALK_VISITED) { truncated = true; break; }
+			if (SKIP_DIRS.has(entry.name) || isRestrictedChild(dir, real, entry.name, entry.isSymbolicLink(), roots)) continue;
+			const full = join(dir, entry.name), isDir = entry.isDirectory(), rel = relative(target, full);
+			const kindMatch = type === "all" || (type === "dir" ? isDir : !isDir);
+			if (kindMatch && (!glob || glob.match(rel) || glob.match(entry.name))) {
+				if (results.length >= maxResults) { truncated = true; break; }
+				results.push(isDir ? `${rel}/` : rel);
+			}
+			if (isDir && depth + 1 < maxDepth) queue.push({ dir: full, real: real === dir ? full : join(real, entry.name), depth: depth + 1 });
+		}
+	}
+	return { content: [{ type: "text", text: formatLines(results, truncated, "no matching files") }] };
+}
+
 /** Read-only `dotz_search` and `dotz_find` MCP tools for Antigravity sessions, replacing shell-based `rg`/`find`/`ls` exploration. */
 export function searchTools(dataDir: string, home = homedir(), opts?: { rgBin?: string | null; gitBin?: string | null }): McpTool[] {
 	const rgBin = opts && "rgBin" in opts ? (opts.rgBin ?? null) : Bun.which("rg");
@@ -676,20 +751,20 @@ export function searchTools(dataDir: string, home = homedir(), opts?: { rgBin?: 
 	return [
 		{
 			name: "dotz_search",
-			description: "Fast ripgrep search (prefer over shell rg/grep). Skips .git/node_modules/secrets.",
+			description: "Ripgrep search (prefer over shell rg/grep); skips .git/node_modules/secrets. Def: path=cwd, regex pattern, max_results=50 (<=200), context 0-20.",
 			parameters: {
 				type: "object",
 				properties: {
-					pattern: { type: "string", description: "Regex (or literal if literal=true)." },
-					path: { type: "string", description: "File or dir (def cwd)." },
-					paths: { type: "array", items: { type: "string" }, description: "Multiple paths." },
-					glob: { type: "string", description: "File glob, e.g. '*.ts', '!*.test.ts'." },
-					literal: { type: "boolean", description: "Fixed string match." },
-					ignore_case: { type: "boolean", description: "Case-insensitive." },
-					context: { type: "integer", description: "Context lines 0-20." },
-					files_only: { type: "boolean", description: "Matching paths only (-l)." },
-					count: { type: "boolean", description: "Match count per file (-c)." },
-					max_results: { type: "integer", description: "Max hits (def 50, max 200)." },
+					pattern: { type: "string" },
+					path: { type: "string" },
+					paths: { type: "array", items: { type: "string" } },
+					glob: { type: "string", description: "e.g. '*.ts','!*.test.ts'" },
+					literal: { type: "boolean" },
+					ignore_case: { type: "boolean" },
+					context: { type: "integer" },
+					files_only: { type: "boolean" },
+					count: { type: "boolean" },
+					max_results: { type: "integer" },
 				},
 				required: ["pattern"],
 			},
@@ -699,74 +774,19 @@ export function searchTools(dataDir: string, home = homedir(), opts?: { rgBin?: 
 		},
 		{
 			name: "dotz_find",
-			description: "Fast file/dir listing (prefer over shell find/fd/ls; max_depth=1 for ls). Skips .git/node_modules/secrets.",
+			description: "File/dir listing (prefer over shell find/fd/ls); skips .git/node_modules/secrets. Def: path=cwd, type=all, max_depth=6 (1=ls, <=12), max_results=100 (<=300).",
 			parameters: {
 				type: "object",
 				properties: {
-					path: { type: "string", description: "Root dir (def cwd)." },
-					pattern: { type: "string", description: "Glob against rel path or name." },
-					type: { type: "string", enum: ["file", "dir", "all"], description: "Type filter (def all)." },
-					max_depth: { type: "integer", description: "Max depth 1-12 (def 6; 1=ls)." },
-					max_results: { type: "integer", description: "Max entries (def 100, max 300)." },
+					path: { type: "string" },
+					pattern: { type: "string", description: "Rel path/name glob" },
+					type: { type: "string", enum: ["file", "dir", "all"] },
+					max_depth: { type: "integer" },
+					max_results: { type: "integer" },
 				},
 			},
-			async execute(_id, p) {
-				const target = resolveTarget(p.path, process.cwd());
-				if (isRestrictedSearchPath(target, dataDir, home)) return { content: [{ type: "text", text: `find refused: ${target} is a restricted secret path` }], isError: true };
-				if (!existsSync(target)) return { content: [{ type: "text", text: `path not found: ${target}` }], isError: true };
-				if (!lstatSync(target).isDirectory()) return { content: [{ type: "text", text: basename(target) }] };
-				const pattern = typeof p.pattern === "string" && p.pattern.trim() ? p.pattern.trim() : undefined;
-				const glob = pattern ? new Bun.Glob(pattern) : undefined;
-				const type = p.type === "file" || p.type === "dir" ? p.type : "all";
-				const maxDepth = clampInt(p.max_depth, 6, 1, 12);
-				const maxResults = clampInt(p.max_results, 100, 1, 300);
-
-				const roots = restrictedRoots(dataDir, home);
-				const targetReal = canonicalPath(target);
-				const deadline = Date.now() + SEARCH_TIMEOUT_MS;
-				const results: string[] = [];
-				let truncated = false;
-				let visited = 0;
-				const queue: Array<{ dir: string; real: string; depth: number }> = [{ dir: target, real: targetReal, depth: 0 }];
-				let head = 0;
-				while (head < queue.length && !truncated) {
-					if (Date.now() >= deadline) {
-						truncated = true;
-						break;
-					}
-					const { dir, real, depth } = queue[head++]!;
-					let entries;
-					try {
-						entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-					} catch (e) {
-						const code = (e as NodeJS.ErrnoException)?.code;
-						if (code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "ENOTDIR") continue;
-						throw e;
-					}
-					for (const entry of entries) {
-						visited++;
-						if (visited > MAX_WALK_VISITED) {
-							truncated = true;
-							break;
-						}
-						if (SKIP_DIRS.has(entry.name)) continue;
-						if (isRestrictedChild(dir, real, entry.name, entry.isSymbolicLink(), roots)) continue;
-						const full = join(dir, entry.name);
-						const isDir = entry.isDirectory();
-						const rel = relative(target, full);
-						const kindMatch = type === "all" || (type === "dir" ? isDir : !isDir);
-						const patMatch = !glob || glob.match(rel) || glob.match(entry.name);
-						if (kindMatch && patMatch) {
-							results.push(isDir ? `${rel}/` : rel);
-							if (results.length >= maxResults) {
-								truncated = true;
-								break;
-							}
-						}
-						if (isDir && depth + 1 < maxDepth) queue.push({ dir: full, real: real === dir ? full : join(real, entry.name), depth: depth + 1 });
-					}
-				}
-				return { content: [{ type: "text", text: formatLines(results, truncated, "no matching files") }] };
+			execute(_id, p, signal) {
+				return executeFind(rgBin, p, dataDir, home, signal);
 			},
 		},
 	];

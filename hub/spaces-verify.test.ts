@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { renderArchetypeSpace } from "./spaces-archetypes.ts";
 import { verifySpaceHtml } from "./spaces-verify.ts";
 
 test("verifySpaceHtml accepts clean SDK HTML with viewport", () => {
@@ -74,4 +75,48 @@ test("verifySpaceHtml warns on placeholders, missing SDK, missing viewport, and 
 	);
 	expect(emptyReport.ok).toBe(true);
 	expect(emptyReport.warnings.some(w => w.includes("리포트 섹션"))).toBe(true);
+});
+
+test("verifySpaceHtml warns on definitive lowest claims when compare state has uncollected/provisional evidence", () => {
+	const customHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><div class="dz-wrap"></div><script>window.dotzSpace.bind(function(){});</script></body></html>`;
+	const bad = verifySpaceHtml(customHtml, {
+		provisional: true,
+		uncollectedSources: [{ name: "OTA B", reason: "봇 차단" }],
+		options: [{ id: "o1", name: "옵션 A", price: "350만원", note: "확정 최저가 보장" }],
+	});
+	expect(bad.ok).toBe(true);
+	expect(bad.warnings.some(w => w.includes("확정 최저가/결론"))).toBe(true);
+	expect(bad.warnings.some(w => w.includes("미수집 출처"))).toBe(true);
+
+	const built = renderArchetypeSpace("compare", {
+		title: "숙소 비교",
+		data: {
+			provisional: true,
+			assumptions: ["2인 성인, 조식 포함"],
+			uncollectedSources: ["OTA B (봇 차단)"],
+			options: [{ id: "o1", name: "리조트 A", price: "350만원", tags: ["균형안"], verified: true, source: "공홈" }],
+		},
+	});
+	const clean = verifySpaceHtml(built.html, built.state);
+	expect(clean.ok).toBe(true);
+	expect(clean.warnings).toEqual([]);
+
+	const reportBad = verifySpaceHtml(customHtml, {
+		provisional: true,
+		uncollectedSources: ["경쟁사 Enterprise 비공개"],
+		sections: [{ id: "s1", heading: "가격 분석", body: "확정 결론: 무조건 30% 인상" }],
+	});
+	expect(reportBad.warnings.some(w => w.includes("확정 최저가/결론"))).toBe(true);
+	expect(reportBad.warnings.some(w => w.includes("미수집 출처"))).toBe(true);
+});
+
+test("verifySpaceHtml catches NaN/Infinity/undefined currency literals in visible HTML or state without flagging script code", () => {
+	const scriptOnlyClean = `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><div class="dz-wrap">총액 1,296만 원</div><script>window.dotzSpace.bind(function(v){ if (Number.isNaN(v) || v === Infinity || typeof v === "undefined") return 0; });</script></body></html>`;
+	expect(verifySpaceHtml(scriptOnlyClean, { total: "1,296만 원" }).warnings).toEqual([]);
+
+	const brokenHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><div class="dz-wrap">총비용: NaN원 / 환급: undefined원</div><script>window.dotzSpace.getState();</script></body></html>`;
+	expect(verifySpaceHtml(brokenHtml).warnings.some(w => w.includes("NaN/Infinity/undefined"))).toBe(true);
+
+	const brokenState = verifySpaceHtml(scriptOnlyClean, { options: [{ name: "월세", total: Number.NaN }] });
+	expect(brokenState.warnings.some(w => w.includes("NaN/Infinity/undefined"))).toBe(true);
 });

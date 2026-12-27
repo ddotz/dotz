@@ -1,1 +1,1 @@
-export { codeLockReason, netSessionBlock, projectWriteBlock, scopeReaches, secretIn, writeScopes, writtenPaths } from "../hub/codeguard.ts";
+export { codeLockReason, hasGitRepoOutside, isNonCodingMissionText, isOutboundZeleMutation, netSessionBlock, OUTBOUND_ZELE_MUTATION_RE, projectWriteBlock, scopeReaches, secretIn, writeScopes, writtenPaths } from "../hub/codeguard.ts";

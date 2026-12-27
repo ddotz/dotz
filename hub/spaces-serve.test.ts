@@ -41,6 +41,9 @@ test("injectSpaceBridge injects early after <head> before page scripts, seals do
 	expect(withHead).toContain('"my-app"');
 	expect(withHead).toContain('kind:"ready"');
 	expect(withHead).toContain("loadImage:loadImage");
+	expect(withHead).toContain("runAction:runAction");
+	expect(withHead).toContain("dotz-space:action");
+	expect(withHead).toContain("dotz-space:action-result");
 	expect(withHead).toContain("renderChart:renderChart");
 	expect(withHead).toContain("print:print");
 	expect(withHead).toContain("setContext:setContext");
@@ -130,6 +133,13 @@ test("injectSpaceBridge handles Stitch v2 kit, editorial/deck kits, strict data-
 	expect(deck).toContain("<style data-dotz-kit-deck>");
 	expect(deck).toContain("13.333in 7.5in");
 
+	const studio = injectSpaceBridge('<!doctype html><html data-dotz-kit="studio"><head></head><body>app</body></html>', "studio-app");
+	expect(studio).toContain("<style data-dotz-kit-studio>");
+	expect(studio).toContain("<script data-dotz-kit-studio>");
+	expect(studio).toContain(".st-bento");
+	expect(studio).toContain("window.dotzStudio=Object.freeze");
+	expect(verifySpaceHtml(studio).checks.scriptSyntax).toBe(true);
+
 	const badTheme = injectSpaceBridge("<html><head></head><body></body></html>", "x", { theme: 'dark"</script>' });
 	expect(badTheme).not.toContain('<script>document.documentElement.dataset.theme=');
 	expect(badTheme).not.toContain('dark"</script>');
@@ -150,4 +160,22 @@ test("injectSpaceBridge handles Stitch v2 kit, editorial/deck kits, strict data-
 	expect(p1Text).toContain("res.data||res.buffer");
 	expect(p1Text).toContain("res.light!==undefined||res.dark!==undefined");
 	expect(p1Text).toContain('kind:"context"');
+
+	const emb = serveSpace(new Request("http://localhost/spaces/themed?embed=1"), dir, "themed");
+	const std = serveSpace(new Request("http://localhost/spaces/themed"), dir, "themed");
+	expect(emb.headers.get("etag")).not.toBe(std.headers.get("etag"));
+	const embText = await emb.text();
+	expect(embText).toContain('document.documentElement.dataset.embed="1"');
+	expect(embText).toContain(':root[data-embed="1"] .dz-title{display:none}');
+});
+
+test("injectSpaceBridge ignores <head> inside HTML comments and injects after real <head>", () => {
+	const html = "<!-- fake <head> inside comment --><!doctype html><html><head><title>Real</title></head><body>ok</body></html>";
+	const out = injectSpaceBridge(html, "cmt-sp");
+	const commentEnd = out.indexOf("-->");
+	const realHeadIdx = out.indexOf("<head>", commentEnd);
+	const bridgeIdx = out.indexOf("window.dotzSpace=Object.freeze");
+	expect(realHeadIdx).toBeGreaterThan(commentEnd);
+	expect(bridgeIdx).toBeGreaterThan(realHeadIdx);
+	expect(out.slice(0, commentEnd + 3)).toBe("<!-- fake <head> inside comment -->");
 });

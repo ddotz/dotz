@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { correctionEntry, isCorrection, isCorrectionText, recordCorrection, topicOf, type Correction } from "./corrections.ts";
 import fixture from "./corrections.fixture.json";
 import { emit } from "./events.ts";
+import { loadPreferences, recordNaturalPreference } from "./preference-graph.ts";
 import { dueAlerts } from "./reflect.ts";
 
 // A week of owner messages labeled by hand, anonymized: words that identify anything are ○, handover rows are written for this test.
@@ -171,5 +172,32 @@ test("positive expressions are not corrections while implicit Korean corrections
 	}
 	for (const fix of ["이 항목은 제외해야지", "저건 빼야지", "여기 고쳐야지", "이게 맞아?", "너무 길어"]) {
 		expect(isCorrectionText(fix)).toBe(true);
+	}
+});
+
+test("recordCorrection feeds actionable tone corrections into preferences.json in dirname(file) while ignoring vague complaints", () => {
+	const dir = mkdtempSync(join(tmpdir(), "corrections-pref-"));
+	const file = join(dir, "corrections.jsonl");
+	try {
+		recordCorrection(event({ text: "여전히 안되네" }), file);
+		expect(loadPreferences(dir)).toEqual([]);
+
+		recordCorrection(event({ text: "너무 길어 결론부터 짧게 말해" }), file);
+		recordCorrection(event({ text: "표현이 너무 AI 티 나" }), file);
+		const prefs = loadPreferences(dir);
+		expect(prefs.length).toBeGreaterThanOrEqual(2);
+		expect(prefs.every(p => p.category === "communication_tone" && p.evidence === "오너 교정")).toBe(true);
+		expect(prefs.some(p => p.signal.includes("결론부터"))).toBe(true);
+		expect(prefs.some(p => p.signal.includes("AI 티"))).toBe(true);
+
+		const ev = event({ text: "존댓말 말고 반말로 해줘" });
+		recordCorrection(ev, file);
+		recordNaturalPreference(dir, ev.text, "오너 대화", { skipTone: isCorrection(ev) });
+		const after = loadPreferences(dir);
+		const casual = after.find(p => p.signal.includes("반말"));
+		expect(casual?.count).toBe(1);
+		expect(after.some(p => p.signal.includes("존댓말"))).toBe(false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { setQuickTunnelForTest, stopQuickTunnel } from "./net-auto-tunnel.ts";
+import { resolveEffectiveNetSettings, saveNetSettings } from "./net-contacts.ts";
 import { routeNetworkOwner, routeNetworkPublic, type NetworkRouteDeps } from "./routes-network.ts";
 import { APP_CHUNKS, appAsset, bundle, chunkBundle, indexPage } from "./webapp.ts";
 
@@ -198,9 +200,45 @@ describe("network UI E2E in headless WebView", () => {
 		await waitOn(v, `!!document.querySelector('dialog[open] .net-safety-num')`);
 		const policySafety = await get<string>(v, `return document.querySelector('dialog[open] .net-safety-num').textContent;`);
 		expect(policySafety).toBe(pendingInfo.safety);
+		const meshCheck = await get<{ exists: boolean; familyOn: boolean; friendOff: boolean; toggledOn: boolean }>(
+			v,
+			`const d = document.querySelector('dialog[open]');
+			const sw = () => d.querySelector('[data-k="net-scope:meshRelay"]');
+			const exists = !!sw();
+			const chips = [...d.querySelectorAll('.net-dlg-chips [role="radio"]')];
+			chips[0].click();
+			const familyOn = sw().getAttribute("aria-checked") === "true";
+			chips[1].click();
+			const friendOff = sw().getAttribute("aria-checked") === "false";
+			sw().click();
+			const toggledOn = sw().getAttribute("aria-checked") === "true";
+			return { exists, familyOn, friendOff, toggledOn };`,
+		);
+		expect(meshCheck).toEqual({ exists: true, familyOn: true, friendOff: true, toggledOn: true });
 		await v.evaluate(`(document.querySelector('dialog[open] [data-k="net-scope:preferences"]').click(), 0)`);
 		await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
-		await waitOn(v, `!document.querySelector('dialog[open]') && NET.contacts[0].policy.preferences === true`);
+		await waitOn(v, `!document.querySelector('dialog[open]') && NET.contacts[0].policy.preferences === true && !!document.querySelector('[data-net-mesh-pull="1"]')`);
+		const desktopPill = await get<{ ready: string; method: string; hasPriDot: boolean; text: string }>(
+			v,
+			`const p = document.querySelector('[data-net-act="transport-pill"]');
+			return { ready: p.dataset.netReady, method: p.dataset.netMethod, hasPriDot: !!p.querySelector('.dot.pri'), text: p.textContent.trim() };`,
+		);
+		expect(desktopPill).toEqual({ ready: "1", method: "direct", hasPriDot: true, text: "직접 연결" });
+
+		const meshBtnDesktop = await get<{ text: string; docOverflow: boolean; viewOverflow: boolean; fits: boolean }>(
+			v,
+			`const b = document.querySelector('[data-net-mesh-pull="1"]');
+			const view = document.querySelector('#v-network');
+			return {
+				text: b.textContent.trim(),
+				docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				viewOverflow: view.scrollWidth > view.clientWidth,
+				fits: b.getBoundingClientRect().right <= window.innerWidth + 1,
+			};`,
+		);
+		expect(meshBtnDesktop).toEqual({ text: "메시 동기화", docOverflow: false, viewOverflow: false, fits: true });
+		await v.evaluate(`(document.querySelector('[data-net-mesh-pull="1"]').click(), 0)`);
+		await waitOn(v, `document.querySelector('.snack')?.textContent?.includes("새 메시지가 없어요")`);
 
 		await v.evaluate(`(document.querySelector('.net-list-active [data-net-act="start-chat"]').click(), 0)`);
 		await waitOn(v, `!!document.querySelector('dialog[open] input.fi')`);
@@ -268,16 +306,38 @@ describe("network UI E2E in headless WebView", () => {
 		await v.navigate(`${aliceBase}/#network`);
 		await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && document.querySelectorAll('.net-trow').length >= 1`);
 
-		const initial = await get<{ openAttr: string; listVisible: boolean; detailVisible: boolean }>(
+		const initial = await get<{
+			openAttr: string;
+			listVisible: boolean;
+			detailVisible: boolean;
+			meshBtn: boolean;
+			docOverflow: boolean;
+			viewOverflow: boolean;
+			meshFits: boolean;
+		}>(
 			v,
 			`const split = document.querySelector('.net-split');
+			const btn = document.querySelector('[data-net-mesh-pull="1"]');
+			const view = document.querySelector('#v-network');
 			return {
 				openAttr: split.dataset.open,
 				listVisible: getComputedStyle(document.querySelector('.net-tlist-pane')).display !== "none",
 				detailVisible: getComputedStyle(document.querySelector('.net-detail-pane')).display !== "none",
+				meshBtn: !!btn && btn.textContent.trim() === "메시 동기화",
+				docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				viewOverflow: view.scrollWidth > view.clientWidth,
+				meshFits: !!btn && btn.getBoundingClientRect().right <= window.innerWidth + 1,
 			};`,
 		);
-		expect(initial).toEqual({ openAttr: "0", listVisible: true, detailVisible: false });
+		expect(initial).toEqual({
+			openAttr: "0",
+			listVisible: true,
+			detailVisible: false,
+			meshBtn: true,
+			docOverflow: false,
+			viewOverflow: false,
+			meshFits: true,
+		});
 
 		await v.evaluate(`(document.querySelector('.net-trow').click(), 0)`);
 		await waitOn(v, `document.querySelector('.net-split')?.dataset.open === "1" && !!document.querySelector('.net-detail-card')`);
@@ -294,5 +354,319 @@ describe("network UI E2E in headless WebView", () => {
 
 		await v.evaluate(`(document.querySelector('.net-back-btn').click(), 0)`);
 		await waitOn(v, `document.querySelector('.net-split')?.dataset.open === "0"`);
+	}, 30_000);
+
+	test("zero-friction UX: #connect= prefill, 1-click zero-account auto-connect, QR invite card, and advanced offline relay", async () => {
+		const carolDir = mkdtempSync(join(tmpdir(), "net-web-carol-"));
+		let allowAutoConnect = false;
+		let allowProvision = false;
+		let loginCalls = 0;
+		const carolDeps: NetworkRouteDeps = {
+			dataDir: carolDir,
+			broadcast: () => undefined,
+			defaultName: "Carol",
+			autoConnector: async () => {
+				if (!allowAutoConnect) {
+					return { ok: false, status: 412, code: "tunnel_tool_missing", error: "cloudflared가 필요해요", installHint: "brew install cloudflared" };
+				}
+				const url = "https://calm-leaf-7788.trycloudflare.com";
+				setQuickTunnelForTest(url);
+				return { ok: true, status: 200, url, method: "quick_tunnel" };
+			},
+			relayProvisioner: {
+				status: () => ({ available: true, authenticated: allowProvision, authSource: allowProvision ? "wrangler" : "none" }),
+				provision: async dataDir => {
+					if (!allowProvision) {
+						return { ok: false, status: 412, code: "cf_auth_required", error: "Cloudflare 계정에 먼저 로그인해 주세요", loginHint: "bunx wrangler login" };
+					}
+					const relayUrl = "https://dotz-net-relay.demo-acct.workers.dev";
+					const settings = saveNetSettings(dataDir, { relayUrl, relayOrigin: "auto" });
+					return { ok: true, status: 200, relayUrl, settings, effective: resolveEffectiveNetSettings(dataDir) };
+				},
+				login: async () => {
+					loginCalls++;
+					return { ok: true, status: 200, started: true, loginHint: "bunx wrangler login" };
+				},
+			},
+		};
+		const carolServer = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(req) {
+				const url = new URL(req.url);
+				const p = url.pathname;
+				if (p === "/") return indexPage(req);
+				const asset = appAsset(req, p);
+				if (asset) return asset;
+				if (p === "/api/events") {
+					const stream = new ReadableStream<Uint8Array>({
+						start(ctrl) {
+							ctrl.enqueue(enc.encode(`event: reset\nid: 1\ndata: {}\n\n`));
+						},
+					});
+					return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+				}
+				const pub = await routeNetworkPublic(req, url, carolDeps);
+				if (pub) return pub;
+				const own = await routeNetworkOwner(req, url, carolDeps);
+				if (own) return own;
+				if (p === "/api/state") {
+					return Response.json({ name: "dotz", orchestrator: { status: "idle" }, lanes: [], terminals: {}, channels: { work: [] }, discord: {} });
+				}
+				if (p === "/api/history") return Response.json({ target: url.searchParams.get("target"), events: [] });
+				if (p === "/api/activity") return Response.json({ items: [], more: false, history: false });
+				if (p === "/api/conversations") return Response.json({ items: [] });
+				if (p === "/api/notices") return Response.json({ unread: 0, items: [] });
+				if (p === "/api/apps") return Response.json({ items: [], errors: [] });
+				return p.startsWith("/api/") ? Response.json({}) : new Response("not found", { status: 404 });
+			},
+		});
+		const carolBase = `http://127.0.0.1:${carolServer.port}`;
+		const bobInv = await apiJson(bobBase, "/api/network/invites", "POST", { note: "해시 테스트" });
+		expect(bobInv.status).toBe(201);
+		const bobCode = String(bobInv.data.code);
+
+		try {
+			const v = new Bun.WebView({ width: 1280, height: 900 });
+			views.push(v);
+			await v.navigate(`${carolBase}/#connect=${encodeURIComponent(bobCode)}`);
+			await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && !!document.querySelector('dialog[open] textarea.fi')`);
+
+			const prefilled = await get<{ val: string; hash: string }>(
+				v,
+				`return { val: document.querySelector('dialog[open] textarea.fi').value, hash: location.hash };`,
+			);
+			expect(prefilled.val).toBe(bobCode);
+			expect(prefilled.hash).toBe("#network");
+
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+
+			const onboardDesktop = await get<{
+				hasCard: boolean;
+				steps: number;
+				hasAutoBtn: boolean;
+				hasQrBtn: boolean;
+				hasPasteBtn: boolean;
+				pillReady: string;
+				pillMethod: string;
+				pillWarnDot: boolean;
+				pillText: string;
+				hasMeshBtn: boolean;
+				docOverflow: boolean;
+				viewOverflow: boolean;
+			}>(
+				v,
+				`const card = document.querySelector('[data-net-onboard="1"]');
+				const pill = document.querySelector('[data-net-act="transport-pill"]');
+				const view = document.querySelector('#v-network');
+				return {
+					hasCard: !!card,
+					steps: card ? card.querySelectorAll('[data-net-step]').length : 0,
+					hasAutoBtn: !!card?.querySelector('[data-net-act="onboard-auto-connect"]'),
+					hasQrBtn: !!card?.querySelector('[data-net-act="onboard-invite-create"]'),
+					hasPasteBtn: !!card?.querySelector('[data-net-act="onboard-invite-accept"]'),
+					pillReady: pill?.dataset.netReady ?? "",
+					pillMethod: pill?.dataset.netMethod ?? "",
+					pillWarnDot: !!pill?.querySelector('.dot.warn'),
+					pillText: pill?.textContent.trim() ?? "",
+					hasMeshBtn: !!document.querySelector('[data-net-mesh-pull="1"]'),
+					docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+					viewOverflow: view.scrollWidth > view.clientWidth,
+				};`,
+			);
+			expect(onboardDesktop).toEqual({
+				hasCard: true,
+				steps: 3,
+				hasAutoBtn: true,
+				hasQrBtn: true,
+				hasPasteBtn: true,
+				pillReady: "0",
+				pillMethod: "none",
+				pillWarnDot: true,
+				pillText: "연결 준비 필요",
+				hasMeshBtn: false,
+				docOverflow: false,
+				viewOverflow: false,
+			});
+
+			await v.evaluate(`(document.querySelector('[data-net-tab="contacts"]').click(), 0)`);
+			await waitOn(v, `NET.tab === "contacts" && !!document.querySelector('[data-net-onboard="1"]')`);
+
+			const mv = new Bun.WebView({ width: 390, height: 844 });
+			views.push(mv);
+			await mv.navigate(`${carolBase}/#network`);
+			await waitOn(mv, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && !!document.querySelector('[data-net-onboard="1"]')`);
+			const onboardMobile = await get<{ steps: number; docOverflow: boolean; viewOverflow: boolean; cardFits: boolean }>(
+				mv,
+				`const card = document.querySelector('[data-net-onboard="1"]');
+				const view = document.querySelector('#v-network');
+				return {
+					steps: card.querySelectorAll('[data-net-step]').length,
+					docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+					viewOverflow: view.scrollWidth > view.clientWidth,
+					cardFits: card.getBoundingClientRect().right <= window.innerWidth + 1,
+				};`,
+			);
+			expect(onboardMobile).toEqual({ steps: 3, docOverflow: false, viewOverflow: false, cardFits: true });
+
+			await v.evaluate(`(document.querySelector('[data-net-act="profile"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-card="1"]')`);
+			const prof = await get<{ hasAdv: boolean; advOpen: boolean; hasAutoConnect: boolean; hasProvisionInAdv: boolean }>(
+				v,
+				`const d = document.querySelector('dialog[open]');
+				const det = d.querySelector('details.net-adv');
+				return {
+					hasAdv: !!det,
+					advOpen: !!det?.open,
+					hasAutoConnect: !!d.querySelector('[data-net-act="auto-connect"]'),
+					hasProvisionInAdv: !!det?.querySelector('[data-net-act="provision-relay"]'),
+				};`,
+			);
+			expect(prof).toEqual({ hasAdv: true, advOpen: false, hasAutoConnect: true, hasProvisionInAdv: true });
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+
+			await v.evaluate(`(document.querySelector('[data-net-act="invite-create"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-act="auto-connect"]')`);
+			const beforeConn = await get<boolean>(v, `return document.querySelector('dialog[open] .dact .btn.pri').disabled;`);
+			expect(beforeConn).toBe(true);
+
+			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="auto-connect"]').click(), 0)`);
+			await waitOn(v, `document.querySelector('dialog[open]').innerText.includes("brew install cloudflared")`);
+
+			await v.evaluate(`(document.querySelector('dialog[open] details.net-adv summary').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] details.net-adv[open] [data-net-act="provision-relay"]')`);
+			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="provision-relay"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-act="relay-login"]')`);
+			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="relay-login"]').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open] [data-net-act="relay-login"]').disabled`);
+			expect(loginCalls).toBe(1);
+
+			allowAutoConnect = true;
+			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="auto-connect"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-ready="1"]') && !document.querySelector('dialog[open] .dact .btn.pri').disabled`);
+
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] .net-qr-wrap svg') && !!document.querySelector('dialog[open] [data-net-act="copy-invite-msg"]')`);
+			const invOut = await get<{ hasSvg: boolean; rawOpen: boolean; code: string; hasCodeCopy: boolean }>(
+				v,
+				`const d = document.querySelector('dialog[open]');
+				const det = d.querySelector('details.net-inv-raw');
+				return {
+					hasSvg: !!d.querySelector('.net-qr-wrap svg path'),
+					rawOpen: !!det?.open,
+					code: d.querySelector('.net-code').textContent,
+					hasCodeCopy: !!d.querySelector('[data-net-act="copy-invite-code"]'),
+				};`,
+			);
+			expect(invOut.hasSvg).toBe(true);
+			expect(invOut.rawOpen).toBe(false);
+			expect(invOut.code.startsWith("dotz-invite:v1:")).toBe(true);
+			expect(invOut.hasCodeCopy).toBe(true);
+
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]') && !!document.querySelector('.net-ob-step.done')`);
+			const readyState = await get<{ hasCheck: boolean; pillReady: string; pillMethod: string; hasPriDot: boolean; pillText: string }>(
+				v,
+				`const p = document.querySelector('[data-net-act="transport-pill"]');
+				return {
+					hasCheck: !!document.querySelector('.net-ob-step.done .net-ob-done-ic'),
+					pillReady: p.dataset.netReady,
+					pillMethod: p.dataset.netMethod,
+					hasPriDot: !!p.querySelector('.dot.pri'),
+					pillText: p.textContent.trim(),
+				};`,
+			);
+			expect(readyState).toEqual({
+				hasCheck: true,
+				pillReady: "1",
+				pillMethod: "quick_tunnel",
+				hasPriDot: true,
+				pillText: "무계정 퀵 터널",
+			});
+
+			await v.evaluate(`(document.querySelector('[data-net-act="transport-pill"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-card="1"]')`);
+
+			const hardening = await get<{
+				hasScript: boolean;
+				hasForeign: boolean;
+				hasOnload: boolean;
+				hasOnclick: boolean;
+				badFillKept: boolean;
+				hasPath: boolean;
+				hasRect: boolean;
+				clearedOnError: boolean;
+			}>(
+				v,
+				`const svg = netParseQrSvg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script><foreignObject><img src="x" onerror="alert(3)"/></foreignObject><rect x="0" y="0" width="10" height="10" fill="url(javascript:alert(4))" onclick="alert(5)"/><path d="M0 0h1v1z" fill="#000" onmouseover="alert(6)"/></svg>');
+				netLive({ event: "auto_reply_started", threadId: "thr_x" });
+				const started = NET.replying.has("thr_x");
+				netLive({ event: "auto_reply_error", threadId: "thr_x" });
+				const cleared = started && !NET.replying.has("thr_x");
+				return {
+					hasScript: !!svg.querySelector("script"),
+					hasForeign: !!svg.querySelector("foreignObject"),
+					hasOnload: svg.hasAttribute("onload"),
+					hasOnclick: !!svg.querySelector("rect")?.hasAttribute("onclick"),
+					badFillKept: !!svg.querySelector("rect")?.hasAttribute("fill"),
+					hasPath: svg.querySelector("path")?.getAttribute("d") === "M0 0h1v1z",
+					hasRect: !!svg.querySelector("rect"),
+					clearedOnError: cleared,
+				};`,
+			);
+			expect(hardening).toEqual({
+				hasScript: false,
+				hasForeign: false,
+				hasOnload: false,
+				hasOnclick: false,
+				badFillKept: false,
+				hasPath: true,
+				hasRect: true,
+				clearedOnError: true,
+			});
+
+			const refreshChecked = await v.evaluate(`(async () => {
+				let loaded = 0;
+				const orig = netLoadAll;
+				netLoadAll = async () => { loaded++; };
+				try {
+					netLive({ event: "settings_updated" });
+				} finally {
+					netLoadAll = orig;
+				}
+				return loaded;
+			})()`);
+			expect(refreshChecked).toBe(1);
+
+			const staleChecked = JSON.parse((await v.evaluate(`(async () => {
+				let toasted = 0;
+				const origApi = api;
+				const origToast = toast;
+				let rejectFirst;
+				api = path => path.includes("thr_stale_a")
+					? new Promise((_res, rej) => { rejectFirst = rej; })
+					: new Promise(() => {});
+				toast = () => { toasted++; };
+				try {
+					const p1 = netSelectThread("thr_stale_a");
+					netSelectThread("thr_stale_b");
+					rejectFirst(new Error("stale fail"));
+					await p1;
+					return JSON.stringify({ loadingStillTrue: NET.loading === true, toasted });
+				} finally {
+					api = origApi;
+					toast = origToast;
+					NET.selThread = "";
+					NET.loading = false;
+				}
+			})()`)) as string) as { loadingStillTrue: boolean; toasted: number };
+			expect(staleChecked).toEqual({ loadingStillTrue: true, toasted: 0 });
+		} finally {
+			await stopQuickTunnel();
+			carolServer.stop(true);
+			rmSync(carolDir, { recursive: true, force: true });
+		}
 	}, 30_000);
 });

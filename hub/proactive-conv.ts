@@ -28,14 +28,25 @@ export type SpaceFollowup = {
 type ProactiveStore = {
 	dismissed: Record<string, number>;
 	dailyPromotions: Record<string, string[]>;
+	convCooldowns?: Record<string, number>;
+};
+
+type ConvCooldown = {
+	key: string;
+	at: number;
 };
 
 const STORE_FILE = "spaces-proactive.json";
-const MAX_PROMOTIONS_PER_DAY = 3;
-const DEFAULT_DISMISS_MS = 7 * 24 * 3600_000;
+const MAX_PROMOTIONS_PER_DAY = 1;
+const DEFAULT_DISMISS_MS = 14 * 24 * 3600_000;
+const CONV_COOLDOWN_MS = 24 * 3600_000;
 const DAY_MS = 86_400_000;
+const MIN_OWNER_CHARS = 15;
+const MIN_COMBINED_CHARS = 160;
+const MIN_COMBINED_BYTES = 240;
 
 const sessionPromotions = new Map<string, Map<string, Set<string>>>();
+const sessionConvCooldowns = new Map<string, Map<string, ConvCooldown>>();
 
 const PROMO_STOP = new Set([
 	"그리고", "그래서", "그런데", "하지만", "그냥", "지금", "오늘", "내일", "어제", "이번",
@@ -54,10 +65,141 @@ const GENERIC_SPACE_WORDS = new Set([
 
 const isSpecificToken = (t: string): boolean => !GENERIC_SPACE_WORDS.has(t) && !/^\d+박\d*일?$/.test(t);
 
+const NEGATIVE_DOMAIN_PATTERNS: readonly RegExp[] = [
+	/\b(?:git\s+(?:status|diff|commit|push|pull|rebase|merge|checkout|branch|stash|log|reset|cherry-pick)|force\s+push|pull\s+request|merge\s+conflict|stack\s*trace|traceback|typescript|javascript|eslint|biome|tsc|bunx?|npm|pnpm|yarn|pytest|jest|vitest|dockerfile|kubernetes|kubectl|systemd|launchctl|systemctl|stdout|stderr|exit\s+code|segfault|typeerror|referenceerror|syntaxerror|refactor(?:ing)?|cherry-pick|hotfix|ci\/cd|cli|daemon|webhook|localhost|127\.0\.0\.1|debugging|bug\s*fix|unit\s+tests?)\b/i,
+	/\b(?:git|commit|rebase)\b|(?:^|[\s(])PR\s*#?\d+|\bPR\s*(?:리뷰|머지|생성|올려|확인|체크|코멘트)|\b(?:fix\s+(?:the\s+)?(?:bug|error|test|build)|run\s+(?:tests?|build)|build\s+(?:failed|error|broken)|deploy(?:ment)?\s+(?:failed|error|pipeline|script)|hook\s+(?:failed|blocked|error|script)|push\s+to\s+(?:main|master|origin|remote)|(?:new|feature)\s+branch)\b/i,
+	/커밋|리베이스|브랜치|푸시\s*해|풀\s*리퀘스트|스택\s*트레이스|디버깅|디버그|리팩토링|타입\s*에러|린트|컴파일|dotz\s*게이트웨이|(?:dotz\s*)?게이트웨이\s*(?:재시작|로그|중단|오류|버그|죽|멈춤|설치|설정|포트|restart|crash|log|status)|데몬|워커\s*세션|서브에이전트|하네스/i,
+	/(?:버그|에러|오류)\s*(?:수정|고쳐|찾아|원인|해결|발생|로그|메시지|리포트|나|떠|떴|재현)|(?:코드|함수|모듈)\s*(?:수정|리뷰|변경|확인|분석|리팩토링)|(?:로그|훅|hook)\s*(?:확인|분석|봐줘|출력|실행|오류)|(?:테스트|빌드|배포)\s*(?:돌려|실행|통과|실패|깨|수정|추가|작성|오류|에러|확인|파이프라인|스크립트|해\s*줘|해줘|완료)/i,
+	/(?:^|\s)(?:hub|web|src|lib|packages|extension|features)\/[a-z0-9._/-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|sh)\b|```(?:ts|tsx|typescript|js|jsx|javascript|sh|bash|zsh|diff|py|python|go|rust|sql)\b|\bat\s+\S+\s*\([^)]+:\d+:\d+\)/im,
+	/(?:메일|이메일|카톡|카카오톡|댓글|문자|슬랙|디스코드)\s*(?:답장|회신|초안|보내|발송|확인|읽어|정리|검색|달아)|답장\s*(?:초안|보내|써\s*줘|작성|해\s*줘|문구)|\b(?:reply\s+draft|draft\s+(?:a\s+)?(?:mail|email|reply)|zele\s+(?:mail|cal))\b/i,
+	/(?:오늘|내일|이번\s*주)\s*(?:날씨|일정\s*(?:알려|확인|뭐|있어)|몇\s*시)|날씨\s*(?:알려|어때|확인|예보)|지금\s*몇\s*시|현재\s*시각|캘린더\s*(?:확인|조회|알려)|\b(?:weather\s+(?:forecast|today|tomorrow)|what\s+time\s+is\s+it)\b/i,
+	/(?:로그인|인증)\s*(?:해줘|확인|실패|끊|다시|세션|토큰|만료|코드|2차)|토큰\s*(?:발급|갱신|만료|확인|사용량|감사|오류)|(?:앱|시스템|계정|보안|알림|dotz|게이트웨이|환경|oauth)\s*설정\s*(?:변경|바꿔|확인|초기화|파일)|설정\s*(?:파일|초기화|값\s*변경)|환경\s*변수|비밀번호|패스워드|api\s*키|\b(?:oauth|2fa|otp|jwt|apikey|api_key|dotenv|settings\.json|config\.json|token[- ]audit|(?:update|edit|check|change)\s+(?:the\s+)?(?:settings|config)|(?:login|auth|token)\s+(?:expired|failed|error|refresh|broken))\b/i,
+	/\[dotz\s+(?:reflect|doctor|watch|keepalive|token-audit)\]|\[(?:alert|watch|doctor|reflect|keepalive)\]|\b(?:dotz_watch|dotz_auth|dotz_lane|dotz_channel|dotz_ledger|dotz_recall|dotz\s+(?:doctor|reflect|watch|restart|status)|watch\s+alerts?|health\s*check)\b|모니터링\s*\d+\s*건\s*(?:정상|이상\s*없|오류\s*없|알림)|워치\s*(?:알림|상태|확인|정상)|정상\s*작동|이상\s*없음|헬스\s*체크/i,
+];
+
+function isExcludedDomain(text: string): boolean {
+	for (const re of NEGATIVE_DOMAIN_PATTERNS) {
+		re.lastIndex = 0;
+		if (re.test(text)) return true;
+	}
+	return false;
+}
+
+function collectListItems(text: string): Set<string> {
+	const items = new Set<string>();
+	for (const line of text.split(/\r?\n/)) {
+		const m = /^\s*(?:[-*•]\s+(?:\[\s*[xX ]?\s*\]\s+)?|\[\s*[xX ]?\s*\]\s+|\d+[.)]\s+)(.+)$/.exec(line);
+		if (!m) continue;
+		const body = m[1]!.trim().toLowerCase();
+		if (body.length >= 2) items.add(body);
+	}
+	return items;
+}
+
+function collectHeadings(text: string): Set<string> {
+	const headings = new Set<string>();
+	for (const line of text.split(/\r?\n/)) {
+		const m = /^\s*#{1,4}\s+(.+)$/.exec(line);
+		if (!m) continue;
+		const body = m[1]!.trim().toLowerCase();
+		if (body.length >= 2) headings.add(body);
+	}
+	return headings;
+}
+
+function hasDeckStructure(text: string): boolean {
+	const slides = new Set(
+		(text.match(/(?:슬라이드|장표|slide)\s*#?\s*\d+/gi) ?? []).map(x => x.toLowerCase().replace(/\s+/g, "")),
+	);
+	if (slides.size >= 2) return true;
+	const pageMarkers = new Set((text.match(/(?:^|\n)\s*\d+\s*장\s*[:：-]/gm) ?? []).map(x => x.trim()));
+	if (pageMarkers.size >= 2) return true;
+	return collectHeadings(text).size >= 2 || collectListItems(text).size >= 2;
+}
+
+function hasReportStructure(text: string): boolean {
+	if (collectHeadings(text).size >= 2) return true;
+	const sections = new Set<string>();
+	for (const line of text.split(/\r?\n/)) {
+		const m = /^\s*(?:\d+[.)]\s+\*\*[^*]{2,}\*\*|(?:요약|배경|분석|현황|원인|결론|제언|시사점|권고안|로드맵|실행\s*계획|executive\s+summary|background|analysis|conclusion|recommendations?)\s*[:：])/i.exec(line);
+		if (m) sections.add(m[0].trim().toLowerCase());
+	}
+	return sections.size >= 2 || collectListItems(text).size >= 3;
+}
+
+function hasPlannerStructure(text: string): boolean {
+	const koDays = new Set((text.match(/\d+\s*일차/g) ?? []).map(x => x.replace(/\s+/g, "")));
+	const enDays = new Set((text.match(/\bday\s*\d+\b/gi) ?? []).map(x => x.toLowerCase().replace(/\s+/g, "")));
+	const times = new Set(text.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) ?? []);
+	const multiNight = /(?:^|[^\d])([1-9]\d*)\s*박\s*([2-9]\d*)\s*일/.test(text);
+	const listCount = collectListItems(text).size;
+	return (
+		koDays.size >= 2 ||
+		enDays.size >= 2 ||
+		times.size >= 3 ||
+		(multiNight && (times.size >= 2 || listCount >= 3 || koDays.size >= 1 || enDays.size >= 1))
+	);
+}
+
+function hasCompareStructure(text: string): boolean {
+	const hasVs = /\S+\s+\bvs\.?\b\s+\S+/i.test(text);
+	const candMatches = text.match(/(?:후보|옵션|모델|안)\s*[A-Za-z0-9가-힣]/g) ?? [];
+	const distinctCands = new Set(candMatches.map(x => x.replace(/\s+/g, "").toLowerCase()));
+	const hasProsAndCons = /(?:장점|\bpros\b)/i.test(text) && /(?:단점|\bcons\b)/i.test(text);
+	const priceOrScore = text.match(/(?:\d[\d,.]*\s*(?:만원|억원|원|달러|엔|유로|점|\/10|\/5)|\$\s*\d[\d,.]*)/gi) ?? [];
+	const distinctPrices = new Set(priceOrScore.map(x => x.replace(/\s+/g, "").toLowerCase()));
+	const listCount = collectListItems(text).size;
+	const tableRows = text
+		.split(/\r?\n/)
+		.filter(line => /^\s*\|.+\|.+\|\s*$/.test(line) && !/^\s*\|[\s:-]+(?:\|[\s:-]+)+\|\s*$/.test(line)).length;
+	return (
+		tableRows >= 3 ||
+		(listCount >= 3 && distinctPrices.size >= 2) ||
+		(hasVs && (hasProsAndCons || distinctPrices.size >= 2 || distinctCands.size >= 2 || listCount >= 2)) ||
+		(distinctCands.size >= 2 && (hasProsAndCons || distinctPrices.size >= 2 || listCount >= 2)) ||
+		(hasProsAndCons && distinctPrices.size >= 2)
+	);
+}
+
+function hasTrackerStructure(text: string): boolean {
+	if (collectListItems(text).size >= 3) return true;
+	const priced = new Set<string>();
+	for (const m of text.matchAll(/(?:^|[\s,;/·(])([가-힣A-Za-z][가-힣A-Za-z0-9]{0,16})\s*[:：]?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?:만\s*원|만원|만|천원|원|달러|USD|\$)/gi)) {
+		const label = m[1]!.trim().toLowerCase();
+		if (label.length >= 2 && !/^(?:총|합계|예산|매월|월|총합)$/.test(label)) priced.add(label);
+	}
+	return priced.size >= 3;
+}
+
+function hasResearchStructure(text: string): boolean {
+	const urls = new Set(
+		(text.match(/https?:\/\/[^\s)>"'\]`]+/gi) ?? []).map(u => u.replace(/[.,;:!?]+$/, "").toLowerCase()),
+	);
+	if (urls.size >= 2) return true;
+	const titledRefs = new Set<string>();
+	for (const line of text.split(/\r?\n/)) {
+		const m = /^\s*(?:[-*•]|\d+[.)])\s+(.+)$/.exec(line);
+		if (!m) continue;
+		const body = m[1]!.trim();
+		if (body.length >= 8 && /(?::|：|\s[-—–]\s|출처|참고|논문|기사|벤치마크|보고서|https?:\/\/|\[.+\])/.test(body)) {
+			titledRefs.add(body.toLowerCase());
+		}
+	}
+	return titledRefs.size >= 3;
+}
+
+function hasDashboardStructure(text: string): boolean {
+	const metrics = new Set<string>();
+	for (const m of text.matchAll(/(?:\d+(?:\.\d+)?%?\s*(?:→|->)\s*\d+(?:\.\d+)?%?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|ms|초|건|명|원|만원|억원|배|회|req\/s|rps|qps))/gi)) {
+		metrics.add(m[0].toLowerCase().replace(/\s+/g, ""));
+	}
+	return metrics.size >= 3;
+}
+
 type RuleDef = {
 	archetype: SpaceArchetype;
-	keywords: RegExp;
-	strongStructure: RegExp;
+	ownerIntent: RegExp;
+	hasStructure: (text: string) => boolean;
 	defaultTitle: string;
 	reason: string;
 };
@@ -65,50 +207,50 @@ type RuleDef = {
 const RULES: readonly RuleDef[] = [
 	{
 		archetype: "deck",
-		keywords: /발표\s*자료|발표자료|슬라이드|피피티|프레젠테이션|피치덱|\bpptx?\b|slides?|deck|presentation|keynote/gi,
-		strongStructure: /(?:슬라이드\s*\d+|\d+\s*장|표지|장표|발표\s*구성|slide\s*\d+)/i,
+		ownerIntent: /발표\s*자료|발표자료|슬라이드|피피티|프레젠테이션|피치\s*덱|피치덱|\bpptx?\b|\bslide\s*deck\b|\bpitch\s*deck\b|\bpresentation\b/gi,
+		hasStructure: hasDeckStructure,
 		defaultTitle: "발표 슬라이드",
 		reason: "장표별 핵심 내용과 발표자 노트를 슬라이드 덱 스페이스로 깔끔하게 구성할 수 있어요",
 	},
 	{
 		archetype: "report",
-		keywords: /보고서|리포트|분석\s*보고|기획서|제안서|백서|경영\s*보고|whitepaper|briefing|proposal|report/gi,
-		strongStructure: /(?:(?:^|\n)#{1,3}\s+\S|요약|결론|배경|제언|시사점|executive\s+summary)/im,
+		ownerIntent: /(?:분석|결과|경영|분기|월간|주간|시장|비용|기술|조사|최종)\s*보고서|보고서\s*(?:작성|만들|정리|써|초안|구성)|(?:분석|결과|경영|분기|월간|주간|시장|비용|기술|조사|최종)\s*리포트|리포트\s*(?:작성|만들|정리|써|초안|구성)|기획서|제안서|백서|\b(?:whitepaper|proposal|analysis\s+report|executive\s+report)\b/gi,
+		hasStructure: hasReportStructure,
 		defaultTitle: "분석 리포트",
 		reason: "구조화된 보고서를 리포트 스페이스로 정리하면 목차와 차트, 인쇄까지 한 번에 볼 수 있어요",
 	},
 	{
 		archetype: "planner",
-		keywords: /여행|일정|스케줄|코스|숙소|항공|체크인|1일차|2일차|박\s*\d+일|itinerary|trip|schedule|day\s*[1-9]/gi,
-		strongStructure: /(?:\d{1,2}\s*:\s*\d{2}|\d+일차|\d+박\s*\d+일|day\s*[1-9]|예산|budget)/i,
+		ownerIntent: /여행\s*(?:일정|계획표|일정표)|일정표|출장\s*일정표|\bitinerary\b|\btrip\s+plan\b|\btravel\s+(?:plan|itinerary)\b/gi,
+		hasStructure: hasPlannerStructure,
 		defaultTitle: "일정 플래너",
 		reason: "일자별 일정과 동선을 스페이스로 정리하면 수정과 체크가 훨씬 편해요",
 	},
 	{
 		archetype: "compare",
-		keywords: /비교|후보|장단점|견적|가격|어느\s*게|고르|선택지|\bvs\b|versus|pros|cons|compare|option/gi,
-		strongStructure: /(?:\bvs\b|장점|단점|\d+[\d,]*\s*(?:원|만원|달러|\$)|점수|후보\s*[A-Z1-9가-힣])/i,
+		ownerIntent: /비교표|가격\s*비교표|후보\s*비교|표로\s*비교|비교해서\s*(?:고르|결정|선택|정하)|\bcomparison\s*(?:table|chart|matrix)\b/gi,
+		hasStructure: hasCompareStructure,
 		defaultTitle: "후보 비교표",
 		reason: "후보별 가격과 장단점을 비교표 스페이스로 모아두면 결정하기 쉬워요",
 	},
 	{
 		archetype: "tracker",
-		keywords: /체크리스트|준비물|할\s*일|할일|패킹|진행\s*상황|마감|완료\s*여부|checklist|todo|tasks|tracker|packing/gi,
-		strongStructure: /(?:^\s*[-*•]\s+|\[\s*[xX ]?\s*\]|\d+\.\s+\S|까지|마감)/m,
+		ownerIntent: /체크\s*리스트|체크리스트|준비물|패킹\s*리스트|트래커|(?:지출|비용|고정비|구독|가계부|예산)\s*(?:추적|트래킹|관리)(?:\s*(?:할래|하고\s*싶|해\s*줘|해줘|표|보드))|\b(?:checklist|packing\s+list|(?:task|expense|budget|subscription|habit|spending)\s+tracker)\b/gi,
+		hasStructure: hasTrackerStructure,
 		defaultTitle: "체크리스트",
 		reason: "항목별 완료 여부와 기한을 체크리스트 스페이스에서 바로 관리할 수 있어요",
 	},
 	{
 		archetype: "research",
-		keywords: /리서치|조사|자료|참고|논문|기사|링크|벤치마크|요약\s*정리|research|sources|references|benchmark/gi,
-		strongStructure: /(?:https?:\/\/|참고|출처|요약|^\s*[-*•]\s+)/m,
+		ownerIntent: /리서치\s*(?:정리|자료|노트|스페이스)|\bresearch\s+(?:notes?|collection|summary)\b/gi,
+		hasStructure: hasResearchStructure,
 		defaultTitle: "리서치 노트",
 		reason: "조사한 자료와 출처를 태그별 리서치 스페이스로 모아두면 다시 찾기 쉬워요",
 	},
 	{
 		archetype: "dashboard",
-		keywords: /대시보드|현황|지표|모니터링|추이|매출|트래픽|상태판|\bkpi\b|dashboard|metrics|monitor/gi,
-		strongStructure: /(?:\d+(?:\.\d+)?\s*(?:%|건|명|원|ms|배)|전월|전주|대비|→)/i,
+		ownerIntent: /대시보드|\bdashboard\b/gi,
+		hasStructure: hasDashboardStructure,
 		defaultTitle: "현황 대시보드",
 		reason: "핵심 지표와 상태 변화를 대시보드 스페이스로 한눈에 추적할 수 있어요",
 	},
@@ -132,7 +274,7 @@ function storePath(dataDir: string): string {
 
 function loadStore(dataDir: string, nowMs: number): ProactiveStore {
 	const p = storePath(dataDir);
-	if (!existsSync(p)) return { dismissed: {}, dailyPromotions: {} };
+	if (!existsSync(p)) return { dismissed: {}, dailyPromotions: {}, convCooldowns: {} };
 	try {
 		const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<ProactiveStore>;
 		const dismissed: Record<string, number> = {};
@@ -149,10 +291,16 @@ function loadStore(dataDir: string, nowMs: number): ProactiveStore {
 				dailyPromotions[today] = todayList.filter((x): x is string => typeof x === "string");
 			}
 		}
-		return { dismissed, dailyPromotions };
+		const convCooldowns: Record<string, number> = {};
+		if (raw.convCooldowns && typeof raw.convCooldowns === "object") {
+			for (const [k, v] of Object.entries(raw.convCooldowns)) {
+				if (typeof v === "number" && Number.isFinite(v) && v > nowMs) convCooldowns[k] = v;
+			}
+		}
+		return { dismissed, dailyPromotions, convCooldowns };
 	} catch (err) {
 		void err;
-		return { dismissed: {}, dailyPromotions: {} };
+		return { dismissed: {}, dailyPromotions: {}, convCooldowns: {} };
 	}
 }
 
@@ -179,6 +327,16 @@ function sessionDaySet(dataDir: string, day: string): Set<string> {
 	return set;
 }
 
+function sessionConvMap(dataDir: string): Map<string, ConvCooldown> {
+	const rootKey = resolve(dataDir);
+	let byConv = sessionConvCooldowns.get(rootKey);
+	if (!byConv) {
+		byConv = new Map();
+		sessionConvCooldowns.set(rootKey, byConv);
+	}
+	return byConv;
+}
+
 function topicTokens(text: string): string[] {
 	const found = text.toLowerCase().match(/[a-z0-9가-힣]{2,}/g) ?? [];
 	const out: string[] = [];
@@ -202,7 +360,7 @@ const TRAILING_REQ_RE = /\s*(?:좀\s*)?(?:만들어\s*줘|만들어\s*주세요|
 
 function deriveTitle(messages: { role: string; text: string }[], fallback: string, rule?: RuleDef): string {
 	const owners = [...messages].reverse().filter(m => m.role === "owner" || m.role === "user");
-	const ownerMsg = (rule ? owners.find(m => { rule.keywords.lastIndex = 0; return rule.keywords.test(m.text); }) : undefined) ?? owners[0];
+	const ownerMsg = (rule ? owners.find(m => { rule.ownerIntent.lastIndex = 0; return rule.ownerIntent.test(m.text); }) : undefined) ?? owners[0];
 	const rawLine = (ownerMsg?.text ?? messages[0]?.text ?? "").split(/[\n.?!]/)[0] ?? "";
 	let cleaned = rawLine
 		.replace(/https?:\/\/\S+/g, "")
@@ -256,37 +414,42 @@ export function detectSpacePromotion(opts: {
 	conv: string;
 	messages: { role: string; text: string; ts?: string }[];
 	now?: number;
+	enabled?: boolean;
 }): SpacePromotion | null {
+	if (opts.enabled === false) return null;
 	const nowMs = opts.now ?? Date.now();
 	const nonEmpty = (opts.messages ?? []).filter(m => typeof m.text === "string" && m.text.trim().length > 0);
 	if (nonEmpty.length < 2) return null;
-	if (!nonEmpty.some(m => m.role === "owner" || m.role === "user")) return null;
 
 	const recent = nonEmpty.slice(-10);
 	const cleanMsgs = recent.filter(m => !/\[space:[a-z0-9][a-z0-9-]{0,39}\]/i.test(m.text));
 	const scope = cleanMsgs.length >= 2 ? cleanMsgs : recent;
-	const combined = scope.map(m => stripSpaceMarkers(m.text)).filter(Boolean).join("\n");
-	if (combined.length < 160) return null;
+	if (scope.length < 2) return null;
 
-	const hasList = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+\S/.test(combined);
+	const ownerMsgs = scope.filter(m => m.role === "owner" || m.role === "user").slice(-4);
+	if (!ownerMsgs.some(m => stripSpaceMarkers(m.text).length >= MIN_OWNER_CHARS)) return null;
+
+	const ownerCombined = ownerMsgs.map(m => stripSpaceMarkers(m.text)).filter(Boolean).join("\n");
+	const combined = scope.map(m => stripSpaceMarkers(m.text)).filter(Boolean).join("\n");
+	if (combined.length < MIN_COMBINED_CHARS || Buffer.byteLength(combined) < MIN_COMBINED_BYTES) return null;
+	if (isExcludedDomain(combined)) return null;
+
 	let best: { rule: RuleDef; score: number } | null = null;
 	for (const rule of RULES) {
-		rule.keywords.lastIndex = 0;
-		const kwMatches = combined.match(rule.keywords) ?? [];
-		const uniqueKw = new Set(kwMatches.map(x => x.toLowerCase())).size;
-		if (uniqueKw === 0) continue;
-		const structHit = rule.strongStructure.test(combined) ? 2 : 0;
-		const listBonus = hasList ? 1 : 0;
-		const score = uniqueKw * 2 + structHit + listBonus;
-		if (score < 3) continue;
+		rule.ownerIntent.lastIndex = 0;
+		const intentMatches = ownerCombined.match(rule.ownerIntent) ?? [];
+		const uniqueIntent = new Set(intentMatches.map(x => x.trim().toLowerCase())).size;
+		if (uniqueIntent === 0) continue;
+		if (!rule.hasStructure(combined)) continue;
+		const score = uniqueIntent * 3;
 		if (!best || score > best.score) best = { rule, score };
 	}
 	if (!best) return null;
 
 	const matchedText = scope
 		.filter(m => {
-			best!.rule.keywords.lastIndex = 0;
-			return best!.rule.keywords.test(m.text) || best!.rule.strongStructure.test(m.text);
+			best!.rule.ownerIntent.lastIndex = 0;
+			return best!.rule.ownerIntent.test(m.text) || best!.rule.hasStructure(m.text);
 		})
 		.map(m => stripSpaceMarkers(m.text))
 		.join("\n") || combined;
@@ -298,6 +461,13 @@ export function detectSpacePromotion(opts: {
 	const key = `promote:${opts.conv}:${best.rule.archetype}:${topicSlug}`;
 	const store = loadStore(opts.dataDir, nowMs);
 	if ((store.dismissed[key] ?? 0) > nowMs) return null;
+	if ((store.convCooldowns?.[opts.conv] ?? 0) > nowMs) return null;
+
+	const convMap = sessionConvMap(opts.dataDir);
+	const prevConv = convMap.get(opts.conv);
+	if (prevConv && nowMs >= prevConv.at && nowMs - prevConv.at < CONV_COOLDOWN_MS && prevConv.key !== key) {
+		return null;
+	}
 
 	const day = localDayKey(nowMs);
 	const persistedToday = store.dailyPromotions[day] ?? [];
@@ -307,8 +477,10 @@ export function detectSpacePromotion(opts: {
 		if (merged.size >= MAX_PROMOTIONS_PER_DAY) return null;
 		memSet.add(key);
 	}
+	if (!prevConv || prevConv.key !== key || nowMs < prevConv.at || nowMs - prevConv.at >= CONV_COOLDOWN_MS) {
+		convMap.set(opts.conv, { key, at: nowMs });
+	}
 
-	const confidence: "high" | "medium" = best.score >= 5 ? "high" : "medium";
 	return {
 		key,
 		conv: opts.conv,
@@ -316,7 +488,7 @@ export function detectSpacePromotion(opts: {
 		title,
 		reason: best.rule.reason,
 		prompt: `방금 나눈 대화를 바탕으로 "${title}" ${best.rule.archetype} 스페이스를 만들어 주세요.`,
-		confidence,
+		confidence: "high",
 	};
 }
 
@@ -460,5 +632,12 @@ export function dismissProactive(dataDir: string, key: string, snoozeHours?: num
 			: DEFAULT_DISMISS_MS;
 	const store = loadStore(dataDir, nowMs);
 	store.dismissed[cleanKey] = nowMs + durationMs;
+	const promoMatch = /^promote:(.+):(?:planner|compare|tracker|research|dashboard|report|deck):[^:]+$/.exec(cleanKey);
+	if (promoMatch) {
+		const conv = promoMatch[1]!;
+		store.convCooldowns ??= {};
+		const cooldownUntil = nowMs + Math.min(durationMs, CONV_COOLDOWN_MS);
+		store.convCooldowns[conv] = Math.max(store.convCooldowns[conv] ?? 0, cooldownUntil);
+	}
 	saveStore(dataDir, store);
 }

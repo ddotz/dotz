@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { secretIn } from "./guard-net.ts";
+import { isNonCodingMissionText, secretIn } from "./guard-net.ts";
 import { DEFAULT_LOOKUP_MODEL, dataDir, type GuardConfig, omoProviderName } from "./guard-config.ts";
 
 const WRITING_AGENTS = new Set(["task", "sonic"]);
@@ -221,7 +221,36 @@ export function browserTestingFooter(brief: string): string | undefined {
 	return BROWSER_TEST_NEED.test(brief) ? BROWSER_TEST_LINE : undefined;
 }
 
-export function addProjectFooter(input: any, conv = process.env.DOTZ_CONV, cwd = "", data = dataDir()): void {
+// Scoped strictly to orchestrator/conversation non-coding tasks: never fires in coding lanes (DOTZ_LANE), standalone
+// coding sessions (no DOTZ_ORCHESTRATOR / DOTZ_CONV), git code repos outside DOTZ_DIR, code briefs, or simple system-ops checks.
+// Works across arbitrary unseen non-coding domains without a domain whitelist.
+export const NON_CODING_MARKER = "[orchestrator-guard: non-coding-mission]";
+const NON_CODING_LINE = `${NON_CODING_MARKER} Frame hidden variables, caveats, and comparable units before searching. Gather primary sources with URLs/timestamps (official pages, logged-in browser, mail/files), not only search snippets; if a finding contradicts your plan or a route is blocked, pivot to alternate paths and report any uncollected sources with reasons. Run a short bun/python script instead of mental arithmetic for multi-number, date, or rule calculations. Keep bulky raw sources/URLs/calc output in a temp file and return its path alongside key conclusions, caveats, verified-vs-estimated status, and uncollected sources. Self-critique gaps before returning, and stop before irreversible external actions (send, pay, submit, delete).`;
+
+export function isNonCodingMissionBrief(
+	brief: string,
+	opts: { cwd?: string; data?: string; env?: Record<string, string | undefined> } = {},
+): boolean {
+	const cwd = opts.cwd ?? "";
+	const data = opts.data ?? dataDir();
+	const isCodeRepo = Boolean(cwd && shouldIsolate(gitTop(cwd), false, data));
+	return isNonCodingMissionText(brief, { isCodeRepo, env: opts.env ?? process.env });
+}
+
+export function nonCodingMissionFooter(
+	brief: string,
+	opts: { cwd?: string; data?: string; env?: Record<string, string | undefined> } = {},
+): string | undefined {
+	return isNonCodingMissionBrief(brief, opts) ? NON_CODING_LINE : undefined;
+}
+
+export function addProjectFooter(
+	input: any,
+	conv = process.env.DOTZ_CONV,
+	cwd = "",
+	data = dataDir(),
+	env: Record<string, string | undefined> = process.env,
+): void {
 	const context = typeof input?.context === "string" ? input.context : "";
 	for (const item of Array.isArray(input?.tasks) ? input.tasks : [input]) {
 		const field = typeof item?.prompt === "string" ? "prompt" : typeof item?.task === "string" ? "task" : undefined;
@@ -230,7 +259,8 @@ export function addProjectFooter(input: any, conv = process.env.DOTZ_CONV, cwd =
 		const project = item[field].includes(PROJECT_MARKER) ? undefined : projectFooter(brief, conv, cwd, data);
 		const folders = item[field].includes(FOLDER_RULES_MARKER) ? [] : folderRules(brief, cwd);
 		const browser = item[field].includes(BROWSER_TEST_MARKER) ? undefined : browserTestingFooter(brief);
-		for (const footer of [...(project ? [project] : []), ...folders, ...(browser ? [browser] : [])]) item[field] = `${item[field]}\n\n${footer}`;
+		const nonCoding = item[field].includes(NON_CODING_MARKER) ? undefined : nonCodingMissionFooter(brief, { cwd, data, env });
+		for (const footer of [...(project ? [project] : []), ...folders, ...(browser ? [browser] : []), ...(nonCoding ? [nonCoding] : [])]) item[field] = `${item[field]}\n\n${footer}`;
 	}
 }
 

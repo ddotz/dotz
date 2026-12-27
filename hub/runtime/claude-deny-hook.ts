@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { blockedByFeatures } from "../featuredirs.ts";
-import { codeLockReason } from "../codeguard.ts";
+import { codeLockReason, isOutboundZeleMutation, netSessionBlock } from "../codeguard.ts";
 import { projectWriteBlock } from "../project-write-guard.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
 import { prepareCommitIdentity, publicPostDeny, systemDeny } from "../systemdeny.ts";
@@ -30,9 +30,28 @@ export function readonlyDenyReason(toolName: string | undefined, mode = process.
 	return undefined;
 }
 
-export function denyReason(command: string, dataDir: string, cwd = process.cwd()): string | undefined {
+type ClaudeHookInput = {
+	tool_name?: string;
+	cwd?: string;
+	tool_input?: Record<string, unknown>;
+	agent_id?: string;
+	agent_type?: string;
+	transcript_path?: string;
+};
+
+function isClaudeSubagent(input?: Pick<ClaudeHookInput, "agent_id" | "agent_type" | "transcript_path">, env: NodeJS.ProcessEnv = process.env): boolean {
+	if (typeof input?.agent_id === "string" && input.agent_id.trim().length > 0) return true;
+	if (typeof input?.agent_type === "string" && input.agent_type.trim().length > 0) return true;
+	if (typeof input?.transcript_path === "string" && /(?:^|[\\/])subagents[\\/]/i.test(input.transcript_path)) return true;
+	return Boolean(env.CLAUDE_AGENT_ID?.trim() || env.CLAUDE_SUBAGENT === "1" || env.DOTZ_SUBAGENT === "1");
+}
+
+export function denyReason(command: string, dataDir: string, cwd = process.cwd(), isSubagent = false): string | undefined {
 	const system = systemDeny(command);
 	if (system) return `Blocked by dotz: ${system}.`;
+	if ((process.env.DOTZ_CROSS_WORKER || isSubagent) && isOutboundZeleMutation(command)) {
+		return "Blocked by dotz: subagents and cross-workers cannot run irreversible outbound mail or calendar mutations; prepare a draft and return it to the orchestrator.";
+	}
 	const projWrite = projectWriteBlock({ tool: "bash", input: { command }, cwd, dataDir });
 	if (projWrite) return projWrite;
 	const post = publicPostDeny(command, dataDir, cwd);
@@ -63,8 +82,8 @@ if (import.meta.main) {
 	}, Number(process.env.DOTZ_HOOK_DEADLINE_MS ?? HOOK_DEADLINE_MS));
 	let reason: string | undefined;
 	try {
-		const input = JSON.parse(await Bun.stdin.text()) as { tool_name?: string; cwd?: string; tool_input?: Record<string, unknown> };
-		reason = readonlyDenyReason(input.tool_name);
+		const input = JSON.parse(await Bun.stdin.text()) as ClaudeHookInput;
+		reason = netSessionBlock(input.tool_name ?? "", input.tool_input) ?? readonlyDenyReason(input.tool_name);
 		if (!reason) {
 			const command = input.tool_name === "Bash" ? String(input.tool_input?.command ?? "") : "";
 			const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
@@ -75,7 +94,7 @@ if (import.meta.main) {
 			}
 			if (command && !reason) {
 				await loadDenyPlugins(dataDir);
-				reason = denyReason(command, dataDir, input.cwd);
+				reason = denyReason(command, dataDir, input.cwd, isClaudeSubagent(input));
 			}
 		}
 	} catch (e) {

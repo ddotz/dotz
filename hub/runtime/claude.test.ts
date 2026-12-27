@@ -410,3 +410,31 @@ test("recentExchanges lists the paths Claude's edit tools touched, most recent f
 	expect(out).toBe("IN: fix it\n\nYOU: done\n\nFiles touched:\n- /work/a.ts\n- /work/n.ipynb\n- /work/b.ts");
 	expect(out).not.toContain("SECRETTOKEN");
 });
+
+test("DOTZ_NET_SESSION=1 writes a catch-all PreToolUse matcher while normal sessions keep the narrower matcher", () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-claude-net-"));
+	const savedNet = process.env.DOTZ_NET_SESSION;
+	try {
+		delete process.env.DOTZ_NET_SESSION;
+		const normal = spawnScripted({ role: "orchestrator", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_DIR: dir } }).script;
+		const normalSettingsPath = normal.cmd[normal.cmd.indexOf("--settings") + 1]!;
+		const normalSettings = JSON.parse(readFileSync(normalSettingsPath, "utf8"));
+		expect(normalSettings.hooks.PreToolUse[0].matcher).toBe("Bash|Edit|Write|MultiEdit|NotebookEdit");
+
+		const netViaOpts = spawnScripted({ role: "orchestrator", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_DIR: dir, DOTZ_NET_SESSION: "1" } }).script;
+		const netSettingsPath = netViaOpts.cmd[netViaOpts.cmd.indexOf("--settings") + 1]!;
+		expect(netSettingsPath).not.toBe(normalSettingsPath);
+		const netSettings = JSON.parse(readFileSync(netSettingsPath, "utf8"));
+		expect(netSettings.hooks.PreToolUse[0].matcher).toBe(".*");
+		expect(netSettings.hooks.PreToolUse[0].hooks[0].command).toContain("claude-deny-hook.ts");
+
+		process.env.DOTZ_NET_SESSION = "1";
+		const netViaEnv = spawnScripted({ role: "orchestrator", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_DIR: dir } }).script;
+		const envSettings = JSON.parse(readFileSync(netViaEnv.cmd[netViaEnv.cmd.indexOf("--settings") + 1]!, "utf8"));
+		expect(envSettings.hooks.PreToolUse[0].matcher).toBe(".*");
+	} finally {
+		if (savedNet === undefined) delete process.env.DOTZ_NET_SESSION;
+		else process.env.DOTZ_NET_SESSION = savedNet;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

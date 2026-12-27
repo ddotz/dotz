@@ -127,7 +127,8 @@ async function verifySignedHeaders(
 	bodyText: string,
 	store: MailboxStore,
 	nowMs: number,
-): Promise<{ ok: true; uid: string } | { ok: false; status: number; error: string }> {
+	deferNonceRecord = false,
+): Promise<{ ok: true; uid: string; nonceKey: string } | { ok: false; status: number; error: string }> {
 	const uid = req.headers.get("x-dotz-net-uid") ?? "";
 	const pub = req.headers.get("x-dotz-net-pub") ?? "";
 	const tsRaw = req.headers.get("x-dotz-net-ts") ?? "";
@@ -169,8 +170,11 @@ async function verifySignedHeaders(
 		if (await store.hasNonce(targetUid, nonceKey, nowMs)) {
 			return { ok: false, status: 401, error: "이미 사용된 요청 nonce예요" };
 		}
-		await store.recordNonce(targetUid, nonceKey, nowMs + NONCE_TTL_MS, nowMs);
-		return { ok: true, uid: derived };
+		if (!deferNonceRecord) {
+			await store.recordNonce(targetUid, nonceKey, nowMs + NONCE_TTL_MS, nowMs);
+			await store.scheduleCleanup?.(targetUid, nowMs);
+		}
+		return { ok: true, uid: derived, nonceKey };
 	} catch {
 		return { ok: false, status: 401, error: "서명을 검증하지 못했어요" };
 	}
@@ -258,16 +262,18 @@ async function handleMailboxRequest(
 
 	if (action === "push") {
 		if (req.method !== "POST") return relayJson({ error: "method not allowed" }, 405);
+		const ct = (req.headers.get("content-type") ?? "").toLowerCase();
+		if (!ct.includes("application/json")) return relayJson({ error: "application/json 형식만 허용해요" }, 415);
 		const body = await readBoundedText(req);
 		if (!body.ok) return relayJson({ error: body.error }, body.status);
-		const auth = await verifySignedHeaders(req, url, targetUid, body.text, store, nowMs);
-		if (!auth.ok) return relayJson({ error: auth.error }, auth.status);
 		let envelope: unknown;
 		try {
 			envelope = JSON.parse(body.text);
 		} catch {
 			return relayJson({ error: "JSON 형식이 올바르지 않아요" }, 400);
 		}
+		const auth = await verifySignedHeaders(req, url, targetUid, body.text, store, nowMs, true);
+		if (!auth.ok) return relayJson({ error: auth.error }, auth.status);
 		if (!validateEnvelopeOwnership(envelope, auth.uid, targetUid)) {
 			return relayJson({ error: "봉투의 발신자 또는 수신자 정보가 일치하지 않아요" }, 403);
 		}
@@ -288,6 +294,7 @@ async function handleMailboxRequest(
 		if (senderCount >= maxPerSender) {
 			return relayJson({ error: "발신자별 보관 한도를 넘었어요" }, 429);
 		}
+		await store.recordNonce(targetUid, auth.nonceKey, nowMs + NONCE_TTL_MS, nowMs);
 		const id = crypto.randomUUID();
 		await store.putItem(targetUid, {
 			id,
@@ -415,10 +422,12 @@ async function deleteKeyBatches(storage: DurableObjectStorageLike, keys: string[
 export class MailboxDO {
 	private readonly storage: DurableObjectStorageLike;
 	private readonly nowFn: () => number;
+	private readonly maxNonceCache: number;
 
-	constructor(state: DurableObjectStateLike, opts?: { now?: () => number }) {
+	constructor(state: DurableObjectStateLike, opts?: { now?: () => number; maxNonceCache?: number }) {
 		this.storage = state.storage;
 		this.nowFn = opts?.now ?? Date.now;
+		this.maxNonceCache = opts?.maxNonceCache ?? MAX_NONCE_CACHE;
 	}
 
 	private async syncAlarm(nowMs: number): Promise<void> {
@@ -479,7 +488,20 @@ export class MailboxDO {
 				}
 				return true;
 			},
-			recordNonce: async (_uid, nonceKey, expiresAt) => {
+			recordNonce: async (_uid, nonceKey, expiresAt, nowMs) => {
+				const existing = await this.storage.list<number>({ prefix: NONCE_PREFIX });
+				const expired: string[] = [];
+				const live: Array<[string, number]> = [];
+				for (const [k, exp] of existing) {
+					if (exp <= nowMs) expired.push(k);
+					else live.push([k, exp]);
+				}
+				if (expired.length > 0) await deleteKeyBatches(this.storage, expired);
+				if (live.length >= this.maxNonceCache) {
+					live.sort((a, b) => a[1] - b[1]);
+					const dropCount = live.length - this.maxNonceCache + 1;
+					await deleteKeyBatches(this.storage, live.slice(0, dropCount).map(([k]) => k));
+				}
 				await this.storage.put(`${NONCE_PREFIX}${nonceKey}`, expiresAt);
 			},
 			scheduleCleanup: async (_uid, nowMs) => {

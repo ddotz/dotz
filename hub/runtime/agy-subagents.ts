@@ -1,9 +1,9 @@
 import { statSync } from "node:fs";
 import { isNote } from "../i18n.ts";
-import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, contextTokensFromSteps, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
+import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readDeltaLines, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
 import { headTail, touchedPath, withTouchedFiles } from "./handover-files.ts";
 
-export { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit };
+export { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readDeltaLines, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit };
 
 type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };
@@ -16,6 +16,17 @@ export type SubagentCtxAlert = {
 	description?: string;
 	ctxTokens: number;
 	threshold: number;
+};
+
+type SubagentPollState = {
+	file: string;
+	offset: number;
+	ctxTokens?: number;
+	openTasks: Set<string>;
+	pendingSubagent: number;
+	pendingSchedule: number;
+	lastCallNames: Set<string>;
+	recentSteps: { step: Json; endBytes: number }[];
 };
 
 export type TrackedSubagent = {
@@ -36,6 +47,7 @@ export type TrackedSubagent = {
 	afterBytes?: number;
 	revivedAtBytes?: number;
 	subAfterBytes?: number;
+	pollState?: SubagentPollState;
 };
 
 const SUB_TERMINAL: Record<string, "failed" | "aborted"> = { ERROR: "failed", FAILED: "failed", CANCELLED: "aborted", CANCELED: "aborted" };
@@ -70,76 +82,94 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean,
 	if (s.mtime === st.mtimeMs && s.lastSize === st.size && !parentHeard) return undefined;
 	s.mtime = st.mtimeMs;
 	s.lastSize = st.size;
-	const tail = readTailLines(s.transcript);
-	if (!tail) return parentHeard ? { status: "done" } : undefined;
-	const parsed: { step: Json; endBytes: number }[] = [];
-	for (const entry of tail.lines) {
+	const fromOffset = s.pollState && s.pollState.file === s.transcript ? s.pollState.offset : 0;
+	const delta = readDeltaLines(s.transcript, fromOffset);
+	if (!delta) return parentHeard ? { status: "done" } : undefined;
+	if (delta.hasMore) s.lastSize = delta.nextOffset;
+	if (delta.reset || !s.pollState || s.pollState.file !== s.transcript) {
+		s.pollState = {
+			file: s.transcript,
+			offset: delta.nextOffset,
+			ctxTokens: undefined,
+			openTasks: new Set(),
+			pendingSubagent: 0,
+			pendingSchedule: 0,
+			lastCallNames: new Set(),
+			recentSteps: [],
+		};
+	} else {
+		s.pollState.offset = delta.nextOffset;
+	}
+	const ps = s.pollState;
+	for (const entry of delta.lines) {
+		let step: Json;
 		try {
-			parsed.push({ step: JSON.parse(entry.raw), endBytes: entry.endBytes });
+			step = JSON.parse(entry.raw);
 		} catch (e) {
 			if (e instanceof SyntaxError) continue;
 			throw e;
 		}
+		ps.recentSteps.push({ step, endBytes: entry.endBytes });
+		const content = String(step.content ?? "");
+		if (step.type === "CHECKPOINT") {
+			ps.ctxTokens = undefined;
+		} else if (step.type === "USER_INPUT") {
+			ps.pendingSubagent = 0;
+			ps.pendingSchedule = 0;
+			ps.lastCallNames = new Set();
+		} else if (step.type === "PLANNER_RESPONSE") {
+			const input = typeof step.input_tokens === "number" && Number.isFinite(step.input_tokens) ? step.input_tokens : 0;
+			const cr = typeof step.cache_read_tokens === "number" && Number.isFinite(step.cache_read_tokens) ? step.cache_read_tokens : 0;
+			const ctx = input + cr;
+			if (ctx > 0) ps.ctxTokens = ctx;
+			const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
+			ps.lastCallNames = new Set(calls.map(c => String(c.name ?? "")));
+			for (const c of calls) {
+				if (c.name === "invoke_subagent") ps.pendingSubagent++;
+				else if (c.name === "schedule") ps.pendingSchedule++;
+			}
+		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
+			const tid = TASK_ID_RE.exec(content)?.[1];
+			if (tid) {
+				ps.openTasks.add(tid);
+				if (ps.pendingSchedule > 0 && ps.lastCallNames.has("schedule") && !ps.lastCallNames.has("run_command")) ps.pendingSchedule--;
+			}
+		} else if (step.type === "GENERIC" && CREATED_SUBAGENT_RE.test(content)) {
+			const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
+			if (convId) {
+				ps.openTasks.add(convId);
+				if (ps.pendingSubagent > 0) ps.pendingSubagent--;
+			}
+		} else if (step.type === "SYSTEM_MESSAGE") {
+			if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) {
+				ps.openTasks.clear();
+				ps.pendingSubagent = 0;
+				ps.pendingSchedule = 0;
+				continue;
+			}
+			const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
+			if (sender && ps.openTasks.delete(sender)) continue;
+			if (sender && /^[0-9a-f-]{36}$/i.test(sender)) {
+				if (ps.pendingSubagent > 0) ps.pendingSubagent--;
+			} else if (ps.pendingSchedule > 0) {
+				ps.pendingSchedule--;
+			} else if (ps.pendingSubagent > 0) {
+				ps.pendingSubagent--;
+			}
+		}
 	}
-	const ctxTokens = contextTokensFromSteps(parsed.map(p => p.step));
+	if (ps.recentSteps.length > 15) ps.recentSteps.splice(0, ps.recentSteps.length - 15);
+	const ctxTokens = ps.ctxTokens;
 	const ctxWarn = ctxTokens !== undefined && ctxTokens >= ctxWarnLimit;
 	const ctxPatch: Partial<TrackedSubagent> = {
 		...(ctxTokens !== undefined ? { ctxTokens } : {}),
 		...(ctxWarn ? { ctxWarn: true } : {}),
 	};
 	const ctxChanged = ctxTokens !== undefined && (s.ctxTokens === undefined || (ctxWarn && !s.ctxWarn) || Math.abs(ctxTokens - s.ctxTokens) >= CTX_UPDATE_STEP_TOKENS);
-	const openTasks = new Set<string>();
-	let pendingSubagent = 0;
-	let pendingSchedule = 0;
-	let lastCallNames = new Set<string>();
-	for (const { step } of parsed) {
-		const content = String(step.content ?? "");
-		if (step.type === "USER_INPUT") {
-			pendingSubagent = 0;
-			pendingSchedule = 0;
-			lastCallNames = new Set();
-		} else if (step.type === "PLANNER_RESPONSE") {
-			const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
-			lastCallNames = new Set(calls.map(c => String(c.name ?? "")));
-			for (const c of calls) {
-				if (c.name === "invoke_subagent") pendingSubagent++;
-				else if (c.name === "schedule") pendingSchedule++;
-			}
-		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
-			const tid = TASK_ID_RE.exec(content)?.[1];
-			if (tid) {
-				openTasks.add(tid);
-				if (pendingSchedule > 0 && lastCallNames.has("schedule") && !lastCallNames.has("run_command")) pendingSchedule--;
-			}
-		} else if (step.type === "GENERIC" && CREATED_SUBAGENT_RE.test(content)) {
-			const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
-			if (convId) {
-				openTasks.add(convId);
-				if (pendingSubagent > 0) pendingSubagent--;
-			}
-		} else if (step.type === "SYSTEM_MESSAGE") {
-			if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) {
-				openTasks.clear();
-				pendingSubagent = 0;
-				pendingSchedule = 0;
-				continue;
-			}
-			const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
-			if (sender && openTasks.delete(sender)) continue;
-			if (sender && /^[0-9a-f-]{36}$/i.test(sender)) {
-				if (pendingSubagent > 0) pendingSubagent--;
-			} else if (pendingSchedule > 0) {
-				pendingSchedule--;
-			} else if (pendingSubagent > 0) {
-				pendingSubagent--;
-			}
-		}
-	}
-	const hasPendingAsync = openTasks.size > 0 || pendingSubagent > 0 || pendingSchedule > 0;
+	const hasPendingAsync = ps.openTasks.size > 0 || ps.pendingSubagent > 0 || ps.pendingSchedule > 0;
 	const minBytes = s.subAfterBytes ?? 0;
-	const lastIdx = parsed.length - 1;
-	for (let i = lastIdx; i >= Math.max(0, parsed.length - 15); i--) {
-		const { step, endBytes } = parsed[i]!;
+	for (let i = ps.recentSteps.length - 1; i >= 0; i--) {
+		const { step, endBytes } = ps.recentSteps[i]!;
 		if (minBytes > 0 && endBytes <= minBytes) break;
 		if (step.type === "USER_INPUT") break;
 		if (step.type === "SYSTEM_MESSAGE") {
@@ -179,7 +209,7 @@ export type ParentScanResult = {
 	bgTasksDone: Map<string, number>;
 };
 
-export function scanParentTranscript(file: string, prevStamp?: string): ParentScanResult | undefined {
+export function scanParentTranscript(file: string, prevStamp?: string, state?: ParentSubState): ParentScanResult | undefined {
 	let st: ReturnType<typeof statSync>;
 	try {
 		st = statSync(file);
@@ -192,7 +222,8 @@ export function scanParentTranscript(file: string, prevStamp?: string): ParentSc
 	}
 	const stamp = `${st.mtimeMs}:${st.size}`;
 	if (prevStamp !== undefined && prevStamp === stamp) return undefined;
-	const tail = readTailLines(file, 262_144);
+	const fromOffset = state && state.file === file && typeof state.offset === "number" && state.offset > 0 ? state.offset : 0;
+	const delta = readDeltaLines(file, fromOffset, 262_144);
 	const created: { convId: string; transcript?: string }[] = [];
 	const createdAt = new Map<string, number>();
 	const replied = new Set<string>();
@@ -201,10 +232,21 @@ export function scanParentTranscript(file: string, prevStamp?: string): ParentSc
 	const bgTasks = new Map<string, number>();
 	const bgTasksDone = new Map<string, number>();
 	let stoppedAt: number | undefined;
-	if (!tail) return { stamp, size: st.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
-	const seen = new Set<string>();
-	const live = new Set<string>();
-	for (const { raw, endBytes } of tail.lines) {
+	if (!delta) return { stamp, size: st.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
+	if (state) {
+		state.file = file;
+		state.offset = delta.nextOffset;
+		if (delta.reset) {
+			state.seen = new Set();
+			state.live = new Set();
+		} else {
+			state.seen ??= new Set();
+			state.live ??= new Set();
+		}
+	}
+	const seen = state?.seen ?? new Set<string>();
+	const live = state?.live ?? new Set<string>();
+	for (const { raw, endBytes } of delta.lines) {
 		let step: Json;
 		try {
 			step = JSON.parse(raw);
@@ -248,11 +290,17 @@ export function scanParentTranscript(file: string, prevStamp?: string): ParentSc
 			}
 		}
 	}
-	return { stamp, size: tail.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
+	const nextStamp = delta.hasMore ? `${st.mtimeMs}:${delta.nextOffset}` : stamp;
+	return { stamp: nextStamp, size: delta.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
 }
 
 export type ParentSubState = {
 	stamp?: string;
+	offset?: number;
+	file?: string;
+	seen?: Set<string>;
+	live?: Set<string>;
+	unclaimedCreated?: Map<string, { convId: string; transcript?: string }>;
 	replied: Set<string>;
 	repliedAt?: Map<string, number>;
 	createdAt?: Map<string, number>;
@@ -262,7 +310,7 @@ export type ParentSubState = {
 };
 
 export function seedParentSubagents(file: string, claimedConvs: Set<string>, state: ParentSubState): void {
-	const scanned = scanParentTranscript(file);
+	const scanned = scanParentTranscript(file, undefined, state);
 	if (!scanned || !scanned.stamp) return;
 	state.stamp = scanned.stamp;
 	state.repliedAt ??= new Map();
@@ -291,7 +339,8 @@ export function syncAndPollSubagents(
 	state.repliedAt ??= new Map();
 	state.createdAt ??= new Map();
 	state.bgTasksDone ??= new Map();
-	const scanned = scanParentTranscript(file, state.stamp);
+	state.unclaimedCreated ??= new Map();
+	const scanned = scanParentTranscript(file, state.stamp, state);
 	if (scanned) {
 		state.stamp = scanned.stamp;
 		for (const [id, at] of scanned.createdAt) state.createdAt.set(id, Math.max(state.createdAt.get(id) ?? 0, at));
@@ -306,16 +355,25 @@ export function syncAndPollSubagents(
 			const repAt = state.repliedAt.get(id);
 			if (repAt === undefined || (state.stoppedAt !== undefined && repAt <= state.stoppedAt)) state.aborted.add(id);
 		}
-		const unresolved = [...subagents.values()].filter(s => s.status === "running" && !s.convId && !isToolOpen(s.id));
 		for (const item of scanned.created) {
-			if (claimedConvs.has(item.convId)) continue;
+			if (!claimedConvs.has(item.convId)) state.unclaimedCreated.set(item.convId, item);
+		}
+	}
+	if (state.unclaimedCreated.size) {
+		const unresolved = [...subagents.values()].filter(s => s.status === "running" && !s.convId && !isToolOpen(s.id));
+		for (const [convId, item] of [...state.unclaimedCreated]) {
+			if (claimedConvs.has(convId)) {
+				state.unclaimedCreated.delete(convId);
+				continue;
+			}
 			const target = unresolved.shift();
 			if (!target) break;
-			claimedConvs.add(item.convId);
-			target.convId = item.convId;
-			subByConv.set(item.convId, target.id);
+			state.unclaimedCreated.delete(convId);
+			claimedConvs.add(convId);
+			target.convId = convId;
+			subByConv.set(convId, target.id);
 			if (item.transcript) target.transcript = item.transcript;
-			updates.push({ id: target.id, status: "running", name: item.convId, ...(target.transcript ? { transcript: target.transcript } : {}) });
+			updates.push({ id: target.id, status: "running", name: convId, ...(target.transcript ? { transcript: target.transcript } : {}) });
 		}
 	}
 	let active = 0;

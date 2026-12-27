@@ -123,12 +123,23 @@ The one layout for a row in any list or home card (home cards, 작업내역, pro
 
 | Token | Value | For |
 |---|---|---|
-| `--r-card` | 18px | cards and lists |
-| `--r-sheet` | 20px | sheets and dialogs |
-| `--r-menu` | 14px | popover menus, floating notices |
-| `--r-ctl` | 10px | buttons, fields, chips, tabs, bubbles, menu items |
-| `--r-seg` / `--r-seg-in` | 8px / 6px | segmented control and filter track / chosen cell; the two-value toggle (`.chip.tgl`) |
-| `--r-pill` | 999px | round icon buttons only; never a status, filter or tab |
+| `--r-card` | 12px | cards and lists (concentric outer over `--r-ctl`) |
+| `--r-sheet` | 16px | sheets and dialogs |
+| `--r-menu` | 10px | popover menus, floating notices |
+| `--r-ctl` | 8px | buttons, fields, chips, tabs, icon boxes, menu items |
+| `--r-seg` / `--r-seg-in` | 6px / 4px | segmented control and filter track / chosen cell; the two-value toggle (`.chip.tgl`) |
+| `--r-pill` | 9999px | round icon buttons, count badges, switches, progress tracks only; never a status, filter or tab |
+
+### Button affordance & layout grid policy
+
+- **5-Tier Button Affordance:**
+  1. **Primary (`.btn` / `.btn.pri`, solid `--accent`):** at most **1 primary CTA per screen or dialog** (the main create/confirm action).
+  2. **Secondary (`.btn.tonal`, `--layer` + subtle `1px solid var(--line)`):** secondary actions; keeps quiet surface tone without harsh outlines.
+  3. **Tertiary (`.btn.text` / `.btn.outlined`):** low-weight navigation, cancel, or close actions.
+  4. **Destructive (`.btn.danger` / `.btn.danger.fill`):** inline delete stays red text; solid red fill is reserved for the final confirmation dialog.
+  5. **Active Toggle (`.btn.soft`, soft `--accent` tint + border):** active toggle states (e.g. pinned/selected) never use solid Primary fill so they never compete with the screen's CTA.
+- **Static metadata vs interactive controls:** non-interactive card stats (counts, dates) render as plain meta text (`--fg-3`) separated by `·`, never as button-like filled boxes.
+- **Main grid alignment:** desktop content views (`#v-home`, `#v-spaces`, `#v-network`) share `--view-w` (`1180px`) with `--edge` (`24px`) side padding; narrow single-column onboarding cards center at `max-width: 760px`.
 
 Cards keep 20px padding, list rows 8/16px with a 44px minimum height. No shadows on cards; menus and dialogs keep one soft
 float shadow (`--float`, `--shadow-menu`, `--shadow-dialog`, `--shadow-sheet`). Type and space use the scale tokens

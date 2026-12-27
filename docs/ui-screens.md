@@ -23,7 +23,7 @@ flowchart LR
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (4)"]
     o_chat_select["select (2)"]
-    o_chat_toast["toast (85)"]
+    o_chat_toast["toast (90)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -118,7 +118,7 @@ flowchart LR
     c_network(["network code"])
     o_network_ask["ask (1)"]
     o_network_dialog["dialog (5)"]
-    o_network_toast["toast (16)"]
+    o_network_toast["toast (19)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
@@ -175,19 +175,20 @@ flowchart LR
   subgraph a_spaces["spaces"]
     c_spaces(["spaces code"])
     o_spaces_ask["ask (3)"]
-    o_spaces_dialog["dialog (4)"]
+    o_spaces_dialog["dialog (6)"]
     o_spaces_float["float (1)"]
     o_spaces_menu["menu (1)"]
-    o_spaces_toast["toast (36)"]
+    o_spaces_select["select (1)"]
+    o_spaces_toast["toast (48)"]
   end
   s_any["(computed screen)"]
   c_boot -->|"go (1)"| s_any
   c_boot -->|"go (1)"| s_home
   c_boot -->|"go (1)"| s_usage
   c_chat -->|"go (5)"| s_any
-  c_chat -->|"go (9)"| s_chat
+  c_chat -->|"go (10)"| s_chat
   c_chat -->|"go (1)"| s_context
-  c_chat -->|"go (1)"| s_home
+  c_chat -->|"go (2)"| s_home
   c_chat -->|"go (4)"| s_monitoring
   c_chat -->|"go (4)"| s_space
   c_chat -->|"go (1)"| s_usage
@@ -261,6 +262,6 @@ flowchart LR
   c_shell -->|"go (1)"| s_settings
   c_spaces -->|"go (1)"| s_chat
   c_spaces -->|"go (2)"| s_network
-  c_spaces -->|"go (5)"| s_space
+  c_spaces -->|"go (6)"| s_space
   c_spaces -->|"go (3)"| s_spaces
 ```

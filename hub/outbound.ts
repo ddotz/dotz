@@ -128,7 +128,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		working: () => o.orch.status === "working",
 		keepalive: o.inKeepalive,
 		note: (target, replyTo, text) => msg().newMessage(target, replyTo, text),
-		review: answerReview(() => o.orch.status === "idle" || o.orch.status === "working"),
+		review: answerReview(() => o.orch.status === "idle" || o.orch.status === "working", () => o.turnFacts()),
 		isNote: text => isNote(text, "newMessageLead") || isNote(text, "waitedLead") || isNote(text, "laneReportLead"),
 		regenerated: isOpenNudge,
 		answering: orchestratorAnswered,
@@ -184,7 +184,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		ran: scheduleRan,
 		runSettled,
 		settled: settleRefs,
-		turnEnded: text => askFollowup.turnEnded(key, text),
+		turnEnded: text => { askFollowup.turnEnded(key, text); ownerTurnHook?.("end", key, text, { deferredTargets: q.deferredOpen().map(d => d.target), rewritePending: q.queued().some(p => Boolean(p.fallback)) }); },
 		askerNotes: () => askerLines(askerNotes(to => !to.startsWith("lane:") && convs.keyOf(to) === key)) || undefined,
 	});
 	return q;
@@ -756,7 +756,7 @@ function wireAnswers(c: Conv): void {
 	});
 	c.o.setStuckGuard(() => hasNotice(n => n.kind === "decision" && n.decision?.state === "open" && (n.decision.to === c.primary || (c.key === MAIN && (n.decision.to === "main" || n.decision.to.startsWith("auth:"))))) || pendingWaits().some(w => w.session === c.key));
 	c.o.setAnswerHandlers(
-		c.queue.onPrompt,
+		text => { const abort = c.queue.onPrompt(text); if (!abort) ownerTurnHook?.("start", c.key, text); return abort; },
 		answer => {
 			noteProjectInfo(c.queue.current()?.target ?? c.primary, answer);
 			settleResolves(answer, c.key, c.queue.current()?.replyTo);
@@ -779,6 +779,8 @@ function wireAnswers(c: Conv): void {
 
 let convIdle: (key: string) => void = () => {};
 export const onConvIdle = (fn: (key: string) => void): void => void (convIdle = fn);
+let ownerTurnHook: ((phase: "start" | "end", convKey: string, promptText?: string, meta?: { deferredTargets?: string[]; rewritePending?: boolean }) => void) | undefined;
+export const setOwnerTurnHook = (fn: typeof ownerTurnHook): void => void (ownerTurnHook = fn);
 
 setWiring(c => {
 	let bg: ReturnType<typeof createBgWork> | undefined;

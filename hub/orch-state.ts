@@ -17,6 +17,14 @@ export const KEEPALIVE_FROM_MS = Number(process.env.DOTZ_KEEPALIVE_FROM_MS ?? 50
 export const KEEPALIVE_TO_MS = Number(process.env.DOTZ_KEEPALIVE_TO_MS ?? 58 * 60_000);
 export const KEEPALIVE_MAX = 4;
 
+export type TurnFacts = {
+	tools: string[];
+	toolCalls: number;
+	toolErrors: number;
+	workerSpawned: boolean;
+	promptText?: string;
+};
+
 export type Saved = {
 	sessionFile?: string;
 	model?: string;
@@ -49,6 +57,9 @@ export type OrchState = {
 	orch: ReturnType<typeof newOrchState>;
 	proc: AgentProcess | undefined;
 	turnFailed: boolean;
+	turn: TurnFacts;
+	pendingUserText: string | undefined;
+	pendingWorkerWake: boolean;
 	adapter: RuntimeAdapter | undefined;
 	stopping: boolean;
 	rotating: boolean;
@@ -108,6 +119,9 @@ export function createOrchState(): OrchState {
 		orch: newOrchState(),
 		proc: undefined,
 		turnFailed: false,
+		turn: { tools: [], toolCalls: 0, toolErrors: 0, workerSpawned: false },
+		pendingUserText: undefined,
+		pendingWorkerWake: false,
 		adapter: undefined,
 		stopping: false,
 		rotating: false,

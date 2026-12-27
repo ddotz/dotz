@@ -6,7 +6,9 @@ import { BoundedMap } from "./bounded.ts";
 import {
 	assertSafeRemoteOrigin,
 	assertSafeRemoteOriginAsync,
-	loadNetSettings,
+	getContact,
+	NetContactError,
+	resolveEffectiveNetSettings,
 	type InviteAcceptRequest,
 	type NetContact,
 	type SafeOriginOpts,
@@ -14,9 +16,10 @@ import {
 } from "./net-contacts.ts";
 import { loadOrCreateIdentity, signBytes, type NetEndpoints, type NetEnvelope, type NetIdentity } from "./net-crypto.ts";
 
-export { assertSafeRemoteOrigin, assertSafeRemoteOriginAsync };
+export { assertSafeRemoteOrigin, assertSafeRemoteOriginAsync, resolveEffectiveNetSettings };
 
 export const MAX_ENVELOPE_BYTES = 256 * 1024;
+export const MAX_PULL_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const RELAY_MAX_SKEW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -40,73 +43,62 @@ function withOutboxFlushLock<T>(dataDir: string, fn: () => Promise<T>): Promise<
 }
 
 export type RelayInboxItem = NetEnvelope | { kind: "invite_accept"; req: InviteAcceptRequest };
+export type DeliveryResult = { ok: boolean; via?: "direct" | "relay" | "mesh"; helperId?: string; queued?: boolean; error?: string };
+export type MeshDeliverer = (opts: { dataDir: string; identity: NetIdentity; targetContact: Pick<NetContact, "userId" | "endpoints">; envelope: NetEnvelope; timeoutMs?: number; allowLoopback?: boolean; lookup?: SafeOriginOpts["lookup"] }) => Promise<{ ok: true; via: "mesh"; helperId: string } | { ok: false }>;
+export type MeshPuller = (opts: { dataDir: string; identity: NetIdentity; onEnvelope: (env: NetEnvelope) => Promise<void> | void; timeoutMs?: number; allowLoopback?: boolean; lookup?: SafeOriginOpts["lookup"] }) => Promise<{ helpersContacted: number; pulled: number; processed: number; errors: string[] }>;
+export type MeshHelperCounter = (dataDir: string) => number;
 
-export type DeliveryResult = {
-	ok: boolean;
-	via?: "direct" | "relay";
-	queued?: boolean;
-	error?: string;
-};
+let meshDeliverer: MeshDeliverer | undefined;
+let meshPuller: MeshPuller | undefined;
+let meshHelperCounter: MeshHelperCounter | undefined;
 
-export type OutboxItem = {
-	id: string;
-	kind: "envelope" | "invite_accept";
-	targetUserId: string;
-	endpoints: NetEndpoints;
-	fallbackRelayUrl?: string;
-	payload: NetEnvelope | InviteAcceptRequest;
-	attempts: number;
-	nextAttemptAt: number;
-	createdAt: number;
-	expiresAt: number;
-	lastError?: string;
-};
+export function registerMeshDeliverer(fn: MeshDeliverer | undefined): void { meshDeliverer = fn; }
+export function registerMeshPuller(puller: MeshPuller | undefined, counter?: MeshHelperCounter): void { meshPuller = puller; meshHelperCounter = counter; }
 
-export type DeadLetterRecord = {
-	id: string;
-	at: string;
-	error: string;
-	status?: number;
-};
-
-export type ReplayGuard = {
-	has(id: string, now?: number): boolean;
-	record(id: string, now?: number): void;
-	checkAndRecord(id: string, now?: number): boolean;
-};
-
-export type NetworkBackgroundSyncDeps = {
-	dataDir: string;
-	defaultName?: string;
-	getRelayUrl?: () => string | undefined;
-	onEnvelope: (item: RelayInboxItem) => Promise<void> | void;
-	minPollMs?: number;
-	maxPollMs?: number;
-	timeoutMs?: number;
-	allowLoopback?: boolean;
-	lookup?: SafeOriginOpts["lookup"];
-	onError?: (err: string) => void;
-};
-
-export type NetworkBackgroundSyncHandle = {
-	stop(): void;
-	triggerNow(): Promise<void>;
-};
-
-type PostResult = {
-	ok: boolean;
-	status: number;
-	retryable: boolean;
-	hasDotzNetHeader: boolean;
-	localReject?: boolean;
-	error?: string;
-};
+export type OutboxItem = { id: string; kind: "envelope" | "invite_accept"; targetUserId: string; endpoints: NetEndpoints; fallbackRelayUrl?: string; payload: NetEnvelope | InviteAcceptRequest; attempts: number; nextAttemptAt: number; createdAt: number; expiresAt: number; lastError?: string };
+export type DeadLetterRecord = { id: string; at: string; error: string; status?: number };
+export type ReplayGuard = { has(id: string, now?: number): boolean; record(id: string, now?: number): void; checkAndRecord(id: string, now?: number): boolean };
+export type NetworkBackgroundSyncDeps = { dataDir: string; defaultName?: string; getRelayUrl?: () => string | undefined; onEnvelope: (item: RelayInboxItem) => Promise<void> | void; minPollMs?: number; maxPollMs?: number; timeoutMs?: number; allowLoopback?: boolean; lookup?: SafeOriginOpts["lookup"]; onError?: (err: string) => void };
+export type NetworkBackgroundSyncHandle = { stop(): void; triggerNow(): Promise<void> };
+type PostResult = { ok: boolean; status: number; retryable: boolean; hasDotzNetHeader: boolean; localReject?: boolean; error?: string };
 
 function sha256Hex(text: string): string {
 	return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
+export async function readLimitedResponseText(res: Response, maxBytes = MAX_PULL_RESPONSE_BYTES): Promise<string> {
+	const cl = Number(res.headers.get("content-length") ?? "0");
+	if (Number.isFinite(cl) && cl > maxBytes) {
+		try { await res.body?.cancel(); } catch (err) { void err; }
+		throw new Error("응답 크기가 제한을 넘었어요");
+	}
+	if (!res.body) return "";
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				try { await reader.cancel(); } catch (err) { void err; }
+				throw new Error("응답 크기가 제한을 넘었어요");
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const buf = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) { buf.set(chunk, offset); offset += chunk.byteLength; }
+	return new TextDecoder().decode(buf);
+}
+
 function safeNetworkError(err: unknown): string {
+	if (err instanceof Error && err.message === "응답 크기가 제한을 넘었어요") return err.message;
 	if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
 		return "요청 시간이 초과됐어요";
 	}
@@ -287,6 +279,7 @@ async function deliverDirectOrRelay(opts: {
 			directBase = await resolveSafeBase(opts.endpoints.directUrl, { ...safeOpts, label: "직접 연결 주소" });
 		} catch (err) {
 			lastError = err instanceof Error ? err.message : "허용되지 않는 직접 연결 주소예요";
+			if (err instanceof NetContactError && err.code === "dns_error") canQueue = true;
 		}
 	}
 	const rawRelay = opts.endpoints?.relayUrl ?? opts.fallbackRelayUrl;
@@ -295,6 +288,7 @@ async function deliverDirectOrRelay(opts: {
 			relayBase = await resolveSafeBase(rawRelay, { ...safeOpts, label: "릴레이 주소" });
 		} catch (err) {
 			if (!directBase) lastError = err instanceof Error ? err.message : "허용되지 않는 릴레이 주소예요";
+			if (err instanceof NetContactError && err.code === "dns_error") canQueue = true;
 		}
 	}
 	if (directBase) {
@@ -309,6 +303,29 @@ async function deliverDirectOrRelay(opts: {
 		if (pushed.result.ok) return pushed.result;
 		lastError = pushed.result.error ?? lastError;
 		canQueue = pushed.retryable;
+	}
+	if (
+		opts.kind === "envelope" &&
+		opts.dataDir &&
+		"kind" in opts.directPayload &&
+		opts.directPayload.kind !== "mesh_forward" &&
+		opts.directPayload.kind !== "mesh_pull"
+	) {
+		if (!meshDeliverer) {
+			await import("./net-mesh.ts");
+		}
+		if (meshDeliverer) {
+			const viaMesh = await meshDeliverer({
+				dataDir: opts.dataDir,
+				identity: opts.identity,
+				targetContact: { userId: opts.targetUserId, endpoints: opts.endpoints ?? {} },
+				envelope: opts.directPayload as NetEnvelope,
+				timeoutMs,
+				allowLoopback: opts.allowLoopback,
+				lookup: opts.lookup,
+			});
+			if (viaMesh.ok) return { ok: true, via: "mesh", helperId: viaMesh.helperId };
+		}
 	}
 	if (canQueue && opts.dataDir && opts.queueOnFailure !== false) {
 		enqueueNetworkDelivery(opts.dataDir, {
@@ -410,17 +427,19 @@ export async function flushNetworkOutbox(opts: {
 			}
 			if (item.nextAttemptAt > nowMs) continue;
 			attempted++;
+			const freshEndpoints = getContact(opts.dataDir, item.targetUserId)?.endpoints ?? item.endpoints;
 			const res = await deliverDirectOrRelay({
 				identity: opts.identity,
 				kind: item.kind,
 				targetUserId: item.targetUserId,
-				endpoints: item.endpoints,
+				endpoints: freshEndpoints,
 				directPath: item.kind === "envelope" ? "/api/net/inbox" : "/api/net/invite/accept",
 				directPayload: item.payload,
 				relayPayload: item.kind === "envelope" ? item.payload : { kind: "invite_accept", req: item.payload },
 				emptyError: "전달할 수 있는 연결 주소가 없어요",
 				fallbackRelayUrl: item.fallbackRelayUrl ?? opts.fallbackRelayUrl,
 				timeoutMs: opts.timeoutMs,
+				dataDir: opts.dataDir,
 				queueOnFailure: false,
 				allowLoopback: opts.allowLoopback,
 				lookup: opts.lookup,
@@ -517,7 +536,7 @@ export async function pullRelayInbox(opts: {
 			}
 			return { pulled: 0, acked: 0, errors: [`릴레이 수신 실패 (HTTP ${res.status})`] };
 		}
-		const parsed = (await res.json()) as { items?: Array<{ id: string; envelope: RelayInboxItem }> };
+		const parsed = JSON.parse(await readLimitedResponseText(res, MAX_PULL_RESPONSE_BYTES)) as { items?: Array<{ id: string; envelope: RelayInboxItem }> };
 		items = Array.isArray(parsed.items) ? parsed.items : [];
 	} catch (err) {
 		return { pulled: 0, acked: 0, errors: [safeNetworkError(err)] };
@@ -572,13 +591,11 @@ export function startNetworkBackgroundSync(deps: NetworkBackgroundSyncDeps): Net
 	let delayMs = minPollMs;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
+	const clearTimer = () => { if (timer) { clearTimeout(timer); timer = undefined; } };
 	const schedule = (ms: number) => {
 		if (stopped) return;
-		if (timer) clearTimeout(timer);
-		timer = setTimeout(() => {
-			timer = undefined;
-			void runCycle();
-		}, ms);
+		clearTimer();
+		timer = setTimeout(() => { timer = undefined; void runCycle(); }, ms);
 		if (typeof timer === "object" && timer && "unref" in timer && typeof timer.unref === "function") timer.unref();
 	};
 
@@ -586,35 +603,29 @@ export function startNetworkBackgroundSync(deps: NetworkBackgroundSyncDeps): Net
 		if (stopped || running) return;
 		running = true;
 		try {
-			const relayUrl = deps.getRelayUrl ? deps.getRelayUrl() : loadNetSettings(deps.dataDir).relayUrl;
-			if (!existsSync(join(deps.dataDir, "secrets", "net-identity.json")) && !relayUrl && listOutbox(deps.dataDir).length === 0) {
+			const relayUrl = deps.getRelayUrl ? deps.getRelayUrl() : resolveEffectiveNetSettings(deps.dataDir).effectiveRelayUrl;
+			const hasMesh = meshHelperCounter ? meshHelperCounter(deps.dataDir) > 0 : false;
+			if (!existsSync(join(deps.dataDir, "secrets", "net-identity.json")) && !relayUrl && !hasMesh && listOutbox(deps.dataDir).length === 0) {
 				delayMs = Math.min(maxPollMs, Math.round(delayMs * 1.6));
 				return;
 			}
 			const identity = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-			await flushNetworkOutbox({
-				dataDir: deps.dataDir,
-				identity,
-				fallbackRelayUrl: relayUrl,
-				timeoutMs: deps.timeoutMs,
-				allowLoopback: deps.allowLoopback,
-				lookup: deps.lookup,
-			});
+			const shared = { dataDir: deps.dataDir, identity, timeoutMs: deps.timeoutMs, allowLoopback: deps.allowLoopback, lookup: deps.lookup };
+			await flushNetworkOutbox({ ...shared, fallbackRelayUrl: relayUrl });
+			let totalPulled = 0;
+			const errs: string[] = [];
 			if (relayUrl) {
-				const pull = await pullRelayInbox({
-					identity,
-					relayUrl,
-					onEnvelope: deps.onEnvelope,
-					timeoutMs: deps.timeoutMs,
-					dataDir: deps.dataDir,
-					allowLoopback: deps.allowLoopback,
-					lookup: deps.lookup,
-				});
-				delayMs = pull.pulled > 0 ? minPollMs : Math.min(maxPollMs, Math.round(delayMs * 1.6));
-				if (pull.errors.length > 0) deps.onError?.(pull.errors.join("; "));
-			} else {
-				delayMs = Math.min(maxPollMs, Math.round(delayMs * 1.6));
+				const pull = await pullRelayInbox({ ...shared, relayUrl, onEnvelope: deps.onEnvelope });
+				totalPulled += pull.pulled;
+				errs.push(...pull.errors);
 			}
+			if (meshPuller && hasMesh) {
+				const mesh = await meshPuller({ ...shared, onEnvelope: deps.onEnvelope });
+				totalPulled += mesh.pulled;
+				errs.push(...mesh.errors);
+			}
+			delayMs = totalPulled > 0 ? minPollMs : Math.min(maxPollMs, Math.round(delayMs * 1.6));
+			if (errs.length > 0) deps.onError?.(errs.join("; "));
 		} catch (err) {
 			deps.onError?.(err instanceof Error ? err.message : String(err));
 			delayMs = Math.min(maxPollMs, Math.round(delayMs * 2));
@@ -626,19 +637,10 @@ export function startNetworkBackgroundSync(deps: NetworkBackgroundSyncDeps): Net
 
 	schedule(minPollMs);
 	return {
-		stop() {
-			stopped = true;
-			if (timer) {
-				clearTimeout(timer);
-				timer = undefined;
-			}
-		},
+		stop() { stopped = true; clearTimer(); },
 		async triggerNow() {
 			if (stopped) return;
-			if (timer) {
-				clearTimeout(timer);
-				timer = undefined;
-			}
+			clearTimer();
 			delayMs = minPollMs;
 			await runCycle();
 		},

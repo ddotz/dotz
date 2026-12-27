@@ -1,5 +1,4 @@
-// Dotz hub entry: bun hub/main.ts. Owns Discord, lanes and the event bus; serves the web app + API on
-// 127.0.0.1 only. Tailnet access goes through `tailscale serve`, which adds the Tailscale-User-Login header.
+// Dotz hub entry: bun hub/main.ts. Owns Discord, lanes and the event bus; serves web + API on 127.0.0.1 (Tailnet via tailscale serve).
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { cfg, DATA_DIR, DEFAULTS, HOME, HOST, log, NAME, now, paths, PORT, restartCapMs, takeRecoveries, TZ, writeAtomic } from "./config.ts";
@@ -116,9 +115,9 @@ import { inboxText, bursts, intake, flush, answerCommand, QUEUE_SWEEP_MS, flushQ
 import { laneRelay, installLaneHandlers } from "./lanewire.ts";
 import { mailAction } from "./mail-sync.ts";
 import { recoverOriginalDeletes } from "./mail-delete.ts";
-import { applyMailStates, deliverAnswer, mailOriginal, mailSyncDeps, makeRoute, netAutoReply, startStallSweep, stateWaitlist, webAccess } from "./routes.ts";
-import { startNetworkBackgroundSync } from "./net-transport.ts";
-import { createRelayEnvelopeHandler } from "./routes-network.ts";
+import { applyMailStates, deliverAnswer, mailOriginal, mailSyncDeps, makeRoute, netAutoReply, spaceModelCall, startStallSweep, stateWaitlist, webAccess } from "./routes.ts";
+import { resolveEffectiveNetSettings, startNetworkBackgroundSync, type NetworkBackgroundSyncHandle } from "./net-transport.ts";
+import { createRelayEnvelopeHandler, installNetworkAutoHeal, stopQuickTunnel } from "./routes-network.ts"; import { stopRelayLogin } from "./net-relay-provision.ts";
 import { onHangUp } from "./routes-util.ts";
 import { waitlistSweep } from "./waitlist.ts";
 import { appProxySocket } from "./app-proxy.ts";
@@ -405,7 +404,7 @@ const mailDeps = (): MailDeps => ({
 	emit: event => emit("inbox", event as Parameters<typeof emit>[1]),
 	wake: (event, target) => deliver(inboxText(event), { target }),
 	offerDraft: m => void offerMailDraft(m, draftDeps()).then(r => r === "failed" && log(`mail ${m.key}: reply draft not offered`)),
-	requestDraft: m => requestMailDraft(m, draftDeps()), answerDrafts,
+	requestDraft: m => requestMailDraft(m, draftDeps()), answerDrafts, broadcast, onConvergeAlert: text => alert(text, "watch"), convergeModel: spaceModelCall,
 	onOutgoing: (o, info) => { for (const k of info.repliedKeys) broadcast({ kind: "mail_unreplied", target: mailTarget(k) }); notifyClosedMailDrafts(info.closedRefs); triggerOutgoingCheck(o, (s, id, acc) => readMailBody(s, id, realRunner, acc)); },
 });
 
@@ -464,7 +463,8 @@ setLaneIdleHandler(name => flushQueue(`lane:${name}`));
 trackTimer("queue sweep", setInterval(() => queuedTargets().forEach(flushQueue), QUEUE_SWEEP_MS));
 
 const isDeskSocket = (ws: ServerWebSocket<unknown>): ws is ServerWebSocket<DeskWsData> => (ws.data as { kind?: string } | undefined)?.kind === "desk";
-const route = makeRoute({ busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile: reconcileMails });
+let netSync: NetworkBackgroundSyncHandle | undefined;
+const route = makeRoute({ busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile: reconcileMails, onNetworkRelayChanged: () => void netSync?.triggerNow() });
 // Page, script, styles and JSON answers go out gzipped (hub/compress.ts); /api/file keeps its exact bytes and Content-Length.
 const server = Bun.serve({
 	hostname: HOST,
@@ -599,7 +599,8 @@ startRunWatch(target => {
 }, scheduleChannel);
 syncRoutineSchedules();
 const stopReflection = startReflection(process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createOrchestrator, () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock, alert, text => out("worklog", msg().scheduleCheckLine(text.replace(/\s+/g, " ").slice(0, 300)), undefined, { source: "gateway", wk: "check" }));
-const netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply }), onError: err => log(`network sync: ${err}`) });
+netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, getRelayUrl: () => resolveEffectiveNetSettings(DATA_DIR).effectiveRelayUrl, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply, onConvergeAlert: text => alert(text, "watch"), convergeModel: spaceModelCall }), onError: err => log(`network sync: ${err}`) });
+installNetworkAutoHeal({ dataDir: DATA_DIR, defaultName: NAME, localPort: server.port ?? PORT, webAccessMode: webAccess.mode(), broadcast, log });
 startDayNote();
 for (const l of telemetryOff()) log(l);
 for (const l of installDotzCommand({ dir: DATA_DIR, pkg: join(import.meta.dir, ".."), bun: Bun.which("bun") ?? process.execPath, home: HOME, expose: DATA_DIR === join(HOME, ".dotz"), shell: process.env.SHELL })) log(l);
@@ -707,8 +708,8 @@ function shutdown(): Promise<never> {
 		{ name: "pending replies", run: async () => void (await replies.flush(outlangTimeoutMs() + 1000)) },
 		{ name: "active sends", run: async () => void (await Promise.race([sender.idle(), Bun.sleep(15_000)])) },
 		{ name: "discord connection", run: () => discord.disconnect() },
-		{ name: "watch and schedule timers", run: () => (stopWatches(), stopSchedules(), stopKakaoLive(), stopReflection(), netSync.stop(), clearTrackedTimers()) },
-		{ name: "cloudflare tunnel", run: () => webAccess.stop() },
+		{ name: "watch and schedule timers", run: () => (stopWatches(), stopSchedules(), stopKakaoLive(), stopReflection(), netSync?.stop(), clearTrackedTimers()) },
+		{ name: "cloudflare tunnel", run: async () => { await webAccess.stop(); await stopQuickTunnel(); stopRelayLogin(); } },
 		{ name: "notices", run: () => flushNotices() },
 	], 10_000 + (replies.size() ? outlangTimeoutMs() + 2000 : 0) + (sender.results().some(r => r.state === "queued" || r.state === "sending") ? 15_000 : 0));
 }

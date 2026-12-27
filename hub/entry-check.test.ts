@@ -148,4 +148,15 @@ describe("입구 검사", () => {
 		expect(ambientRefusal(mk("/api/spaces/tokyo-trip/state"), "/api/spaces/tokyo-trip/state")).toContain("content-type");
 		expect(ambientRefusal(mk("/api/spaces/tokyo-trip/assets/extra"), "/api/spaces/tokyo-trip/assets/extra")).toContain("content-type");
 	});
+
+	test("Tailscale-Funnel-Request header never grants tailnet owner identity even when entry_check is false", async () => {
+		const funnelHeaders = { ...tailnet, "tailscale-funnel-request": "?1" };
+		expect(await status("/api/web-access", { headers: funnelHeaders })).toBe(403);
+		(cfg.web as { entry_check?: boolean }).entry_check = false;
+		try {
+			expect(await status("/api/web-access", { headers: funnelHeaders })).toBe(403);
+		} finally {
+			delete (cfg.web as { entry_check?: boolean }).entry_check;
+		}
+	});
 });

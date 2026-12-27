@@ -6,6 +6,7 @@ import { deflateRawSync } from "node:zlib";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { chartRoute } from "./chart.ts";
 import { canvasRoute, fileRoute } from "./files.ts";
+import { approveContact, buildInviteAccept, createInvite, parseInviteCode, receiveInviteAccept } from "./net-contacts.ts";
 import { routeSpaces, routeVisualPreview, type SpaceRouteDeps } from "./routes-spaces.ts";
 import { SPACE_HTML_MAX } from "./spaces.ts";
 import { SPACE_CSP } from "./spaces-serve.ts";
@@ -213,6 +214,9 @@ test("archetypes, mandatory verification (no verify:false bypass), agent share b
 	expect(archRes.status).toBe(200);
 	const arch = await archRes.json();
 	expect(arch.items.map((x: any) => x.id)).toEqual(["tracker", "planner", "compare", "research", "dashboard", "report", "deck"]);
+	expect(arch.archetypes).toEqual(arch.items);
+	expect(arch.studioKit?.htmlAttr).toBe('data-dotz-kit="studio"');
+	expect(arch.studioKit?.jsApi?.global).toBe("window.dotzStudio");
 
 	const createdRes = await hit("/api/spaces", {
 		method: "POST",
@@ -630,4 +634,397 @@ test("smart-create 1-shot synthesis, atomic item-level patch, HTML auto-repair, 
 	expect(repairedDetail.html).toContain('name="viewport"');
 	expect(repairedDetail.html).toContain('data-dz-file="/api/file?path=pic.png"');
 	expect(repairedDetail.html).not.toContain("{{PLACEHOLDER_VAR}}");
+});
+
+test("space action, converge, and preferences routes enforce owner_only and wire preference learning", async () => {
+	const createdCmp = await (
+		await hit("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({
+				id: "laptop-pick",
+				title: "노트북 후보 비교",
+				archetype: "compare",
+				state: {
+					options: [
+						{ id: "opt-1", name: "맥북 에어", price: "159만원", score: 9.0, pros: ["긴 배터리", "가벼움"], picked: false },
+						{ id: "opt-2", name: "고성능 랩톱", price: "290만원", score: 8.5, pros: ["대화면"], picked: false },
+					],
+				},
+			}),
+		})
+	).json();
+	expect(createdCmp.ok).toBe(true);
+
+	const agentDeps = makeDeps([], { actor: AGENT_AUTHOR, isAgent: true });
+	const agentAct = await hit(
+		"/api/spaces/laptop-pick/action",
+		{ method: "POST", body: JSON.stringify({ kind: "create_ledger", title: "구매 진행" }) },
+		agentDeps,
+	);
+	expect(agentAct.status).toBe(403);
+	expect((await agentAct.json()).code).toBe("owner_only");
+
+	const missingAct = await hit("/api/spaces/no-such-space/action", {
+		method: "POST",
+		body: JSON.stringify({ kind: "create_ledger", title: "없는 스페이스" }),
+	});
+	expect(missingAct.status).toBe(404);
+
+	writeSpaceSharing(dir, {
+		spaceId: "laptop-pick", sharedId: "sh_act_ro", ownerId: "dotz:other", role: "viewer",
+		keyVersion: 1, spaceKey: "k".repeat(32), lamport: 1, members: [], keyClocks: {}, itemClocks: {}, seenOps: [], activity: [],
+	});
+	expect((await hit("/api/spaces/laptop-pick/action", { method: "POST", body: JSON.stringify({ kind: "create_ledger", title: "보기 전용 차단" }) })).status).toBe(403);
+	rmSync(join(dir, "spaces", "laptop-pick", "sharing.json"), { force: true });
+
+	const liveLed: unknown[] = [], liveSch: unknown[] = [], livePeers: unknown[] = [];
+	const peerDir = mkdtempSync(join(tmpdir(), "dotz-routes-peer-"));
+	const inv = createInvite(dir, { directUrl: "https://host.example.test" });
+	const recPeer = receiveInviteAccept(dir, buildInviteAccept(peerDir, parseInviteCode(inv.code), { directUrl: "https://peer.example.test" }).req);
+	approveContact(dir, recPeer.userId);
+	rmSync(peerDir, { recursive: true, force: true });
+	const liveDeps = makeDeps([], {
+		addLedgerItem: input => { liveLed.push(input); return { id: "hub-led-7" }; },
+		addSchedule: input => { liveSch.push(input); return { id: "hub-sch-7", at: input.at }; },
+		deliverToPeer: async input => { livePeers.push(input); return { ok: true, via: "relay" }; },
+	});
+	const okAct = await hit("/api/spaces/laptop-pick/action", {
+		method: "POST",
+		body: JSON.stringify({ action: { kind: "schedule_reminder", title: "맥북 에어 결제", due: "2099-12-30" } }),
+	}, liveDeps);
+	expect(okAct.status).toBe(200);
+	expect(await okAct.json()).toMatchObject({ ok: true, kind: "schedule_reminder", refId: "hub-led-7", scheduleId: "hub-sch-7" });
+	const peerAct = await hit("/api/spaces/laptop-pick/action", {
+		method: "POST",
+		body: JSON.stringify({ action: { kind: "share_to_peer", title: "후보 공유", contactId: recPeer.userId } }),
+	}, liveDeps);
+	expect(peerAct.status).toBe(200);
+	expect(await peerAct.json()).toMatchObject({ ok: true, kind: "share_to_peer", delivered: true, via: "relay" });
+	expect(liveLed).toHaveLength(1);
+	expect(liveSch).toHaveLength(1);
+	expect(livePeers).toHaveLength(1);
+
+	expect((await hit("/api/spaces/laptop-pick/state", { method: "PATCH", body: JSON.stringify({ toggleItem: { listKey: "options", id: "opt-1", field: "picked" } }) })).status).toBe(200);
+
+	const agentPrefPost = await hit("/api/preferences", { method: "POST", body: JSON.stringify({ category: "compare_criteria", signal: "에이전트 금지", pinned: true }) }, agentDeps);
+	expect(agentPrefPost.status).toBe(403);
+	expect((await agentPrefPost.json()).code).toBe("owner_only");
+	expect((await hit("/api/preferences", { method: "POST", body: JSON.stringify({ category: "invalid_cat", signal: "테스트" }) })).status).toBe(400);
+	expect((await hit("/api/preferences", { method: "POST", body: JSON.stringify({ category: "compare_criteria", signal: "   " }) })).status).toBe(400);
+	expect((await hit("/api/preferences", { method: "POST", body: JSON.stringify({ category: "compare_criteria", signal: "유효", weight: "bad" }) })).status).toBe(400);
+	const ownerPrefPost = await hit("/api/preferences", {
+		method: "POST",
+		body: JSON.stringify({ category: "decision_habit", signal: "항상 총소유비용 우선", pinned: true, weight: 0.9, evidence: "owner" }),
+	});
+	expect(ownerPrefPost.status).toBe(201);
+	expect((await ownerPrefPost.json()).item).toMatchObject({ category: "decision_habit", signal: "항상 총소유비용 우선", pinned: true, weight: 0.9 });
+
+	const prefsRes = await hit("/api/preferences");
+	expect(prefsRes.status).toBe(200);
+	const prefsList = (await prefsRes.json()).items as { id: string; category: string; signal: string; pinned?: boolean; muted?: boolean }[];
+	expect(prefsList.length).toBeGreaterThanOrEqual(2);
+	const firstPref = prefsList[0]!;
+
+	const agentPrefPatch = await hit(`/api/preferences/${firstPref.id}`, { method: "PATCH", body: JSON.stringify({ pinned: true }) }, agentDeps);
+	expect(agentPrefPatch.status).toBe(403);
+	expect((await agentPrefPatch.json()).code).toBe("owner_only");
+	const ownerPrefPatch = await hit(`/api/preferences/${firstPref.id}`, { method: "PATCH", body: JSON.stringify({ pinned: true, muted: true }) });
+	expect(ownerPrefPatch.status).toBe(200);
+	expect((await ownerPrefPatch.json()).item).toMatchObject({ id: firstPref.id, pinned: true, muted: true });
+	expect((await hit(`/api/preferences/${firstPref.id}`, { method: "DELETE" }, agentDeps)).status).toBe(403);
+	expect((await hit(`/api/preferences/${firstPref.id}`, { method: "DELETE" })).status).toBe(200);
+	expect((await hit(`/api/preferences/${firstPref.id}`, { method: "DELETE" })).status).toBe(404);
+
+	const agentConvRes = await hit("/api/spaces/converge", {
+		method: "POST",
+		body: JSON.stringify({ signal: { kind: "message", key: "agent-conv-1", text: "노트북 견적 제안가 185만원입니다." } }),
+	}, agentDeps);
+	expect(agentConvRes.status).toBe(403);
+	expect((await agentConvRes.json()).code).toBe("owner_only");
+
+	const convMailRes = await hit("/api/spaces/converge", {
+		method: "POST",
+		body: JSON.stringify({ signal: { kind: "mail", key: "mail-cmp-1", subject: "그램 프로 노트북 견적서", text: "요청하신 노트북 견적 제안가 185만원입니다." } }),
+	});
+	expect(convMailRes.status).toBe(200);
+	const convMailData = await convMailRes.json();
+	expect(convMailData.ok).toBe(true);
+	expect(convMailData.hits).toEqual([]);
+	expect(convMailData.pending).toHaveLength(1);
+	expect(convMailData.pending[0].spaceId).toBe("laptop-pick");
+
+	const convMsgDefaultRes = await hit("/api/spaces/converge", {
+		method: "POST",
+		body: JSON.stringify({ signal: { kind: "message", key: "msg-cmp-ext-1", subject: "그램 프로 노트북 견적서", text: "요청하신 노트북 견적 제안가 185만원입니다." } }),
+	});
+	expect(convMsgDefaultRes.status).toBe(200);
+	const convMsgDefault = await convMsgDefaultRes.json();
+	expect(convMsgDefault.ok).toBe(true);
+	expect(convMsgDefault.hits).toEqual([]);
+	expect(convMsgDefault.pending).toHaveLength(1);
+	expect(convMsgDefault.pending[0].spaceId).toBe("laptop-pick");
+
+	const convMsgRes = await hit("/api/spaces/converge", {
+		method: "POST",
+		body: JSON.stringify({ signal: { kind: "message", trust: "owner", key: "msg-cmp-1", subject: "그램 프로 노트북 견적서", text: "요청하신 노트북 견적 제안가 185만원입니다." } }),
+	});
+	expect(convMsgRes.status).toBe(200);
+	const convData = await convMsgRes.json();
+	expect(convData.ok).toBe(true);
+	expect(convData.hits).toHaveLength(1);
+	expect(convData.hits[0].spaceId).toBe("laptop-pick");
+	expect(events.some(e => e.kind === "space_converged" && e.id === "laptop-pick")).toBe(true);
+
+	const convDup = await (await hit("/api/spaces/converge", {
+		method: "POST",
+		body: JSON.stringify({ kind: "message", trust: "owner", key: "msg-cmp-1", subject: "그램 프로 노트북 견적서", text: "요청하신 노트북 견적 제안가 185만원입니다." }),
+	})).json();
+	expect(convDup.hits).toEqual([]);
+
+	await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({ id: "kyoto-trip", title: "교토 여행 일정", archetype: "planner", state: { days: [{ id: "d1", label: "1일차", items: [{ id: "h1", time: "15:00", title: "교토 그랜드 호텔", done: false }] }] } }),
+	});
+	const convergeAlerts: string[] = [];
+	const cancelRes = await hit("/api/spaces/converge", {
+		method: "POST",
+		body: JSON.stringify({ signal: { kind: "message", trust: "owner", key: "msg-kyoto-cancel", subject: "교토 그랜드 호텔 예약 취소 확정", text: "교토 그랜드 호텔 예약이 취소 완료되었습니다." } }),
+	}, makeDeps([], { onConvergeAlert: text => convergeAlerts.push(text) }));
+	expect(cancelRes.status).toBe(200);
+	expect(convergeAlerts).toHaveLength(1);
+	expect(convergeAlerts[0]).toContain("예약 취소 감지");
+});
+
+test("smart-create Tier-2 semantic enrichment preserves Tier-1 data, honors useModel:false, and falls back safely", async () => {
+	const prompt = "담주에 제주도 2박 갈건데 애월쪽 카페랑 흑돼지 맛집 위주로 동선 짜줘 예산은 백만원 안쪽으로";
+	let calls = 0;
+	const okModel = async () => {
+		calls++;
+		return { text: JSON.stringify({ archetype: "planner", title: "제주 2박3일 애월·맛집 동선", description: "예산 100만원 맞춤 제주 일정", data: { budget: 900_000, days: [{ id: "day-1", label: "1일차", items: [{ time: "13:00", title: "애월쪽 카페", place: "애월", cost: 20_000 }, { time: "18:30", title: "흑돼지 맛집", place: "제주시", cost: 70_000 }] }, { id: "day-2", label: "2일차", items: [{ time: "10:00", title: "협재 해변 산책", place: "한림", cost: 0 }] }] } }) };
+	};
+	const enriched = await (await hit("/api/spaces/smart-create", { method: "POST", body: JSON.stringify({ prompt }) }, makeDeps([], { callModel: okModel }))).json();
+	expect(calls).toBe(1);
+	expect(enriched).toMatchObject({ ok: true, needsEnrichment: false, verify: { ok: true } });
+	expect(enriched.space.meta).toMatchObject({ archetype: "planner", title: "제주 2박3일 애월·맛집 동선" });
+	expect(enriched.space.state.data.budget).toBe(1_000_000);
+	expect(enriched.space.state.data.days).toHaveLength(3);
+	expect(enriched.seededFrom).toContain("semantic");
+	const skipped = await (await hit("/api/spaces/smart-create", { method: "POST", body: JSON.stringify({ prompt, useModel: false }) }, makeDeps([], { callModel: okModel }))).json();
+	expect(calls).toBe(1);
+	expect(skipped.seededFrom ?? []).not.toContain("semantic");
+	const badModels = [async () => ({ error: "timeout" }), async () => ({ text: "garbage" }), async () => ({ text: JSON.stringify({ archetype: "research", title: "bad", data: { notes: [{ title: "x", summary: "y", url: "javascript:alert(1)" }] } }) })];
+	for (const badModel of badModels) {
+		const res = await hit("/api/spaces/smart-create", { method: "POST", body: JSON.stringify({ prompt: "에어컨 사야되는데 LG 휘센이랑 삼성 무풍 중에 전기세 적게 나오고 조용한거로 골라줘" }) }, makeDeps([], { callModel: badModel }));
+		expect(res.status).toBe(201);
+		const body = await res.json();
+		expect(body.space.meta.archetype).toBe("compare");
+		expect(body.space.state.data.options).toHaveLength(2);
+		expect(body.seededFrom ?? []).not.toContain("semantic");
+	}
+});
+
+test("POST /api/spaces/:id/converge/resolve applies, undoes, dismisses, and enforces guards", async () => {
+	const created = await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({
+			id: "busan-trip",
+			title: "부산 여행 일정",
+			archetype: "planner",
+			state: { days: [{ id: "d1", label: "1일차", items: [{ id: "i1", time: "14:00", title: "해운대 호텔 체크인", done: false }] }] },
+		}),
+	});
+	expect(created.status).toBe(201);
+
+	const pendingApply = {
+		id: "p-apply",
+		at: "2026-05-01T00:00:00.000Z",
+		sigKey: "sig-apply-1",
+		sourceKind: "message",
+		summary: "1일차 광안리 저녁 추가",
+		confidence: 0.78,
+		certainty: "tentative",
+		reason: "tentative",
+		op: { spaceId: "busan-trip", op: "planner_add", day: 1, title: "광안리 저녁", time: "19:00", confidence: 0.78, certainty: "tentative", summary: "1일차 광안리 저녁 추가" },
+	};
+	const pendingDismiss = {
+		id: "p-dismiss",
+		at: "2026-05-01T00:01:00.000Z",
+		sigKey: "sig-dismiss-1",
+		sourceKind: "message",
+		summary: "1일차 전포 카페 추가",
+		confidence: 0.72,
+		certainty: "tentative",
+		reason: "tentative",
+		op: { spaceId: "busan-trip", op: "planner_add", day: 1, title: "전포 카페", time: "16:00", confidence: 0.72, certainty: "tentative", summary: "1일차 전포 카페 추가" },
+	};
+	expect((await hit("/api/spaces/busan-trip/state", {
+		method: "PATCH",
+		body: JSON.stringify({ set: { _pendingConverge: [pendingApply, pendingDismiss] } }),
+	})).status).toBe(200);
+
+	const agentFlagRes = await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "p-apply", action: "apply" }),
+	}, makeDeps([], { isAgent: true }));
+	expect(agentFlagRes.status).toBe(403);
+	expect((await agentFlagRes.json()).code).toBe("owner_only");
+
+	const agentActorRes = await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "p-apply", action: "apply" }),
+	}, makeDeps([], { actor: AGENT_AUTHOR }));
+	expect(agentActorRes.status).toBe(403);
+	expect((await agentActorRes.json()).code).toBe("owner_only");
+
+	expect((await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ action: "apply" }),
+	})).status).toBe(400);
+
+	expect((await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "p-apply", action: "approve" }),
+	})).status).toBe(400);
+
+	expect((await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "no-such-id", action: "apply" }),
+	})).status).toBe(404);
+
+	const dismissRes = await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "p-dismiss", action: "dismiss" }),
+	});
+	expect(dismissRes.status).toBe(200);
+	const dismissBody = await dismissRes.json();
+	expect(dismissBody).toMatchObject({ ok: true, action: "dismiss" });
+	expect(dismissBody.state.data._pendingConverge).toHaveLength(1);
+	expect(dismissBody.state.data._pendingConverge[0].id).toBe("p-apply");
+	expect(dismissBody.state.data.days[0].items).toHaveLength(1);
+
+	const applyRes = await hit("/api/spaces/busan-trip/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "p-apply", action: "apply" }),
+	});
+	expect(applyRes.status).toBe(200);
+	const applyBody = await applyRes.json();
+	expect(applyBody).toMatchObject({ ok: true, action: "apply", canUndo: true });
+	expect(applyBody.state.data._pendingConverge).toEqual([]);
+	expect(applyBody.state.data._convergeLog).toHaveLength(1);
+	expect(applyBody.state.data._convergeLog[0].key).toBe("sig-apply-1");
+	expect(applyBody.state.data.days[0].items).toHaveLength(2);
+	expect(applyBody.state.data.days[0].items[1].title).toBe("광안리 저녁");
+	expect(events.some(e => e.kind === "space_converged" && e.id === "busan-trip")).toBe(true);
+
+	const undoRes = await hit("/api/spaces/busan-trip/undo", { method: "POST", body: JSON.stringify({}) });
+	expect(undoRes.status).toBe(200);
+	const undoBody = await undoRes.json();
+	expect(undoBody.ok).toBe(true);
+	expect(undoBody.state.data.days[0].items).toHaveLength(1);
+	expect(undoBody.state.data._pendingConverge).toHaveLength(1);
+	expect(undoBody.state.data._pendingConverge[0].id).toBe("p-apply");
+
+	await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({
+			id: "ambig-sp",
+			title: "호텔 선택",
+			archetype: "compare",
+			state: {
+				options: [
+					{ id: "o1", name: "난바 호텔", picked: false },
+					{ id: "o2", name: "우메다 호텔", picked: false },
+				],
+				_pendingConverge: [
+					{
+						id: "p-ambig",
+						at: "2026-05-01T00:00:00.000Z",
+						sigKey: "sig-ambig",
+						sourceKind: "message",
+						summary: "어느 항목인지 확인 필요: 난바 호텔 / 우메다 호텔",
+						confidence: 0.9,
+						certainty: "confirmed",
+						reason: "ambiguous_target",
+						ambiguousCandidates: ["난바 호텔", "우메다 호텔"],
+						op: { spaceId: "ambig-sp", op: "compare_pick", match: "호텔", confidence: 0.9, certainty: "confirmed", summary: "호텔 선택" },
+					},
+				],
+			},
+		}),
+	});
+	const ambigRes = await hit("/api/spaces/ambig-sp/converge/resolve", {
+		method: "POST",
+		body: JSON.stringify({ pendingId: "p-ambig", action: "apply", targetItemId: "우메다 호텔" }),
+	});
+	expect(ambigRes.status).toBe(200);
+	const ambigBody = await ambigRes.json();
+	expect(ambigBody.state.data.options.find((o: { id: string }) => o.id === "o1").picked).toBe(false);
+	expect(ambigBody.state.data.options.find((o: { id: string }) => o.id === "o2").picked).toBe(true);
+});
+
+test("onAgentSpaceTouch fires for agent callers including from-report/from-canvas and agent state PATCH does not record preferences", async () => {
+	const touched: string[] = [];
+	const ownerDeps = makeDeps([], { isAgent: false, onAgentSpaceTouch: id => touched.push(id) });
+	const agentDeps = makeDeps([], { isAgent: true, onAgentSpaceTouch: id => touched.push(id) });
+
+	expect((await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({ id: "touch-owner", title: "주인 스페이스", archetype: "tracker" }),
+	}, ownerDeps)).status).toBe(201);
+	expect((await hit("/api/spaces/touch-owner/state", {
+		method: "PATCH",
+		body: JSON.stringify({ set: { note: "owner edit" } }),
+	}, ownerDeps)).status).toBe(200);
+	expect(touched).toEqual([]);
+
+	expect((await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({
+			id: "agent-pref-guard",
+			title: "노트북 비교",
+			archetype: "compare",
+			state: {
+				criteria: ["무게", "배터리"],
+				options: [{ id: "o1", name: "맥북", price: "150만원", picked: false }],
+			},
+		}),
+	}, ownerDeps)).status).toBe(201);
+	expect((await hit("/api/spaces/agent-pref-guard/state", {
+		method: "PATCH",
+		body: JSON.stringify({ set: { options: [{ id: "o1", name: "맥북", price: "150만원", picked: true }] } }),
+	}, agentDeps)).status).toBe(200);
+	const prefsAfterAgent = await (await hit("/api/preferences")).json();
+	expect(prefsAfterAgent.items).toEqual([]);
+
+	expect((await hit("/api/spaces/touch-owner/state", {
+		method: "PATCH",
+		body: JSON.stringify({ set: { note: "agent edit" } }),
+	}, agentDeps)).status).toBe(200);
+	expect((await hit("/api/spaces/touch-owner", {
+		method: "PATCH",
+		body: JSON.stringify({ title: "에이전트 수정 제목" }),
+	}, agentDeps)).status).toBe(200);
+	expect((await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({ id: "touch-agent", title: "에이전트 스페이스", archetype: "tracker" }),
+	}, agentDeps)).status).toBe(201);
+	const smartRes = await hit("/api/spaces/smart-create", {
+		method: "POST",
+		body: JSON.stringify({ id: "touch-smart", prompt: "이번주 장보기 체크리스트", archetype: "tracker", gatherContext: false }),
+	}, agentDeps);
+	expect(smartRes.status).toBe(201);
+	const reportRes = await hit("/api/spaces/from-report", {
+		method: "POST",
+		body: JSON.stringify({ id: "touch-report", title: "리포트", markdown: "# 리포트\n\n## 요약\n내용입니다." }),
+	}, agentDeps);
+	expect(reportRes.status).toBe(201);
+	const canvasPath = join(root, "agent-canvas.html");
+	writeFileSync(canvasPath, "<!doctype html><html><head><title>Canvas</title></head><body><h1>Hi</h1></body></html>");
+	const canvasRes = await hit("/api/spaces/from-canvas", {
+		method: "POST",
+		body: JSON.stringify({ id: "touch-canvas", path: canvasPath }),
+	}, agentDeps);
+	expect(canvasRes.status).toBe(201);
+
+	expect(touched).toEqual(["agent-pref-guard", "touch-owner", "touch-owner", "touch-agent", "touch-smart", "touch-report", "touch-canvas"]);
 });

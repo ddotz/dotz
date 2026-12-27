@@ -450,3 +450,177 @@ export function renderRecentCorrections(dataDir: string, now = Date.now(), max =
 	}
 	return lines.length > 1 ? lines.join("\n") : "";
 }
+
+interface OpenMissionItem {
+	readonly key: string;
+	readonly label: string;
+	readonly what: string;
+	readonly next?: string;
+	readonly due?: string;
+	readonly whatTokens: ReadonlySet<string>;
+	readonly allTokens: ReadonlySet<string>;
+	readonly exactEmails: ReadonlySet<string>;
+	readonly orgDomains: ReadonlySet<string>;
+}
+
+const MISSION_EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
+const PUBLIC_EMAIL_DOMAINS = new Set([
+	"gmail.com", "googlemail.com", "naver.com", "daum.net", "hanmail.net", "kakao.com",
+	"outlook.com", "hotmail.com", "live.com", "icloud.com", "me.com", "yahoo.com", "proton.me", "protonmail.com",
+]);
+const MISSION_GENERIC_TOKENS = new Set([
+	"문의", "답장", "회신", "대기", "확인", "진행", "예약", "견적", "일정", "메일", "이메일", "연락",
+	"요청", "안내", "처리", "검토", "비교", "정리", "준비", "완료", "업데이트", "스페이스", "초안", "발송", "최종", "대조",
+	"예산", "계약", "계획", "조사", "할일", "작업", "메시지",
+	"reply", "inquiry", "quote", "booking", "reservation", "pending", "waiting", "follow", "followup",
+	"update", "check", "confirm", "email", "mail", "draft", "send", "next", "com", "net", "org", "kr",
+	"plan", "compare", "budget", "schedule", "contract", "summary", "request", "message", "space", "research", "todo", "task", "work",
+	"gmail", "naver", "daum", "kakao", "outlook", "hotmail", "icloud", "yahoo", "info", "support", "noreply", "reservations", "sales",
+]);
+
+function extractEmailsAndOrgDomains(text: string): { emails: Set<string>; orgDomains: Set<string> } {
+	const emails = new Set<string>();
+	const orgDomains = new Set<string>();
+	for (const m of text.toLowerCase().matchAll(MISSION_EMAIL_RE)) {
+		const email = m[0];
+		emails.add(email);
+		const domain = email.split("@")[1];
+		if (domain && !PUBLIC_EMAIL_DOMAINS.has(domain)) orgDomains.add(domain);
+	}
+	return { emails, orgDomains };
+}
+
+function specificMissionTokens(text: string, tokenizeText: (s: string) => string[]): Set<string> {
+	const stripped = text.replace(MISSION_EMAIL_RE, " ");
+	const out = new Set<string>();
+	for (const t of tokenizeText(stripped)) {
+		if (t.length < 2 || MISSION_GENERIC_TOKENS.has(t)) continue;
+		out.add(t);
+	}
+	return out;
+}
+
+const openMissionCache = new Map<string, { sig: string; items: OpenMissionItem[] }>();
+
+function loadOpenMissionItems(dataDir: string, tokenizeText: (s: string) => string[]): OpenMissionItem[] {
+	const ledgerFile = join(dataDir, "ledger.json");
+	const stateFile = join(dataDir, "state.json");
+	const sig = `${fileSig(ledgerFile) ?? "0"}|${fileSig(stateFile) ?? "0"}`;
+	const hit = openMissionCache.get(dataDir);
+	if (hit && hit.sig === sig) return hit.items;
+	const items: OpenMissionItem[] = [];
+	if (existsSync(ledgerFile)) {
+		try {
+			const raw: unknown = JSON.parse(readFileSync(ledgerFile, "utf8"));
+			if (Array.isArray(raw)) {
+				for (const x of raw) {
+					if (!x || typeof x !== "object" || !("state" in x) || x.state !== "open" || !("what" in x) || typeof x.what !== "string" || !x.what.trim()) continue;
+					const id = "id" in x && typeof x.id === "string" && x.id.trim() ? x.id.trim() : "open";
+					const what = x.what.trim();
+					const next = "next" in x && typeof x.next === "string" && x.next.trim() ? x.next.trim() : undefined;
+					const due = "due" in x && typeof x.due === "string" && x.due.trim() ? x.due.trim() : undefined;
+					const ref = "source" in x && x.source && typeof x.source === "object" && "ref" in x.source && typeof x.source.ref === "string" ? x.source.ref.trim() : "";
+					const { emails, orgDomains } = extractEmailsAndOrgDomains(`${ref} ${what} ${next ?? ""}`);
+					const whatTokens = specificMissionTokens(what, tokenizeText);
+					const allTokens = specificMissionTokens(`${what} ${next ?? ""}`, tokenizeText);
+					items.push({ key: `ledger:${id}`, label: `[ledger:${id}]`, what, next, due, whatTokens, allTokens, exactEmails: emails, orgDomains });
+				}
+			}
+		} catch (err) {
+			void err;
+		}
+	}
+	if (existsSync(stateFile)) {
+		try {
+			const raw: unknown = JSON.parse(readFileSync(stateFile, "utf8"));
+			const tasks = raw && typeof raw === "object" && "open_tasks" in raw && Array.isArray(raw.open_tasks) ? raw.open_tasks : [];
+			for (const t of tasks) {
+				if (!t || typeof t !== "object" || !("what" in t) || typeof t.what !== "string") continue;
+				const what = t.what.trim();
+				if (!what) continue;
+				const id = "id" in t && typeof t.id === "string" && t.id.trim() ? t.id.trim() : "task";
+				const next = "next" in t && typeof t.next === "string" && t.next.trim() ? t.next.trim() : undefined;
+				const { emails, orgDomains } = extractEmailsAndOrgDomains(`${what} ${next ?? ""}`);
+				const whatTokens = specificMissionTokens(`${id.replace(/[-_]/g, " ")} ${what}`, tokenizeText);
+				const allTokens = specificMissionTokens(`${id.replace(/[-_]/g, " ")} ${what} ${next ?? ""}`, tokenizeText);
+				items.push({ key: `task:${id}`, label: `[task:${id}]`, what, next, due: undefined, whatTokens, allTokens, exactEmails: emails, orgDomains });
+			}
+		} catch (err) {
+			void err;
+		}
+	}
+	if (openMissionCache.size >= 32) openMissionCache.clear();
+	openMissionCache.set(dataDir, { sig, items });
+	return items;
+}
+
+const MISSION_ANAPHORA_RE =
+	/(?:(?:^|[\s,(])그\s*(?:견적|호텔|숙소|업체|후보|옵션|비교표|일정|메일|답장|회신|예약|건|미션|작업|거|곳)|저번|아까|방금|답장\s*왔|회신\s*왔|진행\s*상황|어떻게\s*됐|이어서|다시\s*(?:계산|비교|확인|정리|검토)|비교표\s*(?:갱신|업데이트|수정)|\b(?:that\s+(?:quote|hotel|vendor|plan|space|mission|reply)|follow[- ]?up|any\s+reply|recalculate)\b)/i;
+
+/** Topic-matches open ledger items and state.json open_tasks by specific topic tokens, exact sender address, or unique org domain, with an owner-only anaphoric follow-up fallback. */
+export function matchOpenMissions(
+	queryTokens: readonly string[],
+	dataDir: string,
+	maxChars: number,
+	tokenizeText: (s: string) => string[],
+	sent?: Set<string>,
+	queryText = "",
+	allowAnaphora = false,
+): string {
+	if ((!queryTokens.length && !queryText.trim()) || maxChars < 50) return "";
+	const missions = loadOpenMissionItems(dataDir, tokenizeText);
+	if (!missions.length) return "";
+	const qContact = queryText ? extractEmailsAndOrgDomains(queryText) : { emails: new Set<string>(), orgDomains: new Set<string>() };
+	const specificQuery = queryTokens.filter(t => !MISSION_GENERIC_TOKENS.has(t));
+	const scored: { m: OpenMissionItem; score: number }[] = [];
+	for (const m of missions) {
+		if (sent?.has(m.key)) continue;
+		let score = 0;
+		let strongMatch = false;
+		for (const e of qContact.emails) {
+			if (m.exactEmails.has(e)) {
+				score += 5;
+				strongMatch = true;
+			}
+		}
+		for (const d of qContact.orgDomains) {
+			if (m.orgDomains.has(d)) {
+				score += 3;
+				strongMatch = true;
+			}
+		}
+		for (const t of specificQuery) {
+			if (m.whatTokens.has(t)) {
+				score += t.length >= 3 ? 2 : 1.5;
+				if (t.length >= 3) strongMatch = true;
+			} else if (m.allTokens.has(t)) {
+				score += 1;
+			}
+		}
+		if (score >= 2 || strongMatch) scored.push({ m, score });
+	}
+	if (!scored.length && allowAnaphora && queryText && MISSION_ANAPHORA_RE.test(queryText)) {
+		const rawTokens = queryTokens.filter(t => t.length >= 2);
+		for (const m of missions) {
+			if (sent?.has(m.key)) continue;
+			const hay = `${m.what} ${m.next ?? ""}`.toLowerCase();
+			let boost = 0;
+			for (const t of rawTokens) if (hay.includes(t)) boost += 1;
+			scored.push({ m, score: (m.due ? 0.5 : 0.2) + boost });
+		}
+	}
+	if (!scored.length) return "";
+	scored.sort((a, b) => b.score - a.score);
+	const lines = ["Open missions:"];
+	let used = lines[0]!.length;
+	for (const { m } of scored.slice(0, 2)) {
+		const duePart = m.due ? ` (due ${m.due})` : "";
+		const nextPart = m.next ? ` — next: ${clipLine(m.next, 75)}` : "";
+		const line = `- ${m.label} ${clipLine(m.what, 55)}${duePart}${nextPart}`;
+		if (used + line.length + 1 > maxChars) break;
+		lines.push(line);
+		used += line.length + 1;
+		sent?.add(m.key);
+	}
+	return lines.length > 1 ? lines.join("\n") : "";
+}

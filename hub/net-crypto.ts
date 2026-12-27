@@ -43,13 +43,31 @@ export type NetProfile = {
 	endpoints: NetEndpoints;
 };
 
+export type NetEnvelopeKind =
+	| "invite_approved"
+	| "a2a_message"
+	| "a2a_proposal"
+	| "ping"
+	| "endpoint_update"
+	| "mesh_forward"
+	| "mesh_pull"
+	| "space_invite"
+	| "space_state_op"
+	| "space_ui_update"
+	| "space_key_rotate"
+	| "space_revoked"
+	| "space_members_update"
+	| "space_snapshot"
+	| "space_sync_request"
+	| (string & {});
+
 export type NetEnvelope = {
 	v: 1 | 2;
 	z?: "gzip";
 	envelopeId: string;
 	from: string;
 	to: string;
-	kind: string;
+	kind: NetEnvelopeKind;
 	sentAt: number;
 	iv: string;
 	ct: string;
@@ -410,7 +428,7 @@ export function sealEnvelope(opts: {
 	sender: NetIdentity;
 	recipientUserId: string;
 	recipientKxPub: string;
-	kind: string;
+	kind: NetEnvelopeKind;
 	payload: unknown;
 	now?: number;
 }): NetEnvelope {

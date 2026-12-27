@@ -2,6 +2,7 @@ import { emitEventActivity } from "./activity.ts";
 import { log } from "./config.ts";
 import { flushCompact, noteEvent } from "./context.ts";
 import { ERROR_STREAK_STOP, revertWhy } from "./fallback.ts";
+import { ownerView } from "./gateway-added.ts";
 import { msg } from "./i18n.ts";
 import { noteRecovered, providerOf, recoveryText } from "./limit-alert.ts";
 import { noteModelChange } from "./model-guard.ts";
@@ -15,6 +16,20 @@ import { runningModel } from "./runtime/index.ts";
 import type { AgentProcess } from "./runtime/types.ts";
 import type { orchStuck } from "./stuck.ts";
 import { LATER_LINE, stripLater } from "./tone.ts";
+
+const WORKER_TOOLS = new Set(["task", "agent", "invoke_subagent", "dotz_worker", "mcp__dotz__dotz_worker"]);
+const INTERNAL_USER_FRAME_RE = /^<(?:system-reminder|dotz-worker-report|omo-)/i;
+const PROACTIVE_BLOCK_RE = /<proactive-context>[\s\S]*?<\/proactive-context>/gi;
+const CHANNEL_SETUP_LINE_RE = /^\s*channel\s+#\S+\s+setup:.*$/gm;
+const WRAPPER_LINE_RE = /^\s*\((?:아직\s*답하지\s*않은\s*선택\s*질문|open\s+choice\s+questions|작업\s*채널\s*목록|work\s+channel\s+list)[^\n]*\)\s*$/gim;
+
+function barePromptText(raw: string): string {
+	return ownerView(raw)
+		.replace(PROACTIVE_BLOCK_RE, " ")
+		.replace(CHANNEL_SETUP_LINE_RE, " ")
+		.replace(WRAPPER_LINE_RE, " ")
+		.trim();
+}
 
 export type OrchEventsDeps = {
 	opts: OrchOpts;
@@ -48,9 +63,28 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 			noteEvent(orch.ctx, ev, compaction.port);
 			if (ev.type === "usage") compaction.onUsage(ev.tokens);
 			switch (ev.type) {
+				case "activity":
+					if (ev.row.type === "tool_call") {
+						s.turn.toolCalls++;
+						const tool = String(ev.row.tool ?? "").trim().toLowerCase();
+						if (tool && !s.turn.tools.includes(tool) && s.turn.tools.length < 24) s.turn.tools.push(tool);
+						if (WORKER_TOOLS.has(tool)) s.turn.workerSpawned = true;
+					} else if (ev.row.type === "tool_result" && ev.row.is_error === true) {
+						s.turn.toolErrors++;
+					}
+					break;
 				case "turn_start":
 					orch.resuming = false;
 					s.turnFailed = false;
+					s.turn = {
+						tools: [],
+						toolCalls: 0,
+						toolErrors: 0,
+						workerSpawned: s.pendingWorkerWake,
+						...(s.pendingUserText ? { promptText: s.pendingUserText } : {}),
+					};
+					s.pendingUserText = undefined;
+					s.pendingWorkerWake = false;
 					promptSync.onTurnStart(s.inKeepalive);
 					if (opts.key === "main") orchestratorTurnStarted();
 					if (s.spawnedAt) {
@@ -68,6 +102,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 				case "turn_end":
 					if (s.bootstrapPrefix) s.bootstrapPrefix = s.bootstrapLater = "";
 					s.inBootstrap = false;
+					s.pendingUserText = undefined;
 					orch.status = orch.status === "rate-limited" ? "rate-limited" : "idle";
 					orch.resuming = false;
 					if (stuck.ended()) {
@@ -103,10 +138,13 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					}
 					break;
 				case "workers_spawned":
+					s.turn.workerSpawned = true;
 					s.onWorkersSpawned(ev.workers);
 					break;
 				case "workers_done":
 					s.inBootstrap = false;
+					if (orch.status !== "working") s.pendingWorkerWake = true;
+					s.turn.workerSpawned = true;
 					s.onWorkersDone(ev.ids);
 					if (orch.status === "idle" && orch.ctx.compaction.state === "queued") setTimeout(() => orch.status === "idle" && flushCompact(orch.ctx, compaction.port), 0);
 					break;
@@ -128,7 +166,18 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 						s.inBootstrap = false;
 						s.bootstrapPrefix = s.bootstrapLater = "";
 					}
-					if (!s.inBootstrap && !recovery.isResumeNote(ev.text) && s.onPrompt(ev.text) === true) s.proc?.abort();
+					if (!s.inBootstrap && !recovery.isResumeNote(ev.text)) {
+						if (!INTERNAL_USER_FRAME_RE.test(t)) {
+							const bare = barePromptText(ev.text) || undefined;
+							if (orch.status === "working") {
+								if (bare) s.turn.promptText = bare;
+							} else {
+								s.pendingUserText = bare;
+								s.turn.promptText = bare;
+							}
+						}
+						if (s.onPrompt(ev.text) === true) s.proc?.abort();
+					}
 					break;
 				}
 				case "assistant":

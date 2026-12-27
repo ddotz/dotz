@@ -64,16 +64,23 @@ test("netSessionBlock blocks unscoped read/search/recall tools and dangerous too
 	}
 });
 
-test("netSessionBlock restricts dotz_network to scoped reply/ask_owner/status/threads", () => {
+test("netSessionBlock restricts dotz_network to scoped reply/ask_owner/status and fails closed without DOTZ_NET_THREAD", () => {
 	const env = { DOTZ_NET_SESSION: "1", DOTZ_NET_THREAD: "thr_1" };
 	for (const ok of [
 		{ action: "reply", threadId: "thr_1", text: "ok" },
 		{ action: "ask_owner", threadId: "thr_1", text: "confirm?" },
 		{ action: "status", threadId: "thr_1" },
-		{ action: "threads", threadId: "thr_1" },
 	]) {
 		expect(netSessionBlock("dotz_network", ok, env)).toBeUndefined();
 		expect(netSessionBlock("mcp_dotz_dotz_network", ok, env)).toBeUndefined();
+	}
+	const noThreadEnv = { DOTZ_NET_SESSION: "1" };
+	for (const ok of [
+		{ action: "reply", threadId: "thr_1", text: "ok" },
+		{ action: "ask_owner", threadId: "thr_1", text: "confirm?" },
+		{ action: "status", threadId: "thr_1" },
+	]) {
+		expect(netSessionBlock("dotz_network", ok, noThreadEnv)).toContain("DOTZ_NET_THREAD");
 	}
 	for (const blocked of [
 		{ action: "invite" },
@@ -87,7 +94,10 @@ test("netSessionBlock restricts dotz_network to scoped reply/ask_owner/status/th
 		{ action: "reply", threadId: "thr_other" },
 		{ action: "reply" },
 		{ action: "ask_owner", threadId: "thr_other" },
+		{ action: "status" },
+		{ action: "status", threadId: "thr_other" },
 		{ action: "threads" },
+		{ action: "threads", threadId: "thr_1" },
 		{ action: "threads", threadId: "thr_other" },
 		{ action: "threads", contactId: "c2" },
 		{},
@@ -96,24 +106,25 @@ test("netSessionBlock restricts dotz_network to scoped reply/ask_owner/status/th
 	}
 });
 
-test("netSessionBlock scopes dotz_space reads to DOTZ_NET_SHARED_SPACES and blocks all mutations", () => {
+test("netSessionBlock scopes dotz_space reads to DOTZ_NET_SHARED_SPACES and blocks list and all mutations", () => {
 	const noSpaces = { DOTZ_NET_SESSION: "1" };
 	expect(netSessionBlock("dotz_space", { action: "archetypes" }, noSpaces)).toBeUndefined();
-	for (const action of ["list", "get", "history"]) {
+	for (const action of ["get", "history"]) {
 		expect(netSessionBlock("dotz_space", { action }, noSpaces)).toContain("DOTZ_NET_SHARED_SPACES");
 		expect(netSessionBlock("dotz_space", { action, id: "s1" }, noSpaces)).toContain("DOTZ_NET_SHARED_SPACES");
 	}
 	const withCsv = { DOTZ_NET_SESSION: "1", DOTZ_NET_SHARED_SPACES: "s1, s2" };
 	const withJson = { DOTZ_NET_SESSION: "1", DOTZ_NET_SHARED_SPACES: JSON.stringify(["s1"]) };
-	for (const action of ["list", "get", "history"]) {
+	for (const action of ["get", "history"]) {
 		expect(netSessionBlock("dotz_space", { action, id: "s1" }, withCsv)).toBeUndefined();
 		expect(netSessionBlock("mcp_dotz_dotz_space", { action, id: "s1" }, withJson)).toBeUndefined();
 		expect(netSessionBlock("dotz_space", { action, id: "private-space" }, withCsv)).toContain("DOTZ_NET_SHARED_SPACES");
 		expect(netSessionBlock("dotz_space", { action }, withCsv)).toContain("DOTZ_NET_SHARED_SPACES");
 	}
-	for (const action of ["create", "update", "patch_state", "rollback", "delete", "gather_context", "verify", "from_report", ""]) {
+	for (const action of ["list", "create", "update", "patch_state", "rollback", "delete", "gather_context", "verify", "from_report", ""]) {
 		expect(netSessionBlock("dotz_space", { action, id: "s1" }, withCsv)).toContain("DOTZ_NET_SESSION=1");
 	}
+	expect(netSessionBlock("dotz_space", { action: "list" }, withCsv)).toContain("DOTZ_NET_SESSION=1");
 });
 
 test("installGuard enforces netSessionBlock even when enabled=false or defer_to_installed=true", () => {

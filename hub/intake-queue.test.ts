@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { BURST_WAIT_MS, DEFAULTS, paths } from "./config.ts";
-import { bursts, dropPending, flushQueue } from "./intake.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BURST_WAIT_MS, DATA_DIR, DEFAULTS, paths } from "./config.ts";
+import { bursts, createOwnerAmbientStager, dropPending, flushQueue, inboxText } from "./intake.ts";
+import { createSpace } from "./spaces.ts";
 import { onEmit, type HubEvent } from "./events.ts";
 import { lanes, type Lane } from "./lanestate.ts";
 import { orch } from "./orchestrator.ts";
@@ -68,4 +71,149 @@ test("a lane that cannot resume is logged and told once across the 5 s sweeps, n
 	expect(failures() - logged0).toBe(1);
 	expect(told() - told0).toBe(1);
 	expect(queueItems().filter(i => i.target === "lane:gone-once")).toHaveLength(1);
+});
+
+test("inboxText never injects proactive-context into untrusted mail or watch turns", () => {
+	const spaceId = `sec-boundary-${Date.now()}`;
+	const spaceDir = join(DATA_DIR, "spaces", spaceId);
+	try {
+		createSpace(DATA_DIR, {
+			id: spaceId,
+			title: "발리 신혼여행 비밀 비교",
+			description: "발리 리조트 비밀 예산",
+			archetype: "compare",
+			html: "<div>secret</div>",
+		});
+		const mailPrompt = inboxText({
+			kind: "mail",
+			channel: "mail:m1",
+			text: "발리 신혼여행 리조트 견적 안내입니다",
+		});
+		expect(mailPrompt).not.toContain("<proactive-context>");
+		expect(mailPrompt).not.toContain(spaceId);
+
+		const watchPrompt = inboxText({
+			kind: "watch",
+			watch: "bali-watch",
+			reason: "changed",
+			channel: "web",
+			text: "발리 신혼여행 리조트 변동 감지",
+		});
+		expect(watchPrompt).not.toContain("<proactive-context>");
+		expect(watchPrompt).not.toContain(spaceId);
+
+		const ownerPrompt = inboxText({
+			kind: "message",
+			channel: "web",
+			author: "owner",
+			text: "발리 신혼여행 비밀 비교 열어줘",
+		});
+		expect(ownerPrompt).toContain("<proactive-context>");
+		expect(ownerPrompt).toContain(spaceId);
+	} finally {
+		rmSync(spaceDir, { recursive: true, force: true });
+		const idxFile = join(DATA_DIR, "spaces", "index.json");
+		try {
+			const parsed = JSON.parse(readFileSync(idxFile, "utf8")) as { spaces?: Array<{ id?: string }> };
+			if (Array.isArray(parsed.spaces)) {
+				parsed.spaces = parsed.spaces.filter(s => s.id !== spaceId);
+				writeFileSync(idxFile, JSON.stringify(parsed, null, 2));
+			}
+		} catch (err) {
+			void err;
+		}
+	}
+});
+
+test("createOwnerAmbientStager avoids premature firing, cross-target merge, and later/rewrite premature flush", () => {
+	const stager = createOwnerAmbientStager();
+	const mk = (key: string, target: string, text: string, promptText: string, steered = false) => ({
+		key,
+		target,
+		from: "owner",
+		text,
+		at: "2026-12-27T01:00:00Z",
+		startedAtMs: 1000,
+		contextMessages: [],
+		promptText,
+		steered,
+	});
+
+	stager.stage("main", mk("k1", "web", "첫 번째 질문", "P1"));
+	stager.onTurnStart("main", "P1");
+	stager.stage("main", mk("k2", "ch:123", "다른 채널 대기 질문", "P2"));
+
+	const ended1 = stager.onTurnEnd("main", "P1", { deferredTargets: [], rewritePending: false });
+	expect(ended1).toHaveLength(1);
+	expect(ended1[0]!.target).toBe("web");
+	expect(ended1[0]!.text).toBe("첫 번째 질문");
+
+	stager.onTurnStart("main", "P2");
+	stager.stage("main", mk("k2b", "ch:123", "같은 채널 보충", "P2b", true));
+	stager.stage("main", mk("k3", "web", "다른 타겟 스티어", "P3", true));
+	const ended2 = stager.onTurnEnd("main", "P2", { deferredTargets: [], rewritePending: false });
+	expect(ended2.find(e => e.target === "ch:123")?.text).toBe("다른 채널 대기 질문\n같은 채널 보충");
+	expect(ended2.find(e => e.target === "web")?.text).toBe("다른 타겟 스티어");
+
+	stager.stage("main", mk("k4", "web", "워커 필요한 질문", "P4"));
+	stager.onTurnStart("main", "P4");
+	expect(stager.onTurnEnd("main", "P4", { deferredTargets: ["web"] })).toEqual([]);
+	expect(stager.onTurnEnd("main", undefined, { deferredTargets: ["web"] })).toEqual([]);
+	const afterWorker = stager.onTurnEnd("main", undefined, { deferredTargets: [] });
+	expect(afterWorker).toHaveLength(1);
+	expect(afterWorker[0]!.key).toBe("k4");
+
+	stager.stage("main", mk("k5", "web", "리라이트될 질문", "P5"));
+	stager.onTurnStart("main", "P5");
+	expect(stager.onTurnEnd("main", "P5", { rewritePending: true })).toEqual([]);
+	const afterRewrite = stager.onTurnEnd("main", "[dotz gateway] rewrite", { rewritePending: false });
+	expect(afterRewrite).toHaveLength(1);
+	expect(afterRewrite[0]!.key).toBe("k5");
+
+	stager.stage("main", mk("k6", "web", "웹 유지", "P6"));
+	stager.stage("main", mk("k7", "ch:999", "채널 취소", "P7"));
+	stager.clearTarget("main", "ch:999");
+	stager.onTurnStart("main", "P6");
+	const kept = stager.onTurnEnd("main", "P6");
+	expect(kept.map(k => k.key)).toEqual(["k6"]);
+});
+
+test("createOwnerAmbientStager arms and flushes on gateway-wrapped prompts without prematurely flushing queued turns", () => {
+	const stager = createOwnerAmbientStager();
+	const inbox1 = "[dotz inbox] web msg=m-turn1 from owner\n오사카 호텔 후보 비교 정리해줘";
+	const inbox2 = "[dotz inbox] ch:200 msg=m-turn2 from owner\n도쿄 항공권 가격도 확인해줘";
+	const wrapped1 = `[turnHeader]\n<cardsNote>\n${inbox1}\n<askerNotes>`;
+	const wrapped2 = `[turnHeader]\n<cardsNote>\n${inbox2}\n<askerNotes>`;
+
+	stager.stage("main", {
+		key: "owner:m-turn1",
+		target: "web",
+		from: "owner",
+		text: "오사카 호텔 후보 비교 정리해줘",
+		at: "2026-12-27T02:00:00Z",
+		startedAtMs: 1000,
+		contextMessages: [],
+		promptText: inbox1,
+	});
+	stager.stage("main", {
+		key: "owner:m-turn2",
+		target: "ch:200",
+		from: "owner",
+		text: "도쿄 항공권 가격도 확인해줘",
+		at: "2026-12-27T02:00:05Z",
+		startedAtMs: 1005,
+		contextMessages: [],
+		promptText: inbox2,
+	});
+
+	stager.onTurnStart("main", wrapped1);
+	stager.onTurnStart("main", wrapped1);
+	const ended1 = stager.onTurnEnd("main", wrapped1, { deferredTargets: [], rewritePending: false });
+	expect(ended1.map(e => e.key)).toEqual(["owner:m-turn1"]);
+
+	expect(stager.onTurnEnd("main", wrapped1, { deferredTargets: [], rewritePending: false })).toEqual([]);
+
+	stager.onTurnStart("main", wrapped2);
+	const ended2 = stager.onTurnEnd("main", inbox2, { deferredTargets: [], rewritePending: false });
+	expect(ended2.map(e => e.key)).toEqual(["owner:m-turn2"]);
 });

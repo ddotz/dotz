@@ -104,6 +104,82 @@ export function readTailLines(file: string, maxBytes = 131_072, afterBytes = 0):
 	return { mtime: st.mtimeMs, size: st.size, lines };
 }
 
+export function readDeltaLines(
+	file: string,
+	fromOffset: number,
+	maxInitialBytes = 131_072,
+): { mtime: number; size: number; nextOffset: number; reset: boolean; hasMore: boolean; lines: { raw: string; endBytes: number }[] } | undefined {
+	let st: ReturnType<typeof statSync>;
+	try {
+		st = statSync(file);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
+		throw e;
+	}
+	if (fromOffset > 0 && st.size === fromOffset) {
+		return { mtime: st.mtimeMs, size: st.size, nextOffset: fromOffset, reset: false, hasMore: false, lines: [] };
+	}
+	const isReset = fromOffset <= 0 || st.size < fromOffset;
+	const maxChunk = Math.max(maxInitialBytes, 1_048_576);
+	const start = isReset ? Math.max(0, st.size - maxInitialBytes) : fromOffset;
+	const len = isReset ? st.size - start : Math.min(st.size - start, maxChunk);
+	if (len <= 0) return { mtime: st.mtimeMs, size: st.size, nextOffset: 0, reset: isReset, hasMore: false, lines: [] };
+	let buf: Buffer;
+	let got = 0;
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		buf = Buffer.allocUnsafe(len);
+		got = readSync(fd, buf, 0, len, start);
+		if (!isReset && start + got < st.size && buf.indexOf(10, 0) < 0) {
+			const parts: Buffer[] = [buf.subarray(0, got)];
+			let cur = start + got;
+			while (cur < st.size) {
+				const step = Math.min(st.size - cur, maxChunk);
+				const nextBuf = Buffer.allocUnsafe(step);
+				const n = readSync(fd, nextBuf, 0, step, cur);
+				if (n <= 0) break;
+				const nl = nextBuf.indexOf(10, 0);
+				if (nl >= 0 && nl < n) {
+					parts.push(nextBuf.subarray(0, nl + 1));
+					cur += nl + 1;
+					break;
+				}
+				parts.push(nextBuf.subarray(0, n));
+				cur += n;
+			}
+			buf = Buffer.concat(parts);
+			got = buf.length;
+		}
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
+		throw e;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+	let pos = 0;
+	if (isReset && start > 0) {
+		const nl = buf.indexOf(10, 0);
+		if (nl < 0 || nl >= got) return { mtime: st.mtimeMs, size: st.size, nextOffset: start, reset: true, hasMore: false, lines: [] };
+		pos = nl + 1;
+	}
+	const lines: { raw: string; endBytes: number }[] = [];
+	let nextOffset = start + pos;
+	while (pos < got) {
+		const nl = buf.indexOf(10, pos);
+		if (nl < 0 || nl >= got) break;
+		const endBytes = start + nl + 1;
+		const raw = buf.subarray(pos, nl).toString("utf8");
+		pos = nl + 1;
+		nextOffset = endBytes;
+		if (raw) lines.push({ raw, endBytes });
+	}
+	const hasMore = !isReset && start + got < st.size && nextOffset > fromOffset;
+	return { mtime: st.mtimeMs, size: st.size, nextOffset, reset: isReset, hasMore, lines };
+}
+
 export function contextTokensFromSteps(steps: readonly Json[]): number | undefined {
 	for (let i = steps.length - 1; i >= 0; i--) {
 		const step = steps[i]!;

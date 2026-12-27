@@ -3,7 +3,9 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRelayHandler } from "../extras/cf-net-relay/worker.ts";
+import { approveContact, buildInviteAccept, createInvite, parseInviteCode, receiveInviteAccept, saveNetSettings, updateContactEndpoints } from "./net-contacts.ts";
 import { loadOrCreateIdentity, NetCryptoError, openEnvelope, sealEnvelope, type NetEnvelope } from "./net-crypto.ts";
+import { countMeshHelpers, pullFromMeshHelpers } from "./net-mesh.ts";
 import {
 	createPersistentReplayGuard,
 	createRateLimiter,
@@ -16,6 +18,7 @@ import {
 	listOutbox,
 	MAX_ENVELOPE_BYTES,
 	pullRelayInbox,
+	registerMeshPuller,
 	RELAY_MAX_SKEW_MS,
 	startNetworkBackgroundSync,
 	type RelayInboxItem,
@@ -402,5 +405,199 @@ test("background sync boot guard skips identity generation and outbox flush pres
 		rmSync(freshDir, { recursive: true, force: true });
 		rmSync(senderDir, { recursive: true, force: true });
 		rmSync(peerDir, { recursive: true, force: true });
+	}
+});
+
+test("startNetworkBackgroundSync dynamically picks up peerRelayUrl or newly provisioned relayUrl on triggerNow", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const dirA = makeTempDir();
+	const dirB = makeTempDir();
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+	try {
+		const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+		const alice = loadOrCreateIdentity(dirA, "Alice");
+		const bob = loadOrCreateIdentity(dirB, "Bob");
+		const env = sealEnvelope({
+			sender: alice,
+			recipientUserId: bob.userId,
+			recipientKxPub: bob.kxPub,
+			kind: "ping",
+			payload: { dynamic: true },
+		});
+		const delivered = await deliverEnvelope({
+			identity: alice,
+			contact: { userId: bob.userId, endpoints: { relayUrl } },
+			envelope: env,
+			allowLoopback: true,
+		});
+		expect(delivered).toEqual({ ok: true, via: "relay" });
+
+		const seen: RelayInboxItem[] = [];
+		const bg = startNetworkBackgroundSync({
+			dataDir: dirB,
+			onEnvelope: item => {
+				seen.push(item);
+			},
+			minPollMs: 60_000,
+			allowLoopback: true,
+		});
+		await bg.triggerNow();
+		expect(seen.length).toBe(0);
+
+		saveNetSettings(dirB, { peerRelayUrl: relayUrl });
+		await bg.triggerNow();
+		bg.stop();
+		expect(seen.length).toBe(1);
+	} finally {
+		relayServer.stop(true);
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("startNetworkBackgroundSync automatically invokes MeshPuller when relayUrl is empty and forwards pulled envelopes and errors", async () => {
+	const dirA = makeTempDir();
+	const dirB = makeTempDir();
+	const freshDir = makeTempDir();
+	try {
+		const alice = loadOrCreateIdentity(dirA, "Alice");
+		const bob = loadOrCreateIdentity(dirB, "Bob");
+		const env = sealEnvelope({
+			sender: alice,
+			recipientUserId: bob.userId,
+			recipientKxPub: bob.kxPub,
+			kind: "ping",
+			payload: { viaMeshBg: true },
+		});
+
+		let pullCalls = 0;
+		const seen: RelayInboxItem[] = [];
+		const errors: string[] = [];
+		registerMeshPuller(
+			async opts => {
+				pullCalls++;
+				await opts.onEnvelope(env);
+				return { helpersContacted: 1, pulled: 1, processed: 1, errors: ["helper-warn"] };
+			},
+			dir => (dir === dirB ? 1 : 0),
+		);
+
+		const bgFresh = startNetworkBackgroundSync({
+			dataDir: freshDir,
+			onEnvelope: item => { seen.push(item); },
+			minPollMs: 60_000,
+		});
+		await bgFresh.triggerNow();
+		bgFresh.stop();
+		expect(pullCalls).toBe(0);
+		expect(existsSync(join(freshDir, "secrets", "net-identity.json"))).toBe(false);
+
+		const bg = startNetworkBackgroundSync({
+			dataDir: dirB,
+			getRelayUrl: () => undefined,
+			onEnvelope: item => { seen.push(item); },
+			onError: err => { errors.push(err); },
+			minPollMs: 60_000,
+			allowLoopback: true,
+		});
+		await bg.triggerNow();
+		bg.stop();
+
+		expect(pullCalls).toBe(1);
+		expect(seen.length).toBe(1);
+		expect((seen[0] as NetEnvelope).envelopeId).toBe(env.envelopeId);
+		expect(errors).toEqual(["helper-warn"]);
+	} finally {
+		registerMeshPuller(pullFromMeshHelpers, countMeshHelpers);
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+		rmSync(freshDir, { recursive: true, force: true });
+	}
+});
+
+test("pullRelayInbox caps oversized responses, DNS failure queues outbox, SSRF does not queue, and flushNetworkOutbox uses fresh contact endpoints", async () => {
+	const dirA = makeTempDir();
+	const dirB = makeTempDir();
+	const bigRelay = Bun.serve({
+		port: 0,
+		fetch() {
+			return new Response(`{"items":[{"id":"1","envelope":"${"z".repeat(2_200_000)}"}]}`, {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		},
+	});
+	const receivedAtFresh: unknown[] = [];
+	const freshReceiver = Bun.serve({
+		port: 0,
+		async fetch(req) {
+			receivedAtFresh.push(await req.json());
+			return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "x-dotz-net": "1" } });
+		},
+	});
+	try {
+		const alice = loadOrCreateIdentity(dirA, "Alice");
+		const bob = loadOrCreateIdentity(dirB, "Bob");
+		const oversized = await pullRelayInbox({
+			identity: alice,
+			relayUrl: `http://127.0.0.1:${bigRelay.port}`,
+			onEnvelope: () => undefined,
+			allowLoopback: true,
+		});
+		expect(oversized.pulled).toBe(0);
+		expect(oversized.errors[0]).toContain("응답 크기");
+
+		const env = sealEnvelope({
+			sender: alice,
+			recipientUserId: bob.userId,
+			recipientKxPub: bob.kxPub,
+			kind: "ping",
+			payload: { dnsRetry: true },
+		});
+		const ssrfRes = await deliverEnvelope({
+			identity: alice,
+			contact: { userId: bob.userId, endpoints: { directUrl: "https://rebind.example" } },
+			envelope: env,
+			dataDir: dirA,
+			lookup: async () => [{ address: "10.0.0.1", family: 4 }],
+		});
+		expect(ssrfRes.ok).toBe(false);
+		expect(ssrfRes.queued).toBeUndefined();
+		expect(listOutbox(dirA).length).toBe(0);
+
+		const dnsRes = await deliverEnvelope({
+			identity: alice,
+			contact: { userId: bob.userId, endpoints: { directUrl: "https://expired-tunnel.trycloudflare.com" } },
+			envelope: env,
+			dataDir: dirA,
+			lookup: async () => { throw new Error("ENOTFOUND"); },
+		});
+		expect(dnsRes.ok).toBe(false);
+		expect(dnsRes.queued).toBe(true);
+		expect(listOutbox(dirA).length).toBe(1);
+
+		const { code } = createInvite(dirA);
+		const inv = parseInviteCode(code);
+		const { req } = buildInviteAccept(dirB, inv);
+		const bobRec = receiveInviteAccept(dirA, req);
+		approveContact(dirA, bobRec.userId);
+		updateContactEndpoints(dirA, bobRec.userId, { directUrl: `http://127.0.0.1:${freshReceiver.port}` }, { allowLoopback: true });
+
+		const flushed = await flushNetworkOutbox({
+			dataDir: dirA,
+			identity: alice,
+			now: Date.now() + 60_000,
+			allowLoopback: true,
+		});
+		expect(flushed).toEqual({ attempted: 1, delivered: 1, remaining: 0, dropped: 0 });
+		expect(receivedAtFresh.length).toBe(1);
+	} finally {
+		bigRelay.stop(true);
+		freshReceiver.stop(true);
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
 	}
 });

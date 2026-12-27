@@ -95,7 +95,7 @@ export function rememberName(load: () => Promise<string | undefined>, clock: () 
 	};
 }
 
-const entryCheckOn = (): boolean => cfg.web?.entry_check !== false;
+export const entryCheckOn = (): boolean => cfg.web?.entry_check !== false;
 
 /** The hub token, compared in constant time (the CLI, the extension, `dotz` login links). */
 export const tokenOk = (req: Request): boolean => {
@@ -128,12 +128,13 @@ const publicHost = (): string => {
  * The Host part of the entry check: a 403 for a Host that is none of this gateway's names, else whether the Tailscale identity header
  * counts (the Host is this node's tailnet name). No Host header is no browser's request: it passes without tailnet identity.
  */
-export async function entryHost(req: Request, port: number, tailnetName: () => Promise<string | undefined>, cloudflareHost: string): Promise<Response | boolean> {
-	if (!entryCheckOn()) return true;
+export async function entryHost(req: Request, port: number, tailnetName: () => Promise<string | undefined>, cloudflareHost: string, extraHosts: readonly string[] = []): Promise<Response | boolean> {
+	const isFunnel = Boolean(req.headers.get("tailscale-funnel-request"));
+	if (!entryCheckOn()) return !isFunnel;
 	const host = req.headers.get("host");
 	if (host === null || loopbackHost(host, port)) return false;
-	if (tailnetHost(host, await tailnetName(), cfg.web?.tailscale_https_port)) return true;
-	return otherHost(host, [cloudflareHost, publicHost()]) ? false : refuse("host", req);
+	if (tailnetHost(host, await tailnetName(), cfg.web?.tailscale_https_port)) return !isFunnel;
+	return otherHost(host, [cloudflareHost, publicHost(), ...extraHosts]) ? false : refuse("host", req);
 }
 
 /** The write part, after the owner check of a non-peer request: a 403 when an ambient credential carried a cross-site or non-JSON write. */

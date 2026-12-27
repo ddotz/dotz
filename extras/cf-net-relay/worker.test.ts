@@ -306,3 +306,131 @@ test("MailboxDO stores per-item keys item:<id> and alarm() cleans expired items 
 		rmSync(dirB, { recursive: true, force: true });
 	}
 });
+
+test("MailboxDO schedules cleanup alarm even on 403/429/507 rejections and bounds stored nonces", async () => {
+	const dirA = mkdtempSync(join(tmpdir(), "dotz-do-nonce-a-"));
+	const dirB = mkdtempSync(join(tmpdir(), "dotz-do-nonce-b-"));
+	try {
+		const alice = loadOrCreateIdentity(dirA, "Alice");
+		const bob = loadOrCreateIdentity(dirB, "Bob");
+		const host = "relay.workers.dev";
+		let nowMs = 1_700_000_000_000;
+		const mock = makeMockStorage();
+		const mailbox = new MailboxDO({ storage: mock.storage }, { now: () => nowMs, maxNonceCache: 3 });
+
+		const pullPath = `/mailbox/${encodeURIComponent(bob.userId)}/pull`;
+		const badPull = await mailbox.fetch(
+			new Request(`https://${host}${pullPath}`, {
+				method: "GET",
+				headers: signRelayRequest(alice, "GET", pullPath, nowMs, sha256Hex(""), host),
+			}),
+		);
+		expect(badPull.status).toBe(403);
+		expect(mock.alarmAt()).not.toBeNull();
+
+		for (let i = 0; i < 5; i++) {
+			nowMs += 1000;
+			const res = await mailbox.fetch(
+				new Request(`https://${host}${pullPath}`, {
+					method: "GET",
+					headers: signRelayRequest(alice, "GET", pullPath, nowMs, sha256Hex(""), host),
+				}),
+			);
+			expect(res.status).toBe(403);
+		}
+		const nonceKeys = [...mock.map.keys()].filter(k => k.startsWith("nonce:"));
+		expect(nonceKeys.length).toBeLessThanOrEqual(3);
+
+		nowMs += 700_000;
+		await mailbox.alarm();
+		expect([...mock.map.keys()].filter(k => k.startsWith("nonce:")).length).toBe(0);
+		expect(mock.alarmAt()).toBeNull();
+	} finally {
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+	}
+});
+
+test("MailboxDO push validates Content-Type, body size/JSON, ownership, and quotas before recording nonces", async () => {
+	const dirA = mkdtempSync(join(tmpdir(), "dotz-do-churn-a-"));
+	const dirB = mkdtempSync(join(tmpdir(), "dotz-do-churn-b-"));
+	try {
+		const alice = loadOrCreateIdentity(dirA, "Alice");
+		const bob = loadOrCreateIdentity(dirB, "Bob");
+		const host = "relay.workers.dev";
+		let nowMs = 1_700_000_000_000;
+		const mock = makeMockStorage();
+		const mailbox = new MailboxDO({ storage: mock.storage }, { now: () => nowMs });
+		const pushPath = `/mailbox/${encodeURIComponent(bob.userId)}/push`;
+		const nonceKeys = () => [...mock.map.keys()].filter(k => k.startsWith("nonce:"));
+
+		const badCt = await mailbox.fetch(
+			new Request(`https://${host}${pushPath}`, {
+				method: "POST",
+				headers: { "content-type": "text/plain", ...signRelayRequest(alice, "POST", pushPath, nowMs, sha256Hex("{}"), host) },
+				body: "{}",
+			}),
+		);
+		expect(badCt.status).toBe(415);
+		expect(nonceKeys()).toHaveLength(0);
+
+		const badJson = await mailbox.fetch(
+			new Request(`https://${host}${pushPath}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...signRelayRequest(alice, "POST", pushPath, nowMs, sha256Hex("{bad"), host) },
+				body: "{bad",
+			}),
+		);
+		expect(badJson.status).toBe(400);
+		expect(nonceKeys()).toHaveLength(0);
+
+		const hugeBody = JSON.stringify({ from: alice.userId, to: bob.userId, data: "x".repeat(260 * 1024) });
+		const tooBig = await mailbox.fetch(
+			new Request(`https://${host}${pushPath}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...signRelayRequest(alice, "POST", pushPath, nowMs, sha256Hex(hugeBody), host) },
+				body: hugeBody,
+			}),
+		);
+		expect(tooBig.status).toBe(413);
+		expect(nonceKeys()).toHaveLength(0);
+
+		const wrongOwnerBody = JSON.stringify({ from: bob.userId, to: bob.userId });
+		const wrongOwner = await mailbox.fetch(
+			new Request(`https://${host}${pushPath}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...signRelayRequest(alice, "POST", pushPath, nowMs, sha256Hex(wrongOwnerBody), host) },
+				body: wrongOwnerBody,
+			}),
+		);
+		expect(wrongOwner.status).toBe(403);
+		expect(nonceKeys()).toHaveLength(0);
+
+		const validBody = JSON.stringify(sealEnvelope({ sender: alice, recipientUserId: bob.userId, recipientKxPub: bob.kxPub, kind: "ping", payload: { n: 1 }, now: nowMs }));
+		const okRes = await mailbox.fetch(
+			new Request(`https://${host}${pushPath}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...signRelayRequest(alice, "POST", pushPath, nowMs, sha256Hex(validBody), host) },
+				body: validBody,
+			}),
+		);
+		expect(okRes.status).toBe(201);
+		expect(nonceKeys()).toHaveLength(1);
+
+		for (let i = 0; i < 200; i++) {
+			mock.map.set(`item:fill-${i}`, { id: `fill-${i}`, senderUid: bob.userId, envelope: {}, receivedAt: nowMs, expiresAt: nowMs + 60_000 });
+		}
+		const fullRes = await mailbox.fetch(
+			new Request(`https://${host}${pushPath}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...signRelayRequest(alice, "POST", pushPath, nowMs, sha256Hex(validBody), host) },
+				body: validBody,
+			}),
+		);
+		expect(fullRes.status).toBe(507);
+		expect(nonceKeys()).toHaveLength(1);
+	} finally {
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+	}
+});

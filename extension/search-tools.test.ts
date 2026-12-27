@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isRestrictedSearchPath, searchTools } from "./search-tools.ts";
@@ -222,4 +222,84 @@ test("dotz_search falls back to git grep in git repos and fast non-symlink walkF
 	expect(gitCount.content[0]!.text).toBe("hub/apikey-policy.ts:1");
 	expect((await gitTools.dotz_search!.execute("g4", { pattern: "SECRET_TOKEN_VALUE", path: repo })).content[0]!.text).toBe("no matches");
 	expect((await gitTools.dotz_search!.execute("g5", { pattern: "API_SECRET", path: repo })).content[0]!.text).toBe("no matches");
+});
+
+test("dotz_find uses non-blocking rg --files when rgBin is available, enforces max_depth/pattern/limit/security, and falls back to async walk on failure", async () => {
+	const { root, dataDir, home } = makeFixture();
+	const repo = join(root, "repo");
+	mkdirSync(join(repo, "hub", "deep"), { recursive: true });
+	writeFileSync(join(repo, "hub", "deep", "nested.ts"), "export const x = 1;\n");
+	writeFileSync(join(repo, "hub", "extra.ts"), "export const y = 2;\n");
+
+	const fakeRg = join(root, "fake-rg.sh");
+	const argsLog = join(root, "rg-args.txt");
+	writeFileSync(
+		fakeRg,
+		`#!/bin/sh
+printf '%s\\n' "$@" > "${argsLog}"
+printf 'hub/apikey-policy.ts\\nhub/deep/nested.ts\\nhub/extra.ts\\nhub/leaked-link.txt\\nhub/main.ts\\n.env\\n'
+`,
+	);
+	chmodSync(fakeRg, 0o755);
+
+	const rgTools = Object.fromEntries(searchTools(dataDir, home, { rgBin: fakeRg }).map(t => [t.name, t]));
+	const depth2 = await rgTools.dotz_find!.execute("r1", { path: repo, type: "file", pattern: "*.ts", max_depth: 2 });
+	expect(depth2.isError).toBeUndefined();
+	expect(depth2.content[0]!.text).toBe("hub/apikey-policy.ts\nhub/extra.ts\nhub/main.ts");
+	const passedArgs = await Bun.file(argsLog).text();
+	expect(passedArgs).toContain("--files");
+	expect(passedArgs).toContain("--max-depth\n2");
+
+	const limited = await rgTools.dotz_find!.execute("r2", { path: repo, type: "file", max_results: 2 });
+	expect(limited.content[0]!.text).toContain("hub/apikey-policy.ts\nhub/deep/nested.ts");
+	expect(limited.content[0]!.text).toContain("truncated");
+	expect(limited.content[0]!.text).not.toContain("leaked-link.txt");
+	expect(limited.content[0]!.text).not.toContain(".env");
+
+	const badRg = join(root, "bad-rg.sh");
+	writeFileSync(badRg, "#!/bin/sh\nexit 2\n");
+	chmodSync(badRg, 0o755);
+	const fallbackTools = Object.fromEntries(searchTools(dataDir, home, { rgBin: badRg }).map(t => [t.name, t]));
+	const fb = await fallbackTools.dotz_find!.execute("r3", { path: repo, type: "file", pattern: "*.ts", max_depth: 2 });
+	expect(fb.isError).toBeUndefined();
+	expect(fb.content[0]!.text).toBe("hub/apikey-policy.ts\nhub/extra.ts\nhub/main.ts");
+
+	const walkTools = Object.fromEntries(searchTools(dataDir, home, { rgBin: null }).map(t => [t.name, t]));
+	const dirs = await walkTools.dotz_find!.execute("r4", { path: repo, type: "dir", max_depth: 2 });
+	expect(dirs.content[0]!.text).toBe("hub/\nhub/deep/");
+	const walkLimited = await walkTools.dotz_find!.execute("r5", { path: repo, type: "file", max_results: 1 });
+	expect(walkLimited.content[0]!.text).toContain("hub/apikey-policy.ts");
+	expect(walkLimited.content[0]!.text).toContain("truncated");
+
+	let yielded = false;
+	const pending = walkTools.dotz_find!.execute("r6", { path: repo, type: "file" });
+	await Promise.resolve().then(() => { yielded = true; });
+	const asyncRes = await pending;
+	expect(yielded).toBe(true);
+	expect(asyncRes.content[0]!.text).toContain("hub/main.ts");
+});
+
+test("dotz_find traverses symlinked root directories and still blocks symlinks to restricted paths", async () => {
+	const { root, dataDir, home } = makeFixture();
+	const repo = join(root, "repo");
+	const linkDir = join(root, "repo-link");
+	symlinkSync(repo, linkDir);
+	const secretLinkDir = join(root, "secret-link");
+	symlinkSync(join(dataDir, "secrets"), secretLinkDir);
+
+	const walkTools = Object.fromEntries(searchTools(dataDir, home, { rgBin: null }).map(t => [t.name, t]));
+	const listedAll = await walkTools.dotz_find!.execute("s1", { path: linkDir });
+	expect(listedAll.isError).toBeUndefined();
+	expect(listedAll.content[0]!.text).toContain("hub/");
+	expect(listedAll.content[0]!.text).toContain("hub/main.ts");
+	expect(listedAll.content[0]!.text).not.toContain(".env");
+	expect(listedAll.content[0]!.text).not.toContain("leaked-link.txt");
+
+	const listedFiles = await walkTools.dotz_find!.execute("s2", { path: linkDir, type: "file", pattern: "*.ts" });
+	expect(listedFiles.isError).toBeUndefined();
+	expect(listedFiles.content[0]!.text).toBe("hub/apikey-policy.ts\nhub/main.ts");
+
+	const blocked = await walkTools.dotz_find!.execute("s3", { path: secretLinkDir });
+	expect(blocked.isError).toBe(true);
+	expect(blocked.content[0]!.text).toContain("restricted secret path");
 });

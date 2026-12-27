@@ -142,7 +142,7 @@ export function workerTool(pi: any, call: HubCall): void {
 		name: "dotz_worker",
 		label: "Dotz worker",
 		description:
-			"Cross-model/runtime worker (same-runtime->native subagent). Async by default (wait=true <=120s only for short checks). run {model|runtime, prompt, mode? readonly|edit, session_key? (same-task follow-up only), owner_message? (mid or exact text of the owner's message asking for this model)}; list; abort {id}.",
+			"Cross-model/runtime worker (same-runtime->native subagent). Async by default (wait=true <=120s short checks). run (session_key same-task only; owner_message if requested); list; abort.",
 		parameters: z.object({
 			action: z.enum(["run", "list", "abort"]),
 			id: z.string().optional(),
@@ -169,13 +169,18 @@ export function workerTool(pi: any, call: HubCall): void {
 						: process.env.DOTZ_MODEL;
 			if (p.action === "list") {
 				const out = await call(`/api/cross-workers?source=${encodeURIComponent(source)}`, { signal });
-				return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 4000) }] };
+				const raw = JSON.stringify(out);
+				const text = raw.length > 4000 ? `${raw.slice(0, 4000)}…[truncated ${raw.length - 4000} chars]` : raw;
+				return { content: [{ type: "text", text }] };
 			}
 			if (p.action === "abort") {
 				const id = String(p.id ?? "").trim();
 				if (!id) return { content: [{ type: "text", text: "id is required for action=abort" }], isError: true };
 				const out = await call(`/api/cross-workers/${encodeURIComponent(id)}/abort`, { method: "POST", signal });
 				return { content: [{ type: "text", text: out?.ok ? `aborted cross-worker ${id}` : `cross-worker ${id} is not running` }] };
+			}
+			if (p.action !== "run") {
+				return { content: [{ type: "text", text: `Invalid action: ${String(p.action)}` }], isError: true };
 			}
 			const wait = p.wait === true;
 			const reqTimeoutMs = wait ? Math.min((p.timeout_seconds ?? 120) * 1000, 120_000) : (p.timeout_seconds !== undefined ? p.timeout_seconds * 1000 : undefined);
