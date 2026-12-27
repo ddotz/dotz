@@ -305,6 +305,13 @@ try{Object.defineProperty(window,"dotzStudio",{value:window.dotzStudio,writable:
 
 export const STUDIO_KIT_SPEC = Object.freeze({
 	htmlAttr: 'data-dotz-kit="studio"',
+	kitClasses: Object.freeze([
+		".dz-grid-2",
+		".dz-grid-3",
+		".dz-grid-4",
+		".dz-status-strip",
+		".dz-status-more",
+	] as const),
 	layoutClasses: Object.freeze([
 		".st-shell",
 		".st-sidebar",
@@ -323,6 +330,13 @@ export const STUDIO_KIT_SPEC = Object.freeze({
 		".st-metric-lg",
 		".st-metric-lbl",
 		".st-metric-sub",
+	] as const),
+	designRules: Object.freeze([
+		"Use .dz-grid-2/.dz-grid-3/.dz-grid-4 or grid-auto-rows:1fr with align-items:stretch so cards in the same row share equal height",
+		"Use window.dotzStudio (svgBar/svgDonut/svgSpark) or dotzSpace.renderChart instead of hand-coding overlapping SVG text labels",
+		"Show primary data cards in the first 900px viewport; collapse blocked/uncollected source notes into a 1-line .dz-status-strip + <details> without raw HTTP logs",
+		"Keep each card scannable (3-4 key metrics); move long details and memo forms into drawers or <details>",
+		"Always run dotz_space verify (visual:true) after custom create/update and fix any svg-overlap, grid-align, raw-value, or overflow-x hits",
 	] as const),
 	jsApi: Object.freeze({
 		global: "window.dotzStudio",

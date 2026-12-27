@@ -58,7 +58,7 @@ type SpaceToolParams = {
 };
 
 const SPACE_DESCRIPTION =
-	'dotz Spaces: smart_create, create/update (auto .dz-* + studio kit; window.dotzSpace has fetchData(url) via refresh.allowedHosts, openUrl(url), loadImage, renderChart, runAction), add_asset(url), patch_state, undo; reply [space:<id>].';
+	'dotz Spaces: smart_create, create/update (auto .dz-*/.dz-grid-2..4 + studio kit; use dotzStudio charts, 1-line .dz-status-strip for blocked sources, equal-height grids, run verify visual:true; window.dotzSpace has fetchData/openUrl/loadImage/renderChart/runAction), add_asset(url), patch_state, undo; reply [space:<id>].';
 
 const CONTROL_KEYS = new Set([
 	"action", "id", "prompt", "gatherContext", "title", "description", "icon", "html", "markdown", "path",

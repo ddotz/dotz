@@ -30,7 +30,7 @@ import {
 	readSpaceSharing, removeSharedMember, sharedSummaryOf, shareSpaceWithContact, type PreparedSpaceOp,
 } from "./spaces-sync.ts";
 import { verifySpaceHtml, type SpaceVerifyResult } from "./spaces-verify.ts";
-import { verifySpaceVisual, verifyVisualUrl } from "./visual-verify.ts";
+import { autoVerifyCustomSpaceVisual, verifySpaceVisual, verifyVisualUrl } from "./visual-verify.ts";
 
 export type SpaceRouteDeps = {
 	dataDir: string;
@@ -121,7 +121,8 @@ async function handleCreateSpace(req: Request, deps: SpaceRouteDeps): Promise<Re
 	);
 	broadcastSpaceChanged(deps.broadcast, created.meta.id, "created");
 	if (isAgentCaller(deps)) deps.onAgentSpaceTouch?.(created.meta.id);
-	return json({ ok: true, meta: created.meta, state: created.state, href: created.href, ...(verification ? { verification } : {}) }, 201);
+	const visual = !archetype ? await autoVerifyCustomSpaceVisual(deps.dataDir, created.meta.id, { isAgent: isAgentCaller(deps), explicitVisual: typeof b.visual === "boolean" ? b.visual : undefined }) : undefined;
+	return json({ ok: true, meta: created.meta, state: created.state, href: created.href, ...(verification ? { verification } : {}), ...(visual ? { visual } : {}) }, 201);
 }
 
 async function handleSmartCreateSpace(req: Request, deps: SpaceRouteDeps): Promise<Response> {
@@ -491,10 +492,8 @@ async function handleSpaceSubRoute(
 		const sync = await deliverSyncOp(deps.dataDir, prepared, prepError);
 		broadcastSpaceChanged(deps.broadcast, updated.meta.id, "updated");
 		if (isAgentCaller(deps)) deps.onAgentSpaceTouch?.(updated.meta.id);
-		return json({
-			ok: true, meta: updated.meta, state: updated.state, href: updated.href,
-			...(verification ? { verification } : {}), ...(sync !== undefined ? { sync } : {}),
-		});
+		const visual = typeof b.html === "string" && b.html.trim() ? await autoVerifyCustomSpaceVisual(deps.dataDir, updated.meta.id, { isAgent: isAgentCaller(deps), explicitVisual: typeof b.visual === "boolean" ? b.visual : undefined }) : undefined;
+		return json({ ok: true, meta: updated.meta, state: updated.state, href: updated.href, ...(verification ? { verification } : {}), ...(sync !== undefined ? { sync } : {}), ...(visual ? { visual } : {}) });
 	}
 
 	if (!sub && method === "DELETE") {

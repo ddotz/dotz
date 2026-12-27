@@ -1,6 +1,6 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { getSpace, SpaceError } from "./spaces.ts";
+import { getSpace, SpaceError, SPACES_DIR } from "./spaces.ts";
 import { injectSpaceBridge } from "./spaces-serve.ts";
 
 export type VisualViolation = {
@@ -164,4 +164,22 @@ export async function verifySpaceVisual(
 	} finally {
 		server.stop(true);
 	}
+}
+
+const isTestProcess = () =>
+	process.env.NODE_ENV === "test" ||
+	process.env.BUN_TEST === "1" ||
+	process.argv.some(a => a === "test" || a.endsWith(".test.ts"));
+
+export async function autoVerifyCustomSpaceVisual(
+	dataDir: string,
+	id: string,
+	opts?: { isAgent?: boolean; explicitVisual?: boolean; timeoutMs?: number },
+): Promise<VisualVerifyResult | undefined> {
+	if (opts?.explicitVisual === false || process.env.DOTZ_SKIP_AUTO_VISUAL === "1") return undefined;
+	if (opts?.explicitVisual !== true && (!opts?.isAgent || isTestProcess())) return undefined;
+	const shotsDir = join(dataDir, SPACES_DIR, id, "verify-shots");
+	try { rmSync(shotsDir, { recursive: true, force: true }); mkdirSync(shotsDir, { recursive: true }); } catch (err) { void err; }
+	const res = await verifySpaceVisual(dataDir, id, { shotsDir, timeoutMs: opts?.timeoutMs ?? 15_000 });
+	return { ...res, violations: res.violations.slice(0, 12) };
 }

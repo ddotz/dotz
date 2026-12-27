@@ -49,8 +49,17 @@ const jsTranspiler = new Bun.Transpiler({ loader: "js" });
 const BAD_CALC_RE =
 	/(?:^|[\s:(>₩$€¥])(?:NaN|Infinity|-Infinity)(?=$|[\s,.)<%원만원억엔달러])|\b(?:undefined|null)\s*(?:원|만\s*원|억\s*원|천\s*원|%|달러|엔|유로|KRW|USD|JPY|EUR)\b/i;
 
+const RAW_DEBUG_RE = /\bHTTP\s+(?:401|403|404|429|500|502|503)\b|재시도\s*금지\s*원칙|쿠키\s*재사용\s*금지/i;
+const NARROW_PROSE_CARD_RE = /max-width\s*:\s*2[0-9]em\b/i;
+
 function lintArchetypeStructure(html: string, state: Record<string, unknown> | undefined, warnings: string[]): void {
 	const visibleHtml = html.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+	if (RAW_DEBUG_RE.test(visibleHtml)) {
+		warnings.push("내부 HTTP 오류·정책 로그를 화면에 직접 노출하지 말고 1줄 상태 칩·접힌 상세(.dz-status-strip)로 정리해 주세요");
+	}
+	if (NARROW_PROSE_CARD_RE.test(html)) {
+		warnings.push("넓은 카드 안에 max-width: 20~29em을 쓰면 우측에 과도한 빈 여백이 생길 수 있어요");
+	}
 	let hasBadCalc = BAD_CALC_RE.test(visibleHtml);
 	if (!hasBadCalc && state) {
 		const walk = (v: unknown, depth = 0): boolean => {

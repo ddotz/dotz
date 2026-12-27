@@ -508,61 +508,27 @@ function spSideHeader(meta, state, detail) {
       "div",
       { class: "apps-hb" },
       el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag),
-      sub ? el("p", { class: "apps-p", text: sub }) : null,
-      access.untrusted ? null : pkHint(),
-    ),
-    spUndoButton(meta, {
-      readonly: access.readonly,
-      canUndo,
-      frame: SPS.frame,
-      onState: (st, nextUndo) => {
-        if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === meta.id) {
-          SPS.detail.state = st;
-          SPS.detail.canUndo = nextUndo;
-          spSideUpdateHeader();
-        }
-      },
-    }),
-    el(
-      "button",
-      {
-        class: "ib",
-        type: "button",
-        "data-sp-act": "print",
-        "aria-label": TX("spaces.print_pdf"),
-        title: TX("spaces.print_pdf"),
-        onclick: () => spOpenPrint(meta.id),
-      },
-      icon("download"),
+      sub || !access.untrusted ? el("div", { class: "sp-side-meta" }, sub ? el("span", { class: "apps-p", text: sub }) : null, access.untrusted ? null : pkHint()) : null,
     ),
     el(
-      "button",
-      {
-        class: "ib",
-        type: "button",
-        "aria-label": TX("spaces.side.fullscreen"),
-        title: TX("spaces.side.fullscreen"),
-        onclick: () => {
-          const curId = meta.id;
-          spaceSideClose();
-          go("space", curId);
+      "div",
+      { class: "sp-side-acts" },
+      spUndoButton(meta, {
+        readonly: access.readonly,
+        canUndo,
+        frame: SPS.frame,
+        onState: (st, nextUndo) => {
+          if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === meta.id) {
+            SPS.detail.state = st;
+            SPS.detail.canUndo = nextUndo;
+            spSideUpdateHeader();
+          }
         },
-      },
-      icon("open"),
+      }),
+      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("download")),
+      el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.fullscreen"), title: TX("spaces.side.fullscreen"), onclick: () => { const curId = meta.id; spaceSideClose(); go("space", curId); } }, icon("open")),
+      narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.close"), title: TX("common.close"), onclick: spaceSideClose }, icon("close")),
     ),
-    narrow
-      ? null
-      : el(
-          "button",
-          {
-            class: "ib",
-            type: "button",
-            "aria-label": TX("spaces.side.close"),
-            title: TX("common.close"),
-            onclick: spaceSideClose,
-          },
-          icon("close"),
-        ),
   );
 }
 
@@ -644,7 +610,8 @@ function spSideMountFrame(pane, r) {
     title: r.meta.title,
   });
   SPS.frame = frame;
-  clear(pane).append(spSideHeader(r.meta, r.state, r), spSideConverge(r, frame, null), frame);
+  const conv = spSideConverge(r, frame, null);
+  clear(pane).append(...[spSideHeader(r.meta, r.state, r), conv, frame].filter(Boolean));
 }
 
 async function spaceSideOpen(id, reload = false) {

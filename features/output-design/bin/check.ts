@@ -44,6 +44,8 @@ export const RULES: Record<string, { w: number; label: string }> = {
 	"layout-motion": { w: 1, label: "배치 속성 움직임" },
 	"no-reduced-motion": { w: 1, label: "움직임 줄이기 없음" },
 	"raw-value": { w: 1.5, label: "화면에 샌 값" },
+	"svg-overlap": { w: 1.5, label: "SVG 글자 겹침" },
+	"grid-align": { w: 1, label: "그리드 정렬 어긋남" },
 };
 type Hit = { rule: string; sel: string; val: string };
 type ImageBackedText = { sel: string; text: string; rect: Rect; fg: Rgb; alpha: number; big: boolean };

@@ -248,6 +248,8 @@ describe("spaces muse ux in headless WebView", () => {
 
 		await v.evaluate(`(document.querySelector('.sp-chat-card[data-space-id="tokyo-trip"]').click(), 0)`);
 		await waitOn(v, `!document.querySelector("#canvas").hidden && !!document.querySelector("#canvas .sp-side-frame")`);
+		const hasNullText = await get<boolean>(v, `return [...document.querySelector("#canvas").childNodes].some(n => n.nodeType === 3 && n.textContent.trim() === "null");`);
+		expect(hasNullText).toBe(false);
 
 		const side = await get<{ open: boolean; src: string; title: string; metaId: string }>(
 			v,

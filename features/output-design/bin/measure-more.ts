@@ -177,14 +177,63 @@ function measureMotion(K: any): void {
 	if (moves && !reduced) add("no-reduced-motion", "(페이지)", "움직임이 있는데 prefers-reduced-motion 규칙이 없어요");
 }
 
-// 화면에 샌 값: NaN, undefined, null, [object Object], Infinity가 글자로 그대로 보이는 곳.
+// 화면에 샌 값: NaN, undefined, null, [object Object], Infinity가 글자로 그대로 보이는 곳 + SVG 텍스트 겹침 + 다열 카드 그리드 높이 어긋남.
 function measureRaw(K: any): void {
-	const { add, items, path } = K;
+	const { D, add, items, cs, path } = K;
 	const RAW = /(?<![\w$.-])(?:-?Infinity|NaN|undefined|null|\[object Object\])(?![\w$-])/;
 	for (const it of items as { p: Element; t: string }[]) {
 		if (it.p.closest("code,pre,kbd,samp,textarea")) continue;
 		const m = RAW.exec(it.t);
 		if (m) add("raw-value", path(it.p), "'" + m[0] + "' <- " + it.t.trim().slice(0, 24));
+	}
+	for (const svg of Array.from(D.querySelectorAll("svg")) as Element[]) {
+		const sr = svg.getBoundingClientRect();
+		if (sr.width < 40 || sr.height < 20) continue;
+		const boxes: { el: Element; r: DOMRect; tx: string }[] = [];
+		for (const t of Array.from(svg.querySelectorAll("text")) as Element[]) {
+			const tx = (t.textContent || "").trim();
+			if (!tx) continue;
+			const r = t.getBoundingClientRect();
+			if (r.width < 2 || r.height < 2) continue;
+			boxes.push({ el: t, r, tx });
+		}
+		for (let i = 0; i < boxes.length; i++) {
+			for (let j = i + 1; j < boxes.length; j++) {
+				const a = boxes[i], b = boxes[j];
+				const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+				const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+				if (ox > 3 && oy > 3) {
+					add("svg-overlap", path(svg), "'" + a.tx.slice(0, 16) + "' ↔ '" + b.tx.slice(0, 16) + "'");
+					i = boxes.length;
+					break;
+				}
+			}
+		}
+	}
+	for (const g of Array.from(D.querySelectorAll("*")) as Element[]) {
+		const st = cs(g);
+		if (st.display !== "grid") continue;
+		const kids = Array.from(g.children).filter((k) => {
+			const r = k.getBoundingClientRect();
+			return r.width >= 120 && r.height >= 48 && cs(k).display !== "none";
+		});
+		if (kids.length < 2) continue;
+		const rows: DOMRect[][] = [];
+		for (const k of kids) {
+			const r = k.getBoundingClientRect();
+			const row = rows.find((list) => Math.abs(list[0].top - r.top) <= 6);
+			if (row) row.push(r);
+			else rows.push([r]);
+		}
+		for (const row of rows) {
+			if (row.length < 2) continue;
+			const hs = row.map((r) => Math.round(r.height));
+			const diff = Math.max(...hs) - Math.min(...hs);
+			if (diff > 28 && !/stretch/i.test(st.alignItems)) {
+				add("grid-align", path(g), "같은 행 카드 높이 차 " + diff + "px (" + hs.join("/") + ")");
+				break;
+			}
+		}
 	}
 }
 
