@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "7a69a7022bf6";
+const WEB_BUILD = "b4ccdd279331";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -12332,9 +12332,10 @@ const fileOpen = (f, name = f.name, inChat = true) => VID_RE.test(name) ? { oncl
   : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) }
   : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) }
   : { href: fileUrl(f.path, false, f.pc) };
-function fileItem(f, n = 0, sibs = null) {
+function fileItem(f, n = 0, sibs = null, opts = null) {
   const name = f.name || f.path;
   const img = IMG_RE.test(name), vid = !img && VID_RE.test(name), deck = !img && !vid && PPTX_RE.test(name);
+  const resolveSibs = () => (typeof sibs === "function" ? sibs() : sibs);
   const editBtn = (img || vid)
     ? el("button", { class: "fedit", type: "button", "aria-label": TX("chat.att.edit_media"), title: TX("chat.att.edit_media"), text: TX("chat.att.edit"), onclick: ev => { ev.stopPropagation(); openFlowDirector(f.path, f.name, f.pc); } })
     : null;
@@ -12342,7 +12343,7 @@ function fileItem(f, n = 0, sibs = null) {
   let fbox;
   let main;
   if (img) {
-    main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
+    main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, resolveSibs()) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
     fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
   } else if (vid) {
     const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
@@ -12350,7 +12351,7 @@ function fileItem(f, n = 0, sibs = null) {
       try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
     }, { once: true });
     main = el("div", { class: "vwrap" }, vEl);
-    const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, sibs); } }, icon("open"));
+    const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, resolveSibs()); } }, icon("open"));
     fbox = el("div", { class: "fbox has-vid" }, main, el("div", { class: "vacts" }, editBtn, expBtn, dlLink));
   } else if (deck) {
     fbox = deckCardNode(f, name, dlLink);
@@ -12363,8 +12364,26 @@ function fileItem(f, n = 0, sibs = null) {
     fbox = el("div", { class: `fbox${spBtn ? " has-sp" : ""}` }, main, spBtn, dlLink);
   }
   const item = el("div", { class: "fitem" }, fbox, n ? imgNo(n) : null, img && f.label ? null : pathCopy(f.path));
-  if (!f.check) return item;
-  const off = why => { if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why)); };
+  let dropped = false;
+  const notifyDrop = () => {
+    if (dropped) return;
+    dropped = true;
+    if (opts && opts.onDrop) opts.onDrop(f);
+  };
+  if (!f.check) {
+    if (img && opts && opts.dropOnError) {
+      main.querySelector("img").onerror = () => {
+        if (item.parentNode) item.remove();
+        notifyDrop();
+      };
+    }
+    return item;
+  }
+  const off = why => {
+    if (dropped) return;
+    if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why));
+    notifyDrop();
+  };
   const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
   if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
   if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(refusedNote(r)); }, () => off(TX("chat.att.cant_check")));
@@ -12401,22 +12420,76 @@ function pathCopy(p, cls = "fpath") {
   return el("button", { class: cls, type: "button", title: p, "aria-label": TX("chat.att.copy_path", { path: p }), text: shortPath(p),
     onclick: async ev => { ev.stopPropagation(); const ok = await copyText(p); toast(ok ? TX("chat.att.path_copied") : TX("chat.att.copy_failed"), !ok); } });
 }
-function filesNode(files, numbered = false) {
+function filesNode(files, numbered = false, opts = null) {
   if (!files || !files.length) return null;
   const isImg = f => IMG_RE.test(f.name || f.path), isMedia = f => isImg(f) || VID_RE.test(f.name || f.path);
-  const imgs = files.filter(isImg), media = files.filter(isMedia), multiImg = imgs.length >= 2;
+  const liveImgs = files.filter(isImg), liveMedia = files.filter(isMedia), multiImg = liveImgs.length >= 2;
+  const getSibs = () => (liveMedia.length > 1 ? liveMedia.slice() : null);
+  const dropOnError = Boolean(opts && opts.dropOnError);
+  const autoBadges = new Map();
+  let wrap = null, hd = null, cntEl = null, gridIn = null;
+  const countKey = n => (n === 2 ? "2" : n === 3 ? "3" : n === 4 ? "4" : "many");
+  const sync = () => {
+    if (!wrap) return;
+    const body = gridIn && gridIn.parentNode === wrap ? gridIn : wrap;
+    if (!body.children.length) {
+      wrap.remove();
+      return;
+    }
+    if (!multiImg) return;
+    if (liveImgs.length >= 2) {
+      cntEl.textContent = TX("visual.lb.images_n", { n: liveImgs.length });
+      wrap.dataset.count = countKey(liveImgs.length);
+      liveImgs.forEach((f, idx) => {
+        const badge = autoBadges.get(f);
+        if (badge) badge.textContent = TX("chat.att.image_n", { n: idx + 1 });
+      });
+      return;
+    }
+    if (hd && hd.parentNode) hd.remove();
+    wrap.classList.remove("mfiles-grid");
+    delete wrap.dataset.count;
+    for (const badge of autoBadges.values()) if (badge.parentNode) badge.remove();
+    autoBadges.clear();
+    if (gridIn && gridIn.parentNode === wrap) {
+      wrap.append(...gridIn.childNodes);
+      gridIn.remove();
+    }
+  };
+  const onDrop = f => {
+    const ii = liveImgs.indexOf(f);
+    if (ii >= 0) liveImgs.splice(ii, 1);
+    const mi = liveMedia.indexOf(f);
+    if (mi >= 0) liveMedia.splice(mi, 1);
+    autoBadges.delete(f);
+    sync();
+  };
   let n = 0;
-  const nodes = files.map(f => fileItem(f, f.label || (multiImg && isImg(f) ? ++n : 0), media.length > 1 ? media : null));
-  if (!multiImg) return el("div", { class: "mfiles" }, ...nodes);
-  const dc = imgs.length === 2 ? "2" : imgs.length === 3 ? "3" : imgs.length === 4 ? "4" : "many";
+  const nodes = files.map(f => {
+    const autoNo = !f.label && multiImg && isImg(f) ? ++n : 0;
+    const node = fileItem(f, f.label || autoNo, getSibs, { dropOnError, onDrop });
+    if (autoNo) {
+      const badge = node.querySelector(".img-no");
+      if (badge) autoBadges.set(f, badge);
+    }
+    return node;
+  });
+  if (!multiImg) {
+    wrap = el("div", { class: "mfiles" }, ...nodes);
+    return wrap;
+  }
+  cntEl = el("span", { class: "mfiles-cnt", text: TX("visual.lb.images_n", { n: liveImgs.length }) });
   const cmpBtn = el("button", {
     class: "btn tonal sm mfiles-cmp",
     type: "button",
-    onclick: () => lightbox(imgs[0].path, imgs[0].name, imgs[0].pc, imgs, { compare: "split" }),
+    onclick: () => {
+      if (liveImgs.length >= 2) lightbox(liveImgs[0].path, liveImgs[0].name, liveImgs[0].pc, liveImgs.slice(), { compare: "split" });
+    },
   }, icon("compare"), el("span", { text: TX("visual.lb.compare") }));
-  return el("div", { class: "mfiles mfiles-grid", "data-count": dc },
-    el("div", { class: "mfiles-grid-hd" }, el("span", { class: "mfiles-cnt", text: TX("visual.lb.images_n", { n: imgs.length }) }), cmpBtn),
-    el("div", { class: "mfiles-grid-in" }, ...nodes));
+  hd = el("div", { class: "mfiles-grid-hd" }, cntEl, cmpBtn);
+  gridIn = el("div", { class: "mfiles-grid-in" }, ...nodes);
+  wrap = el("div", { class: "mfiles mfiles-grid", "data-count": countKey(liveImgs.length) }, hd, gridIn);
+  return wrap;
 }
 // `[file] /abs/path` lines (outside a ``` block) leave the text and show as file chips, as they become attachments on
 // Discord (hub/discord.ts fileLines).
@@ -12562,9 +12635,7 @@ function pathFiles(md, pc) {
     c.classList.add("fp"); c.title = fromLink ? `${c.title || p} · ${TX("chat.att.preview")}` : TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
     if ((IMG_RE.test(p) || VID_RE.test(p)) && media.length < 4 && !media.some(f => f.path === p)) media.push({ path: p, name: p.split("/").pop(), pc });
   }
-  const n = media.length ? filesNode(media) : null;
-  if (n) for (const img of n.querySelectorAll("img")) img.onerror = () => img.closest(".fitem").remove();
-  return n;
+  return media.length ? filesNode(media, false, { dropOnError: true }) : null;
 }
 // A reload lands on the conversation it left: its draft and waiting files come back (a microtask: the later modules of this one script must exist first).
 queueMicrotask(() => {
@@ -23694,12 +23765,20 @@ function lbpCompareStage(items, idxA, idxB, mode, splitPct, onSplit, onPickA, on
     el("div", { class: "lbp-cpgrp" }, el("span", { class: "lbp-cplab", text: "B" }),
       ...items.map((it, k) => el("button", { type: "button", class: `lbp-cpbtn${k === idxB ? " on" : ""}`, text: String(k + 1), title: it.name, onclick: () => onPickB(k) }))));
   if (mode === "side") {
+    const sidePane = (item, src, idx) => {
+      const im = el("img", { src, alt: item.name || "", draggable: "false" });
+      const err = el("div", { class: "lbp-err", role: "status", hidden: true }, el("span", { class: "lbp-err-t", text: TX("chat.att.cant_open") }));
+      const fail = () => { im.hidden = true; err.hidden = false; };
+      im.onerror = fail;
+      if (!src) fail();
+      return el("figure", { class: "lbp-side-pane" }, im, err, el("figcaption", { text: `#${idx + 1} · ${item.name || ""}` }));
+    };
     return el("div", { class: "lbp-cmp lbp-cmp-side" }, pickBar,
-      el("div", { class: "lbp-side-grid" },
-        el("figure", { class: "lbp-side-pane" }, el("img", { src: srcA, alt: a.name || "", draggable: "false" }), el("figcaption", { text: `#${idxA + 1} · ${a.name || ""}` })),
-        el("figure", { class: "lbp-side-pane" }, el("img", { src: srcB, alt: b.name || "", draggable: "false" }), el("figcaption", { text: `#${idxB + 1} · ${b.name || ""}` }))));
+      el("div", { class: "lbp-side-grid" }, sidePane(a, srcA, idxA), sidePane(b, srcB, idxB)));
   }
-  const over = el("div", { class: "lbp-curtain-over" }, el("img", { src: srcB, alt: b.name || "", draggable: "false" }));
+  const imgA = el("img", { class: "lbp-curtain-base", src: srcA, alt: a.name || "", draggable: "false" });
+  const imgB = el("img", { src: srcB, alt: b.name || "", draggable: "false" });
+  const over = el("div", { class: "lbp-curtain-over" }, imgB);
   const line = el("div", { class: "lbp-curtain-line" }, el("span", { class: "lbp-curtain-knob", "aria-hidden": "true" }));
   const applyPct = pct => {
     const p = Math.max(0, Math.min(100, pct));
@@ -23707,22 +23786,43 @@ function lbpCompareStage(items, idxA, idxB, mode, splitPct, onSplit, onPickA, on
     line.style.left = `${p}%`;
     onSplit(p);
   };
-  const stage = el("div", { class: "lbp-curtain" },
-    el("img", { class: "lbp-curtain-base", src: srcA, alt: a.name || "", draggable: "false" }),
-    over, line,
-    el("span", { class: "lbp-tag-a", text: `#${idxA + 1}` }),
-    el("span", { class: "lbp-tag-b", text: `#${idxB + 1}` }),
-    el("input", { class: "lbp-range", type: "range", min: "0", max: "100", value: String(Math.round(splitPct)), "aria-label": TX("visual.lb.split_slider"), oninput: ev => applyPct(Number(ev.currentTarget.value)) }));
+  const tagA = el("span", { class: "lbp-tag-a", text: `#${idxA + 1}` });
+  const tagB = el("span", { class: "lbp-tag-b", text: `#${idxB + 1}` });
+  const rng = el("input", { class: "lbp-range", type: "range", min: "0", max: "100", value: String(Math.round(splitPct)), "aria-label": TX("visual.lb.split_slider"), oninput: ev => applyPct(Number(ev.currentTarget.value)) });
+  const errName = el("span", { class: "lbp-err-n" });
+  const errBox = el("div", { class: "lbp-err", role: "status", hidden: true }, el("span", { class: "lbp-err-t", text: TX("chat.att.cant_open") }), errName);
+  const stage = el("div", { class: "lbp-curtain" }, imgA, over, line, tagA, tagB, rng, errBox);
+  const failed = [];
+  let broken = false;
+  const markErr = label => {
+    if (label && !failed.includes(label)) failed.push(label);
+    broken = true;
+    imgA.hidden = true;
+    over.hidden = true;
+    line.hidden = true;
+    tagA.hidden = true;
+    tagB.hidden = true;
+    rng.hidden = true;
+    stage.classList.add("is-err");
+    errName.textContent = failed.join(" · ");
+    errName.hidden = !failed.length;
+    errBox.hidden = false;
+  };
+  const labelA = `#${idxA + 1}${a.name ? ` ${a.name}` : ""}`;
+  const labelB = `#${idxB + 1}${b.name ? ` ${b.name}` : ""}`;
+  imgA.onerror = () => markErr(labelA);
+  imgB.onerror = () => markErr(labelB);
+  if (!srcA) markErr(labelA);
+  if (!srcB) markErr(labelB);
   let dragging = false;
   const move = ev => {
     const r = stage.getBoundingClientRect();
     if (!r.width) return;
     const p = ((ev.clientX - r.left) / r.width) * 100;
     applyPct(p);
-    const rng = stage.querySelector(".lbp-range");
-    if (rng) rng.value = String(Math.round(Math.max(0, Math.min(100, p))));
+    rng.value = String(Math.round(Math.max(0, Math.min(100, p))));
   };
-  stage.addEventListener("pointerdown", ev => { if (ev.target.tagName === "INPUT") return; dragging = true; stage.setPointerCapture(ev.pointerId); move(ev); });
+  stage.addEventListener("pointerdown", ev => { if (broken || ev.target.tagName === "INPUT") return; dragging = true; stage.setPointerCapture(ev.pointerId); move(ev); });
   stage.addEventListener("pointermove", ev => { if (dragging) move(ev); });
   stage.addEventListener("pointerup", () => { dragging = false; });
   stage.addEventListener("pointercancel", () => { dragging = false; });
