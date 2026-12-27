@@ -1,47 +1,48 @@
 export const SPACE_DESIGN_CSS = `
+@font-face{font-family:"SUIT Variable";font-weight:100 900;font-display:swap;src:url("https://cdn.jsdelivr.net/gh/sun-typeface/SUIT/fonts/variable/woff2/SUIT-Variable.woff2") format("woff2-variations")}
 :root{
-  --dz-bg:#f4f5f7;
+  --dz-bg:#f2f4f6;
   --dz-surface:#ffffff;
-  --dz-surface-2:#eef0f4;
-  --dz-tint:#eef2f7;
-  --dz-text:#111827;
-  --dz-text-2:#374151;
-  --dz-sub:#57606a;
-  --dz-line:#e2e6ec;
-  --dz-line-2:#cbd2dc;
+  --dz-surface-2:#eef1f5;
+  --dz-tint:#eef3fc;
+  --dz-text:#191f28;
+  --dz-text-2:#4e5968;
+  --dz-sub:#5f6976;
+  --dz-line:#e5e8eb;
+  --dz-line-2:#d1d6db;
   --dz-accent:#2762d4;
   --dz-on-accent:#ffffff;
   --dz-accent-soft:#eef3fc;
-  --dz-ok:#065f46;
-  --dz-ok-soft:rgba(6,95,70,.11);
-  --dz-warn:#92400e;
-  --dz-warn-soft:rgba(146,64,14,.11);
-  --dz-err:#b91c1c;
-  --dz-err-soft:rgba(185,28,28,.10);
+  --dz-ok:#047857;
+  --dz-ok-soft:rgba(4,120,87,.11);
+  --dz-warn:#9a4506;
+  --dz-warn-soft:rgba(154,69,6,.11);
+  --dz-err:#d82626;
+  --dz-err-soft:rgba(216,38,38,.10);
   --dz-radius:12px;
   --dz-radius-ctl:8px;
-  --dz-font:"SUIT Variable","Pretendard","Noto Sans KR",-apple-system,BlinkMacSystemFont,system-ui,"Apple SD Gothic Neo",sans-serif;
-  --dz-mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --dz-font:"SUIT Variable","Noto Sans KR",-apple-system,BlinkMacSystemFont,system-ui,"Apple SD Gothic Neo","Segoe UI",sans-serif;
+  --dz-mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
   color-scheme:light;
 }
-:root[data-mood="commerce"]{--dz-tint:#eef2f7;--dz-accent:#1d4ed8;--dz-accent-soft:rgba(29,78,216,.10)}
+:root[data-mood="commerce"]{--dz-tint:#eef3fc;--dz-accent:#1d4ed8;--dz-accent-soft:rgba(29,78,216,.10)}
 :root[data-mood="travel"]{--dz-tint:#f6f3ed;--dz-accent:#0f766e;--dz-on-accent:#ffffff;--dz-accent-soft:rgba(15,118,110,.11)}
 :root[data-mood="focus"]{--dz-tint:#f2f3f8;--dz-accent:#4338ca;--dz-on-accent:#ffffff;--dz-accent-soft:rgba(67,56,202,.10)}
 :root[data-mood="library"]{--dz-bg:#f6f5f1;--dz-tint:#efede6;--dz-surface-2:#eceae2;--dz-line:#e3e0d6;--dz-line-2:#ccc8bc}
 :root[data-mood="analytics"]{--dz-tint:#eef2f8}
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
-    --dz-bg:#0e1013;
-    --dz-surface:#171a1f;
-    --dz-surface-2:#21252d;
-    --dz-tint:#13171e;
-    --dz-text:#f4f5f7;
-    --dz-text-2:#d1d5db;
-    --dz-sub:#9aa2b1;
-    --dz-line:#262b35;
-    --dz-line-2:#38404f;
+    --dz-bg:#111113;
+    --dz-surface:#18181b;
+    --dz-surface-2:#27272a;
+    --dz-tint:#1e293b;
+    --dz-text:#f4f4f5;
+    --dz-text-2:#d4d4d8;
+    --dz-sub:#a1a1aa;
+    --dz-line:#27272a;
+    --dz-line-2:#3f3f46;
     --dz-accent:#60a5fa;
-    --dz-on-accent:#0b1120;
+    --dz-on-accent:#0f172a;
     --dz-accent-soft:rgba(96,165,250,.16);
     --dz-ok:#34d399;
     --dz-ok-soft:rgba(52,211,153,.14);
@@ -51,24 +52,24 @@ export const SPACE_DESIGN_CSS = `
     --dz-err-soft:rgba(248,113,113,.15);
     color-scheme:dark;
   }
-  :root:not([data-theme="light"])[data-mood="commerce"]{--dz-tint:#141922;--dz-accent:#60a5fa;--dz-on-accent:#0b1120}
+  :root:not([data-theme="light"])[data-mood="commerce"]{--dz-tint:#1e293b;--dz-accent:#60a5fa;--dz-on-accent:#0f172a}
   :root:not([data-theme="light"])[data-mood="travel"]{--dz-tint:#151a1c;--dz-accent:#2dd4bf;--dz-on-accent:#042f2e;--dz-accent-soft:rgba(45,212,191,.15)}
-  :root:not([data-theme="light"])[data-mood="focus"]{--dz-tint:#141620;--dz-accent:#818cf8;--dz-on-accent:#0f172a;--dz-accent-soft:rgba(129,140,248,.16)}
-  :root:not([data-theme="light"])[data-mood="library"]{--dz-bg:#101113;--dz-surface:#18191c;--dz-tint:#1b1d21;--dz-surface-2:#24262b;--dz-line:#2a2c33;--dz-line-2:#3c3f48}
-  :root:not([data-theme="light"])[data-mood="analytics"]{--dz-tint:#131822}
+  :root:not([data-theme="light"])[data-mood="focus"]{--dz-tint:#161824;--dz-accent:#818cf8;--dz-on-accent:#0f172a;--dz-accent-soft:rgba(129,140,248,.16)}
+  :root:not([data-theme="light"])[data-mood="library"]{--dz-bg:#111113;--dz-surface:#18181b;--dz-tint:#1e1f24;--dz-surface-2:#27272a;--dz-line:#27272a;--dz-line-2:#3f3f46}
+  :root:not([data-theme="light"])[data-mood="analytics"]{--dz-tint:#182030}
 }
 :root[data-theme="dark"]{
-  --dz-bg:#0e1013;
-  --dz-surface:#171a1f;
-  --dz-surface-2:#21252d;
-  --dz-tint:#13171e;
-  --dz-text:#f4f5f7;
-  --dz-text-2:#d1d5db;
-  --dz-sub:#9aa2b1;
-  --dz-line:#262b35;
-  --dz-line-2:#38404f;
+  --dz-bg:#111113;
+  --dz-surface:#18181b;
+  --dz-surface-2:#27272a;
+  --dz-tint:#1e293b;
+  --dz-text:#f4f4f5;
+  --dz-text-2:#d4d4d8;
+  --dz-sub:#a1a1aa;
+  --dz-line:#27272a;
+  --dz-line-2:#3f3f46;
   --dz-accent:#60a5fa;
-  --dz-on-accent:#0b1120;
+  --dz-on-accent:#0f172a;
   --dz-accent-soft:rgba(96,165,250,.16);
   --dz-ok:#34d399;
   --dz-ok-soft:rgba(52,211,153,.14);
@@ -78,13 +79,13 @@ export const SPACE_DESIGN_CSS = `
   --dz-err-soft:rgba(248,113,113,.15);
   color-scheme:dark;
 }
-:root[data-theme="dark"][data-mood="commerce"]{--dz-tint:#141922;--dz-accent:#60a5fa;--dz-on-accent:#0b1120}
+:root[data-theme="dark"][data-mood="commerce"]{--dz-tint:#1e293b;--dz-accent:#60a5fa;--dz-on-accent:#0f172a}
 :root[data-theme="dark"][data-mood="travel"]{--dz-tint:#151a1c;--dz-accent:#2dd4bf;--dz-on-accent:#042f2e;--dz-accent-soft:rgba(45,212,191,.15)}
-:root[data-theme="dark"][data-mood="focus"]{--dz-tint:#141620;--dz-accent:#818cf8;--dz-on-accent:#0f172a;--dz-accent-soft:rgba(129,140,248,.16)}
-:root[data-theme="dark"][data-mood="library"]{--dz-bg:#101113;--dz-surface:#18191c;--dz-tint:#1b1d21;--dz-surface-2:#24262b;--dz-line:#2a2c33;--dz-line-2:#3c3f48}
-:root[data-theme="dark"][data-mood="analytics"]{--dz-tint:#131822}
+:root[data-theme="dark"][data-mood="focus"]{--dz-tint:#161824;--dz-accent:#818cf8;--dz-on-accent:#0f172a;--dz-accent-soft:rgba(129,140,248,.16)}
+:root[data-theme="dark"][data-mood="library"]{--dz-bg:#111113;--dz-surface:#18181b;--dz-tint:#1e1f24;--dz-surface-2:#27272a;--dz-line:#27272a;--dz-line-2:#3f3f46}
+:root[data-theme="dark"][data-mood="analytics"]{--dz-tint:#182030}
 *,*::before,*::after{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--dz-bg);color:var(--dz-text);font-family:var(--dz-font);font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:break-word;text-wrap:pretty;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--dz-bg);color:var(--dz-text);font-family:var(--dz-font);font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums;font-feature-settings:"cv11","ss01";word-break:keep-all;overflow-wrap:break-word;line-break:strict;text-wrap:pretty;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 :root[data-readonly="1"] [data-edit-only]{display:none!important}
 [hidden]{display:none!important}
 .dz-wrap{max-width:1160px;margin:0 auto;padding:20px 24px 48px}

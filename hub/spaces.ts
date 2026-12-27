@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { isIP } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { writeAtomic } from "./atomic.ts";
 import type { SpaceArchetype } from "./spaces-archetypes.ts";
@@ -17,7 +18,7 @@ export const SPACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const RESERVED_IDS = new Set([
 	"new", "from-canvas", "from-report", "smart-create", "undo", "spaces", "space", "history", "state",
 	"archetypes", "context", "proactive", "sharing", "share", "activity",
-	"rollback", "assets", "restore", "verify",
+	"rollback", "assets", "restore", "verify", "fetch",
 ]);
 const STATE_UNDO_FILE = "state-undo.json";
 const ARCHETYPE_NAMES = new Set<string>(["tracker", "planner", "compare", "research", "dashboard", "report", "deck"]);
@@ -28,7 +29,7 @@ const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ACTOR_MAX = 80;
 const SOURCE_CANVAS_MAX = 512;
 
-export type SpaceRefresh = { watch?: string; schedule?: string; intervalMin?: number; lastAt?: string };
+export type SpaceRefresh = { watch?: string; schedule?: string; intervalMin?: number; lastAt?: string; allowedHosts?: string[] };
 export type SpaceMeta = {
 	id: string;
 	title: string;
@@ -202,28 +203,37 @@ function validateStateData(data: unknown): Record<string, unknown> {
 	return clean;
 }
 
+const HOST_LABEL_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+export function normalizeAllowedHosts(raw: unknown): string[] {
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw) || raw.length > 20) throw new SpaceError("allowedHosts는 최대 20개의 도메인 배열이어야 해요", 400);
+	const out: string[] = [], seen = new Set<string>();
+	for (const entry of raw) {
+		if (typeof entry !== "string") throw new SpaceError("allowedHosts 항목은 문자열이어야 해요", 400);
+		let h = entry.trim().toLowerCase();
+		if (!h) continue;
+		if (/^https?:\/\//.test(h)) { try { h = new URL(h).hostname.toLowerCase(); } catch { throw new SpaceError(`도메인 형식이 올바르지 않아요: ${entry}`, 400); } }
+		h = h.replace(/\/.*$/, "").replace(/:\d+$/, "").replace(/\.+$/, "");
+		const bare = h.startsWith("*.") ? h.slice(2) : h;
+		if (!HOST_LABEL_RE.test(h) || isIP(bare) !== 0 || bare === "localhost" || /\.(?:local|internal|ts\.net)$/.test(bare)) throw new SpaceError(`허용할 수 없는 도메인이에요: ${entry}`, 400);
+		if (!seen.has(h)) { seen.add(h); out.push(h); }
+	}
+	return out;
+}
+
 function validateRefresh(refresh: unknown): SpaceRefresh | undefined {
 	if (refresh === undefined) return undefined;
 	if (!isPlainObject(refresh)) throw new SpaceError("새로고침 설정이 올바르지 않아요", 400);
 	const out: SpaceRefresh = {};
-	if (refresh.watch !== undefined) {
-		if (typeof refresh.watch !== "string" || refresh.watch.trim().length > 80) throw new SpaceError("watch 설정이 올바르지 않아요", 400);
-		if (refresh.watch.trim()) out.watch = refresh.watch.trim();
-	}
-	if (refresh.schedule !== undefined) {
-		if (typeof refresh.schedule !== "string" || refresh.schedule.trim().length > 80) throw new SpaceError("schedule 설정이 올바르지 않아요", 400);
-		if (refresh.schedule.trim()) out.schedule = refresh.schedule.trim();
-	}
+	const strOpt = (v: unknown, max: number, msg: string) => { if (typeof v !== "string" || v.trim().length > max) throw new SpaceError(msg, 400); return v.trim(); };
+	if (refresh.watch !== undefined) { const v = strOpt(refresh.watch, 80, "watch 설정이 올바르지 않아요"); if (v) out.watch = v; }
+	if (refresh.schedule !== undefined) { const v = strOpt(refresh.schedule, 80, "schedule 설정이 올바르지 않아요"); if (v) out.schedule = v; }
 	if (refresh.intervalMin !== undefined) {
-		if (typeof refresh.intervalMin !== "number" || !Number.isFinite(refresh.intervalMin) || refresh.intervalMin < 1 || refresh.intervalMin > 10080) {
-			throw new SpaceError("intervalMin은 1~10080 사이 숫자여야 해요", 400);
-		}
+		if (typeof refresh.intervalMin !== "number" || !Number.isFinite(refresh.intervalMin) || refresh.intervalMin < 1 || refresh.intervalMin > 10080) throw new SpaceError("intervalMin은 1~10080 사이 숫자여야 해요", 400);
 		out.intervalMin = Math.trunc(refresh.intervalMin);
 	}
-	if (refresh.lastAt !== undefined) {
-		if (typeof refresh.lastAt !== "string" || refresh.lastAt.length > 64) throw new SpaceError("lastAt 값이 올바르지 않아요", 400);
-		if (refresh.lastAt.trim()) out.lastAt = refresh.lastAt.trim();
-	}
+	if (refresh.lastAt !== undefined) { const v = strOpt(refresh.lastAt, 64, "lastAt 값이 올바르지 않아요"); if (v) out.lastAt = v; }
+	if (refresh.allowedHosts !== undefined) { const hosts = normalizeAllowedHosts(refresh.allowedHosts); if (hosts.length) out.allowedHosts = hosts; }
 	return Object.keys(out).length ? out : undefined;
 }
 

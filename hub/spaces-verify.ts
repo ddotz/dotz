@@ -23,7 +23,7 @@ const EXT_NET_PATTERNS: readonly RegExp[] = [
 	/<img\b[^>]*\bsrc\s*=\s*["']\/api\/file\b/i,
 	/\bfetch\s*\(\s*["']https?:/i,
 	/@import\s+(?:url\(\s*)?["']?https?:/i,
-	/\burl\(\s*["']?https?:/i,
+	/\burl\(\s*["']?https?:(?!\/\/cdn\.jsdelivr\.net\/gh\/sun-typeface\/SUIT\/)/i,
 	/\bnew\s+XMLHttpRequest\b/,
 	/\bnew\s+WebSocket\b/,
 	/\bnew\s+EventSource\b/,
@@ -146,7 +146,7 @@ export function verifySpaceHtml(html: string, state?: Record<string, unknown>): 
 
 	if (EXT_NET_PATTERNS.some(re => re.test(html))) {
 		noExternalNet = false;
-		errors.push("외부 네트워크 주소(http/https) 또는 차단된 API 호출은 스페이스 보안 정책에서 허용되지 않아요");
+		errors.push("외부 네트워크 주소(http/https) 또는 차단된 API 호출은 스페이스 보안 정책에서 허용되지 않아요 (외부 이미지는 dotz_space add_asset으로 저장 후 dotzSpace.loadImage로 표시해 주세요)");
 	}
 
 	const usesSdk = SDK_RE.test(html);

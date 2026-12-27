@@ -73,6 +73,11 @@ test("spaceTool maps every action to the expected HTTP method, path, and body", 
 	expect(calls.at(-1)?.init?.method).toBe("POST");
 	expect(JSON.parse(String(calls.at(-1)?.init?.body))).toEqual({ snapId: "snap-1" });
 
+	await tool.execute("7b", { action: "add_asset", id: "board", url: "https://example.com/photo.jpg", name: "photo.jpg" });
+	expect(calls.at(-1)?.path).toBe("/api/spaces/board/assets");
+	expect(calls.at(-1)?.init?.method).toBe("POST");
+	expect(JSON.parse(String(calls.at(-1)?.init?.body))).toEqual({ url: "https://example.com/photo.jpg", name: "photo.jpg" });
+
 	await tool.execute("8", { action: "delete", id: "board" });
 	expect(calls.at(-1)?.path).toBe("/api/spaces/board");
 	expect(calls.at(-1)?.init?.method).toBe("DELETE");

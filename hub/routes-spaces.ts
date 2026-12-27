@@ -17,7 +17,8 @@ import {
 } from "./spaces-actions.ts";
 import { parseMarkdownToReport } from "./spaces-arch-report.ts";
 import { ARCHETYPE_CATALOG, isSpaceArchetype, renderArchetypeSpace, STUDIO_KIT_SPEC, type SpaceArchetype } from "./spaces-archetypes.ts";
-import { resolveSpaceAsset, saveSpaceAsset } from "./spaces-assets.ts";
+import { importSpaceAssetFromUrl, resolveSpaceAsset, saveSpaceAsset } from "./spaces-assets.ts";
+import { fetchSpaceExternalData } from "./spaces-fetch.ts";
 import { gatherSpaceContext } from "./spaces-context.ts";
 import { convergeSignalDetailed, resolvePendingConverge, type ConvergeHit, type ConvergeSignal } from "./spaces-converge.ts";
 import { broadcastSpaceChanged, broadcastSpaceState } from "./spaces-refresh.ts";
@@ -375,20 +376,21 @@ async function handleFromReport(req: Request, deps: SpaceRouteDeps): Promise<Res
 async function handleAssetUpload(req: Request, id: string, deps: SpaceRouteDeps): Promise<Response> {
 	if (!canEditSpace(deps.dataDir, id)) return json({ error: "보기 전용 공유 스페이스예요" }, 403);
 	const ct = (req.headers.get("content-type") ?? "").toLowerCase();
-	let name = "asset.png", mime: string | undefined, bytes: Uint8Array;
 	if (ct.includes("multipart/form-data")) {
 		const entry = (await req.formData()).get("file");
 		if (!(entry instanceof File)) throw new SpaceError("file 필드가 필요해요", 400);
-		name = entry.name || "asset.png"; mime = entry.type || undefined; bytes = new Uint8Array(await entry.arrayBuffer());
-	} else {
-		const b = await body(req);
-		name = typeof b.name === "string" && b.name.trim() ? b.name.trim() : "asset.png";
-		mime = typeof b.mime === "string" ? b.mime : undefined;
-		const b64 = typeof b.dataBase64 === "string" ? b.dataBase64 : "";
-		if (!b64) throw new SpaceError("이미지 데이터가 비어 있어요", 400);
-		bytes = new Uint8Array(Buffer.from(b64, "base64"));
+		const bytes = new Uint8Array(await entry.arrayBuffer());
+		const asset = await withSpaceLock(deps.dataDir, id, () => saveSpaceAsset(deps.dataDir, id, { name: entry.name || "asset.png", bytes, mime: entry.type || undefined }));
+		return json({ ok: true, asset }, 201);
 	}
-	const asset = await withSpaceLock(deps.dataDir, id, () => saveSpaceAsset(deps.dataDir, id, { name, bytes, mime }));
+	const b = await body(req);
+	if (typeof b.url === "string" && b.url.trim()) {
+		const asset = await withSpaceLock(deps.dataDir, id, () => importSpaceAssetFromUrl(deps.dataDir, id, { url: b.url.trim(), name: typeof b.name === "string" ? b.name : undefined }));
+		return json({ ok: true, asset }, 201);
+	}
+	const b64 = typeof b.dataBase64 === "string" ? b.dataBase64 : "";
+	if (!b64) throw new SpaceError("이미지 데이터 또는 url이 필요해요", 400);
+	const asset = await withSpaceLock(deps.dataDir, id, () => saveSpaceAsset(deps.dataDir, id, { name: typeof b.name === "string" && b.name.trim() ? b.name.trim() : "asset.png", bytes: new Uint8Array(Buffer.from(b64, "base64")), mime: typeof b.mime === "string" ? b.mime : undefined }));
 	return json({ ok: true, asset }, 201);
 }
 
@@ -443,7 +445,7 @@ async function handleSpaceSubRoute(
 		return json(res);
 	}
 
-	const subMatch = /^\/api\/spaces\/([^/]+)(?:\/(state|history|rollback|undo|sharing|share|activity|assets|verify|action))?$/.exec(p);
+	const subMatch = /^\/api\/spaces\/([^/]+)(?:\/(state|history|rollback|undo|sharing|share|activity|assets|verify|action|fetch))?$/.exec(p);
 	if (!subMatch) return undefined;
 	const id = decodeId(subMatch[1]!), sub = subMatch[2], authorKind = serverAuthorKind(deps);
 
@@ -608,18 +610,16 @@ async function handleSpaceSubRoute(
 	}
 
 	if (sub === "assets" && method === "POST") return await handleAssetUpload(req, id, deps);
-
+	if (sub === "fetch" && method === "POST") {
+		const b = await body(req);
+		return json(await fetchSpaceExternalData(deps.dataDir, id, { url: String(b.url ?? ""), accept: typeof b.accept === "string" ? b.accept : undefined, timeoutMs: typeof b.timeoutMs === "number" ? b.timeoutMs : undefined }));
+	}
 	if (sub === "verify" && method === "POST") {
 		const space = getSpace(deps.dataDir, id);
 		if (!space) return json({ error: "스페이스를 찾지 못했어요" }, 404);
 		const b = await body(req).catch(() => ({} as Record<string, unknown>));
 		const staticRes = verifySpaceHtml(space.html, space.state.data);
-		const visualRes = b.visual !== false
-			? await verifySpaceVisual(deps.dataDir, id, {
-				theme: typeof b.theme === "string" ? b.theme : undefined,
-				timeoutMs: typeof b.timeoutMs === "number" ? b.timeoutMs : undefined,
-			})
-			: undefined;
+		const visualRes = b.visual !== false ? await verifySpaceVisual(deps.dataDir, id, { theme: typeof b.theme === "string" ? b.theme : undefined, timeoutMs: typeof b.timeoutMs === "number" ? b.timeoutMs : undefined }) : undefined;
 		return json({ ok: staticRes.ok && (!visualRes || visualRes.ok), static: staticRes, ...(visualRes ? { visual: visualRes } : {}) });
 	}
 

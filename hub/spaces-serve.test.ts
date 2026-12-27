@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSpace } from "./spaces.ts";
-import { buildSpaceCsp, injectSpaceBridge, serveSpace, SPACE_CSP } from "./spaces-serve.ts";
+import { importSpaceAssetFromUrl } from "./spaces-assets.ts";
+import { buildSpaceCsp, injectSpaceBridge, serveSpace, SPACE_CSP, SPACE_FONT_CDN } from "./spaces-serve.ts";
 import { verifySpaceHtml } from "./spaces-verify.ts";
 
 let dir = "";
@@ -21,6 +22,7 @@ test("SPACE_CSP and buildSpaceCsp enforce opaque sandbox, allow-forms, base-uri,
 	expect(SPACE_CSP).toContain("base-uri 'none'");
 	expect(SPACE_CSP).not.toContain("allow-same-origin");
 	expect(SPACE_CSP).toContain("connect-src 'none'");
+	expect(SPACE_CSP).toContain(`font-src data: ${SPACE_FONT_CDN}`);
 	expect(SPACE_CSP).toContain("frame-ancestors 'self'");
 	expect(SPACE_CSP).toContain("form-action 'none'");
 
@@ -41,6 +43,8 @@ test("injectSpaceBridge injects early after <head> before page scripts, seals do
 	expect(withHead).toContain('"my-app"');
 	expect(withHead).toContain('kind:"ready"');
 	expect(withHead).toContain("loadImage:loadImage");
+	expect(withHead).toContain("fetchData:fetchData");
+	expect(withHead).toContain("openUrl:openUrl");
 	expect(withHead).toContain("runAction:runAction");
 	expect(withHead).toContain("dotz-space:action");
 	expect(withHead).toContain("dotz-space:action-result");
@@ -114,6 +118,11 @@ test("serveSpace serves HTML with CSP, ETag/304, pick=1, print=1, HEAD, and 404"
 test("injectSpaceBridge handles Stitch v2 kit, editorial/deck kits, strict data-dotz-nokit, and theme param", async () => {
 	const html = injectSpaceBridge("<!doctype html><html><head><title>Kit</title></head><body><p>data-dotz-nokit in body text</p></body></html>", "kit-app", { theme: "dark" });
 	expect(html).toContain("<style data-dotz-kit>");
+	expect(html).toContain("@font-face");
+	expect(html).toContain("--dz-bg:#f2f4f6");
+	expect(html).toContain("--dz-bg:#111113");
+	expect(html).toContain("<style data-dotz-kit-studio>");
+	expect(html).toContain("window.dotzStudio=Object.freeze");
 	expect(html).toContain("#2762d4");
 	expect(html).toContain("prefers-reduced-motion");
 	expect(html).toContain('document.documentElement.dataset.theme="dark"');
@@ -131,6 +140,7 @@ test("injectSpaceBridge handles Stitch v2 kit, editorial/deck kits, strict data-
 
 	const deck = injectSpaceBridge('<!doctype html><html data-dotz-kit="deck"><head></head><body>slides</body></html>', "deck-app");
 	expect(deck).toContain("<style data-dotz-kit-deck>");
+	expect(deck).not.toContain("<style data-dotz-kit-studio>");
 	expect(deck).toContain("13.333in 7.5in");
 
 	const studio = injectSpaceBridge('<!doctype html><html data-dotz-kit="studio"><head></head><body>app</body></html>', "studio-app");
@@ -178,4 +188,28 @@ test("injectSpaceBridge ignores <head> inside HTML comments and injects after re
 	expect(realHeadIdx).toBeGreaterThan(commentEnd);
 	expect(bridgeIdx).toBeGreaterThan(realHeadIdx);
 	expect(out.slice(0, commentEnd + 3)).toBe("<!-- fake <head> inside comment -->");
+});
+
+test("importSpaceAssetFromUrl blocks private/loopback URLs by default and imports valid remote images safely", async () => {
+	createSpace(dir, { id: "img-sp", title: "Images", html: "<!doctype html><html><head></head><body>ok</body></html>" });
+	await expect(importSpaceAssetFromUrl(dir, "img-sp", { url: "http://127.0.0.1:9999/secret.png" })).rejects.toThrow();
+
+	const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+	const imgServer = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: () => new Response(pngBytes, { headers: { "content-type": "image/png" } }),
+	});
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	try {
+		const saved = await importSpaceAssetFromUrl(dir, "img-sp", { url: `http://127.0.0.1:${imgServer.port}/photo.png` });
+		expect(saved.ref.startsWith("asset:")).toBe(true);
+		expect(saved.mime).toBe("image/png");
+		expect(saved.bytes).toBe(pngBytes.byteLength);
+	} finally {
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+		imgServer.stop(true);
+	}
 });

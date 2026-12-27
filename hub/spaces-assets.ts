@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { writeAtomic } from "./atomic.ts";
+import { assertSafeRemoteOrigin } from "./net-contacts.ts";
 import { getSpace, SPACE_ID_RE, SpaceError, SPACES_DIR } from "./spaces.ts";
 
 export const SPACE_ASSET_MAX_BYTES = 10 * 1024 * 1024;
@@ -52,6 +53,51 @@ function sanitizeAssetName(rawName: string, mime?: string): { safe: string; mime
 	const rawStem = base.slice(0, base.length - extname(base).length);
 	const cleanStem = rawStem.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._-]+|[._-]+$/g, "").slice(0, 64) || "asset";
 	return { safe: `${cleanStem}${ext}`, mime: resolvedMime };
+}
+
+export async function importSpaceAssetFromUrl(
+	dataDir: string,
+	spaceId: string,
+	input: { url: string; name?: string; timeoutMs?: number },
+): Promise<SpaceAssetInfo> {
+	if (!SPACE_ID_RE.test(spaceId) || !getSpace(dataDir, spaceId)) {
+		throw new SpaceError("스페이스를 찾지 못했어요", 404);
+	}
+	let current = String(input.url || "").trim();
+	if (!current || !/^https?:\/\//i.test(current)) {
+		throw new SpaceError("가져올 이미지 URL(http/https)이 올바르지 않아요", 400);
+	}
+	const timeoutMs = Math.max(2_000, Math.min(input.timeoutMs ?? 15_000, 30_000));
+	let res: Response | undefined;
+	for (let hops = 0; hops < 4; hops++) {
+		try {
+			await assertSafeRemoteOrigin(current);
+		} catch (err) {
+			throw new SpaceError(err instanceof Error ? err.message : "허용되지 않은 이미지 주소예요", 400);
+		}
+		res = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+		if (res.status >= 300 && res.status < 400) {
+			const loc = res.headers.get("location")?.trim();
+			if (!loc) throw new SpaceError("이미지 리다이렉트 대상이 비어 있어요", 502);
+			current = new URL(loc, current).toString();
+			continue;
+		}
+		break;
+	}
+	if (!res || !res.ok) {
+		throw new SpaceError(`외부 이미지를 가져오지 못했어요 (HTTP ${res?.status ?? 0})`, 502);
+	}
+	const mime = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+	if (!MIME_TO_EXT[mime]) {
+		throw new SpaceError("이미지 파일(PNG, JPG, WEBP, GIF, SVG)만 가져올 수 있어요", 415);
+	}
+	const cl = Number(res.headers.get("content-length") ?? "0");
+	if (Number.isFinite(cl) && cl > SPACE_ASSET_MAX_BYTES) {
+		throw new SpaceError("이미지 크기가 최대 용량(10MB)을 넘었어요", 413);
+	}
+	const buf = new Uint8Array(await res.arrayBuffer());
+	const urlName = (() => { try { return basename(new URL(current).pathname) || "image"; } catch { return "image"; } })();
+	return saveSpaceAsset(dataDir, spaceId, { name: input.name?.trim() || urlName, bytes: buf, mime });
 }
 
 export function saveSpaceAsset(

@@ -14,7 +14,8 @@ type SpaceToolAction =
 	| "archetypes"
 	| "gather_context"
 	| "verify"
-	| "from_report";
+	| "from_report"
+	| "add_asset";
 
 type SpaceToolArchetype = "tracker" | "planner" | "compare" | "research" | "dashboard" | "report" | "deck";
 
@@ -50,19 +51,23 @@ type SpaceToolParams = {
 	visual?: boolean;
 	theme?: string;
 	timeoutMs?: number;
+	url?: string;
+	name?: string;
+	mime?: string;
+	dataBase64?: string;
 };
 
 const SPACE_DESCRIPTION =
-	'dotz Spaces: smart_create, patch_state, undo, or .dz-* + data-dotz-kit="studio" (window.dotzSpace); reply [space:<id>].';
+	'dotz Spaces: smart_create, create/update (auto .dz-* + studio kit; window.dotzSpace has fetchData(url) via refresh.allowedHosts, openUrl(url), loadImage, renderChart, runAction), add_asset(url), patch_state, undo; reply [space:<id>].';
 
 const CONTROL_KEYS = new Set([
 	"action", "id", "prompt", "gatherContext", "title", "description", "icon", "html", "markdown", "path",
 	"archetype", "query", "target", "pinned", "state", "set", "patch", "replace", "unset",
 	"appendItem", "upsertItem", "removeItem", "toggleItem", "baseRev", "snapId", "reason", "refresh",
-	"includeHtml", "visual", "theme", "timeoutMs", "data",
+	"includeHtml", "visual", "theme", "timeoutMs", "data", "url", "name", "mime", "dataBase64",
 ]);
 
-const ID_ACTIONS = new Set(["get", "update", "patch_state", "undo", "history", "rollback", "delete"]);
+const ID_ACTIONS = new Set(["get", "update", "patch_state", "undo", "history", "rollback", "delete", "add_asset"]);
 
 const DEFAULT_OUT_CAP = 6000;
 const GET_HTML_CAP = 64_000;
@@ -205,6 +210,7 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 				"gather_context",
 				"verify",
 				"from_report",
+				"add_asset",
 			]),
 			id: z.string().optional(),
 			prompt: z.string().optional(),
@@ -236,6 +242,10 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 			visual: z.boolean().optional(),
 			theme: z.string().optional(),
 			timeoutMs: z.number().optional(),
+			url: z.string().optional(),
+			name: z.string().optional(),
+			mime: z.string().optional(),
+			dataBase64: z.string().optional(),
 			data: z.record(z.string(), anyVal).optional(),
 		}),
 		async execute(_id: string, raw: SpaceToolParams & { data?: Record<string, unknown> }, signal?: AbortSignal) {
@@ -373,6 +383,10 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 				}
 				if (p.action === "rollback") {
 					return formatOut(await call(`/api/spaces/${enc}/rollback`, { method: "POST", body: JSON.stringify({ snapId: p.snapId }), ...(opt ?? {}) }));
+				}
+				if (p.action === "add_asset") {
+					const payload = pickDefined({ url: p.url, name: p.name, mime: p.mime, dataBase64: p.dataBase64 });
+					return formatOut(await call(`/api/spaces/${enc}/assets`, { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
 				}
 				return formatOut(await call(`/api/spaces/${enc}`, { method: "DELETE", ...(opt ?? {}) }));
 			} catch (err) {
