@@ -477,7 +477,7 @@ describe("network UI E2E in headless WebView", () => {
 			);
 			expect(onboardDesktop).toEqual({
 				hasCard: true,
-				steps: 3,
+				steps: 2,
 				hasAutoBtn: true,
 				hasQrBtn: true,
 				hasPasteBtn: true,
@@ -508,7 +508,7 @@ describe("network UI E2E in headless WebView", () => {
 					cardFits: card.getBoundingClientRect().right <= window.innerWidth + 1,
 				};`,
 			);
-			expect(onboardMobile).toEqual({ steps: 3, docOverflow: false, viewOverflow: false, cardFits: true });
+			expect(onboardMobile).toEqual({ steps: 2, docOverflow: false, viewOverflow: false, cardFits: true });
 
 			await v.evaluate(`(document.querySelector('[data-net-act="profile"]').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-card="1"]')`);

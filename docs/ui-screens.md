@@ -175,11 +175,10 @@ flowchart LR
   subgraph a_spaces["spaces"]
     c_spaces(["spaces code"])
     o_spaces_ask["ask (3)"]
-    o_spaces_dialog["dialog (6)"]
+    o_spaces_dialog["dialog (5)"]
     o_spaces_float["float (1)"]
     o_spaces_menu["menu (1)"]
-    o_spaces_select["select (1)"]
-    o_spaces_toast["toast (48)"]
+    o_spaces_toast["toast (45)"]
   end
   s_any["(computed screen)"]
   c_boot -->|"go (1)"| s_any

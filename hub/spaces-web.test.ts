@@ -193,10 +193,10 @@ describe("spaces bundle & parser", () => {
 		const spJs = chunkBundle("spaces", "js");
 		const spCss = chunkBundle("spaces", "css");
 		expect(spJs?.text).toContain("spaceSideOpen");
-		expect(spJs?.text).toContain("spArchCreate");
+		expect(spJs?.text).toContain("spCreateSubmit");
 		expect(spJs?.text).toContain("spShareDialog");
 		expect(spJs?.text).toContain("spActivityDialog");
-		expect(spCss?.text).toContain(".sp-archs");
+		expect(spCss?.text).toContain(".sp-create");
 		expect(spCss?.text).toContain(".sp-sh-box");
 	});
 
@@ -276,7 +276,7 @@ describe("spaces muse ux in headless WebView", () => {
 		await waitOn(v, `document.querySelector("#canvas").hidden && spSideMeta().id === ""`);
 
 		await v.evaluate(`(go("spaces"), 0)`);
-		await waitOn(v, `current === "spaces" && document.querySelectorAll("#v-spaces .sp-fu-row").length > 0 && document.querySelectorAll("#v-spaces .sp-archs .chip").length === 7`);
+		await waitOn(v, `current === "spaces" && document.querySelectorAll("#v-spaces .sp-fu-row").length > 0 && document.querySelectorAll("#v-spaces .sp-filters .chip").length === 3`);
 		const listInfo = await get<{ followups: number; archs: number; filters: string[] }>(
 			v,
 			`return {
@@ -285,7 +285,7 @@ describe("spaces muse ux in headless WebView", () => {
 				filters: [...document.querySelectorAll("#v-spaces .sp-filters .chip")].map(b => b.getAttribute("data-sp-filter")),
 			};`,
 		);
-		expect(listInfo).toEqual({ followups: 1, archs: 7, filters: ["all", "mine", "shared", "pinned"] });
+		expect(listInfo).toEqual({ followups: 1, archs: 0, filters: ["all", "pinned", "shared"] });
 
 		await v.evaluate(`(go("space", "tokyo-trip"), 0)`);
 		await waitOn(v, `current === "space" && !!document.querySelector('#v-space [data-sp-act="share"]')`);
@@ -321,21 +321,12 @@ describe("spaces muse ux in headless WebView", () => {
 
 		await v.evaluate(`(go("spaces"), 0)`);
 		await waitOn(v, `current === "spaces" && !!document.querySelector("#v-spaces .sp-create-in")`);
-		const autoPill = await get<{ visible: boolean; text: string; arch: string; hiddenWhenChipOn: boolean }>(
-			v,
-			`const inp = document.querySelector("#v-spaces .sp-create-in");
-			const pill = document.querySelector("#v-spaces .sp-auto-pill");
+		await v.evaluate(`(() => {
+			const inp = document.querySelector("#v-spaces .sp-create-in");
 			inp.value = "맥북 프로 280만원 vs 씽크패드 240만원 비교표";
 			inp.dispatchEvent(new Event("input", { bubbles: true }));
-			const visible = !pill.hidden;
-			const text = pill.textContent || "";
-			const arch = pill.dataset.spAuto || "";
-			document.querySelector('#v-spaces .sp-archs .chip[data-sp-arch="tracker"]').click();
-			const hiddenWhenChipOn = !!pill.hidden;
-			document.querySelector('#v-spaces .sp-archs .chip[data-sp-arch="tracker"]').click();
-			return { visible, text, arch, hiddenWhenChipOn };`,
-		);
-		expect(autoPill).toEqual({ visible: true, text: "자동: 비교표", arch: "compare", hiddenWhenChipOn: true });
+		})()`);
+		expect(await get<boolean>(v, `return !document.querySelector("#v-spaces .sp-auto-pill") && !document.querySelector("#v-spaces .sp-archs");`)).toBe(true);
 
 		sentMessages.length = 0;
 		await v.evaluate(`(document.querySelector("#v-spaces .sp-create .sp-create-btn").click(), 0)`);

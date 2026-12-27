@@ -303,7 +303,6 @@ function netOnboardingCard() {
           ),
         ),
       ),
-      el("li", { class: "net-ob-step", "data-net-step": "3" }, el("span", { class: "net-ob-num", "aria-hidden": "true", text: "3" }), el("div", { class: "net-ob-body" }, el("div", { class: "hd", text: TX("network.onboard.s3_title") }), el("div", { class: "sup", text: TX("network.onboard.s3_desc") }))),
     ),
   );
 }
@@ -347,6 +346,7 @@ function netPendingInRow(c) {
 function netActiveContactRow(c) {
   const st = netContactStatusMeta(c.status);
   const scopes = netScopeLabels(c.policy);
+  const scopeText = scopes.length ? scopes.join(" \u00B7 ") : TX("network.scope.none");
   return el(
     "div",
     { class: "li net-crow", "data-contact-id": c.userId },
@@ -362,14 +362,7 @@ function netActiveContactRow(c) {
         el("span", { class: "tag", text: netPresetLabel(c.policy && c.policy.preset) }),
         c.verified ? el("span", { class: "tag ok", text: TX("network.safety.verified_badge") }) : null,
       ),
-      netSafetyLine(c),
-      el(
-        "div",
-        { class: "net-scopes" },
-        ...(scopes.length
-          ? scopes.map(s => el("span", { class: "net-scope-pill", text: s }))
-          : [el("span", { class: "sup", text: TX("network.scope.none") })]),
-      ),
+      el("div", { class: "sup net-scopes-line", text: scopeText }),
     ),
     liEnd(
       el("button", {
@@ -407,7 +400,6 @@ function netOtherContactRow(c) {
         el("span", { class: "hd", text: c.displayName }),
         el("span", { class: `tag ${st.tag}`, text: st.label }),
       ),
-      netSafetyLine(c),
     ),
     liEnd(
       isBlocked
@@ -476,7 +468,7 @@ function netThreadRow(t) {
         "div",
         { class: "heads" },
         el("span", { class: "hd net-trow-name", text: t.contactName || t.contactId }),
-        el("span", { class: "sup net-trow-turns", text: TX("network.thread.turns", { n: Number(t.autoTurns || 0) }) }),
+        Number(t.autoTurns || 0) > 0 ? el("span", { class: "sup net-trow-turns", text: TX("network.thread.turns", { n: Number(t.autoTurns) }) }) : null,
       ),
       el("div", { class: "sup net-trow-topic", text: t.topic }),
     ),
@@ -501,7 +493,7 @@ function netEntryNode(entry) {
     el(
       "div",
       { class: "net-msg-meta" },
-      el("span", { class: "net-msg-who", text: `${who} · ${netEntryRoleLabel(role)}` }),
+      el("span", { class: "net-msg-who", text: who }),
       tm ? el("span", { class: "sup", text: tm }) : null,
     ),
     el("div", { class: "net-msg-body", text: entry.text }),

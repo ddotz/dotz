@@ -5,7 +5,6 @@ const SP = {
   fail: false,
   filter: "all",
   view: "grid",
-  arch: "",
   cur: "",
   detail: null,
   detailFail: false,
@@ -16,8 +15,6 @@ const SP = {
   nonce: 0,
   pickNonce: "",
 };
-
-const SP_ARCH_ORDER = ["tracker", "planner", "compare", "research", "dashboard", "report", "deck"];
 
 const spIcon = s => icon(typeof spArchIcon === "function" ? spArchIcon(s) : typeof s === "string" && ICONS[s] ? s : "spaces");
 
@@ -108,50 +105,9 @@ async function spListLoad() {
   if (current === "spaces") spRenderList();
 }
 
-const SP_GUESS_RULES = [
-  ["compare", /\b(?:vs\.?|versus|compare|comparison|pros\s*(?:and|&|\/)\s*cons)\b|\uBE44\uAD50|\uB300\uBE44|\uC7A5\uB2E8\uC810|\uD6C4\uBCF4|\uC635\uC158|\uACAC\uC801/i],
-  ["deck", /\b(?:pptx?|deck|slides?|pitch\s*deck|presentation|keynote)\b|\uD53C\uCE58\uB371|\uD53C\uCE58\s*\uB371|\uC2AC\uB77C\uC774\uB4DC|\uBC1C\uD45C|\uD504\uB808\uC820\uD14C\uC774\uC158|\uC7A5\uD45C|\uD0A4\uB178\uD2B8/i],
-  ["report", /\b(?:report|whitepaper|postmortem|brief|memo)\b|\uBCF4\uACE0\uC11C|\uB9AC\uD3EC\uD2B8|\uAE30\uD68D\uC11C|\uC81C\uC548\uC11C|\uBC31\uC11C|\uBD84\uC11D\s*\uBCF4\uACE0|\uC131\uACFC\s*\uBCF4\uACE0/i],
-  ["planner", /\b(?:day\s*\d+|itinerary|planner|schedule|timetable|trip\s+plan)\b|\d+\s*\uBC15\s*\d+\s*\uC77C|\d+\s*\uC77C\uCC28|\uC5EC\uD589|\uC77C\uC815\uD45C|\uACC4\uD68D\uD45C|\uD50C\uB798\uB108|\uD0C0\uC784\uD14C\uC774\uBE14|\uC2DC\uAC04\uD45C|\uC2A4\uCF00\uC904|\uB3D9\uC120/i],
-  ["dashboard", /\b(?:kpi|dashboard|metrics?|status\s*board)\b|(?:->|\u2192)\s*[+-]?\d|\uB300\uC2DC\uBCF4\uB4DC|\uD604\uD669\uD310|\uBAA8\uB2C8\uD130\uB9C1|\uD604\uD669|\uC9C0\uD45C|\uAC00\uB3D9\uB960|\uC5D0\uB7EC\uC728/i],
-  ["research", /https?:\/\/|\b(?:research|bookmarks?|references?|reading\s*list|papers?)\b|\uB9AC\uC11C\uCE58|\uB17C\uBB38|\uB9C1\uD06C\s*\uBAA8\uC74C|\uC790\uB8CC\s*\uBAA8\uC74C|\uCC38\uACE0\s*\uC790\uB8CC|\uBD81\uB9C8\uD06C|\uB808\uD37C\uB7F0\uC2A4|\uC544\uCE74\uC774\uBE0C|\uC790\uB8CC\s*\uC870\uC0AC/i],
-  ["tracker", /\b(?:checklist|todo|to-do|tracker|packing\s*list|habit)\b|\uCCB4\uD06C\uB9AC\uC2A4\uD2B8|\uC900\uBE44\uBB3C|\uD560\s*\uC77C|\uD560\uC77C|\uD22C\uB450|\uD2B8\uB798\uCEE4|\uBC84\uD0B7\uB9AC\uC2A4\uD2B8|\uC2B5\uAD00/i],
-];
-
-function spGuessArchetype(text) {
-  const s = String(text || "").trim();
-  if (s.length < 2) return "";
-  for (const [arch, re] of SP_GUESS_RULES) {
-    if (re.test(s)) return arch;
-  }
-  return "";
-}
-
-function spPaintAutoPill(rootEl) {
-  const root = rootEl || spListRoot();
-  if (!root) return;
-  const inp = $(".sp-create-in", root);
-  const pill = $(".sp-auto-pill", root);
-  if (!pill) return;
-  const guessed = SP.arch ? "" : spGuessArchetype(inp ? inp.value : "");
-  if (!guessed) {
-    pill.hidden = true;
-    delete pill.dataset.spAuto;
-    return;
-  }
-  pill.textContent = TX("spaces.create.auto_pill", { arch: spArchLabel(guessed) });
-  pill.dataset.spAuto = guessed;
-  pill.hidden = false;
-}
-
 function spPaintToggles(rootEl) {
   const root = rootEl || spListRoot();
   if (!root) return;
-  for (const btn of root.querySelectorAll(".sp-archs .chip[data-sp-arch]")) {
-    const on = btn.dataset.spArch === SP.arch;
-    btn.classList.toggle("on", on);
-    btn.setAttribute("aria-pressed", String(on));
-  }
   for (const btn of root.querySelectorAll(".sp-filters .chip[data-sp-filter]")) {
     const on = btn.dataset.spFilter === SP.filter;
     btn.classList.toggle("on", on);
@@ -170,24 +126,18 @@ async function spCreateSubmit(ev) {
   const inp = $(".sp-create-in", form);
   const btn = $(".sp-create-btn", form);
   const req = inp ? inp.value.trim() : "";
-  const chosenArch = SP.arch;
-  if (!req && !chosenArch) {
+  if (!req) {
     if (inp) inp.focus();
     return;
   }
   const reqTarget = typeof target === "string" && target ? target : MAIN;
-  const promptText = req || (typeof spArchLabel === "function" ? spArchLabel(chosenArch) : chosenArch);
   await busy(btn, async () => {
     const r = await api("/api/spaces/smart-create", "POST", {
-      prompt: promptText,
-      ...(chosenArch ? { archetype: chosenArch } : {}),
+      prompt: req,
       target: reqTarget,
       gatherContext: true,
     });
     if (inp) inp.value = "";
-    SP.arch = "";
-    spPaintToggles();
-    spPaintAutoPill();
     const meta = (r && r.space && r.space.meta) || (r && r.meta);
     if (meta && meta.id) {
       SP.items = [meta, ...SP.items.filter(item => item.id !== meta.id)];
@@ -195,30 +145,21 @@ async function spCreateSubmit(ev) {
       spListLoad();
       if (!narrowChat() && typeof spaceSideOpen === "function") spaceSideOpen(meta.id);
       else go("space", meta.id);
-      const arch = meta.archetype || (r && r.inferred && r.inferred.archetype) || chosenArch || "tracker";
+      const arch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
       const archLabel = typeof spArchLabel === "function" ? spArchLabel(arch) : arch;
-      if (req && r && r.needsEnrichment === true) {
+      if (r && r.needsEnrichment === true) {
         const fillPrompt = TX("spaces.create.fill_prompt", { title: meta.title, id: meta.id, arch: archLabel, req });
         api("/api/message", "POST", spMessageBody(fillPrompt, reqTarget)).catch(e => {
           toast((e && e.message) || TX("spaces.sync_failed"), true);
         });
         toast(TX("spaces.create.shell_ready"));
-      } else if (req && r && r.seededCount > 0) {
+      } else if (r && r.seededCount > 0) {
         toast(TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }));
       } else {
         toast(TX("spaces.create.arch_ready", { title: meta.title }));
       }
     }
   });
-}
-
-function spArchCreate(arch) {
-  SP.arch = SP.arch === arch ? "" : arch;
-  spPaintToggles();
-  spPaintAutoPill();
-  const root = spListRoot();
-  const inp = root ? $(".sp-create-in", root) : null;
-  if (inp) inp.focus({ preventScroll: true });
 }
 
 function spShareTag(s) {
@@ -260,7 +201,6 @@ function spListRow(s) {
   const shTag = spShareTag(s);
   const pendTag = s.pendingConvergeCount > 0 ? el("span", { class: "tag pri", text: TX("spaces.converge.card_pending", { count: s.pendingConvergeCount }) }) : null;
   const archAttr = s.archetype ? { "data-arch": s.archetype } : {};
-  const archTag = s.archetype ? el("span", { class: "tag", text: spArchLabel(s.archetype) }) : null;
   const pinTag = s.pinned ? el("span", { class: "tag pri", text: TX("spaces.pinned_tag") }) : null;
   const whenEl = when ? el("span", { class: "sup sp-when", title: kstStamp(stamp), text: when }) : null;
   const open = () => go("space", s.id);
@@ -269,7 +209,7 @@ function spListRow(s) {
     return el(
       "button",
       { class: "sp-card", type: "button", "data-space-id": s.id, onclick: open },
-      el("div", { class: "sp-card-top" }, el("div", { class: "sp-card-lead" }, el("span", { class: "sp-card-ic", "aria-hidden": "true", ...archAttr }, spIcon(s)), archTag, pinTag, shTag, pendTag), whenEl),
+      el("div", { class: "sp-card-top" }, el("div", { class: "sp-card-lead" }, el("span", { class: "sp-card-ic", "aria-hidden": "true", ...archAttr }, spIcon(s)), pinTag, shTag, pendTag), whenEl),
       el("div", { class: "sp-card-body" }, el("div", { class: "sp-card-title", text: s.title }), sub ? el("div", { class: "sp-card-sub", text: sub }) : null),
       spCardMetaNode(s),
     );
@@ -279,7 +219,7 @@ function spListRow(s) {
     "button",
     { class: "li tap sp-row", type: "button", "data-space-id": s.id, onclick: open },
     el("span", { class: "lead sp-av", "aria-hidden": "true", ...archAttr }, spIcon(s)),
-    el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd sp-row-title", text: s.title }), archTag, pinTag, shTag, pendTag), metaText ? el("div", { class: "sup sp-row-desc", text: metaText }) : null),
+    el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd sp-row-title", text: s.title }), pinTag, shTag, pendTag), metaText ? el("div", { class: "sup sp-row-desc", text: metaText }) : null),
     el("span", { class: "li-end sp-row-end" }, whenEl, icon("chev", "sp-chev")),
   );
 }
@@ -298,24 +238,17 @@ function spEnsureListShell(root) {
     el(
       "div",
       { class: "sp-create-box" },
-      el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off", oninput: () => spPaintAutoPill(root) }),
-      el("span", { class: "tag sp-auto-pill", hidden: true }),
+      el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }),
     ),
     el("button", { class: "btn fill sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
-  );
-  const archs = el(
-    "div",
-    { class: "chips sp-archs", role: "group", "aria-label": TX("spaces.arch.label") },
-    ...SP_ARCH_ORDER.map(k => el("button", { type: "button", class: "chip", "data-sp-arch": k, "aria-pressed": "false", onclick: () => spArchCreate(k) }, spIcon(k), el("span", { text: typeof spArchLabel === "function" ? spArchLabel(k) : k }))),
   );
   const chips = el(
     "div",
     { class: "chips sp-filters", role: "tablist" },
     ...[
       ["all", TX("spaces.filter.all")],
-      ["mine", TX("spaces.filter.mine")],
-      ["shared", TX("spaces.filter.shared")],
       ["pinned", TX("spaces.filter.pinned")],
+      ["shared", TX("spaces.filter.shared")],
     ].map(([k, label]) => el("button", { type: "button", role: "tab", class: "chip", "aria-selected": "false", "data-sp-filter": k, text: label, onclick: () => { SP.filter = k; spRenderList(); } })),
   );
   const viewTog = el(
@@ -334,11 +267,10 @@ function spEnsureListShell(root) {
       "div",
       { class: "sp-bar-end" },
       viewTog,
-      el("button", { type: "button", class: "btn tonal sm sp-prefs-btn", "data-sp-prefs": "1", onclick: () => { if (typeof spPrefsDialog === "function") spPrefsDialog(); } }, icon("settings"), el("span", { text: TX("spaces.prefs.btn") })),
       el("button", { type: "button", class: "btn tonal sm sp-net-btn", onclick: () => go("network") }, icon("network"), el("span", { text: TX("spaces.network_btn") })),
     ),
   );
-  const shell = el("div", { class: "sp-shell" }, fuWrap, form, archs, bar, el("div", { class: "sp-list-body" }));
+  const shell = el("div", { class: "sp-shell" }, fuWrap, form, bar, el("div", { class: "sp-list-body" }));
   clear(root).append(shell);
   return shell;
 }
@@ -369,11 +301,9 @@ function spRenderList() {
     const filtered =
       SP.filter === "pinned"
         ? SP.items.filter(s => s.pinned)
-        : SP.filter === "mine"
-          ? SP.items.filter(s => !s.shared || s.shared.role === "owner")
-          : SP.filter === "shared"
-            ? SP.items.filter(s => !!s.shared)
-            : SP.items;
+        : SP.filter === "shared"
+          ? SP.items.filter(s => !!s.shared)
+          : SP.items;
     if (!filtered.length) {
       nodes.push(
         SP.filter === "pinned"
