@@ -334,3 +334,43 @@ test("parseInviteCode extracts codes from URLs, encoded hashes, and pasted chat 
 		rmSync(dirB, { recursive: true, force: true });
 	}
 });
+
+test("permanent invite (ttlHours: 0) never expires by time, stays single-use, and survives invite pruning", () => {
+	const dirA = makeTempDir();
+	const dirB = makeTempDir();
+	const prevWebBase = webBase();
+	try {
+		setWebBase(undefined);
+		loadOrCreateIdentity(dirA, "Alice");
+		loadOrCreateIdentity(dirB, "Bob");
+		const now = 1_750_000_000_000;
+		const { code, invite } = createInvite(dirA, { ttlHours: 0, note: "영구 초대", now });
+		expect(invite.expiresAt).toBe("");
+
+		// Create another timed invite years later to ensure pruning keeps the permanent invite intact
+		const tenYearsLater = now + 10 * 365 * 24 * 3_600_000;
+		createInvite(dirA, { ttlHours: 24, now: tenYearsLater });
+
+		const parsed = parseInviteCode(code, tenYearsLater);
+		expect(parsed.expiresAt).toBe("");
+		expect(parsed.nonce).toBe(invite.nonce);
+
+		const { req } = buildInviteAccept(dirB, parsed, undefined, tenYearsLater);
+		const contact = receiveInviteAccept(dirA, req, tenYearsLater);
+		expect(contact.status).toBe("pending_in");
+		expect(contact.policy.sharedSpaces).toBe(false);
+
+		// Approving without explicit policy enables ready-to-use defaults (Spaces + availability + auto-reply + askBeforeCommit)
+		const approved = approveContact(dirA, contact.userId);
+		expect(approved.policy).toMatchObject({ preset: "friend", sharedSpaces: true, availability: true, autoReply: true, askBeforeCommit: true });
+		const activated = activateOutboundContact(dirB, invite.profile.userId);
+		expect(activated?.policy).toMatchObject({ preset: "friend", sharedSpaces: true, availability: true, autoReply: true, askBeforeCommit: true });
+
+		// Still single-use after acceptance
+		expect(() => receiveInviteAccept(dirA, req, tenYearsLater)).toThrow(NetContactError);
+	} finally {
+		setWebBase(prevWebBase);
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+	}
+});

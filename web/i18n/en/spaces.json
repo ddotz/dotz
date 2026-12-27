@@ -107,7 +107,6 @@
   "spaces.share.role.editor": "Can edit",
   "spaces.share.role.viewer": "View only",
   "spaces.share.role_label": "Permission",
-  "spaces.share.contact_label": "Contact",
   "spaces.share.submit": "Share",
   "spaces.share.remove_btn": "Remove",
   "spaces.share.remove_title": "Remove {name}?",

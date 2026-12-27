@@ -107,7 +107,6 @@
   "spaces.share.role.editor": "편집 가능",
   "spaces.share.role.viewer": "보기 전용",
   "spaces.share.role_label": "권한 선택",
-  "spaces.share.contact_label": "연락처 선택",
   "spaces.share.submit": "공유하기",
   "spaces.share.remove_btn": "해제",
   "spaces.share.remove_title": "{name}님 공유를 해제할까요?",

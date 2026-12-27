@@ -118,7 +118,7 @@ flowchart LR
     c_network(["network code"])
     o_network_ask["ask (1)"]
     o_network_dialog["dialog (5)"]
-    o_network_toast["toast (19)"]
+    o_network_toast["toast (20)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])

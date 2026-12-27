@@ -197,7 +197,9 @@ describe("network UI E2E in headless WebView", () => {
 		await waitOn(v, `document.querySelectorAll(".net-list-active .net-crow").length === 1 && document.querySelectorAll(".net-pending-row").length === 0`);
 
 		await v.evaluate(`(document.querySelector('.net-list-active [data-net-act="open-policy"]').click(), 0)`);
-		await waitOn(v, `!!document.querySelector('dialog[open] .net-safety-num')`);
+		await waitOn(v, `!!document.querySelector('dialog[open] details.net-adv')`);
+		await v.evaluate(`(document.querySelector('dialog[open] details.net-adv summary').click(), 0)`);
+		await waitOn(v, `!!document.querySelector('dialog[open] details.net-adv[open] .net-safety-num')`);
 		const policySafety = await get<string>(v, `return document.querySelector('dialog[open] .net-safety-num').textContent;`);
 		expect(policySafety).toBe(pendingInfo.safety);
 		const meshCheck = await get<{ exists: boolean; familyOn: boolean; friendOff: boolean; toggledOn: boolean }>(
@@ -223,7 +225,7 @@ describe("network UI E2E in headless WebView", () => {
 			`const p = document.querySelector('[data-net-act="transport-pill"]');
 			return { ready: p.dataset.netReady, method: p.dataset.netMethod, hasPriDot: !!p.querySelector('.dot.pri'), text: p.textContent.trim() };`,
 		);
-		expect(desktopPill).toEqual({ ready: "1", method: "direct", hasPriDot: true, text: "직접 연결" });
+		expect(desktopPill).toEqual({ ready: "1", method: "direct", hasPriDot: true, text: "온라인 연결됨" });
 
 		const meshBtnDesktop = await get<{ text: string; docOverflow: boolean; viewOverflow: boolean; fits: boolean }>(
 			v,
@@ -444,8 +446,6 @@ describe("network UI E2E in headless WebView", () => {
 
 			const onboardDesktop = await get<{
 				hasCard: boolean;
-				steps: number;
-				hasAutoBtn: boolean;
 				hasQrBtn: boolean;
 				hasPasteBtn: boolean;
 				pillReady: string;
@@ -462,8 +462,6 @@ describe("network UI E2E in headless WebView", () => {
 				const view = document.querySelector('#v-network');
 				return {
 					hasCard: !!card,
-					steps: card ? card.querySelectorAll('[data-net-step]').length : 0,
-					hasAutoBtn: !!card?.querySelector('[data-net-act="onboard-auto-connect"]'),
 					hasQrBtn: !!card?.querySelector('[data-net-act="onboard-invite-create"]'),
 					hasPasteBtn: !!card?.querySelector('[data-net-act="onboard-invite-accept"]'),
 					pillReady: pill?.dataset.netReady ?? "",
@@ -477,14 +475,12 @@ describe("network UI E2E in headless WebView", () => {
 			);
 			expect(onboardDesktop).toEqual({
 				hasCard: true,
-				steps: 2,
-				hasAutoBtn: true,
 				hasQrBtn: true,
 				hasPasteBtn: true,
 				pillReady: "0",
 				pillMethod: "none",
 				pillWarnDot: true,
-				pillText: "연결 준비 필요",
+				pillText: "연결 꺼짐",
 				hasMeshBtn: false,
 				docOverflow: false,
 				viewOverflow: false,
@@ -497,18 +493,18 @@ describe("network UI E2E in headless WebView", () => {
 			views.push(mv);
 			await mv.navigate(`${carolBase}/#network`);
 			await waitOn(mv, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && !!document.querySelector('[data-net-onboard="1"]')`);
-			const onboardMobile = await get<{ steps: number; docOverflow: boolean; viewOverflow: boolean; cardFits: boolean }>(
+			const onboardMobile = await get<{ hasCard: boolean; docOverflow: boolean; viewOverflow: boolean; cardFits: boolean }>(
 				mv,
 				`const card = document.querySelector('[data-net-onboard="1"]');
 				const view = document.querySelector('#v-network');
 				return {
-					steps: card.querySelectorAll('[data-net-step]').length,
+					hasCard: !!card,
 					docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
 					viewOverflow: view.scrollWidth > view.clientWidth,
 					cardFits: card.getBoundingClientRect().right <= window.innerWidth + 1,
 				};`,
 			);
-			expect(onboardMobile).toEqual({ steps: 2, docOverflow: false, viewOverflow: false, cardFits: true });
+			expect(onboardMobile).toEqual({ hasCard: true, docOverflow: false, viewOverflow: false, cardFits: true });
 
 			await v.evaluate(`(document.querySelector('[data-net-act="profile"]').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-card="1"]')`);
@@ -524,17 +520,6 @@ describe("network UI E2E in headless WebView", () => {
 				};`,
 			);
 			expect(prof).toEqual({ hasAdv: true, advOpen: false, hasAutoConnect: true, hasProvisionInAdv: true });
-			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
-			await waitOn(v, `!document.querySelector('dialog[open]')`);
-
-			await v.evaluate(`(document.querySelector('[data-net-act="invite-create"]').click(), 0)`);
-			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-act="auto-connect"]')`);
-			const beforeConn = await get<boolean>(v, `return document.querySelector('dialog[open] .dact .btn.pri').disabled;`);
-			expect(beforeConn).toBe(true);
-
-			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="auto-connect"]').click(), 0)`);
-			await waitOn(v, `document.querySelector('dialog[open]').innerText.includes("brew install cloudflared")`);
-
 			await v.evaluate(`(document.querySelector('dialog[open] details.net-adv summary').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] details.net-adv[open] [data-net-act="provision-relay"]')`);
 			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="provision-relay"]').click(), 0)`);
@@ -542,14 +527,32 @@ describe("network UI E2E in headless WebView", () => {
 			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="relay-login"]').click(), 0)`);
 			await waitOn(v, `!document.querySelector('dialog[open] [data-net-act="relay-login"]').disabled`);
 			expect(loginCalls).toBe(1);
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
 
+			await v.evaluate(`(document.querySelector('[data-net-act="invite-create"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] .net-dlg-chips [role="radio"]')`);
+			const beforeConn = await get<{ disabled: boolean; ttlLabels: string[]; defaultNever: boolean }>(
+				v,
+				`const d = document.querySelector('dialog[open]');
+				const radios = [...d.querySelectorAll('.net-dlg-chips [role="radio"]')];
+				return {
+					disabled: d.querySelector('.dact .btn.pri').disabled,
+					ttlLabels: radios.map(el => el.textContent.trim()),
+					defaultNever: radios[3]?.getAttribute("aria-checked") === "true",
+				};`,
+			);
+			expect(beforeConn).toEqual({ disabled: false, ttlLabels: ["24시간", "3일", "7일", "영구"], defaultNever: true });
+
+			// First click while auto-connect fails shows install hint cleanly
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await waitOn(v, `document.querySelector('dialog[open]').innerText.includes("brew install cloudflared")`);
+
+			// Once auto-connect works, clicking Generate connects and creates the permanent QR invite in 1 click
 			allowAutoConnect = true;
-			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="auto-connect"]').click(), 0)`);
-			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-ready="1"]') && !document.querySelector('dialog[open] .dact .btn.pri').disabled`);
-
 			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] .net-qr-wrap svg') && !!document.querySelector('dialog[open] [data-net-act="copy-invite-msg"]')`);
-			const invOut = await get<{ hasSvg: boolean; rawOpen: boolean; code: string; hasCodeCopy: boolean }>(
+			const invOut = await get<{ hasSvg: boolean; rawOpen: boolean; code: string; hasCodeCopy: boolean; neverText: boolean }>(
 				v,
 				`const d = document.querySelector('dialog[open]');
 				const det = d.querySelector('details.net-inv-raw');
@@ -558,20 +561,21 @@ describe("network UI E2E in headless WebView", () => {
 					rawOpen: !!det?.open,
 					code: d.querySelector('.net-code').textContent,
 					hasCodeCopy: !!d.querySelector('[data-net-act="copy-invite-code"]'),
+					neverText: d.innerText.includes("만료 없음"),
 				};`,
 			);
 			expect(invOut.hasSvg).toBe(true);
 			expect(invOut.rawOpen).toBe(false);
 			expect(invOut.code.startsWith("dotz-invite:v1:")).toBe(true);
 			expect(invOut.hasCodeCopy).toBe(true);
+			expect(invOut.neverText).toBe(true);
 
 			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
-			await waitOn(v, `!document.querySelector('dialog[open]') && !!document.querySelector('.net-ob-step.done')`);
-			const readyState = await get<{ hasCheck: boolean; pillReady: string; pillMethod: string; hasPriDot: boolean; pillText: string }>(
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+			const readyState = await get<{ pillReady: string; pillMethod: string; hasPriDot: boolean; pillText: string }>(
 				v,
 				`const p = document.querySelector('[data-net-act="transport-pill"]');
 				return {
-					hasCheck: !!document.querySelector('.net-ob-step.done .net-ob-done-ic'),
 					pillReady: p.dataset.netReady,
 					pillMethod: p.dataset.netMethod,
 					hasPriDot: !!p.querySelector('.dot.pri'),
@@ -579,15 +583,28 @@ describe("network UI E2E in headless WebView", () => {
 				};`,
 			);
 			expect(readyState).toEqual({
-				hasCheck: true,
 				pillReady: "1",
 				pillMethod: "quick_tunnel",
 				hasPriDot: true,
-				pillText: "무계정 퀵 터널",
+				pillText: "온라인 연결됨",
 			});
 
 			await v.evaluate(`(document.querySelector('[data-net-act="transport-pill"]').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-conn-card="1"]')`);
+
+			// Set a relay URL and verify 1-click disconnect clears it
+			saveNetSettings(carolDir, { relayUrl: "https://dotz-net-relay.carol.workers.dev", relayOrigin: "auto" });
+			await v.evaluate(`(document.querySelector('dialog[open] .dact button').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+			await v.evaluate(`(netLoadAll(true), 0)`);
+			await waitOn(v, `NET.effective?.effectiveRelayUrl === "https://dotz-net-relay.carol.workers.dev"`);
+			await v.evaluate(`(document.querySelector('[data-net-act="profile"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-act="relay-disconnect"]')`);
+			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="relay-disconnect"]').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open] [data-net-act="relay-disconnect"]') && !NET.effective?.effectiveRelayUrl`);
+			expect(resolveEffectiveNetSettings(carolDir).effectiveRelayUrl).toBeUndefined();
+			await v.evaluate(`(document.querySelector('dialog[open] .dact button').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
 
 			const hardening = await get<{
 				hasScript: boolean;

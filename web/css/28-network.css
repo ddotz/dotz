@@ -20,12 +20,6 @@
 .net-onboard { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-5); max-width: 720px; margin: 0 auto; }
 .net-ob-head { display: flex; flex-direction: column; gap: var(--sp-1); }
 .net-ob-title { margin: 0; font-size: var(--fs-big); line-height: var(--lh-big); font-weight: 700; color: var(--fg); }
-.net-ob-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.net-ob-step { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--line); }
-.net-ob-step:last-child { padding-bottom: 0; }
-.net-ob-num { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--sp-6); height: var(--sp-6); margin-top: var(--sp-05); border-radius: var(--r-ctl); background: var(--layer); border: 1px solid var(--line); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 700; }
-.net-ob-step.done .net-ob-done-ic { width: 20px; height: 20px; margin-top: var(--sp-05); color: var(--ok); }
-.net-ob-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-15); }
 .net-ob-acts { flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-1); }
 .net-ob-acts .btn { display: inline-flex; align-items: center; gap: var(--sp-1); }
 .net-ob-hint { font-family: var(--mono); word-break: break-word; }
@@ -37,7 +31,6 @@
 .net-safety-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); margin-top: var(--sp-1); }
 .net-safety-code { font-family: var(--mono); font-size: var(--fs-meta); line-height: var(--lh-meta); padding: var(--sp-05) var(--sp-15); border-radius: var(--r-seg-in); background: var(--layer); color: var(--fg); letter-spacing: .04em; }
 .net-safety-copy { flex: none; }
-.net-scopes-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--sp-05); }
 
 .net-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); align-items: start; }
 .net-split[data-open="1"] .net-tlist-pane { display: none; }

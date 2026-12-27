@@ -128,66 +128,28 @@ function spShareAddSection(meta, contacts, contactsFailed, existingIds, closeDlg
     return el("div", { class: "sup sp-sh-note", text: TX("spaces.share.all_shared") });
   }
 
-  let picked = addable[0];
-  let role = "editor";
-  const contactChips = el("div", { class: "chips", role: "radiogroup", "aria-label": TX("spaces.share.contact_label") });
-  const roleChips = el("div", { class: "chips", role: "radiogroup", "aria-label": TX("spaces.share.role_label") });
-
-  function paintContacts() {
-    clear(contactChips).append(
-      ...addable.map(c =>
-        el("button", {
-          type: "button",
-          role: "radio",
-          class: `chip${picked.userId === c.userId ? " on" : ""}`,
-          "aria-checked": String(picked.userId === c.userId),
-          "data-sp-share-contact": c.userId,
-          text: c.displayName,
-          onclick: () => {
-            picked = c;
-            paintContacts();
-          },
-        }),
-      ),
-    );
-  }
-
-  function paintRoles() {
-    clear(roleChips).append(
-      ...[["editor", TX("spaces.share.role.editor")], ["viewer", TX("spaces.share.role.viewer")]].map(([k, label]) =>
-        el("button", {
-          type: "button",
-          role: "radio",
-          class: `chip${role === k ? " on" : ""}`,
-          "aria-checked": String(role === k),
-          "data-sp-share-role": k,
-          text: label,
-          onclick: () => {
-            role = k;
-            paintRoles();
-          },
-        }),
-      ),
-    );
-  }
-
-  paintContacts();
-  paintRoles();
-
-  const submitBtn = el("button", {
-    type: "button",
-    class: "btn fill sm",
-    "data-sp-share-submit": "1",
-    text: TX("spaces.share.submit"),
-    onclick: () => spShareSubmit(meta, picked, role, submitBtn, onDone),
-  });
-
   return el(
     "div",
-    { class: "sp-sh-add col" },
-    el("div", { class: "tf" }, el("span", { class: "lb", text: TX("spaces.share.contact_label") }), contactChips),
-    el("div", { class: "tf" }, el("span", { class: "lb", text: TX("spaces.share.role_label") }), roleChips),
-    el("div", { class: "row" }, submitBtn),
+    { class: "list sp-sh-add" },
+    ...addable.map(c =>
+      el(
+        "div",
+        { class: "li sp-sh-add-row" },
+        el("span", { class: "lead sp-sh-av", "aria-hidden": "true", text: spShareInitial(c.displayName) }),
+        el("span", { class: "tx" }, el("div", { class: "hd", text: c.displayName })),
+        el(
+          "span",
+          { class: "li-end" },
+          el("button", {
+            type: "button",
+            class: "btn tonal inrow",
+            "data-sp-share-contact": c.userId,
+            text: TX("spaces.share.submit"),
+            onclick: ev => spShareSubmit(meta, c, "editor", ev.currentTarget, onDone),
+          }),
+        ),
+      ),
+    ),
   );
 }
 

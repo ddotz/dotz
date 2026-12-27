@@ -134,8 +134,8 @@ const BLOCKED_HOST_SUFFIXES = [".local", ".internal", ".home.arpa", ".lan", ".lo
 
 const PRESET_MAP: Record<RelationPreset, Omit<SharePolicy, "preset" | "preferences" | "customNotes" | "askBeforeCommit">> = {
 	family: { availability: true, sharedSpaces: true, autoReply: true, meshRelay: true },
-	friend: { availability: true, sharedSpaces: false, autoReply: true, meshRelay: false },
-	colleague: { availability: true, sharedSpaces: false, autoReply: false, meshRelay: false },
+	friend: { availability: true, sharedSpaces: true, autoReply: true, meshRelay: false },
+	colleague: { availability: true, sharedSpaces: true, autoReply: false, meshRelay: false },
 	custom: { availability: false, sharedSpaces: false, autoReply: false, meshRelay: false },
 };
 
@@ -550,6 +550,8 @@ function saveInvites(dataDir: string, items: NetInviteRecord[]): void {
 	saveJsonState(netFile(dataDir, "invites.json"), items);
 }
 
+const isInviteExpired = (expiresAt: string, nowMs: number): boolean => expiresAt !== "" && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs);
+
 export function createInvite(
 	dataDir: string,
 	opts?: { ttlHours?: number; note?: string; directUrl?: string; relayUrl?: string; now?: number },
@@ -557,10 +559,11 @@ export function createInvite(
 	const me = loadOrCreateIdentity(dataDir);
 	const effective = resolveEffectiveNetSettings(dataDir);
 	const nowMs = opts?.now ?? Date.now();
-	const ttlHours = Math.max(1, Math.min(168, opts?.ttlHours ?? 24));
+	const permanent = opts?.ttlHours === 0;
+	const ttlHours = permanent ? 0 : Math.max(1, Math.min(168, opts?.ttlHours ?? 24));
 	const nonce = randomBytes(16).toString("base64url");
 	const createdAt = new Date(nowMs).toISOString();
-	const expiresAt = new Date(nowMs + ttlHours * 3_600_000).toISOString();
+	const expiresAt = permanent ? "" : new Date(nowMs + ttlHours * 3_600_000).toISOString();
 	const note = typeof opts?.note === "string" && opts.note.trim() ? opts.note.trim().slice(0, 120) : undefined;
 	const endpoints = sanitizeEndpoints({
 		directUrl: opts?.directUrl ?? effective.effectiveDirectUrl,
@@ -574,7 +577,7 @@ export function createInvite(
 		...(note ? { note } : {}),
 	};
 	const invite: SignedInvite = { ...unsigned, sig: signBytes(me.signPriv, inviteSignText(unsigned)) };
-	const invites = listInvites(dataDir).filter(r => Date.parse(r.expiresAt) > nowMs);
+	const invites = listInvites(dataDir).filter(r => !isInviteExpired(r.expiresAt, nowMs));
 	invites.push({ nonce, createdAt, expiresAt, ...(note ? { note } : {}) });
 	saveInvites(dataDir, invites.slice(-100));
 	return { code: `${INVITE_PREFIX}${Buffer.from(JSON.stringify(invite), "utf8").toString("base64url")}`, invite };
@@ -617,8 +620,7 @@ export function parseInviteCode(code: string, now?: number): SignedInvite {
 	if (!verifyBytes(profile.signPub, inviteSignText(unsigned), obj.sig)) {
 		throw new NetContactError("초대 코드 서명 검증에 실패했어요", 401);
 	}
-	const expMs = Date.parse(obj.expiresAt);
-	if (!Number.isFinite(expMs) || expMs <= (now ?? Date.now())) throw new NetContactError("만료된 초대 코드예요", 410);
+	if (isInviteExpired(obj.expiresAt, now ?? Date.now())) throw new NetContactError("만료된 초대 코드예요", 410);
 	return { ...unsigned, sig: obj.sig };
 }
 
@@ -696,20 +698,26 @@ export function receiveInviteAccept(
 	const record = invites.find(i => i.nonce === req.nonce);
 	if (!record) throw new NetContactError("유효하지 않은 초대 코드예요", 404);
 	if (record.usedBy) throw new NetContactError("이미 사용된 초대 코드예요", 409);
-	if (Date.parse(record.expiresAt) <= nowMs) throw new NetContactError("만료된 초대 코드예요", 410);
+	if (isInviteExpired(record.expiresAt, nowMs)) throw new NetContactError("만료된 초대 코드예요", 410);
 	const contacts = listContacts(dataDir);
 	const idx = contacts.findIndex(c => c.userId === from.userId);
 	if (idx >= 0 && contacts[idx]!.status === "blocked") throw new NetContactError("차단된 사용자의 요청이에요", 403);
 	onVerified?.(from.userId);
 	record.usedBy = from.userId;
-	saveInvites(dataDir, invites.filter(i => Date.parse(i.expiresAt) > nowMs));
+	saveInvites(dataDir, invites.filter(i => !isInviteExpired(i.expiresAt, nowMs)));
 	return upsertInviteContact(dataDir, contacts, idx, me, from, "pending_in", new Date(nowMs).toISOString());
 }
+
+const defaultActivePolicy = (p: SharePolicy): SharePolicy =>
+	p.preset === "custom" && !p.availability && !p.preferences && !p.sharedSpaces && !p.autoReply && !p.meshRelay && !p.customNotes
+		? presetPolicy("friend")
+		: p;
 
 export function approveContact(dataDir: string, userId: string, policy?: Partial<SharePolicy>): NetContact {
 	return mutateContact(dataDir, userId, current => {
 		if (current.status === "blocked") throw new NetContactError("차단된 연락처는 먼저 차단을 해제해 주세요", 409);
-		return { ...current, status: "active", policy: mergePolicy(current.policy, policy), updatedAt: new Date().toISOString() };
+		const nextPolicy = policy ? mergePolicy(current.policy, policy) : defaultActivePolicy(current.policy);
+		return { ...current, status: "active", policy: nextPolicy, updatedAt: new Date().toISOString() };
 	});
 }
 
@@ -719,7 +727,7 @@ export function activateOutboundContact(dataDir: string, userId: string): NetCon
 	if (idx < 0) return undefined;
 	const current = contacts[idx]!;
 	if (current.status !== "pending_out") return current;
-	const updated: NetContact = { ...current, status: "active", updatedAt: new Date().toISOString() };
+	const updated: NetContact = { ...current, status: "active", policy: defaultActivePolicy(current.policy), updatedAt: new Date().toISOString() };
 	contacts[idx] = updated;
 	saveContacts(dataDir, contacts);
 	return updated;

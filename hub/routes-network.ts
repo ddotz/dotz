@@ -591,17 +591,15 @@ export async function routeNetworkOwner(
 			if (deps.isAgent) return ownerOnlyResponse();
 			const b = await body(req);
 			const peerRelayPatch = b.peerRelayUrl !== undefined ? { peerRelayUrl: b.peerRelayUrl } : b.relayUrl === "" ? { peerRelayUrl: "" } : {};
-			const settings = saveNetSettings(deps.dataDir, {
-				displayName: b.displayName,
-				directUrl: b.directUrl,
-				relayUrl: b.relayUrl,
-				...peerRelayPatch,
-				...(typeof b.autoTunnel === "boolean" ? { autoTunnel: b.autoTunnel } : {}),
-			});
-			const id = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-			const effective = resolveEffectiveNetSettings(deps.dataDir);
+			saveNetSettings(deps.dataDir, { displayName: b.displayName, directUrl: b.directUrl, relayUrl: b.relayUrl, ...peerRelayPatch, ...(typeof b.autoTunnel === "boolean" ? { autoTunnel: b.autoTunnel } : {}) });
+			const snap = buildSettingsSnapshot(deps.dataDir, deps.defaultName, undefined, deps.relayProvisioner?.status);
+			const readiness = diagnoseNetworkReadiness({ effectiveDirectUrl: snap.effective.effectiveDirectUrl, effectiveRelayUrl: snap.effective.effectiveRelayUrl, directSource: snap.effective.directSource, meshHelperCount: countMeshHelpers(deps.dataDir) });
 			if (b.relayUrl !== undefined || b.peerRelayUrl !== undefined) deps.onRelayChanged?.();
-			return json({ ok: true, identity: publicProfile(id, { directUrl: effective.effectiveDirectUrl, relayUrl: effective.effectiveRelayUrl }), settings, effective });
+			deps.broadcast({ kind: "net_event", event: "settings_updated", ...snap, readiness });
+			if (b.directUrl !== undefined || b.relayUrl !== undefined || b.peerRelayUrl !== undefined) {
+				void broadcastEndpointUpdate({ dataDir: deps.dataDir, defaultName: deps.defaultName, endpoints: { directUrl: snap.effective.effectiveDirectUrl, relayUrl: snap.effective.effectiveRelayUrl } }).catch(err => { void err; });
+			}
+			return json({ ok: true, ...snap, readiness });
 		}
 		if (p === "/api/network/contacts" && req.method === "GET") {
 			return json({ items: listContacts(deps.dataDir) });

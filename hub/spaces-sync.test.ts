@@ -112,13 +112,11 @@ async function connectPair(
 	expect(apr.status).toBe(200);
 	expect(apr.data.delivery.ok).toBe(true);
 
-	if (joinerSharedSpaces) {
-		const pol = await joiner.ownerCall(`/api/network/contacts/${encodeURIComponent(inviterId)}/policy`, {
-			method: "PATCH",
-			body: JSON.stringify({ preset: "family", sharedSpaces: true }),
-		});
-		expect(pol.status).toBe(200);
-	}
+	const pol = await joiner.ownerCall(`/api/network/contacts/${encodeURIComponent(inviterId)}/policy`, {
+		method: "PATCH",
+		body: JSON.stringify(joinerSharedSpaces ? { preset: "family", sharedSpaces: true } : { sharedSpaces: false }),
+	});
+	expect(pol.status).toBe(200);
 	return { inviterId, joinerId };
 }
 
