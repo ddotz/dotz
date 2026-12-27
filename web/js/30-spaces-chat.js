@@ -32,6 +32,7 @@ const SP_ARCH_ICONS = {
 };
 const SP_CODE_FENCE_RE = /```[\s\S]*?(?:```|$)/g;
 const SP_CODE_LOG_RE = /\b(?:git\s+(?:status|diff|commit|push|pull|rebase|merge|checkout|branch|stash|log)|diff\s+--git|stack\s*trace|traceback|typeerror|referenceerror|syntaxerror|exit\s+code\s+\d|segfault)\b|^\s*(?:@@\s*-\d+|\+\+\+\s+[ab]\/|---\s+[ab]\/|at\s+\S+\s*\([^)]+:\d+:\d+\))/im;
+const SP_WORK_REPORT_RE = /^\s*(?:(?:-#\s*)?근거\s*:|\[(?:done|run|fail|ask)\](?:\s|$))|\bfile:\/\/|(?:^|[\s`'"(\[{*])(?:[~.]?\/)?(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:tsx?|jsx?|[mc]js|py|go|rs|css|html|json|ya?ml|sh|sql)(?![A-Za-z0-9_.-])|테스트\s*\d+\s*(?:개|건)\s*통과|\b(?:(?:\d+\s+)?pass\s*\/\s*\d+\s+fail|uiRev|dotz_space\s+verify|(?:bun|npm|pnpm|yarn|cargo|go)\s+test)\b/im;
 
 function spArchLabel(arch) {
   return SP_ARCH_KEYS[arch] ? TX(SP_ARCH_KEYS[arch]) : String(arch || "");
@@ -206,6 +207,7 @@ function spaceCardsNode(ids) {
 }
 
 function spConvertNode(text, existingSpaces) {
+  if (SPC.sideId && String(SPC.sideId).trim()) return null;
   if (Array.isArray(existingSpaces) && existingSpaces.length) return null;
   const raw = String(text ?? "").trim();
   if (raw.length < 280) return null;
@@ -214,7 +216,7 @@ function spConvertNode(text, existingSpaces) {
     codeLen += m.length;
     return "\n";
   });
-  if (codeLen / raw.length > 0.4 || SP_CODE_LOG_RE.test(raw)) return null;
+  if (codeLen / raw.length > 0.4 || SP_CODE_LOG_RE.test(raw) || SP_WORK_REPORT_RE.test(raw)) return null;
   let tableRows = 0;
   let listItems = 0;
   let headings = 0;

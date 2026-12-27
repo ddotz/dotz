@@ -208,6 +208,123 @@ describe("spaces bundle & parser", () => {
 		expect(res.text).toContain("[space:foo]");
 		expect(res.text).not.toContain("[space:tokyo-trip]");
 	});
+
+	test("spConvertNode suppresses work/dev reports and active side space while keeping normal tables and lists", () => {
+		const src = readFileSync(join(import.meta.dir, "..", "web", "js", "30-spaces-chat.js"), "utf8");
+		const el = (tag: string, attrs?: Record<string, unknown>, ...children: unknown[]) => ({ tag, attrs, children });
+		const icon = (name: string) => ({ icon: name });
+		const TX = (key: string) => key;
+		const mod = new Function("el", "icon", "TX", `${src}\nreturn { spConvertNode, spSideSet };`)(el, icon, TX) as {
+			spConvertNode: (text: string, existingSpaces?: string[]) => { tag: string; attrs?: Record<string, unknown> } | null;
+			spSideSet: (id: string, title?: string, subContext?: string) => void;
+		};
+
+		const incidentReport = [
+			"신혼집 계산기 스페이스 수정 완료했습니다. 요청하신 대출 한도와 월 상환액 계산식을 반영했고 화면 검증까지 마쳤습니다.",
+			"- [calc.ts](file:///tmp/workspace/calc.ts) 월 상환액 계산 공식과 금리 구간 반올림 로직을 정리해 반영했습니다.",
+			"- uiRev 14 기준으로 요약 카드와 비교 탭 레이아웃이 깨지지 않도록 스타일을 맞췄습니다.",
+			"- 경계값 케이스와 초기 상태 로드 동작을 점검하고 예외 입력 처리까지 보강했습니다.",
+			"-# 근거: dotz_space verify 100/100 · calc.test.ts 18개 통과",
+		].join("\n");
+		expect(mod.spConvertNode(incidentReport, [])).toBeNull();
+
+		const evidenceOnlyReport = [
+			"요청하신 화면 점검과 항목 정리를 모두 마쳤습니다. 아래 내용대로 반영 결과를 정리해 드립니다. 필요하시면 추가 항목도 이어서 확인해 드리겠습니다.",
+			"- 상단 요약 영역의 간격과 글꼴 크기를 조정해 한눈에 핵심 수치가 보이도록 다듬었습니다. 긴 제목이 들어와도 줄바꿈이 깔끔합니다.",
+			"- 하단 상세 항목의 정렬 순서와 강조 색상을 정리해 비교하기 편하게 구성했습니다. 선택 상태도 명확하게 구분됩니다.",
+			"- 모바일 화면에서도 가로 넘침 없이 자연스럽게 줄바꿈되도록 확인했습니다.",
+			"근거: 수동 화면 점검 완료 · 전 항목 정상 동작 확인",
+		].join("\n");
+		expect(evidenceOnlyReport.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(evidenceOnlyReport, [])).toBeNull();
+
+		const fileLinkReport = [
+			"요청하신 검토 결과를 정리해 두었습니다. 세부 내역은 로컬 결과 문서를 함께 참고해 주세요. 주요 변경 사항을 세 가지로 요약합니다.",
+			"- 첫 번째 검토 항목은 [요약 문서](file:///tmp/report-summary.txt)에 상세 비교 내용과 함께 정리해 두었습니다.",
+			"- 두 번째 검토 항목은 우선순위가 높은 순서대로 재정렬해 바로 확인하실 수 있게 구성하고 누락 항목을 보충했습니다.",
+			"- 세 번째 검토 항목은 누락된 세부 일정을 보완해 다음 회의 전에 바로 공유할 수 있도록 전체 흐름을 맞췄습니다.",
+		].join("\n");
+		expect(fileLinkReport.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(fileLinkReport, [])).toBeNull();
+
+		for (const marker of ["[done]", "[run]", "[fail]", "[ask]"]) {
+			const statusReport = [
+				`${marker} 요청하신 정리 작업을 처리하고 있습니다. 진행 상황을 세 가지 핵심 항목으로 나누어 공유드립니다. 추가 확인이 필요한 사항은 아래에서 바로 확인하실 수 있습니다.`,
+				"- 첫 번째 항목의 기본 자료 수집과 중복 제거 작업을 차례대로 마무리하고 누락된 항목이 없는지 꼼꼼하게 점검했습니다.",
+				"- 두 번째 항목의 우선순위 기준을 정리해 핵심 후보만 남기도록 분류하고 판단 근거를 간단히 덧붙여 두었습니다.",
+				"- 세 번째 항목의 최종 요약 문구와 누락된 세부 설명을 보완해 바로 전달할 수 있도록 다듬고 있습니다.",
+			].join("\n");
+			expect(statusReport.length).toBeGreaterThanOrEqual(280);
+			expect(mod.spConvertNode(statusReport, [])).toBeNull();
+		}
+
+		const sourceAndTestSignals = [
+			"설정 변경과 검증 내용을 정리했습니다. 아래 세 가지 항목을 중심으로 반영 결과를 확인해 주세요. 모든 항목은 기본 동작에 영향이 없도록 적용했습니다.",
+			"- 운영 환경 구성은 config.yaml 기준으로 기본값과 타임아웃 옵션을 정리해 반영하고 불필요한 중복 키를 제거했습니다.",
+			"- 배포 자동화 절차는 deploy.sh 실행 순서를 점검해 중복 단계가 없도록 단순화하고 실패 시 종료 코드를 유지했습니다.",
+			"- 변경 후 전체 점검을 진행해 누락된 옵션이나 잘못된 경로가 없는지 최종 확인하고 실행 흐름을 점검했습니다.",
+		].join("\n");
+		expect(sourceAndTestSignals.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(sourceAndTestSignals, [])).toBeNull();
+
+		const testSummaryReport = [
+			"요청하신 검증 작업이 모두 마무리되었습니다. 아래 세 가지 영역을 순서대로 점검했고 별다른 이상은 발견되지 않았습니다. 바로 다음 단계로 넘어가셔도 됩니다.",
+			"- 입력값 경계 조건과 기본값 처리를 다시 확인해 예상치 못한 오류가 나지 않도록 하나씩 검증하고 결과를 상세히 기록했습니다.",
+			"- 화면 전환과 저장 복구 시나리오를 반복 실행해 상태가 일관되게 유지되는지 확인하고 회귀 여부를 꼼꼼하게 점검했습니다.",
+			"- 최종 점검 결과 테스트 18개 통과 상태로 모든 확인 항목을 깔끔하게 통과했고 추가 오류나 경고는 전혀 없었습니다.",
+		].join("\n");
+		expect(testSummaryReport.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(testSummaryReport, [])).toBeNull();
+
+		const passFailReport = [
+			"전체 검증 결과를 공유드립니다. 세 가지 주요 시나리오를 기준으로 확인을 마쳤으며 별도 회귀 이슈는 없었습니다. 상세 요약은 아래와 같습니다.",
+			"- 기본 목록 조회와 필터 전환 동작이 예상대로 유지되는지 차례대로 점검하고 빈 결과 화면과 예외 케이스까지 함께 확인했습니다.",
+			"- 상세 편집과 되돌리기 동작이 정상적으로 상태를 복원하는지 확인하고 새로고침 후 상태 유지도 반복해서 검증했습니다.",
+			"- 최종 실행 결과 24 pass / 0 fail 기록으로 이상 없이 마감했으며 추가 수정 없이 바로 반영 가능한 상태입니다.",
+		].join("\n");
+		expect(passFailReport.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(passFailReport, [])).toBeNull();
+
+		const uiRevReport = [
+			"요청하신 화면 개선 사항을 반영해 두었습니다. 핵심 수정 내역을 세 가지로 나누어 안내해 드립니다. 새로고침하시면 바로 확인하실 수 있습니다.",
+			"- 상단 요약 영역을 uiRev 14 기준으로 정돈해 핵심 지표가 먼저 보이도록 배치하고 불필요한 보조 문구를 과감하게 덜어냈습니다.",
+			"- 카드 내부 여백과 글자 대비를 조정해 장시간 보기에도 부담이 없도록 다듬고 강조 요소의 균형을 자연스럽게 맞췄습니다.",
+			"- 좁은 화면에서 버튼이 겹치지 않도록 반응형 배치를 함께 점검해 반영했으며 가로 스크롤이 생기지 않게 깔끔히 정리했습니다.",
+		].join("\n");
+		expect(uiRevReport.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(uiRevReport, [])).toBeNull();
+
+		const normalTable = [
+			"요청하신 노트북 후보 3종의 핵심 사양과 가격을 한눈에 비교할 수 있도록 표로 정리했습니다. 휴대성과 배터리, 가격대를 함께 고려해 선택해 보세요.",
+			"",
+			"| 항목 | 맥북 프로 14 | 씽크패드 X1 | LG 그램 16 |",
+			"| --- | --- | --- | --- |",
+			"| 가격 | 280만원 | 240만원 | 190만원 |",
+			"| 무게 | 1.55kg | 1.12kg | 1.19kg |",
+			"| 배터리 | 최대 18시간 | 최대 15시간 | 최대 20시간 |",
+			"| 공식 안내 | https://www.jnto.go.jp/kr/ | https://www.booking.com/hotel/jp/sample.ko.html | 매장 방문 가능 |",
+		].join("\n");
+
+		const normalList = [
+			"도쿄 3박 4일 첫 여행자를 위한 추천 일정입니다. 이동 동선이 겹치지 않도록 지역별로 하루 일정을 묶어 정리했으니 취향과 체력에 맞게 자유롭게 조정해 보세요.",
+			"- 1일차: 나리타 공항 도착 후 신주쿠 숙소 체크인, 저녁에는 오모이데요코초와 가부키초 산책으로 여유롭고 가볍게 시작합니다.",
+			"- 2일차: 오전 아사쿠사 센소지와 나카미세 거리를 천천히 둘러보고 오후에는 시부야 스카이 전망대에서 야경을 감상합니다.",
+			"- 3일차: 하라주쿠와 오모테산도 카페 투어 후 긴자에서 저녁 식사를 즐기고 마지막 날 쇼핑 목록을 차분히 정리합니다.",
+		].join("\n");
+
+		expect(normalTable.length).toBeGreaterThanOrEqual(280);
+		expect(normalList.length).toBeGreaterThanOrEqual(280);
+		expect(mod.spConvertNode(normalTable, [])).toMatchObject({ tag: "div", attrs: { class: "sp-open-as-row" } });
+		expect(mod.spConvertNode(normalList, [])).toMatchObject({ tag: "div", attrs: { class: "sp-open-as-row" } });
+
+		mod.spSideSet("newlywed-home", "신혼집");
+		expect(mod.spConvertNode(normalTable, [])).toBeNull();
+		expect(mod.spConvertNode(normalList, [])).toBeNull();
+
+		mod.spSideSet("", "");
+		expect(mod.spConvertNode(normalTable, [])).toMatchObject({ tag: "div", attrs: { class: "sp-open-as-row" } });
+		expect(mod.spConvertNode(normalList, [])).toMatchObject({ tag: "div", attrs: { class: "sp-open-as-row" } });
+	});
 });
 
 describe("spaces muse ux in headless WebView", () => {
