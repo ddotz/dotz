@@ -91,6 +91,39 @@ function formatOut(value: unknown, cap = DEFAULT_OUT_CAP, forceError?: boolean):
 	return isErr ? { content: [{ type: "text", text }], isError: true } : { content: [{ type: "text", text }] };
 }
 
+function formatMutationOut(value: unknown, isCreate: boolean): { content: [{ type: "text"; text: string }]; isError?: boolean } {
+	if (isPlainRecord(value) && isPlainRecord(value.visual)) {
+		if (value.visual.ok === false) {
+			const rules = Array.isArray(value.visual.violations)
+				? Array.from(new Set(value.visual.violations.map((v: unknown) => (isPlainRecord(v) && typeof v.rule === "string" ? v.rule : "")).filter(Boolean)))
+				: [];
+			const enriched = {
+				...value,
+				visualFixRequired: true,
+				nextAction: `시각 결함(${rules.join(", ") || "visual.violations"})이 발견됐어요. visual.shots 스크린샷을 확인하고 위반을 고친 뒤 dotz_space update로 다시 저장해 주세요.`,
+			};
+			return formatOut(enriched, DEFAULT_OUT_CAP, true);
+		}
+		if (isCreate && value.visual.ok === true && Array.isArray(value.visual.shots) && value.visual.shots.length > 0) {
+			const enriched = {
+				...value,
+				designReview: {
+					required: true,
+					shots: value.visual.shots,
+					checklist: [
+						"첫 화면(1280×800)에 경고·빈 상태 대신 핵심 데이터·시각화가 바로 보이는가",
+						"고른 상용 레퍼런스(references.md) 수준의 시각 위계·여백·밀도인가 (카드 1장에 핵심 3~4개 값, 상세·메모는 dotzStudio.openDrawer)",
+						"모바일(390×844)과 다크 모드에서 깨짐·답답함·어색한 빈 공간이 없는가",
+					],
+					instruction: "visual.shots 스크린샷을 직접 확인하고, 사람 눈으로 보기에 투박하거나 AI 템플릿 느낌이 나면 dotz_space update로 1회 다듬은 뒤 사용자에게 안내하세요.",
+				},
+			};
+			return formatOut(enriched);
+		}
+	}
+	return formatOut(value);
+}
+
 function sliceHtmlCleanly(html: string, maxChars: number): string {
 	if (html.length <= maxChars) return html;
 	const head = html.slice(0, maxChars);
@@ -304,7 +337,7 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 						pinned: p.pinned,
 						refresh: p.refresh,
 					});
-					return formatOut(await call("/api/spaces", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }));
+					return formatMutationOut(await call("/api/spaces", { method: "POST", body: JSON.stringify(payload), ...(opt ?? {}) }), true);
 				}
 				if (p.action === "from_report") {
 					const payload = pickDefined({
@@ -359,7 +392,7 @@ export function spaceTool(pi: any, call: (path: string, init?: RequestInit) => P
 						refresh: p.refresh,
 						reason: p.reason,
 					});
-					return formatOut(await call(`/api/spaces/${enc}`, { method: "PATCH", body: JSON.stringify(payload), ...(opt ?? {}) }));
+					return formatMutationOut(await call(`/api/spaces/${enc}`, { method: "PATCH", body: JSON.stringify(payload), ...(opt ?? {}) }), false);
 				}
 				if (p.action === "patch_state") {
 					const payload = pickDefined({

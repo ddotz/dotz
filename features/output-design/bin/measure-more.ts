@@ -177,9 +177,9 @@ function measureMotion(K: any): void {
 	if (moves && !reduced) add("no-reduced-motion", "(페이지)", "움직임이 있는데 prefers-reduced-motion 규칙이 없어요");
 }
 
-// 화면에 샌 값: NaN, undefined, null, [object Object], Infinity가 글자로 그대로 보이는 곳 + SVG 텍스트 겹침 + 다열 카드 그리드 높이 어긋남.
+// 화면에 샌 값: NaN, undefined, null, [object Object], Infinity가 글자로 그대로 보이는 곳 + SVG 텍스트 겹침 + 다열 카드 그리드 높이 어긋남 + 카드 과밀/공백.
 function measureRaw(K: any): void {
-	const { D, add, items, cs, path } = K;
+	const { D, add, items, cs, path, cardish, cfg, vis } = K;
 	const RAW = /(?<![\w$.-])(?:-?Infinity|NaN|undefined|null|\[object Object\])(?![\w$-])/;
 	for (const it of items as { p: Element; t: string }[]) {
 		if (it.p.closest("code,pre,kbd,samp,textarea")) continue;
@@ -210,6 +210,8 @@ function measureRaw(K: any): void {
 			}
 		}
 	}
+	const rg = D.createRange();
+	const seenDense = new Set<Element>();
 	for (const g of Array.from(D.querySelectorAll("*")) as Element[]) {
 		const st = cs(g);
 		if (st.display !== "grid") continue;
@@ -218,20 +220,75 @@ function measureRaw(K: any): void {
 			return r.width >= 120 && r.height >= 48 && cs(k).display !== "none";
 		});
 		if (kids.length < 2) continue;
-		const rows: DOMRect[][] = [];
+		const rows: { el: Element; r: DOMRect }[][] = [];
 		for (const k of kids) {
 			const r = k.getBoundingClientRect();
-			const row = rows.find((list) => Math.abs(list[0].top - r.top) <= 6);
-			if (row) row.push(r);
-			else rows.push([r]);
+			const row = rows.find((list) => Math.abs(list[0].r.top - r.top) <= 6);
+			if (row) row.push({ el: k, r });
+			else rows.push([{ el: k, r }]);
 		}
+		let flaggedAlign = false;
 		for (const row of rows) {
 			if (row.length < 2) continue;
-			const hs = row.map((r) => Math.round(r.height));
+			const hs = row.map((x) => Math.round(x.r.height));
 			const diff = Math.max(...hs) - Math.min(...hs);
-			if (diff > 28 && !/stretch/i.test(st.alignItems)) {
+			if (!flaggedAlign && diff > 28 && !/stretch/i.test(st.alignItems)) {
 				add("grid-align", path(g), "같은 행 카드 높이 차 " + diff + "px (" + hs.join("/") + ")");
-				break;
+				flaggedAlign = true;
+			}
+			for (const cell of row) {
+				if (seenDense.has(cell.el) || cell.r.width < 180 || cell.r.width > 620) continue;
+				seenDense.add(cell.el);
+				const hasTextarea = Array.from(cell.el.querySelectorAll("textarea")).some((ta) => vis(ta));
+				if (hasTextarea) {
+					add("card-density", path(cell.el), "다열 카드 안 입력 폼 — 상세·메모는 드로어로 분리해요");
+					continue;
+				}
+				if (cell.r.height <= 340) continue;
+				const lineTops = new Set<number>();
+				for (const it of items as { n: Text; p: Element }[]) {
+					if (!cell.el.contains(it.p)) continue;
+					rg.selectNodeContents(it.n);
+					for (const q of Array.from<DOMRect>(rg.getClientRects())) {
+						if (q.width > 1 && q.height > 1) lineTops.add(Math.round(q.top / 14));
+					}
+				}
+				if (lineTops.size >= 13) {
+					add("card-density", path(cell.el), "다열 카드 텍스트 " + lineTops.size + "줄 — 핵심 3~4개만 두고 상세는 드로어로 분리해요");
+				}
+			}
+		}
+	}
+	if (!cfg.narrow) {
+		const voidCand = new Set<Element>(cardish as Set<Element>);
+		for (const c of Array.from(D.querySelectorAll(".dz-card,.card")) as Element[]) if (vis(c)) voidCand.add(c);
+		for (const c of voidCand) {
+			const cr = c.getBoundingClientRect();
+			if (cr.width < 680 || cr.height < 100) continue;
+			let minL = Infinity, maxR = -Infinity;
+			const lineTops = new Set<number>();
+			for (const it of items as { n: Text; p: Element }[]) {
+				if (!c.contains(it.p)) continue;
+				rg.selectNodeContents(it.n);
+				for (const q of Array.from<DOMRect>(rg.getClientRects())) {
+					if (q.width <= 1 || q.height <= 1) continue;
+					if (q.left < minL) minL = q.left;
+					if (q.right > maxR) maxR = q.right;
+					lineTops.add(Math.round(q.top / 14));
+				}
+			}
+			for (const m of Array.from(c.querySelectorAll("svg,img,canvas,table,input,select,textarea,button")) as Element[]) {
+				if (!vis(m)) continue;
+				const mr = m.getBoundingClientRect();
+				if (mr.width <= 1 || mr.height <= 1) continue;
+				if (mr.left < minL) minL = mr.left;
+				if (mr.right > maxR) maxR = mr.right;
+			}
+			if (lineTops.size < 3 || !(maxR > minL)) continue;
+			const leftGap = minL - cr.left;
+			const rightGap = cr.right - maxR;
+			if (leftGap < 80 && rightGap / cr.width > 0.48) {
+				add("card-void", path(c), "넓은 카드 오른쪽 " + Math.round((rightGap / cr.width) * 100) + "% 비어 있음 — 2열로 나누거나 레이아웃을 채워요");
 			}
 		}
 	}

@@ -46,6 +46,8 @@ export const RULES: Record<string, { w: number; label: string }> = {
 	"raw-value": { w: 1.5, label: "화면에 샌 값" },
 	"svg-overlap": { w: 1.5, label: "SVG 글자 겹침" },
 	"grid-align": { w: 1, label: "그리드 정렬 어긋남" },
+	"card-density": { w: 1, label: "카드 정보 과밀" },
+	"card-void": { w: 1, label: "넓은 카드 한쪽 공백" },
 };
 type Hit = { rule: string; sel: string; val: string };
 type ImageBackedText = { sel: string; text: string; rect: Rect; fg: Rgb; alpha: number; big: boolean };

@@ -256,3 +256,47 @@ test("spaceTool enforces DOTZ_NET_SESSION=1 on list, forwards verify visual/them
 		else process.env.DOTZ_NET_SESSION = savedNet;
 	}
 });
+
+test("spaceTool flags create/update as isError with visualFixRequired when auto visual verification fails", async () => {
+	const { tool } = setup(path => {
+		if (path === "/api/spaces" || path === "/api/spaces/bad-ui") {
+			return {
+				ok: true,
+				meta: { id: "bad-ui", title: "Bad UI" },
+				visual: { ok: false, score: 84, counts: { "svg-overlap": 1 }, violations: [{ rule: "svg-overlap", value: "'12.1억' ↔ '12.5억'" }], shots: ["/tmp/shot.png"] },
+			};
+		}
+		return { ok: true };
+	});
+	const created = await tool.execute("v1", { action: "create", id: "bad-ui", title: "Bad UI", html: "<svg></svg>" });
+	expect(created.isError).toBe(true);
+	const body = JSON.parse(created.content[0].text);
+	expect(body.visualFixRequired).toBe(true);
+	expect(body.nextAction).toContain("dotz_space update");
+
+	const updated = await tool.execute("v2", { action: "update", id: "bad-ui", html: "<svg></svg>" });
+	expect(updated.isError).toBe(true);
+	expect(JSON.parse(updated.content[0].text).visualFixRequired).toBe(true);
+});
+
+test("spaceTool attaches designReview on custom create with clean shots and omits it on clean update", async () => {
+	const { tool } = setup(path => {
+		if (path === "/api/spaces" || path === "/api/spaces/good-ui") {
+			return {
+				ok: true,
+				meta: { id: "good-ui", title: "Good UI" },
+				visual: { ok: true, score: 100, counts: {}, violations: [], shots: ["/tmp/1280-light.png", "/tmp/390-dark.png"] },
+			};
+		}
+		return { ok: true };
+	});
+	const created = await tool.execute("c1", { action: "create", id: "good-ui", title: "Good UI", html: "<main></main>" });
+	expect(created.isError).toBeUndefined();
+	const createdBody = JSON.parse(created.content[0].text);
+	expect(createdBody.designReview?.required).toBe(true);
+	expect(createdBody.designReview?.shots).toEqual(["/tmp/1280-light.png", "/tmp/390-dark.png"]);
+
+	const updated = await tool.execute("u1", { action: "update", id: "good-ui", html: "<main></main>" });
+	expect(updated.isError).toBeUndefined();
+	expect(JSON.parse(updated.content[0].text).designReview).toBeUndefined();
+});

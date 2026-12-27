@@ -25,7 +25,7 @@ function loadStudioRuntime(): DotzStudioApi {
 }
 
 test("SPACE_STUDIO_CSS provides studio primitives and complies with output-design constraints", () => {
-	for (const selector of [".st-shell", ".st-hero", ".st-bento", ".st-slider-row", ".st-calc-card", ".st-metric-lg"]) {
+	for (const selector of [".st-shell", ".st-hero", ".st-bento", ".st-slider-row", ".st-calc-card", ".st-metric-lg", ".st-kpi-strip", ".st-section-hd"]) {
 		expect(SPACE_STUDIO_CSS).toContain(selector);
 	}
 	expect(SPACE_STUDIO_CSS).toContain("grid-template-columns:repeat(12,minmax(0,1fr))");
@@ -186,10 +186,26 @@ test("STUDIO_KIT_SPEC exposes frozen public contract aligned with SPACE_STUDIO_C
 	for (const cls of STUDIO_KIT_SPEC.layoutClasses) {
 		expect(SPACE_STUDIO_CSS).toContain(cls);
 	}
-	for (const fn of ["svgBar", "svgDonut", "svgSpark", "bindSliders", "fmtKRW", "fmtPct"] as const) {
+	for (const fn of ["svgBar", "svgRange", "svgDonut", "svgSpark", "bindSliders", "openDrawer", "closeDrawer", "fmtKRW", "fmtPct"] as const) {
 		expect(STUDIO_KIT_SPEC.jsApi[fn]).toContain(fn);
 	}
 	for (const act of ["create_ledger", "draft_mail", "schedule_reminder", "share_to_peer"] as const) {
 		expect(STUDIO_KIT_SPEC.actionsApi[act]).toContain(act);
 	}
+});
+
+test("window.dotzStudio.svgRange staggers close reference markers onto separate lanes to prevent overlap", () => {
+	const win: Record<string, unknown> = {};
+	const fn = new Function("window", "document", SPACE_STUDIO_JS);
+	fn(win, {});
+	const studio = win.dotzStudio as { svgRange: (items: unknown[], opts?: unknown) => string };
+	const svg = studio.svgRange(
+		[{ label: "단지 A", value: 129000 }, { label: "단지 B", value: 116500 }],
+		{ max: 140000, markers: [{ value: 121000, label: "12.1억(수리)" }, { value: 125000, label: "12.5억(상한)" }] },
+	);
+	expect(svg).toContain("12.1억(수리)");
+	expect(svg).toContain("12.5억(상한)");
+	// Close markers must get distinct y positions (13 vs 30) so labels never collide
+	expect(svg).toContain('y="13"');
+	expect(svg).toContain('y="30"');
 });
