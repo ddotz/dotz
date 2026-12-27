@@ -1,4 +1,5 @@
 export const SPACE_STUDIO_CSS = `
+@layer dotz-kit{
 .st-shell{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;align-items:start}
 .st-shell:not(:has(.st-sidebar)){grid-template-columns:minmax(0,1fr)}
 .st-sidebar{position:sticky;top:16px;background:var(--dz-surface);border:1px solid var(--dz-line);border-radius:var(--dz-radius);padding:16px;display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -108,6 +109,7 @@ button.st-calc-card,[role="button"].st-calc-card{cursor:pointer;touch-action:man
 }
 @media (prefers-reduced-motion:reduce){
   .st-calc-card{transition:none!important}
+}
 }
 `.trim();
 

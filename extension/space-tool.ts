@@ -58,7 +58,7 @@ type SpaceToolParams = {
 };
 
 const SPACE_DESCRIPTION =
-	'dotz Spaces: smart_create, create/update (auto .dz-*/.dz-grid-2..4 + studio kit; use dotzStudio charts, 1-line .dz-status-strip for blocked sources, equal-height grids, run verify visual:true; window.dotzSpace has fetchData/openUrl/loadImage/renderChart/runAction), add_asset(url), patch_state, undo; reply [space:<id>].';
+	'dotz Spaces: smart_create, create/update (design custom HTML as an independent commercial web app—override :root brand palette/surface/elevation or use data-dotz-nokit instead of dotz grey/blue chrome; use dotzStudio charts/openDrawer, equal-height grids, 1-line .dz-status-strip; window.dotzSpace has fetchData/openUrl/loadImage/renderChart/runAction), add_asset(url), patch_state, undo; reply [space:<id>].';
 
 const CONTROL_KEYS = new Set([
 	"action", "id", "prompt", "gatherContext", "title", "description", "icon", "html", "markdown", "path",
@@ -111,11 +111,11 @@ function formatMutationOut(value: unknown, isCreate: boolean): { content: [{ typ
 					required: true,
 					shots: value.visual.shots,
 					checklist: [
+						"dotz 기본 회색/파란 앱 테마를 그대로 쓰지 않고, 고른 상용 레퍼런스만의 브랜드 팔레트·표면 깊이·시각 앵커가 살아 있는가",
 						"첫 화면(1280×800)에 경고·빈 상태 대신 핵심 데이터·시각화가 바로 보이는가",
-						"고른 상용 레퍼런스(references.md) 수준의 시각 위계·여백·밀도인가 (카드 1장에 핵심 3~4개 값, 상세·메모는 dotzStudio.openDrawer)",
-						"모바일(390×844)과 다크 모드에서 깨짐·답답함·어색한 빈 공간이 없는가",
+						"카드 1장에 핵심 3~4개 값만 두고 상세·메모는 드로어/패널로 분리했으며, 모바일(390×844)·다크 모드에서도 자연스러운가",
 					],
-					instruction: "visual.shots 스크린샷을 직접 확인하고, 사람 눈으로 보기에 투박하거나 AI 템플릿 느낌이 나면 dotz_space update로 1회 다듬은 뒤 사용자에게 안내하세요.",
+					instruction: "visual.shots 스크린샷을 직접 확인하고, dotz 기본 화면처럼 밋밋하거나 AI 템플릿 느낌이 나면 dotz_space update로 1회 다듬으세요. 스크린샷은 내부 점검용이니 사용자 답장에는 [space:<id>]만 안내하세요.",
 				},
 			};
 			return formatOut(enriched);

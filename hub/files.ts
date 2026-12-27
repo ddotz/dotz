@@ -196,6 +196,9 @@ const dataArtifact = (r: string, data: string): boolean => {
 	const parts = r.slice(data.length + 1).split(sep);
 	return parts.length > 1 && !privateData(parts[0]!) && ARTIFACT.test(r);
 };
+const SPACE_VERIFY_SHOT = /^spaces\/[^/]+\/verify-shots\/[^/]+\.png$/i;
+const isSpaceVerifyShot = (r: string, data: string): boolean =>
+	under(r, data) && SPACE_VERIFY_SHOT.test(r.slice(data.length + 1).replaceAll(sep, "/"));
 
 export const LOST = "원본이 지워졌어요";
 
@@ -275,7 +278,7 @@ function resolveLive(input: string, roots: string[], listed: ReadonlySet<string>
 		const data = real(DATA_DIR) ?? DATA_DIR;
 		const inData = r === data || under(r, data);
 		const inStore = listedDataDirs().some(d => under(r, d)) || (inData && dataArtifact(r, data));
-		const looseOk = !opts.noLoose && looseRoots().some(root => under(r, root)) && (!inData || under(r, real(FILES) ?? FILES));
+		const looseOk = !opts.noLoose && looseRoots().some(root => under(r, root)) && (!inData || under(r, real(FILES) ?? FILES) || isSpaceVerifyShot(r, data));
 		const fine = (isListed && (!inData || inStore)) || looseOk;
 		if (!fine) throw new FileError("열 수 없는 파일이에요", 403);
 	}

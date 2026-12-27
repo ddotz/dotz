@@ -432,8 +432,19 @@ function spBuildHeader(meta, state) {
         onState: (st, nextUndo) => spApplyDetailState(meta.id, st, nextUndo),
       }),
       ib(TX("spaces.share.btn"), "network", () => { if (typeof spShareDialog === "function") spShareDialog(meta); }, { "data-sp-act": "share" }),
-      narrow ? null : ib(TX("spaces.side.open"), "chat", () => { if (typeof spaceSideOpen === "function") spaceSideOpen(meta.id); }),
-      narrow || access.readonly ? null : ib(TX("spaces.edit_agent"), "pencil", () => spEditWithAgent(meta)),
+      narrow
+        ? null
+        : el(
+            "button",
+            {
+              class: "btn tonal sm sp-hd-chat",
+              type: "button",
+              title: access.readonly ? TX("spaces.side.open") : TX("spaces.side.chat_edit_title"),
+              onclick: () => { if (typeof spaceSideOpen === "function") spaceSideOpen(meta.id); },
+            },
+            icon("chat"),
+            el("span", { text: access.readonly ? TX("spaces.side.open_short") : TX("spaces.side.chat_edit") }),
+          ),
       narrow ? null : ib(TX("spaces.print_pdf"), "download", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
       narrow || access.readonly ? null : ib(TX("spaces.history"), "list", () => spHistoryOpen(meta, { readonly: access.readonly })),
       ib(TX("spaces.menu"), "more", ev => spMenu(ev.currentTarget, meta, { readonly: access.readonly, viewer: access.viewer, narrow }), { "aria-haspopup": "listbox", "aria-expanded": "false" }),

@@ -83,6 +83,8 @@
 .sp-hd-sub { color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-hd-meta .pk-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sp-hd-acts { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
+.sp-hd-chat { display: inline-flex; align-items: center; gap: var(--sp-15); padding: 0 var(--sp-3); white-space: nowrap; }
+.sp-hd-chat svg { width: 14px; height: 14px; flex: none; }
 .sp-side-hd { padding: var(--sp-2) var(--sp-4); min-height: 52px; border-bottom: 1px solid var(--line); }
 .sp-side-hd .apps-n { font-size: var(--fs-card); line-height: var(--lh-card); }
 .sp-side-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin-top: var(--sp-05); }

@@ -88,6 +88,19 @@ test("a listed work-channel result under projects/ is served; an unlisted neighb
 	expect((await get(join(dir, "unlisted.png"))).status).toBe(403);
 });
 
+test("space verify-shots PNGs open for image preview/compare while space state and HTML remain refused", async () => {
+	const spDir = join(DATA, "spaces", "demo-app");
+	const shots = join(spDir, "verify-shots");
+	mkdirSync(shots, { recursive: true });
+	writeFileSync(join(shots, "1280-light.png"), "SHOTPNG");
+	writeFileSync(join(spDir, "state.json"), '{"secret":1}');
+	writeFileSync(join(spDir, "index.html"), "<html></html>");
+	const ok = await get(join(shots, "1280-light.png"));
+	expect([ok.status, ok.headers.get("content-type"), await ok.text()]).toEqual([200, "image/png", "SHOTPNG"]);
+	expect((await get(join(spDir, "state.json"))).status).toBe(403);
+	expect((await get(join(spDir, "index.html"))).status).toBe(403);
+});
+
 // A result chip is the gateway's own claim that a file is the job's result, so its path opens (a stored notice's files, a done work row's files);
 // a neighbour no chip names, and anything DENY or the private folders refuse, stay refused.
 const chipGet = (path: string, rows: { files?: { path: string }[] }[] = []) => {

@@ -1,5 +1,8 @@
 export const SPACE_DESIGN_CSS = `
 @font-face{font-family:"SUIT Variable";font-weight:100 900;font-display:swap;src:url("https://cdn.jsdelivr.net/gh/sun-typeface/SUIT/fonts/variable/woff2/SUIT-Variable.woff2") format("woff2-variations")}
+:root[data-readonly="1"] [data-edit-only]{display:none!important}
+[hidden]{display:none!important}
+@layer dotz-kit{
 :root{
   --dz-bg:#f2f4f6;
   --dz-surface:#ffffff;
@@ -86,8 +89,6 @@ export const SPACE_DESIGN_CSS = `
 :root[data-theme="dark"][data-mood="analytics"]{--dz-tint:#182030}
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--dz-bg);color:var(--dz-text);font-family:var(--dz-font);font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums;font-feature-settings:"cv11","ss01";word-break:keep-all;overflow-wrap:break-word;line-break:strict;text-wrap:pretty;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
-:root[data-readonly="1"] [data-edit-only]{display:none!important}
-[hidden]{display:none!important}
 .dz-wrap{max-width:1160px;margin:0 auto;padding:20px 24px 48px}
 .dz-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
 .dz-head-main{flex:1 1 220px;min-width:0}
@@ -380,6 +381,7 @@ textarea.dz-input{height:auto;padding:8px 11px}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
 }
 @media print{
   :root,:root[data-theme="dark"]{--dz-bg:#ffffff;--dz-surface:#ffffff;--dz-surface-2:#f4f5f7;--dz-tint:#f4f5f7;--dz-text:#111827;--dz-text-2:#374151;--dz-sub:#4b5563;--dz-line:#d1d5db;--dz-line-2:#9ca3af;color-scheme:light}
