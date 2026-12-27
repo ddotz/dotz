@@ -6597,7 +6597,13 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .sp-hd-sub { color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-hd-meta .pk-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sp-hd-acts { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
+.sp-side-hd { padding: var(--sp-2) var(--sp-4); min-height: 52px; border-bottom: 1px solid var(--line); }
+.sp-side-hd .apps-n { font-size: var(--fs-card); line-height: var(--lh-card); }
+.sp-side-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); margin-top: var(--sp-05); }
+.sp-side-meta .apps-p { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.sp-side-acts { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
 .sp-hd .ib, .sp-side-hd .ib { width: var(--ctl-h); height: var(--ctl-h); color: var(--fg-2); }
+.sp-side-hd .sp-undo-btn { height: var(--ctl-h); }
 .apps-frame.sp-frame, .sp-frame { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 0; background: var(--bg); }
 
 .sp-ask-body { gap: var(--sp-2); }
