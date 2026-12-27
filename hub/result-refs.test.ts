@@ -1,7 +1,7 @@
 // What a finished report names as its results (hub/result-refs.ts): files that exist, commits its `근거:` line names that a repo with a web
 // remote has (as that commit's page), and web links; a hash or URL inside a code block, a local address or a missing file is left out.
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repoWebUrl, resultFiles, resultLinks } from "./result-refs.ts";
@@ -40,4 +40,43 @@ test("a report's files, commit and link become results; the rest is left out", (
 
 test("a remote's web page", () => {
 	expect(["git@github.com:a/b.git", "https://github.com/a/b.git", "ssh://git@gitlab.com:22/a/b", "/srv/repo.git"].map(repoWebUrl)).toEqual(["https://github.com/a/b", "https://github.com/a/b", "https://gitlab.com/a/b", undefined]);
+});
+
+test("internal state/config/space files and backticked json are excluded from result chips", () => {
+	const data = mkdtempSync(join(tmpdir(), "result-refs-data-"));
+	try {
+		const spaceDir = join(data, "spaces", "demo");
+		const assetsDir = join(spaceDir, "assets");
+		const projDir = join(data, "projects", "demo");
+		const secretsDir = join(data, "secrets");
+		mkdirSync(assetsDir, { recursive: true });
+		mkdirSync(projDir, { recursive: true });
+		mkdirSync(secretsDir, { recursive: true });
+
+		const rootState = join(data, "state.json");
+		const spaceState = join(spaceDir, "state.json");
+		const spaceHtml = join(spaceDir, "index.html");
+		const spaceAsset = join(assetsDir, "photo.png");
+		const projDoc = join(projDir, "report.md");
+		const secretTxt = join(secretsDir, "key.txt");
+		const extJson = join(dir, "export.json");
+		for (const f of [rootState, spaceState, spaceHtml, spaceAsset, projDoc, secretTxt, extJson]) writeFileSync(f, "ok");
+
+		const backtickReport = [
+			`\`${rootState}\`와 \`${spaceState}\`, \`${spaceHtml}\`, \`${secretTxt}\`, \`${extJson}\` 갱신.`,
+			`산출물: \`${projDoc}\``,
+		].join("\n");
+		expect(resultFiles(backtickReport, data).map(f => f.name)).toEqual(["report.md"]);
+
+		const explicitReport = [
+			`[file] ${rootState}`,
+			`[file] ${spaceState}`,
+			`[file] ${secretTxt}`,
+			`[file] ${spaceAsset}`,
+			`[file] ${extJson}`,
+		].join("\n");
+		expect(resultFiles(explicitReport, data).map(f => f.name)).toEqual(["photo.png", "export.json"]);
+	} finally {
+		rmSync(data, { recursive: true, force: true });
+	}
 });

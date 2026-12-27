@@ -2,10 +2,10 @@
 // `[file]` lines and backticked paths, the commits of its `근거:` line (each a link to the commit page of the repo that has it), and the web
 // links it gives. Paths and links only, never contents; a few per row.
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { basename } from "node:path";
-import { expand } from "./config.ts";
-import { fileLinePaths } from "./files.ts";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { basename, resolve, sep } from "node:path";
+import { DATA_DIR, expand } from "./config.ts";
+import { fileLinePaths, secretPath } from "./files.ts";
 
 export type ResultFile = { path: string; name: string; size: number };
 export type ResultLink = { kind: "commit"; hash: string; url: string } | { kind: "link"; url: string };
@@ -13,13 +13,37 @@ export type ResultLink = { kind: "commit"; hash: string; url: string } | { kind:
 const RESULT_FILES_MAX = 6;
 const RESULT_LINKS_MAX = 3;
 // A report names its outputs in `[file]` lines, or as a backticked absolute path to a document, page, sheet or image it made.
-const RESULT_EXT = /\.(md|markdown|txt|pdf|html?|csv|tsv|xlsx?|docx?|pptx?|hwpx?|png|jpe?g|gif|webp|svg|json|zip)$/i;
+// `.json` is intentionally excluded from backtick auto-extraction so internal state/config files (state.json, package.json, etc.) never surface as owner file chips unless attached via `[file]`.
+const RESULT_EXT = /\.(md|markdown|txt|pdf|html?|csv|tsv|xlsx?|docx?|pptx?|hwpx?|png|jpe?g|gif|webp|svg|zip)$/i;
+const INTERNAL_DATA_DIRS = new Set(["accounts", "approvals", "conv-sessions", "custom", "identity", "kakao", "logs", "memory", "secrets", "spaces", "state", "stuck"]);
+const PRIVATE_DATA_DIRS = new Set(["accounts", "approvals", "conv-sessions", "identity", "kakao", "memory", "secrets", "state"]);
+const realOrResolve = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+function isInternalResultPath(path: string, explicit: boolean, dataDir: string): boolean {
+	if (secretPath(path)) return true;
+	const data = realOrResolve(dataDir), target = realOrResolve(path);
+	if (target !== data && !target.startsWith(data + sep)) return false;
+	const parts = target.slice(data.length + 1).split(sep).filter(Boolean);
+	if (!parts.length) return true;
+	if (parts.length === 1) return !explicit || /\.jsonl?$/i.test(parts[0]!);
+	const top = parts[0]!;
+	if (PRIVATE_DATA_DIRS.has(top)) return true;
+	if (!explicit && INTERNAL_DATA_DIRS.has(top)) return true;
+	if (top === "spaces" && (parts[2] !== "assets" || /\.jsonl?$/i.test(target))) return true;
+	return false;
+}
 const backtickPaths = (text: string) => [...text.matchAll(/`((?:~|\/)[^`\n]+?)`/g)].map(m => m[1]!).filter(p => RESULT_EXT.test(p));
-export function resultFiles(report: string | undefined): ResultFile[] {
+export function resultFiles(report: string | undefined, dataDir = DATA_DIR): ResultFile[] {
+	if (!report) return [];
 	const out: ResultFile[] = [];
-	for (const line of report ? new Set([...fileLinePaths(report), ...backtickPaths(report)]) : []) {
+	const seen = new Set<string>();
+	const candidates: [string, boolean][] = [
+		...fileLinePaths(report).map(p => [p, true] as [string, boolean]),
+		...backtickPaths(report).map(p => [p, false] as [string, boolean]),
+	];
+	for (const [line, explicit] of candidates) {
 		const path = expand(line);
-		if (!path.startsWith("/") || !existsSync(path) || out.some(f => f.path === path)) continue;
+		if (!path.startsWith("/") || seen.has(path) || isInternalResultPath(path, explicit, dataDir) || !existsSync(path)) continue;
+		seen.add(path);
 		const st = statSync(path);
 		if (st.isFile()) out.push({ path, name: basename(path), size: st.size });
 		if (out.length === RESULT_FILES_MAX) break;
