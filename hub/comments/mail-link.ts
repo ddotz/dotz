@@ -30,7 +30,7 @@ export async function writeMail(spec: MailWrite, call?: ModelCall, seen?: (conte
 	// A fixed template mail needs only its local mailbox + base/box instruction (for later revise/lint), never an LLM matchMail call.
 	const { box, configured, rule } = await outgoingMail(spec.app, { to: spec.to, subject: spec.postTitle, text: spec.text }, spec.fixed ? async () => "0" : helperCall);
 	const context = { ...(box ? { box } : {}), ...(configured ? { configured } : {}), ...(rule ? { rule } : {}) };
-	seen?.(context);
+	seen?.(spec.fixed ? { ...context, judged: [] } : context);
 	if (spec.fixed) return spec.fixed;
 	const item = { kind: "mail" as const, app: spec.app, from: spec.to, text: spec.text, instruction: INSTRUCTION, ...(configured ? { configured } : {}), ...(spec.postTitle ? { context: spec.postTitle } : {}), ...(spec.files ? { files: spec.files } : {}) };
 	const rules = draftRules({ app: spec.app, ...(box ? { box, instance: spec.app } : {}) }, item), loaded = rules.style();

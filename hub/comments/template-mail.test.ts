@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ACCOUNT_HELD } from "../../features/reply-drafts/lib/flow.ts";
 import { toneFile } from "../../features/reply-drafts/lib/settings.ts";
 import { getDraft } from "../../features/reply-drafts/lib/store.ts";
 import { enable, fakeModel, j, setupEnv } from "../../features/reply-drafts/test/helpers.ts";
@@ -42,7 +43,7 @@ afterEach(() => {
 });
 
 // One source of a fake platform with one material-request comment; the mail link is the real one (a compose draft of the reply-drafts store).
-function world(template: SourceConfig["template"], mailBody = "자료 드려요") {
+function world(template: SourceConfig["template"], mailBody = "자료 드려요", opts: { judge?: ReturnType<typeof fakeModel>; run?: () => Promise<{ code: number; stdout: string; stderr: string }> } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "tpl-"));
 	dirs.push(dir);
 	const source: SourceConfig = { key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: ["*"], autoDraft: true, autoMail: true, mailApp: "mail", ...(template ? { template } : {}) };
@@ -55,7 +56,7 @@ function world(template: SourceConfig["template"], mailBody = "자료 드려요"
 	};
 	const writer = fakeModel([mailJson(mailBody)]);
 	const replier = fakeModel([j({ action: "draft", reason: "asks", to: "", body: "모델이 쓴 답글", questions: [] })]);
-	const link = realMailLink({ call: writer.call, run: async () => ({ code: 1, stdout: "", stderr: "" }) });
+	const link = realMailLink({ call: writer.call, ...(opts.judge ? { judge: opts.judge.call } : {}), run: opts.run ?? (async () => ({ code: 1, stdout: "", stderr: "" })) });
 	const engine = createEngine({ dir, now: () => NOW, collector: "mac-a", adapters: { youtube: adapter }, model: async (system, user) => ({ text: await replier.call(system, user) }), style: () => ({ rules: [], corrections: [], forbidden: ["무조건"], samples: [] }), mail: link });
 	const drafted = async () => {
 		await engine.collect({ force: true });
@@ -121,5 +122,40 @@ describe("a template-made draft and a model-made draft", () => {
 		} finally {
 			spy.mockRestore();
 		}
+	});
+
+	test("fixed mail template skips style-judge even when mailbox tone has standing rules while preserving deterministic bans, attachment checks, and account hold", async () => {
+		const rule = "신분이 애매하면 중립형으로 쓴다";
+		for (const file of [toneFile({ app: "mail", room: "b-a" }), toneFile({ app: "mail" })]) {
+			writeFileSync(file, `## 말투\n\n- ${rule}\n\n## 예시\n\n- 네 보내드렸어요\n\n## 금지\n\n- 무조건\n`);
+		}
+		const judgeViolation = j({ violations: [{ rule: 1, quote: "선생님 안녕하세요:)", why: "중립형 아님" }] });
+		const judge = fakeModel([judgeViolation]);
+		const clean = world({ reply: "{author}님, 보내드릴게요", mail: "선생님 안녕하세요:)\n\n요청주신 {title} 자료 파일 보내드려요" }, "자료 드려요", { judge, run: async () => ({ code: 0, stdout: "one@example.com\ntwo@example.com\n", stderr: "" }) });
+		const made = await clean.drafted();
+		expect(judge.calls).toEqual([]);
+		expect(clean.writer.calls).toEqual([]);
+		expect(made.mail.check).toEqual({ refuse: [], warn: [], judged: [] });
+		expect(made.d.notes.some(n => n.includes("말투 조건과 달라 보여요"))).toBe(false);
+		expect(made.mail.libraryMiss).toBe(true);
+		expect(clean.link.issues!(made.mail.id).length).toBeGreaterThan(0);
+		expect(clean.link.lint!(made.mail.id).join("\n")).toContain(ACCOUNT_HELD);
+		expect(clean.link.view(made.mail.id)?.notes?.join("\n")).toContain(ACCOUNT_HELD);
+
+		const banJudge = fakeModel([judgeViolation]);
+		const banned = world({ reply: "{author}님, 보내드릴게요", mail: "선생님 안녕하세요:)\n\n무조건 {title} 자료 보내드려요" }, "자료 드려요", { judge: banJudge });
+		const bannedMade = await banned.drafted();
+		expect(banJudge.calls).toEqual([]);
+		expect(banned.writer.calls).toEqual([]);
+		expect(bannedMade.mail.check).toEqual({ refuse: [], warn: ["it uses the forbidden expression '무조건'"], judged: [] });
+		expect(bannedMade.d.notes.some(n => n.includes("무조건"))).toBe(true);
+		expect(bannedMade.d.notes.some(n => n.includes("말투 조건과 달라 보여요"))).toBe(false);
+
+		const directJudge = fakeModel([judgeViolation]);
+		const directLink = realMailLink({ judge: directJudge.call, run: async () => ({ code: 1, stdout: "", stderr: "" }) });
+		const direct = await directLink.compose({ app: "mail", to: "a@example.com", subject: "글A 자료 보내드립니다", body: "선생님 안녕하세요:)\n\n요청주신 글A 자료 보내드려요", request: ASKS, postTitle: "글A" });
+		if (!direct.ok) throw new Error(direct.reason);
+		expect(directJudge.calls).toHaveLength(1);
+		expect(getDraft(direct.id)!.check!.judged).toEqual([`말투 조건과 달라 보여요: ${rule}`]);
 	});
 });

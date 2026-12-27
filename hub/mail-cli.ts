@@ -137,7 +137,7 @@ export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Prom
 
 	const id = newId();
 	const rec: DraftRec = { id, kind: "mail", app, source: via.source, mailId: `compose-${id}`, ref: `compose-${id.toLowerCase()}`, compose: true, ...at, ...(w?.rule ? { rule: w.rule } : {}), ...(i.request ? { request: i.request } : {}), ...(i.account ? { account: i.account } : {}), ...(libraryMiss ? { libraryMiss: true } : {}), ...(origin ? { origin } : {}), ...draft, status: "pending", created: (deps.now ?? (() => new Date()))().toISOString(), changes: [], questions: [], item };
-	const check = await checkDraft(rec, judgeOf(deps, item, rec.ref), w?.judged);
+	const check = await checkDraft(rec, w?.judged === undefined ? judgeOf(deps, item, rec.ref) : undefined, w?.judged);
 	if (check.refuse.length) return fail(`초안 검사에서 걸렸어요: ${check.refuse.join("; ")}`, 1);
 	notes.push(...check.warn.map(n => `확인: ${ownerWarning(n)}`));
 	await settleDraft(rec, deps.run);
