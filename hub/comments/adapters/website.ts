@@ -270,10 +270,19 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 				}
 			}
 			if (dmOpen.length && site.dm) {
+				let dmFailure: unknown;
+				let dmRead = 0;
 				for (const room of new Set(dmOpen.map(c => c.thread.slice(DM_THREAD.length)))) {
-					const dm = await readDms(site.dm, undefined, room);
-					comments.push(...dm.comments.filter(r => r.mine === true && r.thread === `${DM_THREAD}${room}`));
+					try {
+						const dm = await readDms(site.dm, undefined, room);
+						comments.push(...dm.comments.filter(r => r.mine === true && r.thread === `${DM_THREAD}${room}`));
+						dmRead++;
+					} catch (e) {
+						dmFailure ??= e;
+						if (e instanceof Error && TOO_MANY.test(e.message)) break;
+					}
 				}
+				if (dmFailure && !webOpen.length && !dmRead) throw dmFailure;
 			}
 			return { comments, gone };
 		},

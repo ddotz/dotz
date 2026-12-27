@@ -234,3 +234,142 @@ test("websiteAdapter.recheck honors explicit gone and complete:true even when co
 	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 1 });
 	expect(engine.store.comments().find(c => c.native === "c2")?.gone).toBe(NOW);
 });
+
+test("collect respects website everyMin across draft and full rechecks without double-reading after list, while keeping YouTube draft recheck cadence", async () => {
+	let now = NOW;
+	const siteCalls: string[][] = [];
+	const ytRechecks: string[][] = [];
+	let sitePayload: Record<string, unknown> = { comments: [{ id: "c1", thread: "post-1", author: "A", text: "question", at: iso(NOW - 5000) }], cursor: "c-1" };
+	const exec: Exec = async argv => {
+		siteCalls.push(argv);
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out(sitePayload);
+		if (argv[0] === "read-dm") return out({ messages: [], cursor: "d-1" });
+		return out({ ok: true });
+	};
+	const slowSite: SourceConfig = { ...SITE, everyMin: 360 };
+	const ytSrc: SourceConfig = { key: "youtube", kind: "youtube", label: "yt", watch: ["*"], autoDraft: false, everyMin: 5 };
+	const engine = createEngine({
+		dir,
+		now: () => now,
+		collector: "m",
+		adapters: {
+			website: websiteAdapter({ exec, fetch, secretsDir: dir, siteDir: dir }),
+			youtube: {
+				kind: "youtube",
+				list: async () => ({ comments: [{ native: "y1", thread: "v1", author: "Fan", text: "hi", postTitle: "V", at: NOW - 5000 }] }),
+				reply: async () => ({ ok: true }),
+				recheck: async (_s, open) => {
+					ytRechecks.push(open.map(c => c.native));
+					return { comments: [], gone: [] };
+				},
+			},
+		},
+	});
+	engine.store.saveConfig({ enabled: true, sources: { [slowSite.key]: slowSite, [ytSrc.key]: ytSrc } });
+
+	await engine.collect();
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(1);
+	expect(ytRechecks).toEqual([["y1"]]);
+
+	const ds = await engine.addDraft(commentId(slowSite.key, "c1"), "답장");
+	const dy = await engine.addDraft(commentId(ytSrc.key, "y1"), "답장");
+	if (!ds.ok || !dy.ok) throw new Error("draft failed");
+
+	now += 2 * 60_000;
+	await engine.collect();
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(1);
+	expect(ytRechecks).toEqual([["y1"], ["y1"]]);
+
+	for (const stepMin of [3, 5, 25, 320]) {
+		now += stepMin * 60_000;
+		await engine.collect();
+	}
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(1);
+
+	sitePayload = { comments: [{ id: "c1.r", thread: "post-1", parent: "c1", author: "me", text: "직접 답했어요", at: iso(now), mine: true }], cursor: "c-2" };
+	now += 5 * 60_000;
+	await engine.collect();
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toEqual([["read-comments"], ["read-comments", "--since", "c-1"]]);
+	expect(engine.store.drafts().find(d => d.code === ds.draft.code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform" });
+});
+
+test("direct reconcile, recheckComment, and collect({ force: true }) still run website recheck, and direct recheck records #recheck ranAt even on error", async () => {
+	let now = NOW;
+	let failNext = false;
+	const siteCalls: string[][] = [];
+	const exec: Exec = async argv => {
+		siteCalls.push(argv);
+		if (argv[0] === "read-comments" && failNext) return { code: 1, stdout: "", stderr: "HTTP 429 Too Many Requests" };
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out({ comments: [{ id: "c1", thread: "post-1", author: "A", text: "q", at: iso(NOW - 5000) }], cursor: "c-1" });
+		if (argv[0] === "read-dm") return out({ messages: [], cursor: "d-1" });
+		return out({ ok: true });
+	};
+	const slowSite: SourceConfig = { ...SITE, everyMin: 360 };
+	const engine = createEngine({ dir, now: () => now, collector: "m", adapters: { website: websiteAdapter({ exec, fetch, secretsDir: dir, siteDir: dir }) } });
+	engine.store.saveConfig({ enabled: true, sources: { [slowSite.key]: slowSite } });
+
+	await engine.collect();
+	const d = await engine.addDraft(commentId(slowSite.key, "c1"), "답장");
+	if (!d.ok) throw new Error("draft failed");
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(1);
+
+	now += 5 * 60_000;
+	await engine.reconcile({ recheck: true });
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(2);
+	expect(engine.store.cursors()[`${slowSite.key}#recheck`]?.ranAt).toBe(now);
+
+	now += 5 * 60_000;
+	await engine.recheckComment(commentId(slowSite.key, "c1"));
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(3);
+
+	now += 5 * 60_000;
+	await engine.collect({ force: true });
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(5);
+
+	now += 5 * 60_000;
+	failNext = true;
+	const failedRec = await engine.reconcile({ recheck: true });
+	expect(failedRec.errors?.[slowSite.key]).toContain("429");
+	expect(engine.store.cursors()[`${slowSite.key}#recheck`]?.ranAt).toBe(now);
+
+	failNext = false;
+	now += 5 * 60_000;
+	await engine.collect();
+	expect(siteCalls.filter(a => a[0] === "read-comments")).toHaveLength(6);
+});
+
+test("websiteAdapter.recheck preserves web results when DM room read fails and stops remaining DM rooms on HTTP 429", async () => {
+	const dmRoomsRead: string[] = [];
+	let mode: "partial" | "dm429" = "partial";
+	const exec: Exec = async argv => {
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out({ comments: [{ id: "c1", thread: "post-1", author: "A", text: "q", at: iso(NOW - 5000) }, { id: "c1.r", thread: "post-1", parent: "c1", author: "me", text: "웹 답글", at: iso(NOW - 1000), mine: true }], cursor: "c-1" });
+		if (argv[0] === "read-dm") {
+			const room = argv[argv.indexOf("--room") + 1] ?? "";
+			dmRoomsRead.push(room);
+			if (mode === "dm429") return { code: 1, stdout: "", stderr: "HTTP 429 Too Many Requests" };
+			if (room === "r1") return { code: 1, stdout: "", stderr: "room unavailable" };
+			return out({ messages: [{ room, id: "m2", author: "me", text: "쪽지 답장", at: iso(NOW - 1000), mine: true }] });
+		}
+		return out({ ok: true });
+	};
+	const adapter = websiteAdapter({ exec, fetch, secretsDir: dir, siteDir: dir });
+	const partial = await adapter.recheck!(SITE, [
+		{ id: commentId(SITE.key, "c1"), source: SITE.key, native: "c1", thread: "post-1", author: "A", text: "q", postTitle: "p", at: NOW - 5000, mine: false, collector: "m" },
+		{ id: commentId(SITE.key, "dm:r1:m1"), source: SITE.key, native: "dm:r1:m1", thread: "dm:r1", author: "B", text: "hi", postTitle: "쪽지", at: NOW - 5000, mine: false, collector: "m" },
+		{ id: commentId(SITE.key, "dm:r2:m1"), source: SITE.key, native: "dm:r2:m1", thread: "dm:r2", author: "C", text: "hi", postTitle: "쪽지", at: NOW - 5000, mine: false, collector: "m" },
+	]);
+	expect(partial.comments.map(c => c.native).sort()).toEqual(["c1.r", "dm:r2:m2"]);
+
+	dmRoomsRead.length = 0;
+	mode = "dm429";
+	await expect(
+		adapter.recheck!(SITE, [
+			{ id: commentId(SITE.key, "dm:r1:m1"), source: SITE.key, native: "dm:r1:m1", thread: "dm:r1", author: "B", text: "hi", postTitle: "쪽지", at: NOW - 5000, mine: false, collector: "m" },
+			{ id: commentId(SITE.key, "dm:r2:m1"), source: SITE.key, native: "dm:r2:m1", thread: "dm:r2", author: "C", text: "hi", postTitle: "쪽지", at: NOW - 5000, mine: false, collector: "m" },
+		]),
+	).rejects.toThrow(/429/);
+	expect(dmRoomsRead).toEqual(["r1"]);
+});

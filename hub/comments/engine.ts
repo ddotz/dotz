@@ -163,6 +163,20 @@ async function resendPostedMail(store: Store, mail: MailLink | undefined, d: Dra
 	return m;
 }
 
+const everyMs = (src: SourceConfig): number => (src.everyMin ?? DEFAULT_EVERY_MIN) * 60_000;
+const markWebsiteRecheck = (store: Store, src: SourceConfig, at: number): void => {
+	if (src.kind === "website") { const key = `${src.key}#recheck`, prev = store.cursors()[key]; if (prev?.ranAt !== at) store.setCursor(key, { ...prev, ranAt: at }); }
+};
+function planCollectRecheck(store: Store, sources: readonly SourceConfig[], listed: ReadonlySet<string>, errors: Record<string, string>, now: number, force?: boolean): { recheck: boolean | "drafts"; skip: Set<string> } {
+	const cursors = store.cursors(), skip = new Set(Object.keys(errors));
+	if (!force) for (const s of sources) { const last = Math.max(cursors[s.key]?.ranAt ?? 0, cursors[`${s.key}#recheck`]?.ranAt ?? 0); if (s.kind === "website" && (listed.has(s.key) || (last > 0 && now - last < everyMs(s)))) skip.add(s.key); }
+	if (!sources.some(s => s.watch.length > 0 && !skip.has(s.key))) return { recheck: false, skip };
+	const fullLast = cursors.reconcile?.ranAt ?? 0, fullDue = force === true || now - fullLast >= RECHECK_EVERY_MS;
+	const draftDue = !fullDue && store.drafts().some(d => d.status === "pending" && !skip.has(d.source)) && now - Math.max(fullLast, cursors["reconcile#drafts"]?.ranAt ?? 0) >= DRAFT_RECHECK_MS;
+	if (fullDue || draftDue) store.setCursor(fullDue ? "reconcile" : "reconcile#drafts", { ranAt: now });
+	return { recheck: fullDue ? true : draftDue ? "drafts" : false, skip };
+}
+
 export function createEngine(deps: EngineDeps) {
 	const store = createStore(deps.dir);
 	const inflight = new Set<string>();
@@ -437,7 +451,7 @@ export function createEngine(deps: EngineDeps) {
 		const key = `${src.key}#recheck`;
 		const from = Number(store.cursors()[key]?.cursor) || 0;
 		const start = from < all.length ? from : 0;
-		store.setCursor(key, { cursor: String((start + RECHECK_CAP) % all.length) });
+		store.setCursor(key, { ...store.cursors()[key], cursor: String((start + RECHECK_CAP) % all.length) });
 		return [...all, ...all].slice(start, start + RECHECK_CAP);
 	}
 
@@ -472,7 +486,7 @@ export function createEngine(deps: EngineDeps) {
 					out.answered += waiting.filter(c => { const cur = find(c.id); return !!cur && !cur.gone && answeredBy(cur, now); }).length;
 				} catch (e) {
 					(out.errors ??= {})[src.key] = e instanceof Error ? clip(e.message, 160) : "다시 확인하지 못했어요";
-				}
+				} finally { markWebsiteRecheck(store, src, deps.now()); }
 			});
 		}
 		const { closed, settled } = settle();
@@ -500,12 +514,12 @@ export function createEngine(deps: EngineDeps) {
 		const out = { added: [] as Comment[], drafted: [] as Draft[], sent: [] as Reply[], notices: [] as CommentNotice[], errors: {} as Record<string, string>, settled: [] as SettledDraft[] };
 		const cfg = store.config();
 		if (!cfg.enabled) return out;
-		const late = () => opts.deadline !== undefined && deps.now() >= opts.deadline;
+		const late = () => opts.deadline !== undefined && deps.now() >= opts.deadline, listed = new Set<string>();
 		await mapLimit(Object.values(cfg.sources), SOURCE_CONCURRENCY, async src => {
 			const adapter = deps.adapters[src.kind];
 			if (!adapter || !src.watch.length || late()) return;
 			const prior = store.cursors()[src.key] ?? {};
-			if (!opts.force && prior.ranAt && deps.now() - prior.ranAt < (src.everyMin ?? DEFAULT_EVERY_MIN) * 60_000) {
+			if (!opts.force && prior.ranAt && deps.now() - prior.ranAt < everyMs(src)) {
 				await autoDrafts(src, out, late);
 				return;
 			}
@@ -519,6 +533,7 @@ export function createEngine(deps: EngineDeps) {
 				const wanted = src.autoDraft && replyOn(src) ? fresh.filter(c => c.at >= (src.autoSince ?? 0) && needsReply(c)).map(c => c.id) : [];
 				// Not capped: a waiting comment is never dropped silently. It is bounded anyway: only stored comments (MAX_COMMENTS) are queued, and a queue entry whose comment is gone or answered is settled without a model call.
 				const queue = [...new Set([...(Array.isArray(prior.queue) ? prior.queue : []), ...wanted])];
+				listed.add(src.key);
 				store.setCursor(src.key, { cursor: res.cursor ?? prior.cursor, ranAt: deps.now(), ...(res.error ? { error: clip(res.error, 160) } : {}), ...(queue.length ? { queue } : {}), ...(prior.tries ? { tries: prior.tries } : {}) });
 				if (res.error) out.errors[src.key] = clip(res.error, 160);
 			} catch (e) {
@@ -535,15 +550,7 @@ export function createEngine(deps: EngineDeps) {
 			const waiting = prior.ranAt && replyOn(src) ? waitingNotice(src, fresh.filter(c => needsReply(c) && !queued.has(c.id) && !carded.has(c.id))) : undefined;
 			if (waiting) out.notices.push(waiting);
 		});
-		const cursors = store.cursors();
-		const fullLast = cursors.reconcile?.ranAt ?? 0;
-		const fullDue = opts.force === true || deps.now() - fullLast >= RECHECK_EVERY_MS;
-		const hasPending = store.drafts().some(d => d.status === "pending");
-		const draftLast = Math.max(fullLast, cursors["reconcile#drafts"]?.ranAt ?? 0);
-		const draftDue = !fullDue && hasPending && deps.now() - draftLast >= DRAFT_RECHECK_MS;
-		if (fullDue) store.setCursor("reconcile", { ranAt: deps.now() });
-		else if (draftDue) store.setCursor("reconcile#drafts", { ranAt: deps.now() });
-		const rec = await reconcile({ recheck: fullDue ? true : draftDue ? "drafts" : false, skip: new Set(Object.keys(out.errors)) });
+		const rec = await reconcile(planCollectRecheck(store, Object.values(cfg.sources), listed, out.errors, deps.now(), opts.force));
 		for (const [k, v] of Object.entries(rec.errors ?? {})) out.errors[`${k}#recheck`] = v;
 		if (rec.settled?.length) out.settled = rec.settled;
 		return out;
