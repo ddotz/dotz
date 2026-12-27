@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "88daa69b45d0";
+const WEB_BUILD = "986f605dc6ef";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -32769,12 +32769,11 @@ function spBridgeMessage(ev, ctx) {
     if (d.reqId) spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
     return;
   }
-  if (d.kind === "load-image" || d.kind === "render-chart" || d.kind === "print" || d.kind === "download-file") {
-    if (access.untrusted) {
-      if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame);
-      return;
-    }
+  if (d.kind === "load-image" || d.kind === "fetch-data" || d.kind === "open-url" || d.kind === "render-chart" || d.kind === "print" || d.kind === "download-file") {
+    if (access.untrusted) { if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame); return; }
     if (d.kind === "load-image") return spHandleLoadImage(id, d.reqId, d, frame);
+    if (d.kind === "fetch-data") return void api(`/api/spaces/${enc(id)}/fetch`, "POST", { url: String(d.url || ""), accept: d.accept, timeoutMs: d.timeoutMs }).then(r => spReplyFrame(id, d.reqId, { ok: true, result: r }, frame), e => spReplyFrame(id, d.reqId, { ok: false, error: (e && e.message) || TX("spaces.sync_failed") }, frame));
+    if (d.kind === "open-url") { const u = String(d.url || "").trim(); if (/^https?:\/\//i.test(u)) window.open(u, "_blank", "noopener,noreferrer"); return spReplyFrame(id, d.reqId, { ok: /^https?:\/\//i.test(u) }, frame); }
     if (d.kind === "render-chart") return spHandleRenderChart(id, d.reqId, d, frame);
     if (d.kind === "print") { spOpenPrint(id); return spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame); }
     const ok = spTriggerDownload(d.path);
