@@ -1307,4 +1307,205 @@ describe("network UI E2E in headless WebView", () => {
 			rmSync(guestDir, { recursive: true, force: true });
 		}
 	}, 30_000);
+
+	test("network layout stability across 390x844, 360x800, 480x900, 1280x800: empty vs space invite vs active contact", async () => {
+		const layDir = mkdtempSync(join(tmpdir(), "net-web-layout-"));
+		const peerDir = mkdtempSync(join(tmpdir(), "net-web-layout-peer-"));
+		const layDeps: NetworkRouteDeps = { dataDir: layDir, broadcast: () => undefined, defaultName: "LayoutHost" };
+		const peerDeps: NetworkRouteDeps = { dataDir: peerDir, broadcast: () => undefined, defaultName: "LayoutPeer" };
+
+		const makeSrv = (dir: string, deps: NetworkRouteDeps) =>
+			Bun.serve({
+				port: 0,
+				hostname: "127.0.0.1",
+				async fetch(req) {
+					const url = new URL(req.url);
+					const p = url.pathname;
+					if (p === "/") return indexPage(req);
+					const asset = appAsset(req, p);
+					if (asset) return asset;
+					if (p === "/api/events") return new Response("event: reset\nid: 1\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+					const pub = await routeNetworkPublic(req, url, deps);
+					if (pub) return pub;
+					const own = await routeNetworkOwner(req, url, deps);
+					if (own) return own;
+					if (p === "/api/spaces" && req.method === "GET") {
+						const items = loadSpaces(dir).spaces.map(s => ({ id: s.id, title: s.title, icon: s.icon }));
+						return Response.json({ items, errors: [] });
+					}
+					if (p === "/api/state") return Response.json({ name: "dotz", orchestrator: { status: "idle" }, lanes: [], terminals: {}, channels: { work: [] }, discord: {} });
+					if (p === "/api/history") return Response.json({ target: url.searchParams.get("target"), events: [] });
+					if (p === "/api/activity") return Response.json({ items: [], more: false, history: false });
+					if (p === "/api/conversations") return Response.json({ items: [] });
+					if (p === "/api/notices") return Response.json({ unread: 0, items: [] });
+					if (p === "/api/apps") return Response.json({ items: [], errors: [] });
+					return p.startsWith("/api/") ? Response.json({}) : new Response("not found", { status: 404 });
+				},
+			});
+
+		const laySrv = makeSrv(layDir, layDeps);
+		const peerSrv = makeSrv(peerDir, peerDeps);
+		const layBase = `http://127.0.0.1:${laySrv.port}`;
+		const peerBase = `http://127.0.0.1:${peerSrv.port}`;
+
+		type Rect = { x: number; y: number; w: number; h: number; right: number; bottom: number };
+		type LayoutSnap = {
+			docOverflow: boolean;
+			viewOverflow: boolean;
+			appbar: Rect | null;
+			netTop: Rect | null;
+			netTopHead: Rect | null;
+			netTopActs: Rect | null;
+			netTabs: Rect | null;
+			netPill: Rect | null;
+			netOnboard: Rect | null;
+			netListInvites: Rect | null;
+			netListActive: Rect | null;
+			netListSpaces: Rect | null;
+			invSecTop: number | null;
+			topFits: boolean;
+		};
+
+		const measureLayout = async (v: InstanceType<typeof Bun.WebView>) =>
+			get<LayoutSnap>(
+				v,
+				`const r = e => {
+					if (!e) return null;
+					const b = e.getBoundingClientRect();
+					return { x: b.left, y: b.top, w: b.width, h: b.height, right: b.right, bottom: b.bottom };
+				};
+				const view = document.querySelector("#v-network");
+				const topBtns = [...document.querySelectorAll(".net-top button")];
+				const sec = document.querySelector(".net-contacts > .sec");
+				return {
+					docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+					viewOverflow: !!view && view.scrollWidth > view.clientWidth,
+					appbar: r(document.querySelector(".appbar")),
+					netTop: r(document.querySelector(".net-top")),
+					netTopHead: r(document.querySelector(".net-top-head")),
+					netTopActs: r(document.querySelector(".net-top-acts")),
+					netTabs: r(document.querySelector(".net-tabs")),
+					netPill: r(document.querySelector(".net-conn-pill")),
+					netOnboard: r(document.querySelector(".net-onboard")),
+					netListInvites: r(document.querySelector(".net-list-invites")),
+					netListActive: r(document.querySelector(".net-list-active")),
+					netListSpaces: r(document.querySelector(".net-list-spaces")),
+					invSecTop: sec ? sec.getBoundingClientRect().top : null,
+					topFits: topBtns.every(b => b.getBoundingClientRect().right <= window.innerWidth + 1),
+				};`,
+			);
+
+		const expectClose = (a: number, b: number, tol = 1.5) => {
+			expect(Math.abs(a - b)).toBeLessThanOrEqual(tol);
+		};
+
+		const expectSameRect = (a: Rect | null, b: Rect | null) => {
+			expect(a).not.toBeNull();
+			expect(b).not.toBeNull();
+			expectClose(a!.x, b!.x);
+			expectClose(a!.y, b!.y);
+			expectClose(a!.w, b!.w);
+			expectClose(a!.h, b!.h);
+		};
+
+		try {
+			await apiJson(layBase, "/api/network/me", "PATCH", { displayName: "LayoutHost", directUrl: layBase });
+			await apiJson(peerBase, "/api/network/me", "PATCH", { displayName: "LayoutPeer", directUrl: peerBase });
+
+			const sizes: ReadonlyArray<readonly [number, number]> = [
+				[390, 844],
+				[360, 800],
+				[480, 900],
+				[1280, 800],
+			];
+			const emptySnaps = new Map<string, LayoutSnap>();
+
+			for (const [w, h] of sizes) {
+				const v = new Bun.WebView({ width: w, height: h });
+				views.push(v);
+				await v.navigate(`${layBase}/#network`);
+				await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded`);
+				await v.evaluate(`(netSetTab("contacts"), 0)`);
+				await waitOn(v, `NET.tab === "contacts" && !!document.querySelector(".net-onboard")`);
+				const snap = await measureLayout(v);
+				expect(snap.docOverflow).toBe(false);
+				expect(snap.viewOverflow).toBe(false);
+				expect(snap.topFits).toBe(true);
+				expect(snap.netOnboard).not.toBeNull();
+				expect(snap.netTop).not.toBeNull();
+				expectClose(snap.netOnboard!.x, snap.netTop!.x);
+				expectClose(snap.netOnboard!.w, snap.netTop!.w);
+				emptySnaps.set(`${w}x${h}`, snap);
+			}
+
+			createSpace(layDir, { id: "home-buy", title: "신혼집 매수·네고 플레이북", description: "테스트", html: "<!doctype html><html><body>ok</body></html>" });
+			const invRes = await apiJson(layBase, "/api/network/invites", "POST", {
+				note: "신혼집 매수/네고",
+				ttlHours: 0,
+				spaceId: "home-buy",
+				spaceRole: "editor",
+			});
+			expect(invRes.status).toBe(201);
+
+			for (const [w, h] of sizes) {
+				const key = `${w}x${h}`;
+				const prev = emptySnaps.get(key)!;
+				const v = new Bun.WebView({ width: w, height: h });
+				views.push(v);
+				await v.navigate(`${layBase}/#network`);
+				await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded`);
+				await v.evaluate(`(netSetTab("contacts"), 0)`);
+				await waitOn(v, `NET.tab === "contacts" && !!document.querySelector(".net-list-invites")`);
+				const snap = await measureLayout(v);
+				expect(snap.docOverflow).toBe(false);
+				expect(snap.viewOverflow).toBe(false);
+				expect(snap.topFits).toBe(true);
+				expectSameRect(snap.appbar, prev.appbar);
+				expectSameRect(snap.netTop, prev.netTop);
+				expectSameRect(snap.netTopHead, prev.netTopHead);
+				expectSameRect(snap.netTopActs, prev.netTopActs);
+				expectSameRect(snap.netTabs, prev.netTabs);
+				expectSameRect(snap.netPill, prev.netPill);
+				expectSameRect(snap.netOnboard, prev.netOnboard);
+				expect(snap.netListInvites).not.toBeNull();
+				expectClose(snap.netOnboard!.x, snap.netListInvites!.x);
+				expectClose(snap.netOnboard!.w, snap.netListInvites!.w);
+				expectClose(snap.netOnboard!.right, snap.netListInvites!.right);
+				expect(snap.invSecTop).not.toBeNull();
+				expectClose(snap.invSecTop! - snap.netOnboard!.bottom, 24);
+			}
+
+			const accRes = await apiJson(peerBase, "/api/network/invites/accept", "POST", { code: invRes.data.code });
+			expect(accRes.status).toBe(201);
+			const peerId = (await apiJson(peerBase, "/api/network/me")).data.identity.userId as string;
+			const apprRes = await apiJson(layBase, `/api/network/contacts/${encodeURIComponent(peerId)}/approve`, "POST", {});
+			expect(apprRes.status).toBe(200);
+
+			for (const [w, h] of sizes) {
+				const v = new Bun.WebView({ width: w, height: h });
+				views.push(v);
+				await v.navigate(`${layBase}/#network`);
+				await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded`);
+				await v.evaluate(`(netSetTab("contacts"), 0)`);
+				await waitOn(v, `NET.tab === "contacts" && !!document.querySelector(".net-list-active") && !!document.querySelector(".net-list-spaces") && !!document.querySelector(".net-list-invites")`);
+				const snap = await measureLayout(v);
+				expect(snap.docOverflow).toBe(false);
+				expect(snap.viewOverflow).toBe(false);
+				expect(snap.topFits).toBe(true);
+				expect(snap.netOnboard).toBeNull();
+				expect(snap.netTop).not.toBeNull();
+				expectClose(snap.netListActive!.x, snap.netTop!.x);
+				expectClose(snap.netListActive!.w, snap.netTop!.w);
+				expectClose(snap.netListSpaces!.x, snap.netTop!.x);
+				expectClose(snap.netListSpaces!.w, snap.netTop!.w);
+				expectClose(snap.netListInvites!.x, snap.netTop!.x);
+				expectClose(snap.netListInvites!.w, snap.netTop!.w);
+			}
+		} finally {
+			laySrv.stop(true);
+			peerSrv.stop(true);
+			rmSync(layDir, { recursive: true, force: true });
+			rmSync(peerDir, { recursive: true, force: true });
+		}
+	}, 30_000);
 });

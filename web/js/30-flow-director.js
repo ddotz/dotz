@@ -17,9 +17,16 @@ const FLOW_DIR = {
   enteringObj: false,
   upserting: false,
   untrack: null,
+  ro: null,
   mediaSrc: "",
   refs: null,
 };
+
+function flowDirFitMedia() {
+  if (!FLOW_DIR.open || !FLOW_DIR.refs) return false;
+  const { stage, mediaBox, media } = FLOW_DIR.refs;
+  return flowDirFitMediaBox(stage, mediaBox, media);
+}
 
 function flowDirUntrack() {
   if (typeof FLOW_DIR.untrack === "function") {
@@ -54,28 +61,6 @@ function flowDirStopVideo() {
   try { vid.pause(); } catch { return; }
   vid.removeAttribute("src");
   try { vid.load(); } catch { return; }
-}
-
-function flowDirSimplify(pts) {
-  if (pts.length <= 3) return pts;
-  const filtered = [pts[0]];
-  for (let i = 1; i < pts.length; i++) {
-    const prev = filtered[filtered.length - 1], cur = pts[i];
-    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= 18) filtered.push(cur);
-  }
-  if (filtered.length <= 16) return filtered;
-  const out = [];
-  const step = (filtered.length - 1) / 15;
-  for (let i = 0; i < 16; i++) out.push(filtered[Math.min(filtered.length - 1, Math.round(i * step))]);
-  return out;
-}
-
-function flowDirPoint(ev, svg) {
-  const r = svg.getBoundingClientRect();
-  if (!r.width || !r.height) return null;
-  const x = Math.round(Math.max(0, Math.min(1000, ((ev.clientX - r.left) / r.width) * 1000)));
-  const y = Math.round(Math.max(0, Math.min(1000, ((ev.clientY - r.top) / r.height) * 1000)));
-  return [x, y];
 }
 
 function flowDirPreview() {
@@ -555,6 +540,9 @@ function flowDirRenderMedia() {
   flowDirStopVideo();
   const { mediaBox, stage } = FLOW_DIR.refs;
   clear(mediaBox);
+  mediaBox.classList.remove("fitted");
+  mediaBox.style.width = "";
+  mediaBox.style.height = "";
   const showPath = FLOW_DIR.comparing && FLOW_DIR.versions.length > 0 ? FLOW_DIR.versions[0].localPath : FLOW_DIR.path;
   const showVideo = FLOW_DIR.comparing && FLOW_DIR.versions.length > 0
     ? (FLOW_DIR.versions[0].kind === "video" || VID_RE.test(FLOW_DIR.versions[0].localPath))
@@ -566,8 +554,11 @@ function flowDirRenderMedia() {
     stage.classList.remove("loading");
     mediaEl = el("video", { class: "fd-vid", controls: true, playsinline: true, preload: "metadata", src });
     mediaEl.addEventListener("loadedmetadata", () => {
+      flowDirFitMedia();
       try { if (mediaEl.currentTime === 0 && mediaEl.duration > 0.1) mediaEl.currentTime = 0.05; } catch { return; }
+      if (FLOW_DIR.open) flowDirectorSyncPicks();
     }, { once: true });
+    mediaEl.addEventListener("resize", flowDirFitMedia);
     FLOW_DIR.refs.video = mediaEl;
     mediaBox.classList.toggle("drawing", !FLOW_DIR.comparing && FLOW_DIR.frameSec != null);
   } else {
@@ -576,6 +567,7 @@ function flowDirRenderMedia() {
     const onReady = () => {
       stage.classList.remove("loading");
       mediaEl.classList.add("fd-reveal");
+      flowDirFitMedia();
       if (FLOW_DIR.open) flowDirectorSyncPicks();
     };
     mediaEl.addEventListener("load", onReady, { once: true });
@@ -588,6 +580,7 @@ function flowDirRenderMedia() {
   const svg = flowDirSvg("svg", { class: "fd-svg", viewBox: "0 0 1000 1000", preserveAspectRatio: "none" });
   flowDirBindSvg(svg);
   const badges = el("div", { class: "fd-badges", "aria-hidden": "true" });
+  FLOW_DIR.refs.media = mediaEl;
   FLOW_DIR.refs.fx = fx;
   FLOW_DIR.refs.svg = svg;
   FLOW_DIR.refs.badges = badges;
@@ -596,6 +589,7 @@ function flowDirRenderMedia() {
     stage.classList.remove("loading");
     mediaEl.classList.add("fd-reveal");
   }
+  flowDirFitMedia();
   FLOW_DIR.refs.vbar.hidden = !showVideo || FLOW_DIR.comparing;
   flowDirectorSyncPicks();
 }
@@ -713,6 +707,7 @@ async function flowDirLoadMeta(path) {
 function flowDirectorReset() {
   flowDirUntrack();
   flowDirStopVideo();
+  if (FLOW_DIR.ro) { FLOW_DIR.ro.disconnect(); FLOW_DIR.ro = null; }
   FLOW_DIR.open = false;
   FLOW_DIR.path = "";
   FLOW_DIR.name = "";
@@ -769,16 +764,24 @@ function flowDirectorOpen(path, name, pc) {
   const doneBtn = el("button", { class: "fd-btn fd-done-btn", type: "button", hidden: true, text: TX("chat.fd.done_back"), onclick: canvasClose });
   const status = el("div", { class: "fd-status" }, pill, hintEl, doneBtn);
   const body = el("div", { class: "fd-body" }, toolbar, stage, verWrap, status);
-  FLOW_DIR.refs = { pane, stage, seg, objBtn, boxBtn, lassoBtn, modeBtns: [boxBtn, lassoBtn], vbar, grabBtn, obar, objResetBtn, objDelBtn, undoBtn, clearBtn, cmpBtn, doneBtn, mediaBox, fx: null, svg: null, badges: null, video: null, verWrap, verList, pill, hintEl };
+  FLOW_DIR.refs = { pane, stage, seg, objBtn, boxBtn, lassoBtn, modeBtns: [boxBtn, lassoBtn], vbar, grabBtn, obar, objResetBtn, objDelBtn, undoBtn, clearBtn, cmpBtn, doneBtn, mediaBox, media: null, fx: null, svg: null, badges: null, video: null, verWrap, verList, pill, hintEl };
   pane.append(body);
+  if (typeof ResizeObserver === "function") {
+    FLOW_DIR.ro = new ResizeObserver(() => {
+      if (flowDirFitMedia() && FLOW_DIR.mode === "object" && FLOW_DIR.selectedObj && !FLOW_DIR.drag) flowDirectorSyncPicks();
+    });
+    FLOW_DIR.ro.observe(stage);
+  }
   flowDirHeader();
   flowDirRenderMedia();
   if (!FLOW_DIR.pc) flowDirLoadMeta(path);
 }
 
 addEventListener("resize", () => {
-  if (FLOW_DIR.open && FLOW_DIR.narrow !== narrowChat()) {
+  if (!FLOW_DIR.open) return;
+  if (FLOW_DIR.narrow !== narrowChat()) {
     flowDirHeader();
     flowDirStatus();
   }
+  flowDirFitMedia();
 });

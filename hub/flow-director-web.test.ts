@@ -71,6 +71,9 @@ const DELIV_ALT_IMG = join(PROJ_DELIVERED_DIR, "tone-lut-v1-image.png");
 const DELIV_CLEAN_IMG = join(PROJ_DELIVERED_DIR, "flow-watermark-cleaner-v1-image.png");
 const DUP_IMG = join(PROJ_DUP_DIR, "comic-4panel.png");
 const PLAIN_IMG = join(TMP, "uploads", "normal.png");
+const A4_IMG = join(TMP, "uploads", "a4-preview.png");
+const WIDE_IMG = join(TMP, "uploads", "wide-16x9.png");
+const SQ_IMG = join(TMP, "uploads", "square-1000.png");
 const OUTSIDE = join(TMP, "outside.txt");
 const ESCAPE_LINK = join(PROJ_DIR, "escape.png");
 
@@ -83,6 +86,9 @@ writeFileSync(DELIV_ALT_IMG, PNG_V2);
 writeFileSync(DELIV_CLEAN_IMG, PNG_V2);
 writeFileSync(DUP_IMG, PNG_V1);
 writeFileSync(PLAIN_IMG, PNG_V1);
+writeFileSync(A4_IMG, makePng(1240, 1754, [90, 130, 210]));
+writeFileSync(WIDE_IMG, makePng(1920, 1080, [110, 170, 130]));
+writeFileSync(SQ_IMG, makePng(1000, 1000, [180, 120, 160]));
 writeFileSync(OUTSIDE, "secret");
 symlinkSync(OUTSIDE, ESCAPE_LINK);
 
@@ -229,7 +235,7 @@ const server = Bun.serve({
 		if (p === "/") return indexPage(req);
 		const asset = appAsset(req, p);
 		if (asset) return asset;
-		if (p === "/api/file") return fileRoute(req, url, [PROJ_DIR, PROJ_OBJ_DIR, PROJ_DELIVERED_DIR, PROJ_DUP_DIR, join(TMP, "uploads")], new Set([V1_IMG, V2_IMG, V3_VID, OBJ_IMG, DELIV_ORIG_IMG, DELIV_ALT_IMG, DELIV_CLEAN_IMG, DUP_IMG, PLAIN_IMG]));
+		if (p === "/api/file") return fileRoute(req, url, [PROJ_DIR, PROJ_OBJ_DIR, PROJ_DELIVERED_DIR, PROJ_DUP_DIR, join(TMP, "uploads")], new Set([V1_IMG, V2_IMG, V3_VID, OBJ_IMG, DELIV_ORIG_IMG, DELIV_ALT_IMG, DELIV_CLEAN_IMG, DUP_IMG, PLAIN_IMG, A4_IMG, WIDE_IMG, SQ_IMG]));
 		if (p === "/api/flow/asset") return flowAssetRoute(url, TMP);
 		if (p.startsWith("/api/flow/plugins")) { const r = await flowPluginsRoute(req, url, TMP); if (r) return r; }
 		if (p === "/api/message" && req.method === "POST") {
@@ -883,6 +889,142 @@ describe("Media Director WebView", () => {
 
 		const afterDelToggle = await get<string[]>(v, `return pkItems().map(p => JSON.parse(p.html).objectId);`);
 		expect(afterDelToggle).toEqual([panel2Id]);
+	}, 30_000);
+
+	test("region selection aligns pointer drag, rendered SVG, and stored bbox across A4/16:9/square on desktop 1280x800 and mobile 390x844", async () => {
+		const cases = [
+			{ label: "a4", path: A4_IMG, w: 1240, h: 1754 },
+			{ label: "wide", path: WIDE_IMG, w: 1920, h: 1080 },
+			{ label: "square", path: SQ_IMG, w: 1000, h: 1000 },
+		];
+		const viewports = [
+			{ name: "desktop", width: 1280, height: 800 },
+			{ name: "mobile", width: 390, height: 844 },
+		];
+		for (const vp of viewports) {
+			const v = new Bun.WebView({ width: vp.width, height: vp.height });
+			views.push(v);
+			await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
+			await waitOn(v, `typeof flowDirectorOpen === "function"`);
+			for (const c of cases) {
+				await v.evaluate(`(pkClear(), flowDirectorOpen(${JSON.stringify(c.path)}, ${JSON.stringify(`${c.label}.png`)}), 0)`);
+				await waitOn(v, `(() => { const img = document.querySelector("#canvas .fd-img"); const svg = document.querySelector("#canvas .fd-svg"); return !!img && img.complete && img.naturalWidth === ${c.w} && !!svg && svg.getBoundingClientRect().width > 50; })()`);
+
+				const res = await get<{
+					availW: number; availH: number;
+					mr: { l: number; t: number; w: number; h: number };
+					ir: { l: number; t: number; w: number; h: number };
+					svgr: { l: number; t: number; w: number; h: number };
+					fxr: { l: number; t: number; w: number; h: number };
+					bdr: { l: number; t: number; w: number; h: number };
+					boxDrag: { x1: number; y1: number; x2: number; y2: number };
+					boxPrev: { l: number; t: number; r: number; b: number };
+					boxDone: { l: number; t: number; r: number; b: number };
+					boxBbox: number[];
+					lassoDrag: { x1: number; y1: number; x2: number; y2: number };
+					lassoDone: { l: number; t: number; r: number; b: number };
+					lassoBbox: number[];
+					overflow: boolean;
+				}>(v, `
+					const stage = document.querySelector("#canvas .fd-stage");
+					const media = document.querySelector("#canvas .fd-media");
+					const img = document.querySelector("#canvas .fd-img");
+					const svg = document.querySelector("#canvas .fd-svg");
+					const fx = document.querySelector("#canvas .fd-fx");
+					const bd = document.querySelector("#canvas .fd-badges");
+					const cs = getComputedStyle(stage);
+					const sr = stage.getBoundingClientRect();
+					const availW = sr.width - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+					const availH = sr.height - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+					const pack = r => ({ l: r.left, t: r.top, w: r.width, h: r.height });
+					const mr = pack(media.getBoundingClientRect());
+					const ir = pack(img.getBoundingClientRect());
+					const svgr = pack(svg.getBoundingClientRect());
+					const fxr = pack(fx.getBoundingClientRect());
+					const bdr = pack(bd.getBoundingClientRect());
+					const x1 = ir.l + ir.w * 0.2, y1 = ir.t + ir.h * 0.2;
+					const x2 = ir.l + ir.w * 0.8, y2 = ir.t + ir.h * 0.8;
+					const pt = (id, x, y) => ({ pointerId: id, pointerType: "mouse", button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true });
+					svg.dispatchEvent(new PointerEvent("pointerdown", pt(51, x1, y1)));
+					svg.dispatchEvent(new PointerEvent("pointermove", pt(51, x2, y2)));
+					const bp = svg.querySelector(".fd-preview").getBoundingClientRect();
+					svg.dispatchEvent(new PointerEvent("pointerup", pt(51, x2, y2)));
+					const bdone = svg.querySelector("rect.fd-done").getBoundingClientRect();
+					const boxBbox = JSON.parse(pkItems()[0].html).bbox;
+
+					document.querySelector('#canvas .fd-mode[data-mode="lasso"]').click();
+					const ir2 = img.getBoundingClientRect();
+					const lx1 = ir2.left + ir2.width * 0.15, ly1 = ir2.top + ir2.height * 0.25;
+					const lx2 = ir2.left + ir2.width * 0.75, ly2 = ir2.top + ir2.height * 0.75;
+					svg.dispatchEvent(new PointerEvent("pointerdown", pt(52, lx1, ly1)));
+					svg.dispatchEvent(new PointerEvent("pointermove", pt(52, lx2, ly1)));
+					svg.dispatchEvent(new PointerEvent("pointermove", pt(52, lx2, ly2)));
+					svg.dispatchEvent(new PointerEvent("pointermove", pt(52, lx1, ly2)));
+					svg.dispatchEvent(new PointerEvent("pointerup", pt(52, lx1, ly1)));
+					const ldone = svg.querySelector("polygon.fd-done").getBoundingClientRect();
+					const lassoBbox = JSON.parse(pkItems()[1].html).bbox;
+
+					return {
+						availW, availH, mr, ir, svgr, fxr, bdr,
+						boxDrag: { x1, y1, x2, y2 },
+						boxPrev: { l: bp.left, t: bp.top, r: bp.right, b: bp.bottom },
+						boxDone: { l: bdone.left, t: bdone.top, r: bdone.right, b: bdone.bottom },
+						boxBbox,
+						lassoDrag: { x1: lx1, y1: ly1, x2: lx2, y2: ly2 },
+						lassoDone: { l: ldone.left, t: ldone.top, r: ldone.right, b: ldone.bottom },
+						lassoBbox,
+						overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+					};
+				`);
+
+				expect(res.overflow).toBe(false);
+				expect(res.ir.w).toBeLessThanOrEqual(res.availW + 1);
+				expect(res.ir.h).toBeLessThanOrEqual(res.availH + 1);
+				expect(Math.abs(res.ir.w / res.ir.h - c.w / c.h)).toBeLessThan(0.01);
+				for (const layer of [res.mr, res.svgr, res.fxr, res.bdr]) {
+					expect(Math.abs(layer.l - res.ir.l)).toBeLessThanOrEqual(1);
+					expect(Math.abs(layer.t - res.ir.t)).toBeLessThanOrEqual(1);
+					expect(Math.abs(layer.w - res.ir.w)).toBeLessThanOrEqual(1);
+					expect(Math.abs(layer.h - res.ir.h)).toBeLessThanOrEqual(1);
+				}
+				expect(Math.abs(res.boxPrev.l - res.boxDrag.x1)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxPrev.t - res.boxDrag.y1)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxPrev.r - res.boxDrag.x2)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxPrev.b - res.boxDrag.y2)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxDone.l - res.boxDrag.x1)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxDone.t - res.boxDrag.y1)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxDone.r - res.boxDrag.x2)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxDone.b - res.boxDrag.y2)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.boxBbox[0]! - 200)).toBeLessThanOrEqual(3);
+				expect(Math.abs(res.boxBbox[1]! - 200)).toBeLessThanOrEqual(3);
+				expect(Math.abs(res.boxBbox[2]! - 800)).toBeLessThanOrEqual(3);
+				expect(Math.abs(res.boxBbox[3]! - 800)).toBeLessThanOrEqual(3);
+
+				expect(Math.abs(res.lassoDone.l - res.lassoDrag.x1)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.lassoDone.t - res.lassoDrag.y1)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.lassoDone.r - res.lassoDrag.x2)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.lassoDone.b - res.lassoDrag.y2)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(res.lassoBbox[0]! - 150)).toBeLessThanOrEqual(3);
+				expect(Math.abs(res.lassoBbox[1]! - 250)).toBeLessThanOrEqual(3);
+				expect(Math.abs(res.lassoBbox[2]! - 750)).toBeLessThanOrEqual(3);
+				expect(Math.abs(res.lassoBbox[3]! - 750)).toBeLessThanOrEqual(3);
+			}
+			await v.evaluate(`(pkClear(), flowDirectorOpen(${JSON.stringify(A4_IMG)}, "a4-resize.png"), 0)`);
+			await waitOn(v, `(() => { const img = document.querySelector("#canvas .fd-img"); return !!img && img.complete && img.naturalWidth === 1240; })()`);
+			await v.evaluate(`(() => { const s = document.querySelector("#canvas .fd-stage"); s.style.flex = "none"; s.style.height = "320px"; return 1; })()`);
+			await waitOn(v, `(() => { const m = document.querySelector("#canvas .fd-media"); const r = m && m.getBoundingClientRect(); return !!r && r.height > 100 && r.height <= 306 && Math.abs(r.width / r.height - 1240 / 1754) < 0.01; })()`);
+			const resized = await get<{ mw: number; mh: number; iw: number; ih: number; sw: number; sh: number }>(v, `
+				const mr = document.querySelector("#canvas .fd-media").getBoundingClientRect();
+				const ir = document.querySelector("#canvas .fd-img").getBoundingClientRect();
+				const sr = document.querySelector("#canvas .fd-svg").getBoundingClientRect();
+				return { mw: mr.width, mh: mr.height, iw: ir.width, ih: ir.height, sw: sr.width, sh: sr.height };
+			`);
+			expect(Math.abs(resized.mw - resized.iw)).toBeLessThanOrEqual(1);
+			expect(Math.abs(resized.mh - resized.ih)).toBeLessThanOrEqual(1);
+			expect(Math.abs(resized.sw - resized.iw)).toBeLessThanOrEqual(1);
+			expect(Math.abs(resized.sh - resized.ih)).toBeLessThanOrEqual(1);
+			expect(Math.abs(resized.iw / resized.ih - 1240 / 1754)).toBeLessThan(0.01);
+		}
 	}, 30_000);
 });
 

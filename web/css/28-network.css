@@ -22,7 +22,7 @@
 .net-top-acts .btn { display: inline-flex; align-items: center; gap: var(--sp-1); }
 .net-mesh-btn { flex: none; white-space: nowrap; }
 
-.net-onboard { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-5); max-width: 720px; margin: 0 auto; }
+.net-onboard { display: flex; flex-direction: column; gap: var(--sp-3); width: 100%; padding: var(--sp-5); }
 .net-ob-head { display: flex; flex-direction: column; gap: var(--sp-1); }
 .net-ob-title { margin: 0; font-size: var(--fs-big); line-height: var(--lh-big); font-weight: 700; color: var(--fg); }
 .net-ob-acts { flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-1); }
@@ -30,7 +30,6 @@
 .net-ob-hint { font-family: var(--mono); word-break: break-word; }
 
 .net-contacts { display: flex; flex-direction: column; }
-.net-contacts .net-onboard { margin-bottom: var(--sp-4); }
 .net-crow { align-items: center; gap: var(--sp-3); min-height: var(--row-h); }
 .net-crow .li-end { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1); flex: none; align-self: center; }
 .net-crow-sub { margin-top: var(--sp-05); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

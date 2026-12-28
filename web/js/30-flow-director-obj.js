@@ -28,6 +28,47 @@ function flowDirSvg(tag, attrs) {
   return n;
 }
 
+function flowDirSimplify(pts) {
+  if (pts.length <= 3) return pts;
+  const filtered = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = filtered[filtered.length - 1], cur = pts[i];
+    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= 18) filtered.push(cur);
+  }
+  if (filtered.length <= 16) return filtered;
+  const out = [];
+  const step = (filtered.length - 1) / 15;
+  for (let i = 0; i < 16; i++) out.push(filtered[Math.min(filtered.length - 1, Math.round(i * step))]);
+  return out;
+}
+
+function flowDirPoint(ev, svg) {
+  const r = svg.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const x = Math.round(Math.max(0, Math.min(1000, ((ev.clientX - r.left) / r.width) * 1000)));
+  const y = Math.round(Math.max(0, Math.min(1000, ((ev.clientY - r.top) / r.height) * 1000)));
+  return [x, y];
+}
+
+function flowDirFitMediaBox(stage, mediaBox, mediaEl) {
+  if (!stage || !mediaBox || !mediaEl) return false;
+  const natW = mediaEl.videoWidth || mediaEl.naturalWidth, natH = mediaEl.videoHeight || mediaEl.naturalHeight, st = mediaBox.style;
+  if (!natW || !natH) {
+    if (!mediaBox.classList.contains("fitted")) return false;
+    mediaBox.classList.remove("fitted"); st.width = st.height = "";
+    return true;
+  }
+  const cs = getComputedStyle(stage), p = k => parseFloat(cs[k]) || 0;
+  const availW = stage.clientWidth - p("paddingLeft") - p("paddingRight");
+  const availH = stage.clientHeight - p("paddingTop") - p("paddingBottom");
+  if (availW < 1 || availH < 1) return false;
+  const scale = Math.min(1, availW / natW, availH / natH);
+  const fitW = `${Math.min(availW, natW * scale).toFixed(2)}px`, fitH = `${Math.min(availH, natH * scale).toFixed(2)}px`;
+  const changed = st.width !== fitW || st.height !== fitH || !mediaBox.classList.contains("fitted");
+  if (changed) { st.width = fitW; st.height = fitH; mediaBox.classList.add("fitted"); }
+  return changed;
+}
+
 function flowDirPlaceBox(node, box) {
   node.style.left = `${(box[0] / 10).toFixed(2)}%`;
   node.style.top = `${(box[1] / 10).toFixed(2)}%`;
