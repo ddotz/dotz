@@ -162,6 +162,7 @@ async function loadOlderMsgs() {
       if (canFast) {
         const prevH = timeline.scrollHeight, prevTop = timeline.scrollTop;
         prependOlderMsgs(add);
+        paintOlderTop();
         timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
         cvRange("", s.msgs[0] ? s.msgs[0].ts : "");
         cvDrawn(chatSig(s));

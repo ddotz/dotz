@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { z } from "zod";
+import { jsonZod, params } from "./schema.ts";
 import { ORDER_TOOL, orderTool } from "./order-tool.ts";
 
 function setupTool(handler: (path: string, init?: RequestInit) => Promise<any>) {
 	let registered: any;
 	const pi = {
-		zod: z,
+		zod: jsonZod,
 		registerTool(def: any) {
-			registered = def;
+			registered = { ...def, parameters: params(def.parameters) };
 		},
 	};
 	orderTool(pi, handler);
@@ -21,6 +21,8 @@ describe("dotz_order deferred tool", () => {
 		expect(tool.exposure).toBe("search");
 		expect(tool.searchText).toContain("booking");
 		expect(tool.searchText).toContain("playbook");
+		expect(tool.parameters.type).toBe("object");
+		expect(tool.parameters.required).toEqual(["action"]);
 	});
 
 	test("routes playbook, create, step, request_approval, complete, fail to HTTP API", async () => {

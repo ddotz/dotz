@@ -32,7 +32,7 @@ const SP_ARCH_ICONS = {
 };
 const SP_CODE_FENCE_RE = /```[\s\S]*?(?:```|$)/g;
 const SP_CODE_LOG_RE = /\b(?:git\s+(?:status|diff|commit|push|pull|rebase|merge|checkout|branch|stash|log)|diff\s+--git|stack\s*trace|traceback|typeerror|referenceerror|syntaxerror|exit\s+code\s+\d|segfault)\b|^\s*(?:@@\s*-\d+|\+\+\+\s+[ab]\/|---\s+[ab]\/|at\s+\S+\s*\([^)]+:\d+:\d+\))/im;
-const SP_WORK_REPORT_RE = /^\s*(?:(?:-#\s*)?근거\s*:|\[(?:done|run|fail|ask)\](?:\s|$))|\bfile:\/\/|(?:^|[\s`'"(\[{*])(?:[~.]?\/)?(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:tsx?|jsx?|[mc]js|py|go|rs|css|html|json|ya?ml|sh|sql)(?![A-Za-z0-9_.-])|테스트\s*\d+\s*(?:개|건)\s*통과|\b(?:(?:\d+\s+)?pass\s*\/\s*\d+\s+fail|uiRev|dotz_space\s+verify|(?:bun|npm|pnpm|yarn|cargo|go)\s+test)\b/im;
+const SP_WORK_REPORT_RE = /^\s*(?:(?:-#\s*)?\uADFC\uAC70\s*:|\[(?:done|run|fail|ask)\](?:\s|$))|\bfile:\/\/|(?:^|[\s`'"(\[{*])(?:[~.]?\/)?(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:tsx?|jsx?|[mc]js|py|go|rs|css|html|json|ya?ml|sh|sql)(?![A-Za-z0-9_.-])|\uD14C\uC2A4\uD2B8\s*\d+\s*(?:\uAC1C|\uAC74)\s*\uD1B5\uACFC|\b(?:(?:\d+\s+)?pass\s*\/\s*\d+\s+fail|uiRev|dotz_space\s+verify|(?:bun|npm|pnpm|yarn|cargo|go)\s+test)\b/im;
 
 function spArchLabel(arch) {
   return SP_ARCH_KEYS[arch] ? TX(SP_ARCH_KEYS[arch]) : String(arch || "");

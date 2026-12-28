@@ -178,7 +178,7 @@ flowchart LR
     o_spaces_dialog["dialog (5)"]
     o_spaces_float["float (1)"]
     o_spaces_menu["menu (1)"]
-    o_spaces_toast["toast (45)"]
+    o_spaces_toast["toast (43)"]
   end
   s_any["(computed screen)"]
   c_boot -->|"go (1)"| s_any
