@@ -116,6 +116,9 @@
 .sp-sh-net-row { justify-content: center; }
 .sp-sh-net-row .btn { padding: 0 var(--sp-4); }
 .sp-sh-note { padding: var(--sp-2) 0; }
+.sp-sh-inv { gap: var(--sp-2); }
+.sp-sh-inv-bar { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.sp-sh-inv-roles { margin: 0; }
 .sp-act-box { display: flex; flex-direction: column; gap: var(--sp-2); }
 .sp-act-row .li-end { flex: none; }
 

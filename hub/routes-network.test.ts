@@ -6,8 +6,8 @@ import { createRelayHandler } from "../extras/cf-net-relay/worker.ts";
 import { cfg } from "./config.ts";
 import { setQuickTunnelForTest, stopQuickTunnel } from "./net-auto-tunnel.ts";
 import { loadNetSettings, resolveEffectiveNetSettings, saveNetSettings } from "./net-contacts.ts";
-import { createSpace } from "./spaces.ts";
-import { writeSpaceSharing } from "./spaces-sync-core.ts";
+import { createSpace, loadSpaces, removeSpace } from "./spaces.ts";
+import { readSpaceSharing, writeSpaceSharing } from "./spaces-sync-core.ts";
 import { makeRoute } from "./routes.ts";
 import { loadOrCreateIdentity, sealEnvelope } from "./net-crypto.ts";
 import {
@@ -1584,6 +1584,144 @@ test("short invite lifecycle via inviteShortener: POST shortUrl, GET hides revok
 	} finally {
 		alice.cleanup();
 		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("space invite link E2E: validation, name-free shareText, auto-share on approval, immediate share for active contact, graceful skip on deleted space", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("AliceSpaceOwner");
+	const bob = startNode("BobSpaceGuest");
+	const carol = startNode("CarolSpaceGuest");
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		await carol.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: carol.baseUrl }) });
+
+		const notFound = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ spaceId: "missing-sp" }) });
+		expect(notFound.status).toBe(404);
+
+		createSpace(alice.dataDir, { id: "tokyo-trip", title: "도쿄 여행", description: "여행 일정", html: "<!doctype html><html><body>tokyo</body></html>" });
+		createSpace(alice.dataDir, { id: "dinner-plan", title: "주말 저녁", description: "메뉴", html: "<!doctype html><html><body>dinner</body></html>" });
+		createSpace(alice.dataDir, { id: "temp-sp", title: "임시 스페이스", description: "삭제 테스트", html: "<!doctype html><html><body>temp</body></html>" });
+		createSpace(alice.dataDir, { id: "not-mine", title: "공유받은 스페이스", description: "권한 테스트", html: "<!doctype html><html><body>shared</body></html>" });
+		writeSpaceSharing(alice.dataDir, {
+			spaceId: "not-mine",
+			sharedId: "sh_not_mine",
+			ownerId: "dotz:other-owner",
+			role: "editor",
+			keyVersion: 1,
+			spaceKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			lamport: 1,
+			members: [],
+			keyClocks: {},
+			itemClocks: {},
+			seenOps: [],
+			activity: [],
+		});
+
+		const forbidden = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ spaceId: "not-mine" }) });
+		expect(forbidden.status).toBe(403);
+
+		const badRole = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ spaceId: "tokyo-trip", spaceRole: "owner" }) });
+		expect(badRole.status).toBe(400);
+
+		const inv1 = await alice.ownerCall("/api/network/invites", {
+			method: "POST",
+			body: JSON.stringify({ spaceId: "tokyo-trip", spaceRole: "viewer", note: "읽어봐요" }),
+		});
+		expect(inv1.status).toBe(201);
+		expect(inv1.data.space).toEqual({ id: "tokyo-trip", title: "도쿄 여행", role: "viewer" });
+		expect(inv1.data.invite.space).toEqual({ id: "tokyo-trip", title: "도쿄 여행", role: "viewer" });
+		expect(inv1.data.shareText).toContain("도쿄 여행 스페이스 초대");
+		expect(inv1.data.shareText).not.toContain("AliceSpaceOwner");
+
+		const listed = await alice.ownerCall("/api/network/invites");
+		expect(listed.status).toBe(200);
+		expect(listed.data.items[0].space).toEqual({ id: "tokyo-trip", title: "도쿄 여행", role: "viewer" });
+		expect(listed.data.items[0].shareText).not.toContain("AliceSpaceOwner");
+
+		const preview = await bob.ownerCall("/api/network/invites/preview", {
+			method: "POST",
+			body: JSON.stringify({ code: inv1.data.code }),
+		});
+		expect(preview.status).toBe(200);
+		expect(preview.data.invite.space).toEqual({ id: "tokyo-trip", title: "도쿄 여행", role: "viewer" });
+
+		const acc1 = await bob.ownerCall("/api/network/invites/accept", {
+			method: "POST",
+			body: JSON.stringify({ code: inv1.data.code }),
+		});
+		expect(acc1.status).toBe(201);
+
+		const aliceContactsBefore = await alice.ownerCall("/api/network/contacts");
+		const bobPending = aliceContactsBefore.data.items.find((c: any) => c.displayName === "BobSpaceGuest");
+		expect(bobPending.status).toBe("pending_in");
+		expect(bobPending.pendingSpace).toEqual({ id: "tokyo-trip", title: "도쿄 여행", role: "viewer" });
+
+		const approveRes = await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobPending.userId)}/approve`, {
+			method: "POST",
+			body: JSON.stringify({}),
+		});
+		expect(approveRes.status).toBe(200);
+		expect(approveRes.data.contact.status).toBe("active");
+		expect(approveRes.data.contact.pendingSpace).toBeUndefined();
+		expect(approveRes.data.spaceShared).toMatchObject({ ok: true, spaceId: "tokyo-trip", title: "도쿄 여행", role: "viewer" });
+
+		const bobSpacesAfter1 = loadSpaces(bob.dataDir).spaces;
+		expect(bobSpacesAfter1.some(s => s.title === "도쿄 여행")).toBe(true);
+		const bobTokyo = bobSpacesAfter1.find(s => s.title === "도쿄 여행")!;
+		expect(readSpaceSharing(bob.dataDir, bobTokyo.id)?.role).toBe("viewer");
+
+		const inv2 = await alice.ownerCall("/api/network/invites", {
+			method: "POST",
+			body: JSON.stringify({ spaceId: "dinner-plan" }),
+		});
+		expect(inv2.status).toBe(201);
+		expect(inv2.data.space).toEqual({ id: "dinner-plan", title: "주말 저녁", role: "editor" });
+
+		const acc2 = await bob.ownerCall("/api/network/invites/accept", {
+			method: "POST",
+			body: JSON.stringify({ code: inv2.data.code }),
+		});
+		expect(acc2.status).toBe(201);
+		const bobSpacesAfter2 = loadSpaces(bob.dataDir).spaces;
+		const bobDinner = bobSpacesAfter2.find(s => s.title === "주말 저녁");
+		expect(bobDinner).toBeDefined();
+		expect(readSpaceSharing(bob.dataDir, bobDinner!.id)?.role).toBe("editor");
+
+		const invTemp = await alice.ownerCall("/api/network/invites", {
+			method: "POST",
+			body: JSON.stringify({ spaceId: "temp-sp" }),
+		});
+		expect(invTemp.status).toBe(201);
+		await carol.ownerCall("/api/network/invites/accept", {
+			method: "POST",
+			body: JSON.stringify({ code: invTemp.data.code }),
+		});
+		removeSpace(alice.dataDir, "temp-sp");
+
+		const carolPending = (await alice.ownerCall("/api/network/contacts")).data.items.find((c: any) => c.displayName === "CarolSpaceGuest");
+		expect(carolPending.pendingSpace).toEqual({ id: "temp-sp", title: "임시 스페이스", role: "editor" });
+		const approveCarol = await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(carolPending.userId)}/approve`, {
+			method: "POST",
+			body: JSON.stringify({}),
+		});
+		expect(approveCarol.status).toBe(200);
+		expect(approveCarol.data.contact.status).toBe("active");
+		expect(approveCarol.data.contact.pendingSpace).toBeUndefined();
+		expect(approveCarol.data.spaceShared).toMatchObject({ ok: false, skipped: true, spaceId: "temp-sp", reason: "space_not_found" });
+
+		const plainInv = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "일반" }) });
+		expect(plainInv.data.space).toBeUndefined();
+		const bobPreviewPlain = await bob.ownerCall("/api/network/invites/preview", { method: "POST", body: JSON.stringify({ code: plainInv.data.code }) });
+		expect(bobPreviewPlain.data.invite.space).toBeUndefined();
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
+		carol.cleanup();
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}

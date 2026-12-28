@@ -6,15 +6,14 @@ import {
 	NetA2AError, resolveOwnerApproval, setThreadStatus, withThreadLock, type ThreadStatus,
 } from "./net-a2a.ts";
 import {
-	activateOutboundContact, approveContact, assertSafeRemoteOrigin, attachInviteShortLink, buildInviteAccept, buildInviteUrl, createInvite,
-	extractInviteCode, getContact, inviteStatus, listContacts, listInvites, loadNetSettings, NetContactError, parseInviteCode, popInvite, receiveInviteAccept,
-	removeContact, resolveEffectiveNetSettings, saveNetSettings, setContactBlocked, setContactVerified,
-	updateContactPolicy, type InviteAcceptRequest, type SharePolicy,
+	activateOutboundContact, approveContact, assertSafeRemoteOrigin, getContact, listContacts, loadNetSettings,
+	NetContactError, receiveInviteAccept, removeContact, resolveEffectiveNetSettings, saveNetSettings,
+	setContactBlocked, setContactVerified, updateContactPolicy, type InviteAcceptRequest, type InviteSpaceRef, type SharePolicy,
 } from "./net-contacts.ts";
-import { createShortInviteLink, extractShortInviteUrl, resolveShortInviteUrl, revokeShortInviteLink, type InviteShortener } from "./net-invite-short.ts";
+import { type InviteShortener } from "./net-invite-short.ts";
 import {
 	activeAutoTunnelMethod, autoBootNetworkIfNeeded, autoConnectNetwork, diagnoseNetworkReadiness,
-	quickTunnelHost, renderQrSvg, setAutoTunnelListener, stopQuickTunnel, type AutoConnectResult,
+	quickTunnelHost, setAutoTunnelListener, stopQuickTunnel, type AutoConnectResult,
 } from "./net-auto-tunnel.ts";
 export { stopQuickTunnel };
 import {
@@ -27,11 +26,12 @@ import {
 } from "./net-relay-provision.ts";
 import { loadOrCreateIdentity, NetCryptoError, openEnvelope, publicProfile, sealEnvelope, type NetEnvelope } from "./net-crypto.ts";
 import {
-	createPersistentReplayGuard, createRateLimiter, deliverEnvelope, deliverInviteAccept,
+	createPersistentReplayGuard, createRateLimiter, deliverEnvelope,
 	MAX_ENVELOPE_BYTES, pullRelayInbox, RELAY_MAX_SKEW_MS,
 	type DeliveryResult, type RelayInboxItem, type ReplayGuard,
 } from "./net-transport.ts";
 import { runA2AAutoReply, trimThreadForEvent, type NetModelCaller } from "./net-responder.ts";
+import { handleOwnerInviteRoute, tryAutoShareSpace, type SpaceShareAutoResult } from "./routes-network-invites.ts";
 import { body, BodyError, json } from "./routes-util.ts";
 import { loadSpaces, SpaceError } from "./spaces.ts";
 import { readSpaceSharing } from "./spaces-sync-core.ts";
@@ -311,8 +311,11 @@ export function createRelayEnvelopeHandler(deps: NetworkRouteDeps): (item: Relay
 	const { replay } = guardsFor(deps);
 	return async (item: RelayInboxItem) => {
 		if (isInviteAcceptWrapper(item)) {
-			const contact = receiveInviteAccept(deps.dataDir, item.req, undefined, BACKGROUND_MAX_SKEW_MS);
-			deps.broadcast({ kind: "net_event", event: "invite_received", contact });
+			let matchedSpace: InviteSpaceRef | undefined;
+			const contact = receiveInviteAccept(deps.dataDir, item.req, undefined, BACKGROUND_MAX_SKEW_MS, undefined, sp => { matchedSpace = sp; });
+			let spaceShared: SpaceShareAutoResult | undefined;
+			if (matchedSpace && contact.status === "active") spaceShared = await tryAutoShareSpace(deps, contact.userId, matchedSpace);
+			deps.broadcast({ kind: "net_event", event: "invite_received", contact, ...(spaceShared ? { spaceShared } : {}) });
 			return;
 		}
 		await ingestEnvelope(deps, item, replay, { maxSkewMs: BACKGROUND_MAX_SKEW_MS });
@@ -365,10 +368,13 @@ export async function routeNetworkPublic(
 		if (url.pathname === "/api/net/invite/accept") {
 			const parsed = await readLimitedJson(req, deps.readTimeoutMs);
 			if (!parsed.ok) return parsed.response;
+			let matchedSpace: InviteSpaceRef | undefined;
 			const contact = receiveInviteAccept(deps.dataDir, parsed.data as InviteAcceptRequest, undefined, undefined, senderUid => {
 				if (!senderRate.allow(`sender:${senderUid}`)) throw new NetContactError("요청이 너무 많아요. 잠시 후 다시 시도해 주세요", 429);
-			});
-			deps.broadcast({ kind: "net_event", event: "invite_received", contact });
+			}, sp => { matchedSpace = sp; });
+			let spaceShared: SpaceShareAutoResult | undefined;
+			if (matchedSpace && contact.status === "active") spaceShared = await tryAutoShareSpace(deps, contact.userId, matchedSpace);
+			deps.broadcast({ kind: "net_event", event: "invite_received", contact, ...(spaceShared ? { spaceShared } : {}) });
 			return publicJson({ ok: true }, 201);
 		}
 		if (url.pathname === "/api/net/inbox") {
@@ -460,13 +466,16 @@ async function handleOwnerContactRoute(
 	if (action === "approve" && req.method === "POST") {
 		if (deps.isAgent) return ownerOnlyResponse();
 		const b = await body(req);
+		const pendingSpace = getContact(deps.dataDir, uid)?.pendingSpace;
 		const contact = approveContact(deps.dataDir, uid, b.policy as Partial<SharePolicy> | undefined);
 		const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
 		const effective = resolveEffectiveNetSettings(deps.dataDir);
 		const envelope = sealEnvelope({ sender: me, recipientUserId: contact.userId, recipientKxPub: contact.kxPub, kind: "invite_approved", payload: { approvedAt: new Date().toISOString() } });
 		const delivery = await deliverEnvelope({ identity: me, contact, envelope, fallbackRelayUrl: effective.effectiveRelayUrl, dataDir: deps.dataDir });
-		deps.broadcast({ kind: "net_event", event: "contact_approved", contact });
-		return json({ ok: true, contact, delivery });
+		let spaceShared: SpaceShareAutoResult | undefined;
+		if (pendingSpace) spaceShared = await tryAutoShareSpace(deps, contact.userId, pendingSpace);
+		deps.broadcast({ kind: "net_event", event: "contact_approved", contact, ...(spaceShared ? { spaceShared } : {}) });
+		return json({ ok: true, contact, delivery, ...(spaceShared ? { spaceShared } : {}) });
 	}
 	if (action === "policy" && req.method === "PATCH") {
 		if (deps.isAgent) return ownerOnlyResponse();
@@ -557,105 +566,12 @@ async function handleOwnerThreadRoute(
 	return undefined;
 }
 
-function buildInviteShareText(who: string, inviteUrl: string, note?: string): string {
-	const noteSuffix = note ? ` (${note})` : "";
-	return `${who}님의 dotz 초대${noteSuffix}예요.\n아래 링크를 열면 dotz에서 바로 연결할 수 있어요:\n${inviteUrl}`;
-}
-
 function listSharedSpacesSummary(dataDir: string) {
 	return loadSpaces(dataDir).spaces.flatMap(s => {
 		const sh = readSpaceSharing(dataDir, s.id);
 		if (!sh) return [];
 		return [{ spaceId: s.id, title: s.title, icon: s.icon, sharedId: sh.sharedId, role: sh.role, ownerId: sh.ownerId, revoked: Boolean(sh.revoked), members: sh.members }];
 	});
-}
-
-async function resolveInviteInput(raw: string, deps: NetworkRouteDeps): Promise<string> {
-	if (extractInviteCode(raw) || !extractShortInviteUrl(raw)) return raw;
-	const resolved = deps.inviteShortener?.resolve
-		? await deps.inviteShortener.resolve(raw).catch(err => { void err; return null; })
-		: await resolveShortInviteUrl(raw);
-	return resolved ?? raw;
-}
-
-async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRouteDeps): Promise<Response | undefined> {
-	if (p === "/api/network/invites" && req.method === "GET") {
-		const nowMs = Date.now();
-		const who = loadOrCreateIdentity(deps.dataDir, deps.defaultName).displayName || "dotz";
-		const inviteUrlBase = resolveEffectiveNetSettings(deps.dataDir).effectiveInviteUrlBase;
-		const items = [...listInvites(deps.dataDir)]
-			.reverse()
-			.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-			.map(r => {
-				const status = inviteStatus(r, nowMs);
-				const code = r.code || "";
-				const inviteUrl = r.shortUrl || (code ? buildInviteUrl(code, inviteUrlBase) : "");
-				const shareText = inviteUrl ? buildInviteShareText(who, inviteUrl, r.note) : "";
-				let qrSvg: string | undefined;
-				if (status === "active" && inviteUrl) { try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; } }
-				return { nonce: r.nonce, createdAt: r.createdAt, expiresAt: r.expiresAt, note: r.note, code, inviteUrl, shareText, ...(qrSvg ? { qrSvg } : {}), status, usedBy: r.usedBy, usedByName: r.usedByName, usedAt: r.usedAt };
-			});
-		return json({ items });
-	}
-	if (p === "/api/network/invites" && req.method === "POST") {
-		if (deps.isAgent) return ownerOnlyResponse();
-		const b = await body(req);
-		const created = createInvite(deps.dataDir, { ttlHours: typeof b.ttlHours === "number" ? b.ttlHours : undefined, note: typeof b.note === "string" ? b.note : undefined, directUrl: typeof b.directUrl === "string" ? b.directUrl : undefined, relayUrl: typeof b.relayUrl === "string" ? b.relayUrl : undefined });
-		const inviteUrlBase = resolveEffectiveNetSettings(deps.dataDir).effectiveInviteUrlBase;
-		const short = deps.inviteShortener?.create
-			? await deps.inviteShortener.create(created.code, inviteUrlBase).catch(err => { void err; return null; })
-			: await createShortInviteLink(created.code, inviteUrlBase);
-		if (short) attachInviteShortLink(deps.dataDir, created.invite.nonce, short);
-		const inviteUrl = short?.url ?? buildInviteUrl(created.code, inviteUrlBase);
-		const shareText = buildInviteShareText(created.invite.profile.displayName || "dotz", inviteUrl, created.invite.note);
-		let qrSvg: string | undefined;
-		try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; }
-		deps.broadcast({ kind: "net_event", event: "invites_updated" });
-		return json({ ok: true, ...created, inviteUrl, ...(qrSvg ? { qrSvg } : {}), shareText }, 201);
-	}
-	if (p === "/api/network/invites/preview" && req.method === "POST") {
-		const b = await body(req);
-		const invite = parseInviteCode(await resolveInviteInput(String(b.code ?? ""), deps));
-		const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-		const existing = getContact(deps.dataDir, invite.profile.userId);
-		return json({
-			ok: true,
-			invite: { nonce: invite.nonce, displayName: invite.profile.displayName, userId: invite.profile.userId, note: invite.note || "", expiresAt: invite.expiresAt, hasDirect: Boolean(invite.profile.endpoints.directUrl), hasRelay: Boolean(invite.profile.endpoints.relayUrl) },
-			isSelf: invite.profile.userId === me.userId,
-			existingStatus: existing ? existing.status : null,
-		});
-	}
-	if (p === "/api/network/invites/accept" && req.method === "POST") {
-		if (deps.isAgent) return ownerOnlyResponse();
-		const b = await body(req);
-		const invite = parseInviteCode(await resolveInviteInput(String(b.code ?? ""), deps));
-		const beforeEffective = resolveEffectiveNetSettings(deps.dataDir);
-		const { req: acceptReq, contact } = buildInviteAccept(deps.dataDir, invite);
-		if (!beforeEffective.effectiveRelayUrl && invite.profile.endpoints.relayUrl) {
-			saveNetSettings(deps.dataDir, { peerRelayUrl: invite.profile.endpoints.relayUrl });
-			deps.onRelayChanged?.();
-		}
-		const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-		const effective = resolveEffectiveNetSettings(deps.dataDir);
-		const delivery = await deliverInviteAccept({ identity: me, invite, acceptReq, fallbackRelayUrl: effective.effectiveRelayUrl, dataDir: deps.dataDir });
-		return json({ ok: true, contact, delivery }, 201);
-	}
-	const delMatch = /^\/api\/network\/invites\/([^/]+)$/.exec(p);
-	if (delMatch && req.method === "DELETE") {
-		if (deps.isAgent) return ownerOnlyResponse();
-		const nonce = decodeSegment(delMatch[1]!);
-		const popped = popInvite(deps.dataDir, nonce);
-		if (!popped) return json({ error: "초대 코드를 찾을 수 없어요" }, 404);
-		if (popped.shortUrl && popped.shortId && popped.shortRevokeToken) {
-			const rev = deps.inviteShortener?.revoke
-				? deps.inviteShortener.revoke(popped.shortUrl, popped.shortId, popped.shortRevokeToken)
-				: revokeShortInviteLink(popped.shortUrl, popped.shortId, popped.shortRevokeToken);
-			void rev.catch(err => { void err; });
-		}
-		deps.broadcast({ kind: "net_event", event: "invites_updated" });
-		return json({ ok: true, nonce });
-	}
-	return undefined;
 }
 
 export async function routeNetworkOwner(

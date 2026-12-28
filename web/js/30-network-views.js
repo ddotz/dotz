@@ -47,24 +47,18 @@ function netParseQrSvg(svgText) {
 
 function netAuthHintNode(authHint, onLogin) {
   if (!authHint) return null;
-  return el(
-    "div",
-    { class: "col" },
+  return el("div", { class: "col" },
     el("div", { class: "sup", text: TX("network.relay.login_hint", { cmd: authHint }) }),
-    el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "relay-login", text: TX("network.relay.login_btn"), onclick: ev => onLogin(ev.currentTarget) })),
-  );
+    el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "relay-login", text: TX("network.relay.login_btn"), onclick: ev => onLogin(ev.currentTarget) })));
 }
 
 function netRelayAdvNode(opts) {
   const { hasOwnRelay, authHint, onProvision, onLogin } = opts;
   if (hasOwnRelay && !authHint) return null;
-  return el(
-    "div",
-    { class: "col" },
+  return el("div", { class: "col" },
     !hasOwnRelay ? el("div", { class: "sup", text: TX("network.relay.desc") }) : null,
     !hasOwnRelay ? el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "provision-relay", text: TX("network.relay.provision_btn"), onclick: ev => onProvision(ev.currentTarget) })) : null,
-    netAuthHintNode(authHint, onLogin),
-  );
+    netAuthHintNode(authHint, onLogin));
 }
 
 async function netCopyInviteLink(url, label) {
@@ -87,12 +81,18 @@ async function netCopyInviteLink(url, label) {
 
 function netInviteResultNode(r) {
   const name = (NET.me && NET.me.displayName) || "dotz";
+  const space = (r.invite && r.invite.space) || r.space || null;
   const inviteBase = (NET.effective && NET.effective.effectiveInviteUrlBase) || "https://dotz-1fv.pages.dev/invite/";
   const fallbackFrag = r.code ? (r.code.startsWith("dotz-invite:v1:") ? `v1.${r.code.slice(15)}` : r.code) : "";
   const inviteUrl = r.inviteUrl || (fallbackFrag ? `${inviteBase}#${fallbackFrag}` : "");
-  const title = TX("network.invite.card_summary", { name });
+  const title = space ? TX("network.invite.space_card_summary", { title: space.title }) : TX("network.invite.card_summary", { name });
   const note = r.invite && typeof r.invite.note === "string" ? r.invite.note.trim() : "";
-  const shareText = I18N_LANG === "ko" && r.shareText ? r.shareText : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
+  const shareText = I18N_LANG === "ko" && r.shareText
+    ? r.shareText
+    : space
+      ? TX("network.invite.space_share_msg", { title: space.title, url: inviteUrl || r.code })
+      : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
+  const nativeText = space ? TX("network.invite.space_share_native_text", { title: space.title }) : TX("network.invite.share_native_text", { name });
   const qrEl = netParseQrSvg(r.qrSvg);
   const expiry = r.invite && r.invite.expiresAt ? TX("network.invite.expires", { at: kstStamp(r.invite.expiresAt) }) : TX("network.invite.expires_never");
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -106,18 +106,20 @@ function netInviteResultNode(r) {
         el("span", { class: "sup", text: TX("network.invite.raw_link_label") }),
         el("code", { class: "net-code", text: inviteUrl })) : null,
       el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-code", text: TX("network.invite.copy_code"), onclick: () => netCopy(r.code) }))));
-  return el("div", { class: "col net-inv-card" },
+  return el("div", { class: "col net-inv-card", ...(space ? { "data-invite-space": space.id } : {}) },
     el("div", { class: "row net-inv-head" },
-      kkAvatar(name, "net-av"),
+      kkAvatar(space ? space.title : name, "net-av"),
       el("div", { class: "net-inv-head-tx" },
-        el("div", { class: "net-inv-title", text: title }),
+        el("div", { class: "heads" },
+          el("div", { class: "net-inv-title", text: title }),
+          space ? el("span", { class: space.role === "viewer" ? "tag off" : "tag pri", text: netSpaceRoleLabel(space.role) }) : null),
         el("div", { class: "sup", text: expiry }))),
     note ? el("div", { class: "net-inv-note", text: note }) : null,
     qrEl ? el("div", { class: "net-qr-wrap" }, qrEl, el("span", { class: "sup", text: TX("network.invite.qr_hint") })) : null,
     el("div", { class: "row net-inv-meta" },
       el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-link", text: TX("network.invite.copy_link"), onclick: () => netCopyInviteLink(inviteUrl || shareText, title) }),
       el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) }),
-      canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share(inviteUrl ? { title, text: TX("network.invite.share_native_text", { name }), url: inviteUrl } : { title, text: shareText }).catch(err => { void err; }) }) : null),
+      canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share(inviteUrl ? { title, text: nativeText, url: inviteUrl } : { title, text: shareText }).catch(err => { void err; }) }) : null),
     rawDetails);
 }
 
@@ -130,18 +132,23 @@ function netInviteConnLabel(inv) {
 
 function netInvitePreviewNode(r) {
   const inv = r.invite || {};
+  const space = inv.space || null;
   const statusTag = r.isSelf
     ? el("span", { class: "tag warn", text: TX("network.invite.preview_self") })
-    : r.existingStatus === "active"
-      ? el("span", { class: "tag ok", text: TX("network.invite.preview_already") })
-      : r.existingStatus === "blocked"
-        ? el("span", { class: "tag err", text: TX("network.invite.preview_blocked") })
+    : r.existingStatus === "blocked"
+      ? el("span", { class: "tag err", text: TX("network.invite.preview_blocked") })
+      : r.existingStatus === "active"
+        ? el("span", { class: "tag ok", text: space ? TX("network.invite.preview_already_space") : TX("network.invite.preview_already") })
         : null;
-  return el("div", { class: "col net-link-card", "data-net-preview": "1" },
+  const headLabel = space ? space.title : (inv.displayName || "dotz");
+  return el("div", { class: "col net-link-card", "data-net-preview": "1", ...(space ? { "data-preview-space": space.id } : {}) },
     el("div", { class: "row net-link-head" },
-      kkAvatar(inv.displayName || "dotz", "net-av"),
+      kkAvatar(headLabel, "net-av"),
       el("div", { class: "tx" },
-        el("div", { class: "hd net-link-name", text: inv.displayName || "dotz" }),
+        el("div", { class: "heads" },
+          el("div", { class: "hd net-link-name", text: headLabel }),
+          space ? el("span", { class: "tag pri", text: TX("network.invite.space_badge") }) : null,
+          space ? el("span", { class: space.role === "viewer" ? "tag off" : "tag", text: netSpaceRoleLabel(space.role) }) : null),
         el("div", { class: "sup", text: netInviteConnLabel(inv) }))),
     inv.note ? el("div", { class: "net-link-note", text: inv.note }) : null,
     el("div", { class: "sup", text: inv.expiresAt ? TX("network.invite.expires", { at: kstStamp(inv.expiresAt) }) : TX("network.invite.expires_never") }),
@@ -263,38 +270,19 @@ function netReadinessLabel(rd) {
 
 function netSafetyLine(c) {
   if (!c || !c.safetyNumber) return null;
-  return el(
-    "div",
-    { class: "net-safety-line" },
+  return el("div", { class: "net-safety-line" },
     el("span", { class: "sup", text: TX("network.safety_number") }),
     el("code", { class: "net-safety-code", text: c.safetyNumber }),
-    el("button", {
-      type: "button",
-      class: "btn text sm net-safety-copy",
-      "data-net-act": "copy-safety",
-      text: TX("network.action.copy"),
-      onclick: () => netCopy(c.safetyNumber),
-    }),
-  );
+    el("button", { type: "button", class: "btn text sm net-safety-copy", "data-net-act": "copy-safety", text: TX("network.action.copy"), onclick: () => netCopy(c.safetyNumber) }));
 }
 
 function netTransportPill() {
   const rd = netReadiness();
   const label = netReadinessLabel(rd);
-  return el(
-    "button",
-    {
-      type: "button",
-      class: "net-conn-pill",
-      "data-net-act": "transport-pill",
-      "data-net-method": rd.method,
-      "data-net-ready": rd.ready ? "1" : "0",
-      "aria-label": TX("network.transport.aria", { state: label }),
-      onclick: ev => (rd.ready ? netProfileDialog() : netAutoConnect(ev.currentTarget)),
-    },
-    el("span", { class: `dot ${rd.ready ? "pri" : "warn"}`, "aria-hidden": "true" }),
-    el("span", { text: label }),
-  );
+  return el("button", {
+    type: "button", class: "net-conn-pill", "data-net-act": "transport-pill", "data-net-method": rd.method, "data-net-ready": rd.ready ? "1" : "0",
+    "aria-label": TX("network.transport.aria", { state: label }), onclick: ev => (rd.ready ? netProfileDialog() : netAutoConnect(ev.currentTarget)),
+  }, el("span", { class: `dot ${rd.ready ? "pri" : "warn"}`, "aria-hidden": "true" }), el("span", { text: label }));
 }
 
 function netTopBar() {
@@ -334,54 +322,26 @@ function netTopBar() {
 
 function netOnboardingCard() {
   const rd = netReadiness();
-  return el(
-    "section",
-    { class: "card net-onboard", "data-net-onboard": "1" },
+  return el("section", { class: "card net-onboard", "data-net-onboard": "1" },
     el("div", { class: "net-ob-head" }, el("h2", { class: "net-ob-title", text: TX("network.onboard.title") }), el("div", { class: "sup", text: TX("network.onboard.subtitle") })),
-    el(
-      "div",
-      { class: "row net-ob-acts" },
+    el("div", { class: "row net-ob-acts" },
       el("button", { type: "button", class: "btn pri sm", "data-net-act": "onboard-invite-create", onclick: () => netInviteCreateDialog() }, icon("add"), el("span", { text: TX("network.onboard.invite_qr_btn") })),
-      el("button", { type: "button", class: "btn tonal sm", "data-net-act": "onboard-invite-accept", text: TX("network.onboard.invite_paste_btn"), onclick: () => netInviteAcceptDialog() }),
-    ),
-    rd.installHint ? el("div", { class: "sup net-ob-hint", text: TX("network.auto.install_hint", { cmd: rd.installHint }) }) : null,
-  );
+      el("button", { type: "button", class: "btn tonal sm", "data-net-act": "onboard-invite-accept", text: TX("network.onboard.invite_paste_btn"), onclick: () => netInviteAcceptDialog() })),
+    rd.installHint ? el("div", { class: "sup net-ob-hint", text: TX("network.auto.install_hint", { cmd: rd.installHint }) }) : null);
 }
 
 function netPendingInRow(c) {
   const st = netContactStatusMeta(c.status);
-  return el(
-    "div",
-    { class: "li net-crow net-pending-row", "data-contact-id": c.userId },
+  const ps = c.pendingSpace;
+  return el("div", { class: "li net-crow net-pending-row", "data-contact-id": c.userId },
     kkAvatar(c.displayName, "net-av"),
-    el(
-      "div",
-      { class: "tx" },
-      el(
-        "div",
-        { class: "heads" },
-        el("span", { class: "hd", text: c.displayName }),
-        el("span", { class: `tag ${st.tag}`, text: st.label }),
-      ),
-      netSafetyLine(c),
-    ),
+    el("div", { class: "tx" },
+      el("div", { class: "heads" }, el("span", { class: "hd", text: c.displayName }), el("span", { class: `tag ${st.tag}`, text: st.label })),
+      ps ? el("div", { class: "heads net-pending-space", "data-pending-space": ps.id }, el("span", { class: "tag pri", text: TX("network.contact.pending_space", { title: ps.title, role: netSpaceRoleLabel(ps.role) }) })) : null,
+      netSafetyLine(c)),
     liEnd(
-      el("button", {
-        type: "button",
-        class: "btn pri inrow",
-        "data-net-act": "approve-contact",
-        text: TX("network.action.approve"),
-        onclick: ev => netApproveContact(c, ev.currentTarget),
-      }),
-      el("button", {
-        type: "button",
-        class: "btn text inrow",
-        "data-net-act": "block-contact",
-        text: TX("network.action.block"),
-        onclick: ev => netToggleBlock(c, true, ev.currentTarget),
-      }),
-    ),
-  );
+      el("button", { type: "button", class: "btn pri inrow", "data-net-act": "approve-contact", text: TX("network.action.approve"), onclick: ev => netApproveContact(c, ev.currentTarget) }),
+      el("button", { type: "button", class: "btn text inrow", "data-net-act": "block-contact", text: TX("network.action.block"), onclick: ev => netToggleBlock(c, true, ev.currentTarget) })));
 }
 
 function netActiveContactRow(c) {
@@ -418,18 +378,23 @@ function netSharedSpaceRow(sp) {
 
 function netIssuedInviteRow(inv) {
   const isActive = inv.status === "active";
+  const sp = inv.space || null;
   const tagCls = isActive ? "tag ok" : inv.status === "used" ? "tag pri" : "tag off";
   const tagText = isActive ? TX("network.invites.status_active")
     : inv.status === "used" ? (inv.usedByName ? TX("network.invites.status_used_by", { name: inv.usedByName }) : TX("network.invites.status_used"))
     : TX("network.invites.status_expired");
   const expText = inv.expiresAt ? TX("network.invite.expires", { at: kstStamp(inv.expiresAt) }) : TX("network.invite.ttl_never");
-  const metaParts = [inv.createdAt ? kstStamp(inv.createdAt) : "", expText].filter(Boolean).join(" · ");
-  return el("div", { class: "li net-crow net-inv-row", "data-invite-nonce": inv.nonce, "data-invite-status": inv.status },
+  const metaParts = [sp && inv.note ? inv.note : "", inv.createdAt ? kstStamp(inv.createdAt) : "", expText].filter(Boolean).join(" · ");
+  const copyLabel = sp ? TX("network.invite.space_card_summary", { title: sp.title }) : TX("network.invite.card_summary", { name: (NET.me && NET.me.displayName) || "dotz" });
+  return el("div", { class: "li net-crow net-inv-row", "data-invite-nonce": inv.nonce, "data-invite-status": inv.status, ...(sp ? { "data-invite-space": sp.id } : {}) },
     el("div", { class: "tx" },
-      el("div", { class: "heads" }, el("span", { class: "hd", text: inv.note || TX("network.invites.default_note") }), el("span", { class: tagCls, text: tagText })),
+      el("div", { class: "heads" },
+        el("span", { class: "hd", text: sp ? sp.title : (inv.note || TX("network.invites.default_note")) }),
+        sp ? el("span", { class: sp.role === "viewer" ? "tag off" : "tag pri", text: TX("network.invites.space_tag", { role: netSpaceRoleLabel(sp.role) }) }) : null,
+        el("span", { class: tagCls, text: tagText })),
       el("div", { class: "sup net-crow-sub", text: metaParts })),
     liEnd(
-      isActive && (inv.inviteUrl || inv.code) ? el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "copy-issued-link", text: TX("network.invites.copy_link"), onclick: () => netCopyInviteLink(inv.inviteUrl || inv.code, TX("network.invite.card_summary", { name: (NET.me && NET.me.displayName) || "dotz" })) }) : null,
+      isActive && (inv.inviteUrl || inv.code) ? el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "copy-issued-link", text: TX("network.invites.copy_link"), onclick: () => netCopyInviteLink(inv.inviteUrl || inv.code, copyLabel) }) : null,
       isActive && inv.code ? el("button", { type: "button", class: "btn text inrow", "data-net-act": "show-issued-qr", text: TX("network.invites.show_qr"), onclick: () => netInviteDetailDialog(inv) }) : null,
       el("button", { type: "button", class: "btn text inrow err-t", "data-net-act": isActive ? "revoke-invite" : "delete-invite", text: isActive ? TX("network.invites.revoke") : TX("network.invites.delete"), onclick: ev => netRevokeInvite(inv, ev.currentTarget, !isActive) })));
 }

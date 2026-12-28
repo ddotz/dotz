@@ -109,6 +109,21 @@ function validateInviteCode(code, nowMs) {
   ) {
     return { ok: false, error: "invalid_fields" };
   }
+  let spaceTitle = "";
+  let spaceRole = "";
+  if (payload.space !== undefined) {
+    const sp = payload.space;
+    if (
+      !sp || typeof sp !== "object" ||
+      typeof sp.id !== "string" || !sp.id.trim() ||
+      typeof sp.title !== "string" || !sp.title.trim() ||
+      (sp.role !== "editor" && sp.role !== "viewer")
+    ) {
+      return { ok: false, error: "invalid_fields" };
+    }
+    spaceTitle = sp.title.trim().slice(0, 60);
+    spaceRole = sp.role;
+  }
   let expirationTtl = PERMANENT_TTL;
   if (payload.expiresAt !== "") {
     const expMs = Date.parse(payload.expiresAt);
@@ -119,6 +134,8 @@ function validateInviteCode(code, nowMs) {
   return {
     ok: true,
     note: typeof payload.note === "string" ? payload.note.trim().slice(0, 120) : "",
+    spaceTitle,
+    spaceRole,
     expiresAt: payload.expiresAt,
     expirationTtl,
   };
@@ -198,6 +215,7 @@ async function handleCreate(request, env, url) {
   const record = {
     code: parsed.code,
     note: valid.note,
+    ...(valid.spaceTitle ? { spaceTitle: valid.spaceTitle, spaceRole: valid.spaceRole } : {}),
     expiresAt: valid.expiresAt,
     revokeHash,
   };
@@ -247,8 +265,11 @@ async function handleShortPage(request, env, url, id) {
   }
   if (record) {
     const note = typeof record.note === "string" ? record.note.trim().slice(0, 120) : "";
-    const title = "dotz 초대";
-    const desc = note ? `${note} · 눌러서 내 dotz에서 바로 연결하세요` : "눌러서 내 dotz에서 바로 연결하세요";
+    const spaceTitle = typeof record.spaceTitle === "string" ? record.spaceTitle.trim().slice(0, 60) : "";
+    const title = spaceTitle ? `${spaceTitle} · dotz 초대` : "dotz 초대";
+    const desc = spaceTitle
+      ? (note ? `${note} · 눌러서 내 dotz에서 바로 참여하세요` : "눌러서 내 dotz에서 바로 참여하세요")
+      : (note ? `${note} · 눌러서 내 dotz에서 바로 연결하세요` : "눌러서 내 dotz에서 바로 연결하세요");
     html = applyDynamicMeta(html, {
       title,
       desc,

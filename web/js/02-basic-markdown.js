@@ -12,7 +12,7 @@ function fileLinkCode(label, url) {
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
 function decodeInvitePill(code) {
-  if (typeof code !== "string" || !code.startsWith("dotz-invite:v1:")) return { displayName: "", note: "" };
+  if (typeof code !== "string" || !code.startsWith("dotz-invite:v1:")) return { displayName: "", note: "", space: null };
   try {
     const b64u = code.slice(15);
     const pad = "=".repeat((4 - (b64u.length % 4)) % 4);
@@ -20,22 +20,30 @@ function decodeInvitePill(code) {
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const p = JSON.parse(new TextDecoder().decode(bytes));
-    if (!p || typeof p !== "object") return { displayName: "", note: "" };
+    if (!p || typeof p !== "object") return { displayName: "", note: "", space: null };
     const displayName = p.profile && typeof p.profile.displayName === "string" ? p.profile.displayName.trim().slice(0, 60) : "";
     const note = typeof p.note === "string" ? p.note.trim().slice(0, 120) : "";
-    return { displayName, note };
+    const sp = p.space && typeof p.space === "object" && typeof p.space.title === "string" && p.space.title.trim() && (p.space.role === "editor" || p.space.role === "viewer")
+      ? { title: p.space.title.trim().slice(0, 60), role: p.space.role }
+      : null;
+    return { displayName, note, space: sp };
   } catch (err) {
     void err;
-    return { displayName: "", note: "" };
+    return { displayName: "", note: "", space: null };
   }
 }
 function invitePillHtml(code, href) {
   const info = decodeInvitePill(code);
-  const title = info.displayName ? TX("network.invite.pill_from", { name: info.displayName }) : TX("network.invite.pill_fallback");
+  const title = info.space
+    ? TX("network.invite.pill_space", { title: info.space.title })
+    : (info.displayName ? TX("network.invite.pill_from", { name: info.displayName }) : TX("network.invite.pill_fallback"));
   const target = href || `#network/connect/${encodeURIComponent(code)}`;
   const mark = '<svg class="inv-pill-mark" viewBox="3.5 3.5 17 17" width="20" height="20" aria-hidden="true"><circle class="inv-mark-fg" cx="7.4" cy="7.4" r="3.1"/><circle class="inv-mark-fg" cx="16.6" cy="7.4" r="1.9"/><circle class="inv-mark-fg" cx="7.4" cy="16.6" r="1.9"/><circle class="inv-mark-ac" cx="16.6" cy="16.6" r="3.1"/></svg>';
-  const note = info.note ? `<span class="inv-pill-note">${esc(info.note)}</span>` : "";
-  return `<a class="inv-pill" href="${esc(target)}" data-dotz-invite="${esc(code)}">${mark}<span class="inv-pill-body"><span class="inv-pill-title">${esc(title)}</span>${note}</span><span class="inv-pill-cta">${esc(TX("network.invite.pill_cta"))}</span></a>`;
+  const roleLabel = info.space ? (info.space.role === "viewer" ? TX("network.spaces.role_viewer") : TX("network.spaces.role_editor")) : "";
+  const noteText = info.space ? [roleLabel, info.note].filter(Boolean).join(" · ") : info.note;
+  const note = noteText ? `<span class="inv-pill-note">${esc(noteText)}</span>` : "";
+  const cta = info.space ? TX("network.invite.pill_space_cta") : TX("network.invite.pill_cta");
+  return `<a class="inv-pill" href="${esc(target)}" data-dotz-invite="${esc(code)}">${mark}<span class="inv-pill-body"><span class="inv-pill-title">${esc(title)}</span>${note}</span><span class="inv-pill-cta">${esc(cta)}</span></a>`;
 }
 function isShortInviteUrl(raw) {
   if (typeof raw !== "string") return false;

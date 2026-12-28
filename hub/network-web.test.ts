@@ -1134,4 +1134,177 @@ describe("network UI E2E in headless WebView", () => {
 			rmSync(daveDir, { recursive: true, force: true });
 		}
 	}, 30_000);
+
+	test("space invite UI: spShareDialog zero-contact link, netInviteCreateDialog space picker, preview/pill/pending-in/landing without person name", async () => {
+		const hostDir = mkdtempSync(join(tmpdir(), "net-web-space-host-"));
+		const guestDir = mkdtempSync(join(tmpdir(), "net-web-space-guest-"));
+		const hostDeps: NetworkRouteDeps = { dataDir: hostDir, broadcast: () => undefined, defaultName: "HiddenHostName" };
+		const guestDeps: NetworkRouteDeps = { dataDir: guestDir, broadcast: () => undefined, defaultName: "GuestUser" };
+		const siteInviteHtml = readFileSync(join(import.meta.dir, "..", "site", "invite", "index.html"), "utf8");
+		let injectedSpaceCode = "";
+
+		const makeServer = (dir: string, deps: NetworkRouteDeps) =>
+			Bun.serve({
+				port: 0,
+				hostname: "127.0.0.1",
+				async fetch(req) {
+					const url = new URL(req.url);
+					const p = url.pathname;
+					if (p === "/invite" || p === "/invite/") return new Response(siteInviteHtml, { headers: { "content-type": "text/html; charset=utf-8" } });
+					if (p === "/i/Space123") {
+						const html = siteInviteHtml.replace("</head>", `<script id="dotz-invite-data" type="application/json">${JSON.stringify({ code: injectedSpaceCode })}</script></head>`);
+						return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+					}
+					if (p === "/") return indexPage(req);
+					const asset = appAsset(req, p);
+					if (asset) return asset;
+					if (p === "/api/events") return new Response("event: reset\nid: 1\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+					const pub = await routeNetworkPublic(req, url, deps);
+					if (pub) return pub;
+					const own = await routeNetworkOwner(req, url, deps);
+					if (own) return own;
+					if (p === "/api/spaces" && req.method === "GET") {
+						const items = loadSpaces(dir).spaces.map(s => ({ id: s.id, title: s.title, icon: s.icon }));
+						return Response.json({ items, errors: [] });
+					}
+					const shGet = /^\/api\/spaces\/([^/]+)\/sharing$/.exec(p);
+					if (shGet && req.method === "GET") {
+						const sid = decodeURIComponent(shGet[1]!);
+						const raw = readSpaceSharing(dir, sid);
+						return Response.json({ shared: Boolean(raw), sharing: raw ?? null, activity: [] });
+					}
+					if (p === "/api/state") return Response.json({ name: "dotz", orchestrator: { status: "idle" }, lanes: [], terminals: {}, channels: { work: [] }, discord: {} });
+					if (p === "/api/history") return Response.json({ target: url.searchParams.get("target"), events: [] });
+					if (p === "/api/activity") return Response.json({ items: [], more: false, history: false });
+					if (p === "/api/conversations") return Response.json({ items: [] });
+					if (p === "/api/notices") return Response.json({ unread: 0, items: [] });
+					if (p === "/api/apps") return Response.json({ items: [], errors: [] });
+					return p.startsWith("/api/") ? Response.json({}) : new Response("not found", { status: 404 });
+				},
+			});
+
+		const hostSrv = makeServer(hostDir, hostDeps);
+		const guestSrv = makeServer(guestDir, guestDeps);
+		const hostBase = `http://127.0.0.1:${hostSrv.port}`;
+		const guestBase = `http://127.0.0.1:${guestSrv.port}`;
+		try {
+			await apiJson(hostBase, "/api/network/me", "PATCH", { displayName: "HiddenHostName", directUrl: hostBase });
+			await apiJson(guestBase, "/api/network/me", "PATCH", { displayName: "GuestUser", directUrl: guestBase });
+			createSpace(hostDir, { id: "tokyo-trip", title: "도쿄 여행", description: "여행 일정", html: "<!doctype html><html><body>tokyo</body></html>" });
+
+			const hv = new Bun.WebView({ width: 1280, height: 900 });
+			views.push(hv);
+			await hv.navigate(`${hostBase}/#spaces`);
+			await waitOn(hv, `current === "spaces" && typeof spShareDialog === "function"`);
+			await hv.evaluate(`(spShareDialog({ id: "tokyo-trip", title: "도쿄 여행" }), 0)`);
+			await waitOn(hv, `!!document.querySelector('dialog[open] [data-sp-share-invite="1"]')`);
+
+			await hv.evaluate(`(document.querySelector('dialog[open] [data-sp-invite-role="viewer"]').click(), 0)`);
+			await hv.evaluate(`(document.querySelector('dialog[open] [data-sp-share-invite="1"]').click(), 0)`);
+			await waitOn(hv, `!!document.querySelector('dialog[open] .sp-sh-inv-out .net-inv-card[data-invite-space="tokyo-trip"]')`);
+
+			const shareDlgCard = await get<{ title: string; text: string; hasQr: boolean; code: string }>(
+				hv,
+				`const card = document.querySelector('dialog[open] .sp-sh-inv-out .net-inv-card');
+				return {
+					title: card.querySelector('.net-inv-title')?.textContent?.trim() ?? "",
+					text: card.innerText,
+					hasQr: !!card.querySelector('.net-qr-wrap svg'),
+					code: card.querySelector('.net-code')?.textContent?.trim() ?? "",
+				};`,
+			);
+			expect(shareDlgCard.title).toContain("도쿄 여행");
+			expect(shareDlgCard.text).toContain("보기");
+			expect(shareDlgCard.text).not.toContain("HiddenHostName");
+			expect(shareDlgCard.hasQr).toBe(true);
+			expect(shareDlgCard.code).toStartWith("dotz-invite:v1:");
+			injectedSpaceCode = shareDlgCard.code;
+
+			await hv.evaluate(`(document.querySelector('dialog[open]').close(), go("network"), 0)`);
+			await waitOn(hv, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded`);
+			await hv.evaluate(`(netSetTab("contacts"), 0)`);
+			await waitOn(hv, `!!document.querySelector('.net-list-invites .net-inv-row[data-invite-space="tokyo-trip"]')`);
+			const issuedRowText = await get<string>(
+				hv,
+				`return document.querySelector('.net-list-invites .net-inv-row[data-invite-space="tokyo-trip"]')?.innerText ?? "";`,
+			);
+			expect(issuedRowText).toContain("도쿄 여행");
+			expect(issuedRowText).toContain("스페이스");
+
+			await hv.evaluate(`(netInviteCreateDialog(), 0)`);
+			await waitOn(hv, `!!document.querySelector('dialog[open] [data-net-inv-space="1"]')`);
+			const hasSpaceSelect = await get<boolean>(hv, `return !!document.querySelector('dialog[open] [data-net-inv-space="1"]');`);
+			expect(hasSpaceSelect).toBe(true);
+			await hv.evaluate(`(document.querySelector('dialog[open] .dact button').click(), 0)`);
+			await waitOn(hv, `!document.querySelector('dialog[open]')`);
+
+			const gv = new Bun.WebView({ width: 1280, height: 900 });
+			views.push(gv);
+			await gv.navigate(`${guestBase}/#network`);
+			await waitOn(gv, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded`);
+
+			const pillInfo = await get<{ text: string; cta: string }>(
+				gv,
+				`const node = mdNode(${JSON.stringify(`링크:\nhttps://dotz-1fv.pages.dev/invite/#${shareDlgCard.code}`)});
+				const pill = node.querySelector('a.inv-pill[data-dotz-invite]');
+				return { text: pill?.textContent?.trim() ?? "", cta: pill?.querySelector('.inv-pill-cta')?.textContent?.trim() ?? "" };`,
+			);
+			expect(pillInfo.text).toContain("도쿄 여행");
+			expect(pillInfo.text).not.toContain("HiddenHostName");
+			expect(pillInfo.cta).toBe("참여하기");
+
+			await gv.evaluate(`(netInviteLinkDialog(${JSON.stringify(shareDlgCard.code)}), 0)`);
+			await waitOn(gv, `!!document.querySelector('dialog[open] [data-preview-space="tokyo-trip"]')`);
+			const previewCheck = await get<{ name: string; text: string; priBtn: string }>(
+				gv,
+				`const d = document.querySelector('dialog[open]');
+				return {
+					name: d.querySelector('.net-link-name')?.textContent?.trim() ?? "",
+					text: d.innerText,
+					priBtn: d.querySelector('.dact .btn.pri')?.textContent?.trim() ?? "",
+				};`,
+			);
+			expect(previewCheck.name).toBe("도쿄 여행");
+			expect(previewCheck.text).toContain("스페이스 초대");
+			expect(previewCheck.text).not.toContain("HiddenHostName");
+			expect(previewCheck.priBtn).toBe("스페이스 참여하기");
+
+			await gv.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await waitOn(gv, `!document.querySelector('dialog[open]') && NET.contacts.length === 1`);
+
+			await hv.evaluate(`(netLoadAll(true), 0)`);
+			await waitOn(hv, `!!document.querySelector('.net-list-pending [data-pending-space="tokyo-trip"]')`);
+			const pendingText = await get<string>(
+				hv,
+				`return document.querySelector('.net-list-pending [data-pending-space="tokyo-trip"]')?.textContent?.trim() ?? "";`,
+			);
+			expect(pendingText).toContain("도쿄 여행");
+			expect(pendingText).toContain("자동 공유");
+
+			const sv = new Bun.WebView({ width: 420, height: 800 });
+			views.push(sv);
+			await sv.navigate(`${hostBase}/i/Space123`);
+			await waitOn(sv, `!!document.querySelector('[data-invite-space="tokyo-trip"]')`);
+			const landingCheck = await get<{ title: string; heading: string; role: string; bodyText: string; overflow: boolean }>(
+				sv,
+				`return {
+					title: document.title,
+					heading: document.querySelector('h1')?.textContent?.trim() ?? "",
+					role: document.querySelector('[data-space-role]')?.textContent?.trim() ?? "",
+					bodyText: document.body.innerText,
+					overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				};`,
+			);
+			expect(landingCheck.title).toBe("도쿄 여행 · dotz 초대");
+			expect(landingCheck.heading).toBe("도쿄 여행");
+			expect(landingCheck.role).toBe("보기만");
+			expect(landingCheck.bodyText).not.toContain("HiddenHostName");
+			expect(landingCheck.overflow).toBe(false);
+		} finally {
+			hostSrv.stop(true);
+			guestSrv.stop(true);
+			rmSync(hostDir, { recursive: true, force: true });
+			rmSync(guestDir, { recursive: true, force: true });
+		}
+	}, 30_000);
 });

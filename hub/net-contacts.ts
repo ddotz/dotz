@@ -26,83 +26,48 @@ export type SharePolicy = {
 
 export type ContactStatus = "pending_in" | "pending_out" | "active" | "blocked";
 
+export type InviteSpaceRef = { id: string; title: string; role: "editor" | "viewer" };
+
 export type NetContact = {
-	userId: string;
-	displayName: string;
-	signPub: string;
-	kxPub: string;
-	endpoints: NetEndpoints;
-	endpointsUpdatedAt?: string;
-	status: ContactStatus;
-	safetyNumber: string;
-	verified?: boolean;
-	verifiedAt?: string;
-	policy: SharePolicy;
-	createdAt: string;
-	updatedAt: string;
+	userId: string; displayName: string; signPub: string; kxPub: string;
+	endpoints: NetEndpoints; endpointsUpdatedAt?: string; status: ContactStatus;
+	safetyNumber: string; verified?: boolean; verifiedAt?: string;
+	pendingSpace?: InviteSpaceRef; policy: SharePolicy; createdAt: string; updatedAt: string;
 };
 
 export type NetInviteRecord = {
 	nonce: string; createdAt: string; expiresAt: string; code?: string;
 	shortUrl?: string; shortId?: string; shortRevokeToken?: string;
-	usedBy?: string; usedByName?: string; usedAt?: string; note?: string;
+	usedBy?: string; usedByName?: string; usedAt?: string; note?: string; space?: InviteSpaceRef;
 };
 
 export type NetInviteStatus = "active" | "used" | "expired";
 
 export type SignedInvite = {
-	v: 1;
-	nonce: string;
-	expiresAt: string;
-	profile: NetProfile;
-	note?: string;
-	sig: string;
+	v: 1; nonce: string; expiresAt: string; profile: NetProfile; note?: string; space?: InviteSpaceRef; sig: string;
 };
 
-export type InviteAcceptRequest = {
-	v: 1;
-	nonce: string;
-	from: NetProfile;
-	sentAt: number;
-	sig: string;
-};
+export type InviteAcceptRequest = { v: 1; nonce: string; from: NetProfile; sentAt: number; sig: string };
 
 export type NetSettings = {
-	displayName?: string;
-	directUrl?: string;
-	relayUrl?: string;
-	relayOrigin?: "manual" | "auto";
-	peerRelayUrl?: string;
-	autoTunnel?: boolean;
-	inviteUrlBase?: string;
+	displayName?: string; directUrl?: string; relayUrl?: string; relayOrigin?: "manual" | "auto";
+	peerRelayUrl?: string; autoTunnel?: boolean; inviteUrlBase?: string;
 };
 
 export type EndpointSource = "manual" | "auto" | "none";
 
 export type EffectiveNetSettings = {
-	displayName?: string;
-	directUrl?: string;
-	relayUrl?: string;
-	inviteUrlBase?: string;
-	effectiveDirectUrl?: string;
-	effectiveRelayUrl?: string;
-	effectiveInviteUrlBase: string;
-	directSource: EndpointSource;
-	relaySource: EndpointSource;
-	ready: boolean;
+	displayName?: string; directUrl?: string; relayUrl?: string; inviteUrlBase?: string;
+	effectiveDirectUrl?: string; effectiveRelayUrl?: string; effectiveInviteUrlBase: string;
+	directSource: EndpointSource; relaySource: EndpointSource; ready: boolean;
 };
 
 export type AutoDirectOpts = {
-	dataDir?: string;
-	webBaseUrl?: string;
-	cloudflareHostname?: string;
-	publicUrl?: string;
-	allowLoopback?: boolean;
+	dataDir?: string; webBaseUrl?: string; cloudflareHostname?: string; publicUrl?: string; allowLoopback?: boolean;
 };
 
 export type SafeOriginOpts = {
-	allowLoopback?: boolean;
-	label?: string;
+	allowLoopback?: boolean; label?: string;
 	lookup?: (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
 };
 
@@ -354,9 +319,21 @@ function sanitizeEndpoints(endpoints?: NetEndpoints, opts?: SafeOriginOpts): Net
 	return out;
 }
 
+function normalizeInviteSpace(raw: unknown): InviteSpaceRef {
+	if (!raw || typeof raw !== "object") throw new NetContactError("초대 스페이스 정보가 올바르지 않아요", 400);
+	const s = raw as Record<string, unknown>;
+	const id = typeof s.id === "string" ? s.id.trim().slice(0, 80) : "";
+	const title = typeof s.title === "string" ? s.title.trim().slice(0, 60) : "";
+	const role = s.role === "editor" || s.role === "viewer" ? s.role : "";
+	if (!id || !title || !role) throw new NetContactError("초대 스페이스 정보가 올바르지 않아요", 400);
+	return { id, title, role };
+}
+
 function inviteSignText(inv: Omit<SignedInvite, "sig">): string {
 	const p = inv.profile;
-	return canonicalJson(["dotz-invite:v1", inv.v, inv.nonce, inv.expiresAt, p.userId, p.signPub, p.kxPub, p.displayName, p.endpoints.directUrl ?? "", p.endpoints.relayUrl ?? "", inv.note ?? ""]);
+	const fields: unknown[] = ["dotz-invite:v1", inv.v, inv.nonce, inv.expiresAt, p.userId, p.signPub, p.kxPub, p.displayName, p.endpoints.directUrl ?? "", p.endpoints.relayUrl ?? "", inv.note ?? ""];
+	if (inv.space) fields.push(inv.space.id, inv.space.title, inv.space.role);
+	return canonicalJson(fields);
 }
 
 function acceptSignText(req: Omit<InviteAcceptRequest, "sig">): string {
@@ -598,7 +575,7 @@ export function popInvite(dataDir: string, nonce: string): NetInviteRecord | nul
 
 export const revokeInvite = (dataDir: string, nonce: string): boolean => popInvite(dataDir, nonce) !== null;
 
-export function createInvite(dataDir: string, opts?: { ttlHours?: number; note?: string; directUrl?: string; relayUrl?: string; now?: number }): { code: string; invite: SignedInvite } {
+export function createInvite(dataDir: string, opts?: { ttlHours?: number; note?: string; space?: InviteSpaceRef; directUrl?: string; relayUrl?: string; now?: number }): { code: string; invite: SignedInvite } {
 	const me = loadOrCreateIdentity(dataDir);
 	const effective = resolveEffectiveNetSettings(dataDir);
 	const nowMs = opts?.now ?? Date.now();
@@ -608,12 +585,13 @@ export function createInvite(dataDir: string, opts?: { ttlHours?: number; note?:
 	const createdAt = new Date(nowMs).toISOString();
 	const expiresAt = permanent ? "" : new Date(nowMs + ttlHours * 3_600_000).toISOString();
 	const note = typeof opts?.note === "string" && opts.note.trim() ? opts.note.trim().slice(0, 120) : undefined;
+	const space = opts?.space ? normalizeInviteSpace(opts.space) : undefined;
 	const endpoints = sanitizeEndpoints({ directUrl: opts?.directUrl ?? effective.effectiveDirectUrl, relayUrl: opts?.relayUrl ?? effective.effectiveRelayUrl });
-	const unsigned: Omit<SignedInvite, "sig"> = { v: 1, nonce, expiresAt, profile: publicProfile(me, endpoints), ...(note ? { note } : {}) };
+	const unsigned: Omit<SignedInvite, "sig"> = { v: 1, nonce, expiresAt, profile: publicProfile(me, endpoints), ...(note ? { note } : {}), ...(space ? { space } : {}) };
 	const invite: SignedInvite = { ...unsigned, sig: signBytes(me.signPriv, inviteSignText(unsigned)) };
 	const code = `${INVITE_PREFIX}${Buffer.from(JSON.stringify(invite), "utf8").toString("base64url")}`;
 	const invites = listInvites(dataDir).filter(r => keepRecentInvite(r, nowMs));
-	invites.push({ nonce, createdAt, expiresAt, code, ...(note ? { note } : {}) });
+	invites.push({ nonce, createdAt, expiresAt, code, ...(note ? { note } : {}), ...(space ? { space } : {}) });
 	saveInvites(dataDir, invites.slice(-100));
 	return { code, invite };
 }
@@ -649,7 +627,8 @@ export function parseInviteCode(code: string, now?: number): SignedInvite {
 	}
 	const profile = validateProfile(obj.profile);
 	const note = typeof obj.note === "string" && obj.note.trim() ? obj.note.trim().slice(0, 120) : undefined;
-	const unsigned: Omit<SignedInvite, "sig"> = { v: 1, nonce: obj.nonce, expiresAt: obj.expiresAt, profile, ...(note ? { note } : {}) };
+	const space = obj.space !== undefined ? normalizeInviteSpace(obj.space) : undefined;
+	const unsigned: Omit<SignedInvite, "sig"> = { v: 1, nonce: obj.nonce, expiresAt: obj.expiresAt, profile, ...(note ? { note } : {}), ...(space ? { space } : {}) };
 	if (!verifyBytes(profile.signPub, inviteSignText(unsigned), obj.sig)) {
 		throw new NetContactError("초대 코드 서명 검증에 실패했어요", 401);
 	}
@@ -657,18 +636,21 @@ export function parseInviteCode(code: string, now?: number): SignedInvite {
 	return { ...unsigned, sig: obj.sig };
 }
 
-function upsertInviteContact(dataDir: string, contacts: NetContact[], idx: number, me: ReturnType<typeof loadOrCreateIdentity>, profile: NetProfile, defaultStatus: "pending_in" | "pending_out", nowIso: string): NetContact {
+function upsertInviteContact(dataDir: string, contacts: NetContact[], idx: number, me: ReturnType<typeof loadOrCreateIdentity>, profile: NetProfile, defaultStatus: "pending_in" | "pending_out", nowIso: string, pendingSpace?: InviteSpaceRef): NetContact {
 	const existing = idx >= 0 ? contacts[idx]! : undefined;
 	const sameKeys = Boolean(existing && existing.signPub === profile.signPub && existing.kxPub === profile.kxPub);
+	const nextStatus: ContactStatus = existing?.status === "active" ? "active" : defaultStatus;
+	const nextPendingSpace = nextStatus === "pending_in" ? (pendingSpace ?? existing?.pendingSpace) : undefined;
 	const contact: NetContact = {
 		userId: profile.userId,
 		displayName: profile.displayName,
 		signPub: profile.signPub,
 		kxPub: profile.kxPub,
 		endpoints: profile.endpoints,
-		status: existing?.status === "active" ? "active" : defaultStatus,
+		status: nextStatus,
 		safetyNumber: safetyNumber(me.signPub, profile.signPub, me.kxPub, profile.kxPub),
 		...(sameKeys && existing?.verified ? { verified: true, ...(existing.verifiedAt ? { verifiedAt: existing.verifiedAt } : {}) } : {}),
+		...(nextPendingSpace ? { pendingSpace: nextPendingSpace } : {}),
 		policy: existing ? existing.policy : presetPolicy("custom"),
 		createdAt: existing?.createdAt ?? nowIso,
 		updatedAt: nowIso,
@@ -696,7 +678,7 @@ export function buildInviteAccept(dataDir: string, invite: SignedInvite, endpoin
 	return { req, contact: upsertInviteContact(dataDir, contacts, idx, me, invite.profile, "pending_out", new Date(nowMs).toISOString()) };
 }
 
-export function receiveInviteAccept(dataDir: string, req: InviteAcceptRequest, now?: number, maxSkewMs = ACCEPT_MAX_SKEW_MS, onVerified?: (senderUserId: string) => void): NetContact {
+export function receiveInviteAccept(dataDir: string, req: InviteAcceptRequest, now?: number, maxSkewMs = ACCEPT_MAX_SKEW_MS, onVerified?: (senderUserId: string) => void, onMatchedSpace?: (space: InviteSpaceRef) => void): NetContact {
 	if (!req || req.v !== 1 || typeof req.nonce !== "string" || !req.nonce || typeof req.sentAt !== "number" || !Number.isFinite(req.sentAt) || typeof req.sig !== "string") {
 		throw new NetContactError("초대 수락 요청 형식이 올바르지 않아요", 400);
 	}
@@ -717,11 +699,14 @@ export function receiveInviteAccept(dataDir: string, req: InviteAcceptRequest, n
 	const idx = contacts.findIndex(c => c.userId === from.userId);
 	if (idx >= 0 && contacts[idx]!.status === "blocked") throw new NetContactError("차단된 사용자의 요청이에요", 403);
 	onVerified?.(from.userId);
+	const matchedSpace = record.space;
 	record.usedBy = from.userId;
 	record.usedByName = from.displayName;
 	record.usedAt = new Date(nowMs).toISOString();
 	saveInvites(dataDir, invites.filter(i => keepRecentInvite(i, nowMs)).slice(-100));
-	return upsertInviteContact(dataDir, contacts, idx, me, from, "pending_in", new Date(nowMs).toISOString());
+	const contact = upsertInviteContact(dataDir, contacts, idx, me, from, "pending_in", new Date(nowMs).toISOString(), matchedSpace);
+	if (matchedSpace) onMatchedSpace?.(matchedSpace);
+	return contact;
 }
 
 const defaultActivePolicy = (p: SharePolicy): SharePolicy =>
@@ -733,7 +718,8 @@ export function approveContact(dataDir: string, userId: string, policy?: Partial
 	return mutateContact(dataDir, userId, current => {
 		if (current.status === "blocked") throw new NetContactError("차단된 연락처는 먼저 차단을 해제해 주세요", 409);
 		const nextPolicy = policy ? mergePolicy(current.policy, policy) : defaultActivePolicy(current.policy);
-		return { ...current, status: "active", policy: nextPolicy, updatedAt: new Date().toISOString() };
+		const { pendingSpace: _drop, ...rest } = current;
+		return { ...rest, status: "active", policy: nextPolicy, updatedAt: new Date().toISOString() };
 	});
 }
 

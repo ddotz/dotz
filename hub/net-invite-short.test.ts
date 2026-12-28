@@ -46,11 +46,11 @@ function makeMockEnv() {
 	return { env, store, assetsCalls };
 }
 
-function makeInviteCode(opts?: { displayName?: string; note?: string; ttlHours?: number; now?: number }) {
+function makeInviteCode(opts?: { displayName?: string; note?: string; space?: { id: string; title: string; role: "editor" | "viewer" }; ttlHours?: number; now?: number }) {
 	const dir = mkdtempSync(join(tmpdir(), "dotz-short-inv-"));
 	try {
 		loadOrCreateIdentity(dir, opts?.displayName ?? "Alice");
-		return createInvite(dir, { note: opts?.note, ttlHours: opts?.ttlHours ?? 24, now: opts?.now }).code;
+		return createInvite(dir, { note: opts?.note, space: opts?.space, ttlHours: opts?.ttlHours ?? 24, now: opts?.now }).code;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -301,4 +301,76 @@ test("hub/net-invite-short.ts client creates, resolves, revokes, skips in test e
 	const revoked = await revokeShortInviteLink(created!.url, created!.id, created!.revokeToken, { fetch: workerFetch });
 	expect(revoked).toBe(true);
 	expect(await resolveShortInviteUrl(created!.url, { fetch: workerFetch })).toBeNull();
+});
+
+test("site/_worker.js stores spaceTitle/spaceRole without displayName, renders space OG tags with XSS escaping, and rejects invalid space payloads", async () => {
+	const { env, store } = makeMockEnv();
+	const xssTitle = `도쿄"><script>alert(9)</script>&'$&`;
+	const codeWithNote = makeInviteCode({
+		displayName: "SecretAlice",
+		note: `일정 <img src=x onerror=alert(3)>`,
+		space: { id: "tokyo-trip", title: xssTitle, role: "editor" },
+		ttlHours: 24,
+	});
+	const codeNoNote = makeInviteCode({
+		displayName: "SecretBob",
+		space: { id: "home-buy", title: "신혼집 매수 플레이북", role: "viewer" },
+		ttlHours: 24,
+	});
+
+	const res1 = await worker.fetch(
+		new Request("https://dotz-1fv.pages.dev/api/invite", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ code: codeWithNote }),
+		}),
+		env,
+	);
+	expect(res1.status).toBe(201);
+	const { id: id1 } = (await res1.json()) as { id: string };
+	const stored1 = JSON.parse(store.get(`inv:${id1}`)!.value) as Record<string, unknown>;
+	expect(stored1.displayName).toBeUndefined();
+	expect(stored1.spaceTitle).toBe(xssTitle);
+	expect(stored1.spaceRole).toBe("editor");
+
+	const page1 = await (await worker.fetch(new Request(`https://dotz-1fv.pages.dev/i/${id1}`), env)).text();
+	expect(page1).not.toContain("SecretAlice");
+	expect(page1).not.toContain("<script>alert(9)</script>");
+	expect(page1).not.toContain("<img src=x onerror=alert(3)>");
+	const escapedTitle = `도쿄&quot;&gt;&lt;script&gt;alert(9)&lt;/script&gt;&amp;&#39;$&amp; · dotz 초대`;
+	expect(page1).toContain(`<title>${escapedTitle}</title>`);
+	expect(page1).toContain(`property="og:title" content="${escapedTitle}"`);
+	expect(page1).toContain(`name="twitter:title" content="${escapedTitle}"`);
+	expect(page1).toContain(`property="og:image:alt" content="${escapedTitle}"`);
+	expect(page1).toContain(`property="og:description" content="일정 &lt;img src=x onerror=alert(3)&gt; · 눌러서 내 dotz에서 바로 참여하세요"`);
+
+	const res2 = await worker.fetch(
+		new Request("https://dotz-1fv.pages.dev/api/invite", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ code: codeNoNote }),
+		}),
+		env,
+	);
+	expect(res2.status).toBe(201);
+	const { id: id2 } = (await res2.json()) as { id: string };
+	const page2 = await (await worker.fetch(new Request(`https://dotz-1fv.pages.dev/i/${id2}`), env)).text();
+	expect(page2).not.toContain("SecretBob");
+	expect(page2).toContain(`<title>신혼집 매수 플레이북 · dotz 초대</title>`);
+	expect(page2).toContain(`property="og:title" content="신혼집 매수 플레이북 · dotz 초대"`);
+	expect(page2).toContain(`property="og:description" content="눌러서 내 dotz에서 바로 참여하세요"`);
+
+	const basePayload = JSON.parse(Buffer.from(codeNoNote.slice("dotz-invite:v1:".length), "base64url").toString("utf8"));
+	for (const badSpace of [null, "bad", { id: "", title: "x", role: "editor" }, { id: "a", title: "", role: "editor" }, { id: "a", title: "x", role: "owner" }]) {
+		const badCode = `dotz-invite:v1:${Buffer.from(JSON.stringify({ ...basePayload, space: badSpace }), "utf8").toString("base64url")}`;
+		const badRes = await worker.fetch(
+			new Request("https://dotz-1fv.pages.dev/api/invite", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ code: badCode }),
+			}),
+			env,
+		);
+		expect(badRes.status).toBe(400);
+	}
 });

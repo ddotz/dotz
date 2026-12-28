@@ -139,6 +139,31 @@ p { text-wrap: pretty; }
   font-size: 13px;
   color: var(--muted);
 }
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--layer);
+  color: var(--body);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.badge-pri {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.av-space {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
 .note {
   margin: 0;
   padding: 12px 0;
@@ -298,6 +323,9 @@ input[type="url"]:focus {
   const T = isKo ? {
     pageTitle: "dotz 초대",
     inviteFrom: n => `${n}님의 초대`,
+    spaceBadge: "스페이스 초대",
+    spaceRoleEditor: "편집 가능",
+    spaceRoleViewer: "보기만",
     expiresAt: s => `만료: ${s}`,
     expiresNever: "만료 없음 (1회 사용)",
     redirecting: "연결하는 중...",
@@ -320,6 +348,9 @@ input[type="url"]:focus {
   } : {
     pageTitle: "dotz Invite",
     inviteFrom: n => `Invite from ${n}`,
+    spaceBadge: "Space invite",
+    spaceRoleEditor: "Can edit",
+    spaceRoleViewer: "View only",
     expiresAt: s => `Expires: ${s}`,
     expiresNever: "No expiration (single-use)",
     redirecting: "Opening...",
@@ -383,7 +414,11 @@ input[type="url"]:focus {
         : "dotz";
       const note = typeof payload.note === "string" ? payload.note.trim().slice(0, 120) : "";
       const expiresAt = typeof payload.expiresAt === "string" ? payload.expiresAt : "";
-      return { code, displayName, note, expiresAt };
+      const spRaw = payload.space && typeof payload.space === "object" ? payload.space : null;
+      const space = spRaw && typeof spRaw.id === "string" && spRaw.id.trim() && typeof spRaw.title === "string" && spRaw.title.trim() && (spRaw.role === "editor" || spRaw.role === "viewer")
+        ? { id: spRaw.id.trim().slice(0, 80), title: spRaw.title.trim().slice(0, 60), role: spRaw.role }
+        : null;
+      return { code, displayName, note, expiresAt, space };
     } catch (err) {
       void err;
       return null;
@@ -501,19 +536,39 @@ input[type="url"]:focus {
     return;
   }
 
-  document.title = isKo ? `${info.displayName}님의 dotz 초대` : `dotz Invite from ${info.displayName}`;
+  document.title = info.space
+    ? (isKo ? `${info.space.title} · dotz 초대` : `${info.space.title} · dotz Invite`)
+    : (isKo ? `${info.displayName}님의 dotz 초대` : `dotz Invite from ${info.displayName}`);
 
-  const header = el(
-    "div",
-    { class: "sender" },
-    el("span", { class: "av", "aria-hidden": "true", text: info.displayName.slice(0, 1).toUpperCase() }),
-    el(
-      "div",
-      { class: "sender-tx" },
-      el("h1", { text: T.inviteFrom(info.displayName) }),
-      el("p", { class: "meta", text: formatExpiry(info.expiresAt) }),
-    ),
-  );
+  const header = info.space
+    ? el(
+        "div",
+        { class: "sender", "data-invite-space": info.space.id },
+        el("span", { class: "av av-space", "aria-hidden": "true", text: info.space.title.slice(0, 1).toUpperCase() }),
+        el(
+          "div",
+          { class: "sender-tx" },
+          el("h1", { text: info.space.title }),
+          el(
+            "div",
+            { class: "badge-row" },
+            el("span", { class: "badge badge-pri", text: T.spaceBadge }),
+            el("span", { class: "badge", "data-space-role": info.space.role, text: info.space.role === "viewer" ? T.spaceRoleViewer : T.spaceRoleEditor }),
+          ),
+          el("p", { class: "meta", text: formatExpiry(info.expiresAt) }),
+        ),
+      )
+    : el(
+        "div",
+        { class: "sender" },
+        el("span", { class: "av", "aria-hidden": "true", text: info.displayName.slice(0, 1).toUpperCase() }),
+        el(
+          "div",
+          { class: "sender-tx" },
+          el("h1", { text: T.inviteFrom(info.displayName) }),
+          el("p", { class: "meta", text: formatExpiry(info.expiresAt) }),
+        ),
+      );
   root.append(header);
   if (info.note) root.append(el("p", { class: "note", text: info.note }));
 

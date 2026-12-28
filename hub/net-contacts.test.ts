@@ -471,3 +471,67 @@ test("inviteUrlBase normalization, env override, settings persistence, and build
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("space invite signs space fields, rejects tampering, ignores forged accept space, and manages pendingSpace lifecycle", () => {
+	const dirA = makeTempDir();
+	const dirB = makeTempDir();
+	const dirC = makeTempDir();
+	try {
+		loadOrCreateIdentity(dirA, "Alice");
+		loadOrCreateIdentity(dirB, "Bob");
+		loadOrCreateIdentity(dirC, "Carol");
+
+		const sp = { id: "tokyo-trip", title: "도쿄 여행", role: "viewer" as const };
+		const { code, invite } = createInvite(dirA, { space: sp, note: "일정 공유" });
+		expect(invite.space).toEqual(sp);
+		expect(parseInviteCode(code).space).toEqual(sp);
+		expect(listInvites(dirA)[0]?.space).toEqual(sp);
+
+		const rawObj = JSON.parse(Buffer.from(code.slice("dotz-invite:v1:".length), "base64url").toString("utf8"));
+		const tamperedRole = `dotz-invite:v1:${Buffer.from(JSON.stringify({ ...rawObj, space: { ...sp, role: "editor" } }), "utf8").toString("base64url")}`;
+		expect(() => parseInviteCode(tamperedRole)).toThrow(NetContactError);
+		const tamperedTitle = `dotz-invite:v1:${Buffer.from(JSON.stringify({ ...rawObj, space: { ...sp, title: "다른 스페이스" } }), "utf8").toString("base64url")}`;
+		expect(() => parseInviteCode(tamperedTitle)).toThrow(NetContactError);
+		const strippedSpace = `dotz-invite:v1:${Buffer.from(JSON.stringify({ ...rawObj, space: undefined }), "utf8").toString("base64url")}`;
+		expect(() => parseInviteCode(strippedSpace)).toThrow(NetContactError);
+
+		const plain = createInvite(dirA, { note: "일반 초대" });
+		const { req: forgedReq } = buildInviteAccept(dirC, parseInviteCode(plain.code));
+		let forgedMatched: unknown;
+		const carolRec = receiveInviteAccept(dirA, { ...forgedReq, space: { id: "secret", title: "탈취", role: "editor" } } as typeof forgedReq, undefined, undefined, undefined, s => {
+			forgedMatched = s;
+		});
+		expect(forgedMatched).toBeUndefined();
+		expect(carolRec.pendingSpace).toBeUndefined();
+
+		const { req: bobReq } = buildInviteAccept(dirB, parseInviteCode(code));
+		let matched1: unknown;
+		const bobPending = receiveInviteAccept(dirA, bobReq, undefined, undefined, undefined, s => {
+			matched1 = s;
+		});
+		expect(matched1).toEqual(sp);
+		expect(bobPending.status).toBe("pending_in");
+		expect(bobPending.pendingSpace).toEqual(sp);
+		expect(getContact(dirA, bobPending.userId)?.pendingSpace).toEqual(sp);
+
+		const bobApproved = approveContact(dirA, bobPending.userId);
+		expect(bobApproved.status).toBe("active");
+		expect(bobApproved.pendingSpace).toBeUndefined();
+		expect(getContact(dirA, bobPending.userId)?.pendingSpace).toBeUndefined();
+
+		const sp2 = { id: "dinner", title: "주말 저녁", role: "editor" as const };
+		const inv2 = createInvite(dirA, { space: sp2 });
+		const { req: bobReq2 } = buildInviteAccept(dirB, parseInviteCode(inv2.code));
+		let matched2: unknown;
+		const bobActive = receiveInviteAccept(dirA, bobReq2, undefined, undefined, undefined, s => {
+			matched2 = s;
+		});
+		expect(bobActive.status).toBe("active");
+		expect(bobActive.pendingSpace).toBeUndefined();
+		expect(matched2).toEqual(sp2);
+	} finally {
+		rmSync(dirA, { recursive: true, force: true });
+		rmSync(dirB, { recursive: true, force: true });
+		rmSync(dirC, { recursive: true, force: true });
+	}
+});

@@ -6650,6 +6650,9 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .sp-sh-net-row { justify-content: center; }
 .sp-sh-net-row .btn { padding: 0 var(--sp-4); }
 .sp-sh-note { padding: var(--sp-2) 0; }
+.sp-sh-inv { gap: var(--sp-2); }
+.sp-sh-inv-bar { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.sp-sh-inv-roles { margin: 0; }
 .sp-act-box { display: flex; flex-direction: column; gap: var(--sp-2); }
 .sp-act-row .li-end { flex: none; }
 
@@ -7772,6 +7775,8 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
 .net-inv-title { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 700; color: var(--fg); }
 .net-inv-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: var(--card); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); }
 .net-inv-meta { flex-wrap: wrap; gap: var(--sp-2); }
+.net-inv-space-row { flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.net-pending-space { margin-top: var(--sp-1); }
 .net-inv-raw-field { gap: var(--sp-1); }
 .net-link-card { gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
 .net-link-head { align-items: center; gap: var(--sp-3); }

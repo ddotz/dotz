@@ -94,6 +94,8 @@
 .net-inv-title { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 700; color: var(--fg); }
 .net-inv-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: var(--card); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); }
 .net-inv-meta { flex-wrap: wrap; gap: var(--sp-2); }
+.net-inv-space-row { flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.net-pending-space { margin-top: var(--sp-1); }
 .net-inv-raw-field { gap: var(--sp-1); }
 .net-link-card { gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
 .net-link-head { align-items: center; gap: var(--sp-3); }

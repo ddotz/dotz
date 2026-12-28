@@ -156,6 +156,56 @@ function spShareAddSection(meta, contacts, contactsFailed, existingIds, closeDlg
   );
 }
 
+function spShareInviteSection(meta) {
+  let role = "editor";
+  const roleRow = el("div", { class: "chips sp-sh-inv-roles", role: "radiogroup", "aria-label": TX("spaces.share.role_label") });
+  const outSlot = el("div", { class: "net-inv-out sp-sh-inv-out", hidden: true });
+  const roleOpts = [
+    ["editor", TX("spaces.share.role.editor")],
+    ["viewer", TX("spaces.share.role.viewer")],
+  ];
+  function paintRoles() {
+    clear(roleRow).append(
+      ...roleOpts.map(([val, label]) =>
+        el("button", {
+          type: "button",
+          role: "radio",
+          class: `chip${role === val ? " on" : ""}`,
+          "aria-checked": String(role === val),
+          "data-sp-invite-role": val,
+          text: label,
+          onclick: () => {
+            role = val;
+            paintRoles();
+          },
+        }),
+      ),
+    );
+  }
+  paintRoles();
+  const createBtn = el("button", {
+    type: "button",
+    class: "btn pri sm",
+    "data-sp-share-invite": "1",
+    text: TX("spaces.share.invite_btn"),
+    onclick: ev =>
+      busy(ev.currentTarget, async () => {
+        if (typeof netInviteResultNode !== "function" && typeof loadChunk === "function") await loadChunk("network");
+        const r = await api("/api/network/invites", "POST", { spaceId: meta.id, spaceRole: role, ttlHours: 0 });
+        outSlot.hidden = false;
+        if (typeof netInviteResultNode === "function") clear(outSlot).append(netInviteResultNode(r));
+        if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
+      }),
+  });
+  return el(
+    "div",
+    { class: "col sp-sh-inv", "data-sp-share-invite-sec": "1" },
+    el("div", { class: "sup", text: TX("spaces.share.invite_hint") }),
+    el("div", { class: "row sp-sh-inv-bar" }, roleRow, createBtn),
+    outSlot,
+  );
+}
+
 async function spShareDialog(meta) {
   const box = el("div", { class: "sp-sh-box col" }, emptyNode(TX("common.loading"), null, { compact: true }));
   const h = dialog({ title: TX("spaces.share.title", { title: meta.title }), body: box, mid: true });
@@ -203,6 +253,8 @@ async function spShareDialog(meta) {
       if (isOwner) {
         nodes.push(el("div", { class: "sec sp-sh-sec", text: TX("spaces.share.add_title") }));
         nodes.push(spShareAddSection(meta, contacts, contactsFailed, existingIds, h.close, load));
+        nodes.push(el("div", { class: "sec sp-sh-sec", text: TX("spaces.share.invite_title") }));
+        nodes.push(spShareInviteSection(meta));
       }
 
       clear(box).append(...nodes);
