@@ -481,6 +481,8 @@ function extractInviteToken(raw) {
   for (let i = 0; i < 3 && cur; i++) {
     const m = /dotz-invite:v1:[A-Za-z0-9_-]+/.exec(cur);
     if (m) return m[0];
+    const v1 = /(?:^|[\s#?&=])v1\.([A-Za-z0-9_-]{16,})(?![A-Za-z0-9_.-])/.exec(cur);
+    if (v1) return `dotz-invite:v1:${v1[1]}`;
     try {
       const dec = decodeURIComponent(cur);
       if (dec === cur) break;

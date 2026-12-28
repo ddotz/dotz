@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "16d8c3f3a922";
+const WEB_BUILD = "0a83c4aab59d";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -506,6 +506,8 @@ function extractInviteToken(raw) {
   for (let i = 0; i < 3 && cur; i++) {
     const m = /dotz-invite:v1:[A-Za-z0-9_-]+/.exec(cur);
     if (m) return m[0];
+    const v1 = /(?:^|[\s#?&=])v1\.([A-Za-z0-9_-]{16,})(?![A-Za-z0-9_.-])/.exec(cur);
+    if (v1) return `dotz-invite:v1:${v1[1]}`;
     try {
       const dec = decodeURIComponent(cur);
       if (dec === cur) break;
@@ -2230,8 +2232,22 @@ function invitePillHtml(code, href) {
   const note = info.note ? `<span class="inv-pill-note">${esc(info.note)}</span>` : "";
   return `<a class="inv-pill" href="${esc(target)}" data-dotz-invite="${esc(code)}">${mark}<span class="inv-pill-body"><span class="inv-pill-title">${esc(title)}</span>${note}</span><span class="inv-pill-cta">${esc(TX("network.invite.pill_cta"))}</span></a>`;
 }
+function isShortInviteUrl(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\/[^/\s]+\/i\/[A-Za-z0-9]{6,16}$/.test(trimmed)) return false;
+  let parsed;
+  try { parsed = new URL(trimmed); } catch (err) { void err; return false; }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "dotz-1fv.pages.dev" || host === "ddotz.dev") return true;
+  const customBase = typeof NET !== "undefined" && NET && NET.effective && NET.effective.effectiveInviteUrlBase;
+  if (typeof customBase === "string" && customBase) {
+    try { return new URL(customBase).origin === parsed.origin; } catch (err) { void err; }
+  }
+  return false;
+}
 function netOpenInvite(code) {
-  const clean = extractInviteToken(code);
+  const clean = extractInviteToken(code) || (isShortInviteUrl(code) ? String(code).trim() : "");
   if (!clean) return;
   if (typeof netInviteLinkDialog === "function") { netInviteLinkDialog(clean); return; }
   if (typeof loadChunk === "function") {
@@ -2260,7 +2276,8 @@ function inline(s, plainLinks) {
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, label, url) => {
       if (plain) return label;
-      const inv = extractInviteToken(url.replace(/&amp;/g, "&"));
+      const rawUrl = url.replace(/&amp;/g, "&");
+      const inv = extractInviteToken(rawUrl) || (isShortInviteUrl(rawUrl) ? rawUrl : "");
       return `<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${label}</a>`;
     });
   if (!plain) {
@@ -2269,6 +2286,7 @@ function inline(s, plainLinks) {
         const rawUrl = url.replace(/&amp;/g, "&");
         const inv = extractInviteToken(rawUrl);
         if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}`;
+        if (isShortInviteUrl(rawUrl)) return `${lead}${stash(invitePillHtml(rawUrl, rawUrl))}`;
         return `${lead}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
       })
       .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
@@ -28123,7 +28141,8 @@ async function netCopyInviteLink(url, label) {
 function netInviteResultNode(r) {
   const name = (NET.me && NET.me.displayName) || "dotz";
   const inviteBase = (NET.effective && NET.effective.effectiveInviteUrlBase) || "https://dotz-1fv.pages.dev/invite/";
-  const inviteUrl = r.inviteUrl || (r.code ? `${inviteBase}#${r.code}` : "");
+  const fallbackFrag = r.code ? (r.code.startsWith("dotz-invite:v1:") ? `v1.${r.code.slice(15)}` : r.code) : "";
+  const inviteUrl = r.inviteUrl || (fallbackFrag ? `${inviteBase}#${fallbackFrag}` : "");
   const title = TX("network.invite.card_summary", { name });
   const note = r.invite && typeof r.invite.note === "string" ? r.invite.note.trim() : "";
   const shareText = I18N_LANG === "ko" && r.shareText ? r.shareText : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
@@ -28151,7 +28170,7 @@ function netInviteResultNode(r) {
     el("div", { class: "row net-inv-meta" },
       el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-link", text: TX("network.invite.copy_link"), onclick: () => netCopyInviteLink(inviteUrl || shareText, title) }),
       el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) }),
-      canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share({ title, text: shareText, url: inviteUrl || undefined }).catch(err => { void err; }) }) : null),
+      canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share(inviteUrl ? { title, text: TX("network.invite.share_native_text", { name }), url: inviteUrl } : { title, text: shareText }).catch(err => { void err; }) }) : null),
     rawDetails);
 }
 

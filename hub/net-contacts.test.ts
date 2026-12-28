@@ -7,6 +7,7 @@ import {
 	approveContact,
 	assertSafeRemoteOrigin,
 	assertSafeRemoteOriginAsync,
+	attachInviteShortLink,
 	autoDirectUrl,
 	buildInviteAccept,
 	buildInviteUrl,
@@ -22,6 +23,7 @@ import {
 	NetContactError,
 	normalizeInviteUrlBase,
 	parseInviteCode,
+	popInvite,
 	presetPolicy,
 	receiveInviteAccept,
 	removeContact,
@@ -136,7 +138,7 @@ test("invite create, parse, expire, self-invite rejection, single-use nonce repl
 		const invites: NetInviteRecord[] = listInvites(dirA);
 		expect(invites.length).toBe(1);
 		expect(invites[0]!.code).toBe(code);
-		expect(buildInviteUrl(code)).toBe(`https://dotz-1fv.pages.dev/invite/#${code}`);
+		expect(buildInviteUrl(code)).toBe(`https://dotz-1fv.pages.dev/invite/#v1.${code.slice("dotz-invite:v1:".length)}`);
 		expect(inviteStatus(invites[0]!, now + 60_000)).toBe("active");
 
 		const parsed = parseInviteCode(code, now + 60_000);
@@ -347,11 +349,26 @@ test("parseInviteCode extracts codes from URLs, encoded hashes, and pasted chat 
 		const { code, invite } = createInvite(dirA, { note: "chat share" });
 
 		expect(extractInviteCode(code)).toBe(code);
+		const colonFreeUrl = buildInviteUrl(code);
+		expect(colonFreeUrl).toStartWith("https://dotz-1fv.pages.dev/invite/#v1.");
+		expect(colonFreeUrl.slice("https://".length)).not.toContain(":");
+		expect(extractInviteCode(colonFreeUrl)).toBe(code);
+		expect(extractInviteCode(colonFreeUrl.replace("#", "%23"))).toBe(code);
+		expect(extractInviteCode(`v1.${code.slice("dotz-invite:v1:".length)}`)).toBe(code);
+		expect(extractInviteCode("https://example.com/docs#v1.2")).toBeNull();
+		expect(parseInviteCode(colonFreeUrl).nonce).toBe(invite.nonce);
 		expect(parseInviteCode(`https://app.example.com/#connect=${code}`).nonce).toBe(invite.nonce);
 		expect(parseInviteCode(`https://app.example.com/?invite=${encodeURIComponent(code)}&ref=1`).nonce).toBe(invite.nonce);
 		expect(parseInviteCode(`100% 무료 연결! https://app.example.com/#connect=${encodeURIComponent(code)}`).nonce).toBe(invite.nonce);
 		expect(parseInviteCode(`안녕! dotz 초대 보내요:\n${code}\n붙여넣어줘!`).nonce).toBe(invite.nonce);
 		expect(() => parseInviteCode("초대 코드 없는 일반 텍스트")).toThrow(NetContactError);
+
+		expect(attachInviteShortLink(dirA, invite.nonce, { id: "Ab3xK9mQ", url: "https://dotz-1fv.pages.dev/i/Ab3xK9mQ", revokeToken: "revtok123456789012345678" })).toBe(true);
+		const popped = popInvite(dirA, invite.nonce);
+		expect(popped?.shortUrl).toBe("https://dotz-1fv.pages.dev/i/Ab3xK9mQ");
+		expect(popped?.shortId).toBe("Ab3xK9mQ");
+		expect(popped?.shortRevokeToken).toBe("revtok123456789012345678");
+		expect(listInvites(dirA).some(i => i.nonce === invite.nonce)).toBe(false);
 
 		const { req } = buildInviteAccept(dirB, invite);
 		expect(req.from.endpoints.relayUrl).toBe("https://dotz-net-relay.alice.workers.dev");
@@ -415,8 +432,8 @@ test("inviteUrlBase normalization, env override, settings persistence, and build
 	try {
 		delete process.env.DOTZ_INVITE_URL_BASE;
 		expect(DEFAULT_INVITE_URL_BASE).toBe("https://dotz-1fv.pages.dev/invite/");
-		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://dotz-1fv.pages.dev/invite/#dotz-invite:v1:abc");
-		expect(buildInviteUrl("dotz-invite:v1:abc", "https://custom.example/invite")).toBe("https://custom.example/invite/#dotz-invite:v1:abc");
+		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://dotz-1fv.pages.dev/invite/#v1.abc");
+		expect(buildInviteUrl("dotz-invite:v1:abc", "https://custom.example/invite")).toBe("https://custom.example/invite/#v1.abc");
 
 		expect(normalizeInviteUrlBase("https://custom.example/invite")).toBe("https://custom.example/invite/");
 		expect(normalizeInviteUrlBase("https://custom.example/invite/")).toBe("https://custom.example/invite/");
@@ -435,7 +452,7 @@ test("inviteUrlBase normalization, env override, settings persistence, and build
 
 		process.env.DOTZ_INVITE_URL_BASE = "https://env.example/join";
 		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://env.example/join/");
-		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://env.example/join/#dotz-invite:v1:abc");
+		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://env.example/join/#v1.abc");
 
 		saveNetSettings(dir, { inviteUrlBase: "https://saved.example/i#strip" });
 		expect(loadNetSettings(dir).inviteUrlBase).toBe("https://saved.example/i/");
@@ -447,7 +464,7 @@ test("inviteUrlBase normalization, env override, settings persistence, and build
 
 		process.env.DOTZ_INVITE_URL_BASE = "javascript:alert(1)";
 		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://dotz-1fv.pages.dev/invite/");
-		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://dotz-1fv.pages.dev/invite/#dotz-invite:v1:abc");
+		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://dotz-1fv.pages.dev/invite/#v1.abc");
 	} finally {
 		if (prevEnv === undefined) delete process.env.DOTZ_INVITE_URL_BASE;
 		else process.env.DOTZ_INVITE_URL_BASE = prevEnv;

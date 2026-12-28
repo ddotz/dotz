@@ -6,11 +6,12 @@ import {
 	NetA2AError, resolveOwnerApproval, setThreadStatus, withThreadLock, type ThreadStatus,
 } from "./net-a2a.ts";
 import {
-	activateOutboundContact, approveContact, assertSafeRemoteOrigin, buildInviteAccept, buildInviteUrl, createInvite,
-	getContact, inviteStatus, listContacts, listInvites, loadNetSettings, NetContactError, parseInviteCode, receiveInviteAccept,
-	removeContact, resolveEffectiveNetSettings, revokeInvite, saveNetSettings, setContactBlocked, setContactVerified,
+	activateOutboundContact, approveContact, assertSafeRemoteOrigin, attachInviteShortLink, buildInviteAccept, buildInviteUrl, createInvite,
+	extractInviteCode, getContact, inviteStatus, listContacts, listInvites, loadNetSettings, NetContactError, parseInviteCode, popInvite, receiveInviteAccept,
+	removeContact, resolveEffectiveNetSettings, saveNetSettings, setContactBlocked, setContactVerified,
 	updateContactPolicy, type InviteAcceptRequest, type SharePolicy,
 } from "./net-contacts.ts";
+import { createShortInviteLink, extractShortInviteUrl, resolveShortInviteUrl, revokeShortInviteLink, type InviteShortener } from "./net-invite-short.ts";
 import {
 	activeAutoTunnelMethod, autoBootNetworkIfNeeded, autoConnectNetwork, diagnoseNetworkReadiness,
 	quickTunnelHost, renderQrSvg, setAutoTunnelListener, stopQuickTunnel, type AutoConnectResult,
@@ -52,6 +53,7 @@ export type NetworkRouteDeps = {
 	onRelayChanged?: () => void;
 	onConvergeAlert?: (text: string) => void; convergeModel?: NetModelCaller; ledgerItems?: AmbientLedgerReader; addLedgerItem?: AmbientLedgerAdder;
 	autoConnector?: (opts: { dataDir: string; localPort: number; entryCheckDisabled?: boolean }) => Promise<AutoConnectResult>;
+	inviteShortener?: InviteShortener;
 	relayProvisioner?: {
 		status?: () => RelayProvisionStatus;
 		provision?: (dataDir: string) => Promise<RelayProvisionResult>;
@@ -568,6 +570,14 @@ function listSharedSpacesSummary(dataDir: string) {
 	});
 }
 
+async function resolveInviteInput(raw: string, deps: NetworkRouteDeps): Promise<string> {
+	if (extractInviteCode(raw) || !extractShortInviteUrl(raw)) return raw;
+	const resolved = deps.inviteShortener?.resolve
+		? await deps.inviteShortener.resolve(raw).catch(err => { void err; return null; })
+		: await resolveShortInviteUrl(raw);
+	return resolved ?? raw;
+}
+
 async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRouteDeps): Promise<Response | undefined> {
 	if (p === "/api/network/invites" && req.method === "GET") {
 		const nowMs = Date.now();
@@ -579,7 +589,7 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 			.map(r => {
 				const status = inviteStatus(r, nowMs);
 				const code = r.code || "";
-				const inviteUrl = code ? buildInviteUrl(code, inviteUrlBase) : "";
+				const inviteUrl = r.shortUrl || (code ? buildInviteUrl(code, inviteUrlBase) : "");
 				const shareText = inviteUrl ? buildInviteShareText(who, inviteUrl, r.note) : "";
 				let qrSvg: string | undefined;
 				if (status === "active" && inviteUrl) { try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; } }
@@ -591,7 +601,12 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 		if (deps.isAgent) return ownerOnlyResponse();
 		const b = await body(req);
 		const created = createInvite(deps.dataDir, { ttlHours: typeof b.ttlHours === "number" ? b.ttlHours : undefined, note: typeof b.note === "string" ? b.note : undefined, directUrl: typeof b.directUrl === "string" ? b.directUrl : undefined, relayUrl: typeof b.relayUrl === "string" ? b.relayUrl : undefined });
-		const inviteUrl = buildInviteUrl(created.code, resolveEffectiveNetSettings(deps.dataDir).effectiveInviteUrlBase);
+		const inviteUrlBase = resolveEffectiveNetSettings(deps.dataDir).effectiveInviteUrlBase;
+		const short = deps.inviteShortener?.create
+			? await deps.inviteShortener.create(created.code, inviteUrlBase).catch(err => { void err; return null; })
+			: await createShortInviteLink(created.code, inviteUrlBase);
+		if (short) attachInviteShortLink(deps.dataDir, created.invite.nonce, short);
+		const inviteUrl = short?.url ?? buildInviteUrl(created.code, inviteUrlBase);
 		const shareText = buildInviteShareText(created.invite.profile.displayName || "dotz", inviteUrl, created.invite.note);
 		let qrSvg: string | undefined;
 		try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; }
@@ -600,7 +615,7 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 	}
 	if (p === "/api/network/invites/preview" && req.method === "POST") {
 		const b = await body(req);
-		const invite = parseInviteCode(String(b.code ?? ""));
+		const invite = parseInviteCode(await resolveInviteInput(String(b.code ?? ""), deps));
 		const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
 		const existing = getContact(deps.dataDir, invite.profile.userId);
 		return json({
@@ -613,7 +628,7 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 	if (p === "/api/network/invites/accept" && req.method === "POST") {
 		if (deps.isAgent) return ownerOnlyResponse();
 		const b = await body(req);
-		const invite = parseInviteCode(String(b.code ?? ""));
+		const invite = parseInviteCode(await resolveInviteInput(String(b.code ?? ""), deps));
 		const beforeEffective = resolveEffectiveNetSettings(deps.dataDir);
 		const { req: acceptReq, contact } = buildInviteAccept(deps.dataDir, invite);
 		if (!beforeEffective.effectiveRelayUrl && invite.profile.endpoints.relayUrl) {
@@ -629,7 +644,14 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 	if (delMatch && req.method === "DELETE") {
 		if (deps.isAgent) return ownerOnlyResponse();
 		const nonce = decodeSegment(delMatch[1]!);
-		if (!revokeInvite(deps.dataDir, nonce)) return json({ error: "초대 코드를 찾을 수 없어요" }, 404);
+		const popped = popInvite(deps.dataDir, nonce);
+		if (!popped) return json({ error: "초대 코드를 찾을 수 없어요" }, 404);
+		if (popped.shortUrl && popped.shortId && popped.shortRevokeToken) {
+			const rev = deps.inviteShortener?.revoke
+				? deps.inviteShortener.revoke(popped.shortUrl, popped.shortId, popped.shortRevokeToken)
+				: revokeShortInviteLink(popped.shortUrl, popped.shortId, popped.shortRevokeToken);
+			void rev.catch(err => { void err; });
+		}
 		deps.broadcast({ kind: "net_event", event: "invites_updated" });
 		return json({ ok: true, nonce });
 	}

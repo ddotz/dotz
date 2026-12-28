@@ -94,6 +94,7 @@
   "network.invite.pill_fallback": "dotz 초대",
   "network.invite.pill_cta": "연결하기",
   "network.invite.share_native": "공유하기",
+  "network.invite.share_native_text": "{name}님의 dotz 초대예요. 링크를 열면 바로 연결할 수 있어요.",
   "network.invite.qr_hint": "상대 기기에서 QR 코드를 스캔하거나 링크를 복사해 보내세요",
   "network.invite.raw_code": "원본 링크 · 코드 보기",
   "network.invite.raw_link_label": "초대 링크",

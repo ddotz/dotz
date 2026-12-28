@@ -94,6 +94,7 @@
   "network.invite.pill_fallback": "dotz invite",
   "network.invite.pill_cta": "Connect",
   "network.invite.share_native": "Share",
+  "network.invite.share_native_text": "dotz invite from {name}. Open the link to connect right away.",
   "network.invite.qr_hint": "Scan this QR code or copy the invite link to share",
   "network.invite.raw_code": "Show raw link & code",
   "network.invite.raw_link_label": "Invite link",

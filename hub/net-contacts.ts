@@ -43,14 +43,9 @@ export type NetContact = {
 };
 
 export type NetInviteRecord = {
-	nonce: string;
-	createdAt: string;
-	expiresAt: string;
-	code?: string;
-	usedBy?: string;
-	usedByName?: string;
-	usedAt?: string;
-	note?: string;
+	nonce: string; createdAt: string; expiresAt: string; code?: string;
+	shortUrl?: string; shortId?: string; shortRevokeToken?: string;
+	usedBy?: string; usedByName?: string; usedAt?: string; note?: string;
 };
 
 export type NetInviteStatus = "active" | "used" | "expired";
@@ -128,6 +123,8 @@ export const DEFAULT_INVITE_URL_BASE = "https://dotz-1fv.pages.dev/invite/";
 const INVITE_RETENTION_MS = 30 * 24 * 3_600_000;
 const INVITE_TOKEN_RE = /dotz-invite:v1:[A-Za-z0-9_-]+/;
 const INVITE_ENCODED_RE = /dotz-invite%3Av1%3A[A-Za-z0-9_-]+/i;
+const INVITE_V1_RE = /(?:^|[\s#?&=])v1\.([A-Za-z0-9_-]{16,})(?![A-Za-z0-9_.-])/;
+const INVITE_V1_ENC_RE = /%23v1\.([A-Za-z0-9_-]{16,})(?![A-Za-z0-9_.-])/i;
 const ACCEPT_MAX_SKEW_MS = 300_000;
 const PRESETS = new Set<RelationPreset>(["family", "friend", "colleague", "custom"]);
 const BLOCKED_HOST_SUFFIXES = [".local", ".internal", ".home.arpa", ".lan", ".localdomain"];
@@ -565,7 +562,8 @@ const saveInvites = (dataDir: string, items: NetInviteRecord[]): void => saveJso
 
 export function buildInviteUrl(code: string, base?: string): string {
 	const normalizedBase = tryNormalizeInviteUrlBase(base) ?? tryNormalizeInviteUrlBase(process.env.DOTZ_INVITE_URL_BASE) ?? DEFAULT_INVITE_URL_BASE;
-	return `${normalizedBase}#${code}`;
+	const frag = code.startsWith(INVITE_PREFIX) ? `v1.${code.slice(INVITE_PREFIX.length)}` : code;
+	return `${normalizedBase}#${frag}`;
 }
 
 const isInviteExpired = (expiresAt: string, nowMs: number): boolean => expiresAt !== "" && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs);
@@ -581,13 +579,24 @@ function keepRecentInvite(r: NetInviteRecord, nowMs: number): boolean {
 	return Number.isFinite(refMs) && refMs > nowMs - INVITE_RETENTION_MS;
 }
 
-export function revokeInvite(dataDir: string, nonce: string): boolean {
+export function attachInviteShortLink(dataDir: string, nonce: string, short: { id: string; url: string; revokeToken: string }): boolean {
 	const invites = listInvites(dataDir);
-	const next = invites.filter(i => i.nonce !== nonce);
-	if (next.length === invites.length) return false;
-	saveInvites(dataDir, next);
+	const rec = invites.find(i => i.nonce === nonce);
+	if (!rec) return false;
+	rec.shortId = short.id; rec.shortUrl = short.url; rec.shortRevokeToken = short.revokeToken;
+	saveInvites(dataDir, invites);
 	return true;
 }
+
+export function popInvite(dataDir: string, nonce: string): NetInviteRecord | null {
+	const invites = listInvites(dataDir);
+	const found = invites.find(i => i.nonce === nonce);
+	if (!found) return null;
+	saveInvites(dataDir, invites.filter(i => i.nonce !== nonce));
+	return found;
+}
+
+export const revokeInvite = (dataDir: string, nonce: string): boolean => popInvite(dataDir, nonce) !== null;
 
 export function createInvite(dataDir: string, opts?: { ttlHours?: number; note?: string; directUrl?: string; relayUrl?: string; now?: number }): { code: string; invite: SignedInvite } {
 	const me = loadOrCreateIdentity(dataDir);
@@ -611,18 +620,16 @@ export function createInvite(dataDir: string, opts?: { ttlHours?: number; note?:
 
 export function extractInviteCode(raw: string): string | null {
 	if (typeof raw !== "string") return null;
-	const trimmed = raw.trim();
-	if (!trimmed) return null;
-	const direct = INVITE_TOKEN_RE.exec(trimmed);
-	if (direct) return direct[0];
-	const encoded = INVITE_ENCODED_RE.exec(trimmed);
-	if (encoded) {
-		try { return decodeURIComponent(encoded[0]); } catch (err) { void err; }
+	let cur = raw.trim();
+	for (let i = 0; i < 3 && cur; i++) {
+		const m = INVITE_TOKEN_RE.exec(cur);
+		if (m) return m[0];
+		const enc = INVITE_ENCODED_RE.exec(cur);
+		if (enc) { try { return decodeURIComponent(enc[0]); } catch (err) { void err; } }
+		const v1 = INVITE_V1_RE.exec(cur) ?? INVITE_V1_ENC_RE.exec(cur);
+		if (v1) return `${INVITE_PREFIX}${v1[1]}`;
+		try { const dec = decodeURIComponent(cur); if (dec === cur) break; cur = dec; } catch (err) { void err; break; }
 	}
-	try {
-		const fromDecoded = INVITE_TOKEN_RE.exec(decodeURIComponent(trimmed));
-		if (fromDecoded) return fromDecoded[0];
-	} catch (err) { void err; }
 	return null;
 }
 

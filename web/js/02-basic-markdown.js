@@ -37,8 +37,22 @@ function invitePillHtml(code, href) {
   const note = info.note ? `<span class="inv-pill-note">${esc(info.note)}</span>` : "";
   return `<a class="inv-pill" href="${esc(target)}" data-dotz-invite="${esc(code)}">${mark}<span class="inv-pill-body"><span class="inv-pill-title">${esc(title)}</span>${note}</span><span class="inv-pill-cta">${esc(TX("network.invite.pill_cta"))}</span></a>`;
 }
+function isShortInviteUrl(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\/[^/\s]+\/i\/[A-Za-z0-9]{6,16}$/.test(trimmed)) return false;
+  let parsed;
+  try { parsed = new URL(trimmed); } catch (err) { void err; return false; }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "dotz-1fv.pages.dev" || host === "ddotz.dev") return true;
+  const customBase = typeof NET !== "undefined" && NET && NET.effective && NET.effective.effectiveInviteUrlBase;
+  if (typeof customBase === "string" && customBase) {
+    try { return new URL(customBase).origin === parsed.origin; } catch (err) { void err; }
+  }
+  return false;
+}
 function netOpenInvite(code) {
-  const clean = extractInviteToken(code);
+  const clean = extractInviteToken(code) || (isShortInviteUrl(code) ? String(code).trim() : "");
   if (!clean) return;
   if (typeof netInviteLinkDialog === "function") { netInviteLinkDialog(clean); return; }
   if (typeof loadChunk === "function") {
@@ -67,7 +81,8 @@ function inline(s, plainLinks) {
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, label, url) => {
       if (plain) return label;
-      const inv = extractInviteToken(url.replace(/&amp;/g, "&"));
+      const rawUrl = url.replace(/&amp;/g, "&");
+      const inv = extractInviteToken(rawUrl) || (isShortInviteUrl(rawUrl) ? rawUrl : "");
       return `<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${label}</a>`;
     });
   if (!plain) {
@@ -76,6 +91,7 @@ function inline(s, plainLinks) {
         const rawUrl = url.replace(/&amp;/g, "&");
         const inv = extractInviteToken(rawUrl);
         if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}`;
+        if (isShortInviteUrl(rawUrl)) return `${lead}${stash(invitePillHtml(rawUrl, rawUrl))}`;
         return `${lead}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
       })
       .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
