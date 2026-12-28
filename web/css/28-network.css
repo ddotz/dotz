@@ -2,16 +2,21 @@
 
 .net-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-4); }
 .net-top-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; max-width: 100%; }
-.net-conn-pill { display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--btn-h-sm); padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; white-space: nowrap; max-width: 100%; }
+.net-conn-pill { display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--ctl-h); padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; white-space: nowrap; max-width: 100%; }
 @media (hover: hover) {
   .net-conn-pill:hover { background: var(--card-hover); color: var(--fg); }
 }
-.net-tabs { display: inline-flex; align-items: center; gap: var(--sp-05); padding: var(--sp-05); border-radius: var(--r-seg); background: var(--seg-track); min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.net-tabs { display: inline-flex; align-items: center; gap: 0; padding: 0; border-radius: 0; background: transparent; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .net-tabs::-webkit-scrollbar { display: none; }
-.net-tab { display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--chip-h); padding: 0 var(--sp-3); border: 0; border-radius: var(--r-seg-in); background: transparent; color: var(--fg-2); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 500; white-space: nowrap; }
-.net-tab.on { background: var(--seg-on); color: var(--fg); font-weight: 600; }
+.net-tab { position: relative; isolation: isolate; flex: none; display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--ctl-h); padding: 0 var(--sp-3); border: 0; border-radius: 0; background: var(--seg-track); color: var(--fg-2); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 500; white-space: nowrap; }
+.net-tab:first-child { border-top-left-radius: var(--r-seg); border-bottom-left-radius: var(--r-seg); }
+.net-tab:last-child { border-top-right-radius: var(--r-seg); border-bottom-right-radius: var(--r-seg); }
+.net-tab::before { content: ""; position: absolute; inset: var(--sp-05); z-index: -1; border-radius: var(--r-seg-in); }
+.net-tab.on { background: var(--seg-track); color: var(--fg); font-weight: 600; }
+.net-tab.on::before { background: var(--seg-on); }
 @media (hover: hover) {
-  .net-tab:hover:not(.on) { color: var(--fg); }
+  .net-tab:hover { background: var(--seg-track); color: var(--fg); }
+  .net-tab:not(.on):hover::before { background: color-mix(in srgb, var(--seg-on) 50%, transparent); }
 }
 .net-top-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); min-width: 0; max-width: 100%; }
 .net-top-acts .btn { display: inline-flex; align-items: center; gap: var(--sp-1); }
@@ -75,7 +80,7 @@
 
 .net-compose { display: flex; align-items: center; gap: var(--sp-2); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
 .net-compose-in { flex: 1; min-width: 0; background: var(--layer); }
-.net-compose-btn { flex: none; }
+.btn.net-compose-btn { flex: none; height: var(--field-h); }
 .net-send-short { display: none; }
 
 .net-ta { height: auto; padding: var(--sp-2) var(--sp-3); resize: vertical; line-height: var(--lh-body); background: var(--ff-pop); }
@@ -101,6 +106,8 @@
 }
 
 @media (max-width: 639px) {
+  .net-top { row-gap: var(--sp-3); }
+  .net-top-acts { row-gap: var(--sp-3); }
   .net-onboard { padding: var(--sp-4); }
   .net-dhead { flex-wrap: wrap; }
   .net-dacts { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
@@ -111,8 +118,15 @@
 }
 
 @media (pointer: coarse), (max-width: 639px) {
-  .net-tab, .net-conn-pill, .net-ob-acts .btn, .net-top-acts .btn, .net-crow .btn, .net-dacts .btn, .net-apr-acts .btn, .net-compose-btn, .net-back-btn, .net-safety-copy, .net-verify-btn { height: auto; min-height: var(--btn-hit); min-width: var(--btn-hit); }
-  .net-compose-in { min-height: var(--btn-hit); }
+  .net-tabs { padding-block: var(--sp-2); margin-block: calc(var(--sp-2) * -1); }
+  .net-tab { min-width: var(--btn-hit); justify-content: center; }
+  .net-tab::after { content: ""; position: absolute; left: 0; top: 50%; width: 100%; height: var(--btn-hit); transform: translateY(-50%); }
+  .net-conn-pill, .net-top-acts .btn, .net-tlist-head .btn, .net-crow .btn, .net-dacts .btn, .net-safety-copy { position: relative; height: var(--btn-h-sm); min-height: 0; min-width: var(--btn-hit); justify-content: center; }
+  .net-back-btn { position: relative; width: var(--ctl-h); height: var(--ctl-h); }
+  .net-compose-in, .btn.net-compose-btn { height: var(--field-h-touch); min-height: var(--field-h-touch); }
+  .btn.net-compose-btn, .net-ob-acts .btn, .net-apr-acts .btn, .net-verify-btn { position: relative; min-width: var(--btn-hit); }
+  .net-ob-acts .btn, .net-apr-acts .btn, .net-verify-btn { height: var(--field-h-touch); min-height: var(--field-h-touch); }
+  :where(.net-conn-pill, .net-top-acts .btn, .net-tlist-head .btn, .net-crow .btn, .net-dacts .btn, .net-safety-copy, .net-back-btn, .btn.net-compose-btn, .net-ob-acts .btn, .net-apr-acts .btn, .net-verify-btn)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
 }
 
 @media (min-width: 1100px) {

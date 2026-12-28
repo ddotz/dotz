@@ -512,4 +512,79 @@ describe("spaces muse ux in headless WebView", () => {
 		const afterRollback = await get<number>(v, `return SP.detail?.state?.data?.options?.length ?? -1;`);
 		expect(afterRollback).toBe(3);
 	}, 30_000);
+
+	test("mobile 390px: toolbar keeps uniform 40px/32px visual heights on one bar with 44px touch reach", async () => {
+		const v = new Bun.WebView({ width: 390, height: 844 });
+		views.push(v);
+		await v.navigate(`http://127.0.0.1:${server.port}/#spaces`);
+		await waitOn(v, `current === "spaces" && !!document.querySelector("#v-spaces .sp-card")`);
+		const m = await get<{
+			docOverflow: boolean;
+			createBoxH: number;
+			createBtnH: number;
+			createBtnHitH: number;
+			barH: number;
+			filtersW: number;
+			chipsSumW: number;
+			chipHs: number[];
+			chipHitWs: number[];
+			chipHitHs: number[];
+			viewTogH: number;
+			viewBtnHitHs: number[];
+			netBtnH: number;
+			netBtnHitH: number;
+			sameRow: boolean;
+		}>(
+			v,
+			`const hitSize = e => {
+				const b = e.getBoundingClientRect();
+				const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+				const hit = (x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === e || e.contains(t)); };
+				const reach = (dx, dy) => { let n = 0; while (n < 60 && hit(cx + dx * (n + 1), cy + dy * (n + 1))) n++; return n; };
+				return { w: reach(-1, 0) + reach(1, 0) + 1, h: reach(0, -1) + reach(0, 1) + 1 };
+			};
+			const box = document.querySelector("#v-spaces .sp-create-box");
+			const btn = document.querySelector("#v-spaces .sp-create-btn");
+			const bar = document.querySelector("#v-spaces .sp-bar");
+			const filters = document.querySelector("#v-spaces .sp-filters");
+			const chips = [...document.querySelectorAll("#v-spaces .sp-filters .chip")];
+			const viewTog = document.querySelector("#v-spaces .sp-view-tog");
+			const viewBtns = [...document.querySelectorAll("#v-spaces .sp-view-btn")];
+			const netBtn = document.querySelector("#v-spaces .sp-net-btn");
+			const chipHits = chips.map(hitSize);
+			const viewHits = viewBtns.map(hitSize);
+			const r = e => Math.round(e.getBoundingClientRect().height);
+			return {
+				docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				createBoxH: r(box),
+				createBtnH: r(btn),
+				createBtnHitH: hitSize(btn).h,
+				barH: r(bar),
+				filtersW: Math.round(filters.getBoundingClientRect().width),
+				chipsSumW: Math.round(chips.reduce((s, c) => s + c.getBoundingClientRect().width, 0)),
+				chipHs: chips.map(r),
+				chipHitWs: chipHits.map(x => x.w),
+				chipHitHs: chipHits.map(x => x.h),
+				viewTogH: r(viewTog),
+				viewBtnHitHs: viewHits.map(x => x.h),
+				netBtnH: r(netBtn),
+				netBtnHitH: hitSize(netBtn).h,
+				sameRow: Math.abs(chips[0].getBoundingClientRect().top - netBtn.getBoundingClientRect().top) <= 1,
+			};`,
+		);
+		expect(m.docOverflow).toBe(false);
+		expect(m.createBoxH).toBe(40);
+		expect(m.createBtnH).toBe(40);
+		expect(m.createBtnHitH).toBeGreaterThanOrEqual(44);
+		expect(m.barH).toBe(32);
+		expect(m.sameRow).toBe(true);
+		expect(m.filtersW).toBeLessThanOrEqual(m.chipsSumW + 1);
+		expect(m.chipHs).toEqual([32, 32, 32]);
+		expect(m.chipHitWs.every(w => w >= 44)).toBe(true);
+		expect(m.chipHitHs.every(h => h >= 44)).toBe(true);
+		expect(m.viewTogH).toBe(32);
+		expect(m.viewBtnHitHs.every(h => h >= 44)).toBe(true);
+		expect(m.netBtnH).toBe(32);
+		expect(m.netBtnHitH).toBeGreaterThanOrEqual(44);
+	}, 30_000);
 });

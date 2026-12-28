@@ -344,15 +344,56 @@ describe("network UI E2E in headless WebView", () => {
 		await v.evaluate(`(document.querySelector('.net-trow').click(), 0)`);
 		await waitOn(v, `document.querySelector('.net-split')?.dataset.open === "1" && !!document.querySelector('.net-detail-card')`);
 
-		const opened = await get<{ listVisible: boolean; detailVisible: boolean; backVisible: boolean }>(
+		const opened = await get<{
+			listVisible: boolean;
+			detailVisible: boolean;
+			backVisible: boolean;
+			tabHs: number[];
+			pillH: number;
+			actHs: number[];
+			actHitHs: number[];
+			composeInH: number;
+			composeBtnH: number;
+			composeBtnHitH: number;
+		}>(
 			v,
-			`return {
+			`const hitH = e => {
+				const b = e.getBoundingClientRect();
+				const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+				const hit = (x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === e || e.contains(t)); };
+				const reach = dy => { let n = 0; while (n < 60 && hit(cx, cy + dy * (n + 1))) n++; return n; };
+				return reach(-1) + reach(1) + 1;
+			};
+			const h = e => Math.round(e.getBoundingClientRect().height);
+			const tabs = [...document.querySelectorAll('.net-tab')];
+			const acts = [...document.querySelectorAll('.net-top-acts .btn')];
+			const cIn = document.querySelector('.net-compose-in');
+			const cBtn = document.querySelector('.net-compose-btn');
+			const actHitHs = acts.map(hitH);
+			cBtn.scrollIntoView({ block: "center" });
+			return {
 				listVisible: getComputedStyle(document.querySelector('.net-tlist-pane')).display !== "none",
 				detailVisible: getComputedStyle(document.querySelector('.net-detail-pane')).display !== "none",
 				backVisible: getComputedStyle(document.querySelector('.net-back-btn')).display !== "none",
+				tabHs: tabs.map(h),
+				pillH: h(document.querySelector('.net-conn-pill')),
+				actHs: acts.map(h),
+				actHitHs,
+				composeInH: h(cIn),
+				composeBtnH: h(cBtn),
+				composeBtnHitH: hitH(cBtn),
 			};`,
 		);
-		expect(opened).toEqual({ listVisible: false, detailVisible: true, backVisible: true });
+		expect(opened.listVisible).toBe(false);
+		expect(opened.detailVisible).toBe(true);
+		expect(opened.backVisible).toBe(true);
+		expect(opened.tabHs).toEqual([32, 32]);
+		expect(opened.pillH).toBe(32);
+		expect(opened.actHs.every(x => x === 32)).toBe(true);
+		expect(opened.actHitHs.every(x => x >= 44)).toBe(true);
+		expect(opened.composeInH).toBe(40);
+		expect(opened.composeBtnH).toBe(40);
+		expect(opened.composeBtnHitH).toBeGreaterThanOrEqual(44);
 
 		await v.evaluate(`(document.querySelector('.net-back-btn').click(), 0)`);
 		await waitOn(v, `document.querySelector('.net-split')?.dataset.open === "0"`);
