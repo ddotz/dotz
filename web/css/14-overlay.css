@@ -60,6 +60,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .fs-ign:disabled { opacity: .55; }
 .ib.fs-x { width: 44px; height: 44px; border-radius: var(--r-ctl); color: var(--fg-3); }
 .fs-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-6) var(--sp-4); }
+.fs-body:not(.panel):last-child, .fs-body:not(.panel):has(+ .fs-ft:empty) { padding-bottom: var(--sp-5); }
 .fs-body.panel { margin: 0 var(--sp-4); padding: var(--sp-4); border-radius: var(--r-ctl); background: var(--fs-fill); }
 .fs-body.fit { flex: 0 1 auto; }
 .fs-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -81,6 +82,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
   .fs-card:not(.mid) :is(.card, .list, .app-sw) :is(.btn.tonal, .btn.outlined) { background: var(--layer); }   /* but a pale button on a card inside the sheet keeps its own grey, or it would vanish into the card */   /* the sheet is --bg and a pale button is --layer, the same grey in light: the button sits on --card */
   .fs-hd { padding-left: max(var(--sp-4), env(safe-area-inset-left)); padding-right: max(var(--sp-2), env(safe-area-inset-right)); }
   .fs-body { padding-left: max(var(--sp-4), env(safe-area-inset-left)); padding-right: max(var(--sp-4), env(safe-area-inset-right)); }
+  .fs-body:not(.panel):last-child, .fs-body:not(.panel):has(+ .fs-ft:empty) { padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom)); }
   .fs-body.panel { margin: 0 max(var(--sp-2), env(safe-area-inset-left)); padding: var(--sp-4); }
   .fs-ft { padding: var(--sp-3) max(var(--sp-4), env(safe-area-inset-right)) max(var(--sp-4), env(safe-area-inset-bottom)) max(var(--sp-4), env(safe-area-inset-left)); }
   .fs-ft.row .btn:only-child { flex: 1; }
@@ -90,5 +92,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
   .fs-bd:has(> .fs-card.mid) { align-items: flex-end; background: var(--scrim); }
   dialog.dlg.fs-card.mid[open] { margin: auto 0 0; }
   /* the sheet is a card, so a field in it takes the fill a field has on a card (on the full screen it sits on --bg) */
-  .fs-card.mid, dialog.dlg.fs-card.mid[open] { --ff-fill: var(--ff-pop); height: fit-content; max-height: min(86dvh, 820px, calc(var(--vvh, 100dvh) - var(--sp-2))); border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--card); padding-top: 0; }
+  .fs-card.mid, dialog.dlg.fs-card.mid[open] { --ff-fill: var(--ff-pop); height: fit-content; max-height: min(86dvh, 820px, calc(var(--vvh, 100dvh) - var(--sp-2))); border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--card); box-shadow: var(--shadow-sheet); padding-top: 0; }
+  .fs-card.mid > .fs-body:not(.panel):last-child, .fs-card.mid > .fs-body:not(.panel):has(+ .fs-ft:empty) { padding-bottom: calc(var(--sp-6) + env(safe-area-inset-bottom)); }
+  .fs-card.mid > .fs-ft { padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom)); }
 }

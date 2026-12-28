@@ -107,11 +107,14 @@
 .sp-hd-title { display: flex; align-items: center; gap: var(--sp-15); min-width: 0; }
 .sp-ro-tag { flex: none; }
 .sp-sh-box { gap: var(--sp-2); }
-.sp-sh-sec { margin-top: var(--sp-1); }
+.sp-sh-box .empty.compact { padding: var(--sp-3) var(--sp-4); }
+.sp-sh-sec { margin: var(--sp-3) var(--sp-1) 0; }
+.sp-sh-sec:first-child { margin-top: 0; }
 .sp-sh-av { display: inline-flex; align-items: center; justify-content: center; width: var(--sp-8); height: var(--sp-8); border-radius: 50%; background: var(--layer); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 600; flex: none; }
 .sp-sh-acts { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1); flex: none; }
-.sp-sh-add { gap: var(--sp-2); }
+.sp-sh-add:not(.list) { display: flex; flex-direction: column; gap: var(--sp-3); }
 .sp-sh-net-row { justify-content: center; }
+.sp-sh-net-row .btn { padding: 0 var(--sp-4); }
 .sp-sh-note { padding: var(--sp-2) 0; }
 .sp-act-box { display: flex; flex-direction: column; gap: var(--sp-2); }
 .sp-act-row .li-end { flex: none; }

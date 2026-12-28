@@ -587,4 +587,98 @@ describe("spaces muse ux in headless WebView", () => {
 		expect(m.netBtnH).toBe(32);
 		expect(m.netBtnHitH).toBeGreaterThanOrEqual(44);
 	}, 30_000);
+
+	test("mobile 390px: share bottom sheet keeps vertical spacing, bottom padding, and no overflow", async () => {
+		const v = new Bun.WebView({ width: 390, height: 844 });
+		views.push(v);
+		await v.navigate(`http://127.0.0.1:${server.port}/#spaces`);
+		await waitOn(v, `typeof spShareDialog === "function"`);
+		await v.evaluate(`(() => {
+			const origFetch = window.fetch;
+			window.fetch = (input, init) => {
+				const p = new URL(typeof input === "string" ? input : input.url, location.href).pathname;
+				if (p === "/api/spaces/empty-share/sharing") return Promise.resolve(new Response(JSON.stringify({ shared: false, sharing: { spaceId: "empty-share", role: "owner", members: [] } }), { headers: { "Content-Type": "application/json" } }));
+				if (p === "/api/network/contacts") return Promise.resolve(new Response(JSON.stringify({ items: [] }), { headers: { "Content-Type": "application/json" } }));
+				return origFetch(input, init);
+			};
+			spShareDialog({ id: "empty-share", title: "신혼집 매수·네고 플레이북" });
+			return 0;
+		})()`);
+		await waitOn(v, `!!document.querySelector("dialog[open] [data-sp-share-net]")`);
+		await v.evaluate(`Promise.all(document.getAnimations().map(a => a.finished.catch(() => 0))).then(() => 0)`);
+		const m = await get<{
+			dlgT: number;
+			dlgB: number;
+			dlgW: number;
+			dlgH: number;
+			sec0ToEmpty0: number;
+			empty0ToSec1: number;
+			sec1ToEmpty1: number;
+			empty1ToBtn: number;
+			btnToDlgBottom: number;
+			btnH: number;
+			overflowX: boolean;
+			contained: boolean;
+		}>(
+			v,
+			`const dlg = document.querySelector("dialog.dlg.fs-card.mid[open]");
+			const body = dlg.querySelector(".fs-body");
+			const secs = [...dlg.querySelectorAll(".sp-sh-sec")];
+			const empties = [...dlg.querySelectorAll(".card.empty")];
+			const btn = dlg.querySelector("[data-sp-share-net]");
+			const r = e => e.getBoundingClientRect();
+			const dr = r(dlg), s0 = r(secs[0]), e0 = r(empties[0]), s1 = r(secs[1]), e1 = r(empties[1]), br = r(btn);
+			return {
+				dlgT: Math.round(dr.top),
+				dlgB: Math.round(dr.bottom),
+				dlgW: Math.round(dr.width),
+				dlgH: Math.round(dr.height),
+				sec0ToEmpty0: Math.round(e0.top - s0.bottom),
+				empty0ToSec1: Math.round(s1.top - e0.bottom),
+				sec1ToEmpty1: Math.round(e1.top - s1.bottom),
+				empty1ToBtn: Math.round(br.top - e1.bottom),
+				btnToDlgBottom: Math.round(dr.bottom - br.bottom),
+				btnH: Math.round(br.height),
+				overflowX: dlg.scrollWidth > dlg.clientWidth || body.scrollWidth > body.clientWidth,
+				contained: e0.left >= dr.left && e0.right <= dr.right && e1.right <= dr.right && br.left >= dr.left && br.right <= dr.right && br.bottom <= dr.bottom,
+			};`,
+		);
+		expect(m.dlgT).toBeGreaterThan(0);
+		expect(m.dlgB).toBe(844);
+		expect(m.dlgW).toBe(390);
+		expect(m.dlgH).toBeLessThan(844);
+		expect(m.sec0ToEmpty0).toBeGreaterThanOrEqual(8);
+		expect(m.sec1ToEmpty1).toBeGreaterThanOrEqual(8);
+		expect(m.empty0ToSec1).toBeGreaterThan(m.sec0ToEmpty0);
+		expect(m.empty0ToSec1).toBeGreaterThan(m.sec1ToEmpty1);
+		expect(m.empty1ToBtn).toBeGreaterThanOrEqual(12);
+		expect(m.btnToDlgBottom).toBeGreaterThanOrEqual(20);
+		expect(m.btnH).toBeGreaterThanOrEqual(44);
+		expect(m.overflowX).toBe(false);
+		expect(m.contained).toBe(true);
+		await v.evaluate(`(document.querySelector("dialog[open]").close(), 0)`);
+		await waitOn(v, `!document.querySelector("dialog[open]")`);
+
+		const v2 = new Bun.WebView({ width: 390, height: 844 });
+		views.push(v2);
+		await v2.navigate(`http://127.0.0.1:${server.port}/#spaces`);
+		await waitOn(v2, `typeof spShareDialog === "function"`);
+		await v2.evaluate(`(spShareDialog({ id: "tokyo-trip", title: "도쿄 여행" }), 0)`);
+		await waitOn(v2, `!!document.querySelector('dialog[open] [data-sp-share-contact="dotz:bob"]')`);
+		await v2.evaluate(`Promise.all(document.getAnimations().map(a => a.finished.catch(() => 0))).then(() => 0)`);
+		const m2 = await get<{ listDisplay: string; listToDlgBottom: number; overflowX: boolean }>(
+			v2,
+			`const dlg = document.querySelector("dialog.dlg.fs-card.mid[open]");
+			const list = dlg.querySelector(".list.sp-sh-add");
+			const dr = dlg.getBoundingClientRect(), lr = list.getBoundingClientRect();
+			return {
+				listDisplay: getComputedStyle(list).display,
+				listToDlgBottom: Math.round(dr.bottom - lr.bottom),
+				overflowX: dlg.scrollWidth > dlg.clientWidth,
+			};`,
+		);
+		expect(m2.listDisplay).toBe("block");
+		expect(m2.listToDlgBottom).toBeGreaterThanOrEqual(20);
+		expect(m2.overflowX).toBe(false);
+	}, 30_000);
 });
