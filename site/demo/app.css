@@ -1945,6 +1945,19 @@ textarea.hs-ta { resize: none; }
 .fdeck-ft { display: flex; flex-direction: column; gap: var(--sp-05); padding: var(--sp-2) var(--sp-10) var(--sp-2) var(--sp-3); min-width: 0; }
 .fbox.has-deck > .fdl { bottom: 10px; top: auto; right: 8px; }
 
+a.inv-pill, .md a.inv-pill { display: inline-flex; align-items: center; gap: var(--sp-3); max-width: 100%; min-height: var(--btn-hit); margin: var(--sp-1) 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); color: var(--fg); text-decoration: none; vertical-align: middle; transition: transform var(--m-fast) var(--m-ease), opacity var(--m-fast) var(--m-ease); }
+@media (hover: hover) {
+  a.inv-pill:hover, .md a.inv-pill:hover { background: var(--card-hover); border-color: var(--line-2); text-decoration: none; }
+}
+a.inv-pill:active, .md a.inv-pill:active { transform: scale(.99); opacity: .9; }
+.inv-pill-mark { flex: none; width: 20px; height: 20px; display: block; }
+.inv-pill-mark .inv-mark-fg { fill: var(--fg); }
+.inv-pill-mark .inv-mark-ac { fill: var(--accent); }
+.inv-pill-body { display: flex; flex-direction: column; gap: var(--sp-05); min-width: 0; flex: 1; }
+.inv-pill-title { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-pill-note { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-pill-cta { flex: none; display: inline-flex; align-items: center; font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--accent); white-space: nowrap; padding-left: var(--sp-1); }
+
 /* 메신저 화면: the primary action row, the shared onboarding panel, and the closed "직접 입력" disclosure. */
 .ms-adv { margin: var(--sp-5) var(--sp-1) var(--sp-2); }
 .ms-adv > summary { display: flex; align-items: center; min-height: 32px; color: var(--fg-2); font: 600 13px/20px var(--font); cursor: pointer; list-style: none; }
@@ -7749,9 +7762,14 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
 
 .net-ta { height: auto; padding: var(--sp-2) var(--sp-3); resize: vertical; line-height: var(--lh-body); background: var(--ff-pop); }
 .net-dlg-chips { padding-bottom: 0; }
-.net-inv-out { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
+.net-inv-out { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--layer); }
 .net-inv-card { gap: var(--sp-3); }
+.net-inv-head { align-items: center; gap: var(--sp-3); }
+.net-inv-head-tx { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: var(--sp-05); }
+.net-inv-title { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 700; color: var(--fg); }
+.net-inv-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: var(--card); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); }
 .net-inv-meta { flex-wrap: wrap; gap: var(--sp-2); }
+.net-inv-raw-field { gap: var(--sp-1); }
 .net-link-card { gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
 .net-link-head { align-items: center; gap: var(--sp-3); }
 .net-link-name { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 600; color: var(--fg); }

@@ -417,7 +417,7 @@ function netProfileDialog(openAdvanced) {
   const nameIn = el("input", { class: "fi", type: "text", value: settings.displayName || me.displayName || "" });
   const directIn = el("input", { class: "fi", type: "url", value: settings.directUrl || "", placeholder: "https://..." });
   const relayIn = el("input", { class: "fi", type: "url", value: settings.relayUrl || "", placeholder: "https://..." });
-  const inviteBaseIn = el("input", { class: "fi", type: "url", "data-net-field": "inviteUrlBase", value: settings.inviteUrlBase || "", placeholder: "https://dotz-1fv.pages.dev/invite/" });
+  const inviteBaseIn = el("input", { class: "fi", type: "url", "data-net-field": "inviteUrlBase", value: settings.inviteUrlBase || "", placeholder: "https://example.com/invite/" });
 
   function paintStatus() {
     const s = NET.settings || {};

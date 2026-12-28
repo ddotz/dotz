@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -887,6 +887,14 @@ describe("network UI E2E in headless WebView", () => {
 
 			await v.evaluate(`(document.querySelector('.net-list-invites [data-net-act="show-issued-qr"]').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-act="copy-invite-link"]') && !!document.querySelector('dialog[open] .net-qr-wrap svg')`);
+			const invCardSurface = await get<{ rawOpen: boolean; visibleText: string }>(
+				v,
+				`const d = document.querySelector('dialog[open]');
+				return { rawOpen: !!d.querySelector('details.net-inv-raw')?.open, visibleText: d.innerText };`,
+			);
+			expect(invCardSurface.rawOpen).toBe(false);
+			expect(invCardSurface.visibleText).not.toContain("dotz-1fv.pages.dev");
+			expect(invCardSurface.visibleText).not.toContain("dotz-invite:v1:");
 			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
 			await waitOn(v, `!document.querySelector('dialog[open]')`);
 
@@ -910,12 +918,13 @@ describe("network UI E2E in headless WebView", () => {
 			await waitOn(v, `!!document.querySelector('dialog[open] details.net-adv')`);
 			await v.evaluate(`(document.querySelector('dialog[open] details.net-adv summary').click(), 0)`);
 			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]')`);
-			const invBaseField = await get<{ placeholder: string; value: string }>(
+			const invBaseField = await get<{ placeholder: string; value: string; hasRawDefault: boolean }>(
 				v,
-				`const inp = document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]');
-				return { placeholder: inp.placeholder, value: inp.value };`,
+				`const d = document.querySelector('dialog[open]');
+				const inp = d.querySelector('[data-net-field="inviteUrlBase"]');
+				return { placeholder: inp.placeholder, value: inp.value, hasRawDefault: d.innerText.includes("dotz-1fv.pages.dev") };`,
 			);
-			expect(invBaseField).toEqual({ placeholder: "https://dotz-1fv.pages.dev/invite/", value: "" });
+			expect(invBaseField).toEqual({ placeholder: "https://example.com/invite/", value: "", hasRawDefault: false });
 			await v.evaluate(`(() => {
 				const inp = document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]');
 				inp.value = "https://custom-inv.example/join";
@@ -934,6 +943,55 @@ describe("network UI E2E in headless WebView", () => {
 			})()`);
 			await waitOn(v, `!document.querySelector('dialog[open]') && !NET.settings?.inviteUrlBase && NET.effective?.effectiveInviteUrlBase === "https://dotz-1fv.pages.dev/invite/"`);
 
+			const chatPill = await get<{
+				pillCode: string;
+				pillText: string;
+				hasMark: boolean;
+				bareTokenPill: boolean;
+				codeKeptRaw: boolean;
+				mdLinkCode: string;
+			}>(
+				v,
+				`const host = document.createElement("div");
+				host.id = "inv-pill-qa";
+				const urlMsg = mdNode(${JSON.stringify(`초대 링크예요:\nhttps://dotz-1fv.pages.dev/invite/#${bobCode}`)});
+				const bareMsg = mdNode(${JSON.stringify(`직접 코드: ${bobCode}`)});
+				const codeMsg = mdNode(${JSON.stringify(`인라인 코드: \`${bobCode}\``)});
+				const mdLinkMsg = mdNode(${JSON.stringify(`[Bob 초대](https://dotz-1fv.pages.dev/invite/#${bobCode})`)});
+				host.append(urlMsg, bareMsg, codeMsg, mdLinkMsg);
+				document.body.append(host);
+				const pill = urlMsg.querySelector("a.inv-pill[data-dotz-invite]");
+				return {
+					pillCode: pill?.getAttribute("data-dotz-invite") ?? "",
+					pillText: pill?.textContent?.trim() ?? "",
+					hasMark: !!pill?.querySelector("svg.inv-pill-mark"),
+					bareTokenPill: !!bareMsg.querySelector("a.inv-pill[data-dotz-invite]"),
+					codeKeptRaw: !codeMsg.querySelector("a.inv-pill") && (codeMsg.querySelector("code")?.textContent ?? "") === ${JSON.stringify(bobCode)},
+					mdLinkCode: mdLinkMsg.querySelector("a[data-dotz-invite]")?.getAttribute("data-dotz-invite") ?? "",
+				};`,
+			);
+			expect(chatPill.pillCode).toBe(bobCode);
+			expect(chatPill.pillText).toContain("Bob");
+			expect(chatPill.pillText).toContain("원클릭 초대 테스트");
+			expect(chatPill.pillText).not.toContain("dotz-1fv.pages.dev");
+			expect(chatPill.pillText).not.toContain("dotz-invite:v1:");
+			expect(chatPill.hasMark).toBe(true);
+			expect(chatPill.bareTokenPill).toBe(true);
+			expect(chatPill.codeKeptRaw).toBe(true);
+			expect(chatPill.mdLinkCode).toBe(bobCode);
+
+			await v.evaluate(`(document.querySelector('#inv-pill-qa a.inv-pill[data-dotz-invite]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-preview="1"]')`);
+			const modalFromPill = await get<string>(v, `return document.querySelector('dialog[open] .net-link-name')?.textContent ?? "";`);
+			expect(modalFromPill).toBe("Bob");
+			await v.evaluate(`(document.querySelector('dialog[open] .dact button').click(), document.getElementById('inv-pill-qa')?.remove(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+
+			const ogPath = join(import.meta.dir, "..", "site", "invite", "og.png");
+			expect(existsSync(ogPath)).toBe(true);
+			const ogBytes = readFileSync(ogPath);
+			expect(ogBytes.subarray(0, 4).toString("hex")).toBe("89504e47");
+
 			const sv = new Bun.WebView({ width: 420, height: 800 });
 			views.push(sv);
 			await sv.navigate(`${daveBase}/invite/#${bobCode}`);
@@ -942,6 +1000,13 @@ describe("network UI E2E in headless WebView", () => {
 				heading: string;
 				note: string;
 				protoHref: string;
+				hashAfter: string;
+				pathnameAfter: string;
+				sessionCode: string;
+				ogImage: string;
+				ogTitle: string;
+				twitterCard: string;
+				hasBrandMark: boolean;
 				badJs: string;
 				badData: string;
 				badFile: string;
@@ -956,6 +1021,13 @@ describe("network UI E2E in headless WebView", () => {
 					heading: document.querySelector('h1')?.textContent ?? "",
 					note: document.querySelector('.note')?.textContent ?? "",
 					protoHref: document.querySelector('[data-act="open-proto"]')?.getAttribute('href') ?? "",
+					hashAfter: location.hash,
+					pathnameAfter: location.pathname,
+					sessionCode: sessionStorage.getItem("dotz_invite_code") ?? "",
+					ogImage: document.querySelector('meta[property="og:image"]')?.getAttribute('content') ?? "",
+					ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') ?? "",
+					twitterCard: document.querySelector('meta[name="twitter:card"]')?.getAttribute('content') ?? "",
+					hasBrandMark: document.querySelectorAll('svg.brand-mark circle').length === 4,
 					badJs: api.normalizeAppUrl("javascript:alert(1)"),
 					badData: api.normalizeAppUrl("data:text/html,<script>1</script>"),
 					badFile: api.normalizeAppUrl("file:///etc/passwd"),
@@ -968,6 +1040,13 @@ describe("network UI E2E in headless WebView", () => {
 			expect(siteCheck.heading).toContain("Bob");
 			expect(siteCheck.note).toBe("원클릭 초대 테스트");
 			expect(siteCheck.protoHref).toStartWith("web+dotz://connect/");
+			expect(siteCheck.hashAfter).toBe("");
+			expect(siteCheck.pathnameAfter).toBe("/invite/");
+			expect(siteCheck.sessionCode).toBe(bobCode);
+			expect(siteCheck.ogImage).toBe("https://dotz-1fv.pages.dev/invite/og.png");
+			expect(siteCheck.ogTitle).toBe("dotz 초대");
+			expect(siteCheck.twitterCard).toBe("summary_large_image");
+			expect(siteCheck.hasBrandMark).toBe(true);
 			expect(siteCheck.badJs).toBe("");
 			expect(siteCheck.badData).toBe("");
 			expect(siteCheck.badFile).toBe("");
@@ -975,6 +1054,15 @@ describe("network UI E2E in headless WebView", () => {
 			expect(siteCheck.goodLocal).toBe("http://127.0.0.1:7420");
 			expect(siteCheck.goodHttps).toBe("https://dotz.example.com/app");
 			expect(siteCheck.overflow).toBe(false);
+
+			await sv.navigate(`${daveBase}/invite/`);
+			await waitOn(sv, `!!document.querySelector('[data-act="open-local"]') && (document.querySelector('h1')?.textContent ?? "").includes("Bob")`);
+			const reloadCheck = await get<{ heading: string; note: string }>(
+				sv,
+				`return { heading: document.querySelector('h1')?.textContent ?? "", note: document.querySelector('.note')?.textContent ?? "" };`,
+			);
+			expect(reloadCheck.heading).toContain("Bob");
+			expect(reloadCheck.note).toBe("원클릭 초대 테스트");
 
 			await sv.evaluate(`(() => {
 				const inp = document.querySelector('#dotz-url-in');

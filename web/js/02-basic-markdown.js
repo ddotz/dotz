@@ -11,9 +11,52 @@ function fileLinkCode(label, url) {
   const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
+function decodeInvitePill(code) {
+  if (typeof code !== "string" || !code.startsWith("dotz-invite:v1:")) return { displayName: "", note: "" };
+  try {
+    const b64u = code.slice(15);
+    const pad = "=".repeat((4 - (b64u.length % 4)) % 4);
+    const bin = atob((b64u + pad).replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const p = JSON.parse(new TextDecoder().decode(bytes));
+    if (!p || typeof p !== "object") return { displayName: "", note: "" };
+    const displayName = p.profile && typeof p.profile.displayName === "string" ? p.profile.displayName.trim().slice(0, 60) : "";
+    const note = typeof p.note === "string" ? p.note.trim().slice(0, 120) : "";
+    return { displayName, note };
+  } catch (err) {
+    void err;
+    return { displayName: "", note: "" };
+  }
+}
+function invitePillHtml(code, href) {
+  const info = decodeInvitePill(code);
+  const title = info.displayName ? TX("network.invite.pill_from", { name: info.displayName }) : TX("network.invite.pill_fallback");
+  const target = href || `#network/connect/${encodeURIComponent(code)}`;
+  const mark = '<svg class="inv-pill-mark" viewBox="3.5 3.5 17 17" width="20" height="20" aria-hidden="true"><circle class="inv-mark-fg" cx="7.4" cy="7.4" r="3.1"/><circle class="inv-mark-fg" cx="16.6" cy="7.4" r="1.9"/><circle class="inv-mark-fg" cx="7.4" cy="16.6" r="1.9"/><circle class="inv-mark-ac" cx="16.6" cy="16.6" r="3.1"/></svg>';
+  const note = info.note ? `<span class="inv-pill-note">${esc(info.note)}</span>` : "";
+  return `<a class="inv-pill" href="${esc(target)}" data-dotz-invite="${esc(code)}">${mark}<span class="inv-pill-body"><span class="inv-pill-title">${esc(title)}</span>${note}</span><span class="inv-pill-cta">${esc(TX("network.invite.pill_cta"))}</span></a>`;
+}
+function netOpenInvite(code) {
+  const clean = extractInviteToken(code);
+  if (!clean) return;
+  if (typeof netInviteLinkDialog === "function") { netInviteLinkDialog(clean); return; }
+  if (typeof loadChunk === "function") {
+    loadChunk("network").then(() => { if (typeof netInviteLinkDialog === "function") netInviteLinkDialog(clean); }, e => toast((e && e.message) || TX("network.load_failed"), true));
+  }
+}
+document.addEventListener("click", ev => {
+  const link = ev.target && ev.target.closest ? ev.target.closest("a[data-dotz-invite]") : null;
+  if (!link) return;
+  const code = link.getAttribute("data-dotz-invite") || "";
+  if (!code || typeof netOpenInvite !== "function") return;
+  ev.preventDefault();
+  netOpenInvite(code);
+});
 function inline(s, plainLinks) {
   const plain = plainLinks === true;
   const codes = [];
+  const stash = html => { codes.push(html); return `\0${codes.length - 1}\0`; };
   const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
     else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
@@ -22,8 +65,21 @@ function inline(s, plainLinks) {
   let out = dropIdNote(esc(held))
     .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plain ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, plain ? "$1" : '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  if (!plain) out = out.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, label, url) => {
+      if (plain) return label;
+      const inv = extractInviteToken(url.replace(/&amp;/g, "&"));
+      return `<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${label}</a>`;
+    });
+  if (!plain) {
+    out = out
+      .replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, (_, lead, url) => {
+        const rawUrl = url.replace(/&amp;/g, "&");
+        const inv = extractInviteToken(rawUrl);
+        if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}`;
+        return `${lead}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+      })
+      .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
+  }
   return out
     .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>")
     .replace(/\0(\d+)\0/g, (_, n) => codes[n]);
