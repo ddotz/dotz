@@ -118,7 +118,6 @@ function validateInviteCode(code, nowMs) {
   }
   return {
     ok: true,
-    displayName: p.displayName.trim().slice(0, 60),
     note: typeof payload.note === "string" ? payload.note.trim().slice(0, 120) : "",
     expiresAt: payload.expiresAt,
     expirationTtl,
@@ -198,7 +197,6 @@ async function handleCreate(request, env, url) {
   const revokeHash = await sha256Hex(revokeToken);
   const record = {
     code: parsed.code,
-    displayName: valid.displayName,
     note: valid.note,
     expiresAt: valid.expiresAt,
     revokeHash,
@@ -248,9 +246,8 @@ async function handleShortPage(request, env, url, id) {
     }
   }
   if (record) {
-    const displayName = typeof record.displayName === "string" ? record.displayName.trim().slice(0, 60) : "";
     const note = typeof record.note === "string" ? record.note.trim().slice(0, 120) : "";
-    const title = displayName ? `${displayName}님의 dotz 초대` : "dotz 초대";
+    const title = "dotz 초대";
     const desc = note ? `${note} · 눌러서 내 dotz에서 바로 연결하세요` : "눌러서 내 dotz에서 바로 연결하세요";
     html = applyDynamicMeta(html, {
       title,

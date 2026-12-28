@@ -93,7 +93,7 @@ test("site/_worker.js POST /api/invite creates 8-char short link with proper TTL
 	expect(stored!.ttl).toBeLessThanOrEqual(86460);
 	const storedJson = JSON.parse(stored!.value) as Record<string, unknown>;
 	expect(storedJson.code).toBe(timedCode);
-	expect(storedJson.displayName).toBe("Alice");
+	expect(storedJson.displayName).toBeUndefined();
 	expect(storedJson.note).toBe("주말 약속");
 	expect(storedJson.revokeHash).toMatch(/^[0-9a-f]{64}$/);
 	expect(storedJson.revokeHash).not.toBe(created.revokeToken);
@@ -177,7 +177,10 @@ test("site/_worker.js GET/HEAD /i/:id injects escaped dynamic OG tags and JSON d
 
 	expect(html).not.toContain("<script>alert(1)</script>");
 	expect(html).not.toContain("<img src=x onerror=alert(2)>");
-	expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+	expect(html).not.toContain("Bob");
+	expect(html).toContain("<title>dotz 초대</title>");
+	expect(html).toContain(`property="og:title" content="dotz 초대"`);
+	expect(html).toContain(`name="twitter:title" content="dotz 초대"`);
 	expect(html).toContain(`property="og:url" content="https://dotz-1fv.pages.dev/i/${id}"`);
 	expect(html).toContain(`property="og:image" content="https://dotz-1fv.pages.dev/invite/og.png"`);
 	expect(html).toContain(`property="og:description" content="&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt; &amp; $1 · 눌러서 내 dotz에서 바로 연결하세요"`);
@@ -195,7 +198,7 @@ test("site/_worker.js GET/HEAD /i/:id injects escaped dynamic OG tags and JSON d
 	expect(missingHtml).toContain(`<script id="dotz-invite-data" type="application/json">{"expired":true}</script>`);
 
 	store.set("inv:Exp12345", {
-		value: JSON.stringify({ code, displayName: "Old", note: "", expiresAt: new Date(Date.now() - 60_000).toISOString(), revokeHash: "0".repeat(64) }),
+		value: JSON.stringify({ code, note: "", expiresAt: new Date(Date.now() - 60_000).toISOString(), revokeHash: "0".repeat(64) }),
 	});
 	const expPage = await worker.fetch(new Request("https://dotz-1fv.pages.dev/i/Exp12345"), env);
 	expect(expPage.status).toBe(200);
