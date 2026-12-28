@@ -1,44 +1,18 @@
 /* ---------- Stitch v2 Home: Briefing & Review Hub, Inline Draft Edit, Question Answer Card ---------- */
 .hub {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas:
-    "tabs"
-    "detail"
-    "list";
+  display: flex;
+  flex-direction: column;
   gap: var(--sp-3);
   max-width: var(--view-w);
   width: 100%;
   margin: 0 auto;
-  align-items: start;
 }
-.hub-tabs { grid-area: tabs; }
-.hub-list { grid-area: list; }
-.hub-detail { grid-area: detail; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4); }
-.hub-undo { grid-area: undo; margin-bottom: 0; }
-.hub.has-undo {
-  grid-template-areas:
-    "undo"
-    "tabs"
-    "detail"
-    "list";
-}
-.hub.has-extras {
-  grid-template-areas:
-    "tabs"
-    "detail"
-    "list"
-    "extras";
-}
-.hub.has-undo.has-extras {
-  grid-template-areas:
-    "undo"
-    "tabs"
-    "detail"
-    "list"
-    "extras";
-}
-.hub-extras { grid-area: extras; }
+.hub > * { min-width: 0; }
+.hub-undo { order: 1; grid-area: undo; margin-bottom: 0; }
+.hub-tabs { order: 2; grid-area: tabs; }
+.hub-detail { order: 3; grid-area: detail; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4); }
+.hub-list { order: 4; grid-area: list; }
+.hub-extras { order: 5; grid-area: extras; }
 .hub-list:empty { display: none; }
 
 /* Segmented tabs: exact card width on both desktop (320px left column) and mobile (full width) */
@@ -307,9 +281,6 @@
 
 .hub-foot-alert { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); }
 
-/* Empty hub detail fills width cleanly */
-.hub.hub-single { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tabs" "detail"; }
-.hub.hub-single.has-undo { grid-template-areas: "undo" "tabs" "detail"; }
 .hub-detail.empty { align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
 
 /* Mobile (< 1024px): featured top card shows active item; queue below shows remaining rows with chevrons */
@@ -324,6 +295,8 @@
 /* Desktop (>= 1024px): clean 2-column split (320px left queue + flexible right detail card) */
 @media (min-width: 1024px) {
   .hub {
+    display: grid;
+    align-items: start;
     grid-template-columns: 320px minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
@@ -331,31 +304,21 @@
       "list detail";
     gap: var(--sp-2) var(--sp-5);
   }
-  .hub.hub-single {
-    grid-template-columns: 320px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas:
-      "tabs detail"
-      "list detail";
-  }
-  .hub.has-undo,
-  .hub.hub-single.has-undo {
+  .hub.has-undo {
     grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-areas:
       "undo undo"
       "tabs detail"
       "list detail";
   }
-  .hub.has-extras,
-  .hub.hub-single.has-extras {
+  .hub.has-extras {
     grid-template-rows: auto minmax(0, 1fr) auto;
     grid-template-areas:
       "tabs detail"
       "list detail"
       "extras extras";
   }
-  .hub.has-undo.has-extras,
-  .hub.hub-single.has-undo.has-extras {
+  .hub.has-undo.has-extras {
     grid-template-rows: auto auto minmax(0, 1fr) auto;
     grid-template-areas:
       "undo undo"
@@ -398,7 +361,7 @@
 }
 
 @media (min-width: 1280px) {
-  .hub, .hub.hub-single { grid-template-columns: 330px minmax(0, 1fr); }
+  .hub { grid-template-columns: 330px minmax(0, 1fr); }
 }
 
 /* Harmonize existing .hneeds card with Stitch v2 crisp 1px borders */
