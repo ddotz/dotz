@@ -26,8 +26,8 @@ import { serveSpace } from "./spaces-serve.ts";
 import { countSeededDataItems, deepMergeSpaceData, extractSmartSeed, inferSpaceArchetype, repairSpaceHtml } from "./spaces-smart.ts";
 import { enrichSmartBriefWithModel, mergeEnrichedSpaceData, type SmartModelCaller } from "./spaces-smart-llm.ts";
 import {
-	canEditSpace, deliverPreparedSpaceOp, prepareLocalStateChange, prepareLocalUiChange, publicSharingView,
-	readSpaceSharing, removeSharedMember, sharedSummaryOf, shareSpaceWithContact, type PreparedSpaceOp,
+	canEditSpace, deliverPreparedSpaceOp, prepareLocalStateChange, prepareLocalUiChange, prepareSpaceDeleteSync,
+	publicSharingView, readSpaceSharing, removeSharedMember, sharedSummaryOf, shareSpaceWithContact, type PreparedSpaceOp,
 } from "./spaces-sync.ts";
 import { verifySpaceHtml, type SpaceVerifyResult } from "./spaces-verify.ts";
 import { autoVerifyCustomSpaceVisual, verifySpaceVisual, verifyVisualUrl } from "./visual-verify.ts";
@@ -50,18 +50,11 @@ export type SpaceRouteDeps = {
 	callModel?: SmartModelCaller;
 };
 
-export type VisualPreviewDeps = {
-	dataDir: string;
-	fileRoots: () => string[];
-	listedFiles: () => ReadonlySet<string>;
-};
+export type VisualPreviewDeps = { dataDir: string; fileRoots: () => string[]; listedFiles: () => ReadonlySet<string> };
 
 function decodeId(raw: string): string {
-	try {
-		return decodeURIComponent(raw);
-	} catch {
-		throw new SpaceError("스페이스 ID가 올바르지 않아요", 400);
-	}
+	try { return decodeURIComponent(raw); }
+	catch { throw new SpaceError("스페이스 ID가 올바르지 않아요", 400); }
 }
 
 function titleFromCanvas(html: string, resolvedPath: string): string {
@@ -208,18 +201,11 @@ function pickNonEmpty(raw: unknown): string {
 	return typeof raw === "string" ? raw.trim() : "";
 }
 
-async function deliverSyncOp(
-	dataDir: string,
-	prepared: PreparedSpaceOp | undefined,
-	prepError: string | undefined,
-): Promise<{ opId?: string; sent: number; error?: string } | undefined> {
+async function deliverSyncOp(dataDir: string, prepared: PreparedSpaceOp | undefined, prepError: string | undefined): Promise<{ opId?: string; sent: number; total?: number; error?: string } | undefined> {
 	if (prepError !== undefined) return { sent: 0, error: prepError };
 	if (!prepared) return undefined;
-	try {
-		return await deliverPreparedSpaceOp(dataDir, prepared);
-	} catch (err) {
-		return { sent: 0, error: err instanceof Error ? err.message : String(err) };
-	}
+	try { return await deliverPreparedSpaceOp(dataDir, prepared); }
+	catch (err) { return { sent: 0, error: err instanceof Error ? err.message : String(err) }; }
 }
 
 async function handleSpaceAction(req: Request, id: string, deps: SpaceRouteDeps): Promise<Response> {
@@ -497,10 +483,16 @@ async function handleSpaceSubRoute(
 	}
 
 	if (!sub && method === "DELETE") {
-		const res = await withSpaceLock(deps.dataDir, id, () => removeSpace(deps.dataDir, id));
+		const { res, prepared, prepError } = await withSpaceLock(deps.dataDir, id, () => {
+			let prep: PreparedSpaceOp | undefined, errMsg: string | undefined;
+			try { prep = prepareSpaceDeleteSync(deps.dataDir, id); }
+			catch (err) { errMsg = err instanceof Error ? err.message : String(err); }
+			return { res: removeSpace(deps.dataDir, id), prepared: prep, prepError: errMsg };
+		});
 		if (!res) return json({ error: "스페이스를 찾지 못했어요" }, 404);
+		const sync = await deliverSyncOp(deps.dataDir, prepared, prepError);
 		broadcastSpaceChanged(deps.broadcast, res.removed, "deleted");
-		return json({ ok: true, id: res.removed, removed: res.removed, removedName: res.removedName, trashId: res.removedName });
+		return json({ ok: true, id: res.removed, removed: res.removed, removedName: res.removedName, trashId: res.removedName, ...(sync !== undefined ? { sync } : {}) });
 	}
 
 	if (sub === "state" && method === "GET") {

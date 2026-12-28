@@ -6,9 +6,9 @@ import {
 	NetA2AError, resolveOwnerApproval, setThreadStatus, withThreadLock, type ThreadStatus,
 } from "./net-a2a.ts";
 import {
-	activateOutboundContact, approveContact, assertSafeRemoteOrigin, buildInviteAccept, createInvite,
-	getContact, listContacts, loadNetSettings, NetContactError, parseInviteCode, receiveInviteAccept,
-	removeContact, resolveEffectiveNetSettings, saveNetSettings, setContactBlocked, setContactVerified,
+	activateOutboundContact, approveContact, assertSafeRemoteOrigin, buildInviteAccept, buildInviteUrl, createInvite,
+	getContact, inviteStatus, listContacts, listInvites, loadNetSettings, NetContactError, parseInviteCode, receiveInviteAccept,
+	removeContact, resolveEffectiveNetSettings, revokeInvite, saveNetSettings, setContactBlocked, setContactVerified,
 	updateContactPolicy, type InviteAcceptRequest, type SharePolicy,
 } from "./net-contacts.ts";
 import {
@@ -32,7 +32,8 @@ import {
 } from "./net-transport.ts";
 import { runA2AAutoReply, trimThreadForEvent, type NetModelCaller } from "./net-responder.ts";
 import { body, BodyError, json } from "./routes-util.ts";
-import { SpaceError } from "./spaces.ts";
+import { loadSpaces, SpaceError } from "./spaces.ts";
+import { readSpaceSharing } from "./spaces-sync-core.ts";
 import { enqueueAmbientConversation, type AmbientLedgerAdder, type AmbientLedgerReader } from "./ambient-intake.ts";
 import { handleInboundSpaceEnvelope } from "./spaces-sync.ts";
 
@@ -554,6 +555,86 @@ async function handleOwnerThreadRoute(
 	return undefined;
 }
 
+function buildInviteShareText(who: string, inviteUrl: string, note?: string): string {
+	const noteSuffix = note ? ` (${note})` : "";
+	return `${who}님의 dotz 초대${noteSuffix}예요.\n아래 링크를 열면 dotz에서 바로 연결할 수 있어요:\n${inviteUrl}`;
+}
+
+function listSharedSpacesSummary(dataDir: string) {
+	return loadSpaces(dataDir).spaces.flatMap(s => {
+		const sh = readSpaceSharing(dataDir, s.id);
+		if (!sh) return [];
+		return [{ spaceId: s.id, title: s.title, icon: s.icon, sharedId: sh.sharedId, role: sh.role, ownerId: sh.ownerId, revoked: Boolean(sh.revoked), members: sh.members }];
+	});
+}
+
+async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRouteDeps): Promise<Response | undefined> {
+	if (p === "/api/network/invites" && req.method === "GET") {
+		const nowMs = Date.now();
+		const who = loadOrCreateIdentity(deps.dataDir, deps.defaultName).displayName || "dotz";
+		const items = [...listInvites(deps.dataDir)]
+			.reverse()
+			.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+			.map(r => {
+				const status = inviteStatus(r, nowMs);
+				const code = r.code || "";
+				const inviteUrl = code ? buildInviteUrl(code) : "";
+				const shareText = inviteUrl ? buildInviteShareText(who, inviteUrl, r.note) : "";
+				let qrSvg: string | undefined;
+				if (status === "active" && inviteUrl) { try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; } }
+				return { nonce: r.nonce, createdAt: r.createdAt, expiresAt: r.expiresAt, note: r.note, code, inviteUrl, shareText, ...(qrSvg ? { qrSvg } : {}), status, usedBy: r.usedBy, usedByName: r.usedByName, usedAt: r.usedAt };
+			});
+		return json({ items });
+	}
+	if (p === "/api/network/invites" && req.method === "POST") {
+		if (deps.isAgent) return ownerOnlyResponse();
+		const b = await body(req);
+		const created = createInvite(deps.dataDir, { ttlHours: typeof b.ttlHours === "number" ? b.ttlHours : undefined, note: typeof b.note === "string" ? b.note : undefined, directUrl: typeof b.directUrl === "string" ? b.directUrl : undefined, relayUrl: typeof b.relayUrl === "string" ? b.relayUrl : undefined });
+		const inviteUrl = buildInviteUrl(created.code);
+		const shareText = buildInviteShareText(created.invite.profile.displayName || "dotz", inviteUrl, created.invite.note);
+		let qrSvg: string | undefined;
+		try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; }
+		deps.broadcast({ kind: "net_event", event: "invites_updated" });
+		return json({ ok: true, ...created, inviteUrl, ...(qrSvg ? { qrSvg } : {}), shareText }, 201);
+	}
+	if (p === "/api/network/invites/preview" && req.method === "POST") {
+		const b = await body(req);
+		const invite = parseInviteCode(String(b.code ?? ""));
+		const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
+		const existing = getContact(deps.dataDir, invite.profile.userId);
+		return json({
+			ok: true,
+			invite: { nonce: invite.nonce, displayName: invite.profile.displayName, userId: invite.profile.userId, note: invite.note || "", expiresAt: invite.expiresAt, hasDirect: Boolean(invite.profile.endpoints.directUrl), hasRelay: Boolean(invite.profile.endpoints.relayUrl) },
+			isSelf: invite.profile.userId === me.userId,
+			existingStatus: existing ? existing.status : null,
+		});
+	}
+	if (p === "/api/network/invites/accept" && req.method === "POST") {
+		if (deps.isAgent) return ownerOnlyResponse();
+		const b = await body(req);
+		const invite = parseInviteCode(String(b.code ?? ""));
+		const beforeEffective = resolveEffectiveNetSettings(deps.dataDir);
+		const { req: acceptReq, contact } = buildInviteAccept(deps.dataDir, invite);
+		if (!beforeEffective.effectiveRelayUrl && invite.profile.endpoints.relayUrl) {
+			saveNetSettings(deps.dataDir, { peerRelayUrl: invite.profile.endpoints.relayUrl });
+			deps.onRelayChanged?.();
+		}
+		const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
+		const effective = resolveEffectiveNetSettings(deps.dataDir);
+		const delivery = await deliverInviteAccept({ identity: me, invite, acceptReq, fallbackRelayUrl: effective.effectiveRelayUrl, dataDir: deps.dataDir });
+		return json({ ok: true, contact, delivery }, 201);
+	}
+	const delMatch = /^\/api\/network\/invites\/([^/]+)$/.exec(p);
+	if (delMatch && req.method === "DELETE") {
+		if (deps.isAgent) return ownerOnlyResponse();
+		const nonce = decodeSegment(delMatch[1]!);
+		if (!revokeInvite(deps.dataDir, nonce)) return json({ error: "초대 코드를 찾을 수 없어요" }, 404);
+		deps.broadcast({ kind: "net_event", event: "invites_updated" });
+		return json({ ok: true, nonce });
+	}
+	return undefined;
+}
+
 export async function routeNetworkOwner(
 	req: Request,
 	url: URL,
@@ -602,24 +683,10 @@ export async function routeNetworkOwner(
 			return json({ ok: true, ...snap, readiness });
 		}
 		if (p === "/api/network/contacts" && req.method === "GET") {
-			return json({ items: listContacts(deps.dataDir) });
+			return json({ items: listContacts(deps.dataDir), sharedSpaces: listSharedSpacesSummary(deps.dataDir) });
 		}
-		if (p === "/api/network/invites" && req.method === "POST") {
-			if (deps.isAgent) return ownerOnlyResponse();
-			const b = await body(req);
-			const created = createInvite(deps.dataDir, {
-				ttlHours: typeof b.ttlHours === "number" ? b.ttlHours : undefined,
-				note: typeof b.note === "string" ? b.note : undefined,
-				directUrl: typeof b.directUrl === "string" ? b.directUrl : undefined,
-				relayUrl: typeof b.relayUrl === "string" ? b.relayUrl : undefined,
-			});
-			const who = created.invite.profile.displayName || "dotz";
-			const noteSuffix = created.invite.note ? ` (${created.invite.note})` : "";
-			const shareText = `${who}님의 dotz 초대${noteSuffix}예요.\ndotz 네트워크 > 초대 코드 입력에 붙여 넣어 주세요:\n${created.code}`;
-			let qrSvg: string | undefined;
-			try { qrSvg = renderQrSvg(created.code); } catch (err) { void err; }
-			return json({ ok: true, ...created, ...(qrSvg ? { qrSvg } : {}), shareText }, 201);
-		}
+		const inviteRes = await handleOwnerInviteRoute(req, p, deps);
+		if (inviteRes) return inviteRes;
 		if (p === "/api/network/connect/auto" && req.method === "POST") {
 			if (deps.isAgent) return ownerOnlyResponse();
 			const localPort = deps.localPort ?? 7420;
@@ -630,38 +697,11 @@ export async function routeNetworkOwner(
 			if (!result.ok) {
 				return json({ ok: false, code: result.code, error: result.error, ...(result.installHint ? { installHint: result.installHint } : {}), ...(result.detail ? { detail: result.detail } : {}) }, result.status);
 			}
-			if (result.method === "tailscale_funnel" || result.method === "quick_tunnel") {
-				saveNetSettings(deps.dataDir, { autoTunnel: true });
-			}
+			if (result.method === "tailscale_funnel" || result.method === "quick_tunnel") saveNetSettings(deps.dataDir, { autoTunnel: true });
 			const snap = buildSettingsSnapshot(deps.dataDir, deps.defaultName, result.url, deps.relayProvisioner?.status);
 			deps.broadcast({ kind: "net_event", event: "settings_updated", ...snap });
-			void broadcastEndpointUpdate({
-				dataDir: deps.dataDir,
-				defaultName: deps.defaultName,
-				endpoints: { directUrl: snap.effective.effectiveDirectUrl, relayUrl: snap.effective.effectiveRelayUrl },
-			}).catch(err => { void err; });
+			void broadcastEndpointUpdate({ dataDir: deps.dataDir, defaultName: deps.defaultName, endpoints: { directUrl: snap.effective.effectiveDirectUrl, relayUrl: snap.effective.effectiveRelayUrl } }).catch(err => { void err; });
 			return json({ ok: true, method: result.method, directUrl: result.url, ...snap });
-		}
-		if (p === "/api/network/invites/accept" && req.method === "POST") {
-			if (deps.isAgent) return ownerOnlyResponse();
-			const b = await body(req);
-			const invite = parseInviteCode(String(b.code ?? ""));
-			const beforeEffective = resolveEffectiveNetSettings(deps.dataDir);
-			const { req: acceptReq, contact } = buildInviteAccept(deps.dataDir, invite);
-			if (!beforeEffective.effectiveRelayUrl && invite.profile.endpoints.relayUrl) {
-				saveNetSettings(deps.dataDir, { peerRelayUrl: invite.profile.endpoints.relayUrl });
-				deps.onRelayChanged?.();
-			}
-			const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-			const effective = resolveEffectiveNetSettings(deps.dataDir);
-			const delivery = await deliverInviteAccept({
-				identity: me,
-				invite,
-				acceptReq,
-				fallbackRelayUrl: effective.effectiveRelayUrl,
-				dataDir: deps.dataDir,
-			});
-			return json({ ok: true, contact, delivery }, 201);
 		}
 		if (p === "/api/network/threads" && req.method === "GET") {
 			const contactId = url.searchParams.get("contactId")?.trim() || undefined;
@@ -673,38 +713,19 @@ export async function routeNetworkOwner(
 			const topic = typeof b.topic === "string" ? b.topic.trim() : "";
 			const text = typeof b.text === "string" ? b.text.trim() : "";
 			const kind = b.kind === "proposal" ? "proposal" : "message";
-			if (!contactId || !topic || !text) {
-				throw new NetA2AError("contactId, topic, text를 모두 입력해 주세요", 400);
-			}
+			if (!contactId || !topic || !text) throw new NetA2AError("contactId, topic, text를 모두 입력해 주세요", 400);
 			const contact = getContact(deps.dataDir, contactId);
 			if (!contact) throw new NetContactError("연락처를 찾을 수 없어요", 404);
 			if (contact.status !== "active") throw new NetContactError("활성화된 연락처에만 대화를 시작할 수 있어요", 403);
-			const thread = createThread(deps.dataDir, {
-				contactId,
-				contactName: contact.displayName,
-				topic,
-				initialText: text,
-				kind,
-			});
-			const delivery = await sealAndDeliverA2A(
-				deps,
-				contactId,
-				kind === "proposal" ? "a2a_proposal" : "a2a_message",
-				{ threadId: thread.id, topic: thread.topic, text },
-			);
+			const thread = createThread(deps.dataDir, { contactId, contactName: contact.displayName, topic, initialText: text, kind });
+			const delivery = await sealAndDeliverA2A(deps, contactId, kind === "proposal" ? "a2a_proposal" : "a2a_message", { threadId: thread.id, topic: thread.topic, text });
 			deps.broadcast({ kind: "net_event", event: "thread_updated", thread: trimThreadForEvent(thread) });
 			return json({ ok: true, thread, delivery }, 201);
 		}
 		if (p === "/api/network/mesh/pull" && req.method === "POST") {
 			const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
 			const { replay } = guardsFor(deps);
-			const result = await pullFromMeshHelpers({
-				dataDir: deps.dataDir,
-				identity: me,
-				onEnvelope: async env => {
-					await ingestEnvelope(deps, env, replay, { maxSkewMs: MESH_TTL_MS });
-				},
-			});
+			const result = await pullFromMeshHelpers({ dataDir: deps.dataDir, identity: me, onEnvelope: async env => { await ingestEnvelope(deps, env, replay, { maxSkewMs: MESH_TTL_MS }); } });
 			return json({ ok: true, ...result });
 		}
 		if (p === "/api/network/relay/pull" && req.method === "POST") {
@@ -716,62 +737,23 @@ export async function routeNetworkOwner(
 			if (!rawRelayUrl) throw new NetContactError("릴레이 주소가 설정되어 있지 않아요", 400);
 			const relayUrl = assertSafeRemoteOrigin(rawRelayUrl, { label: "릴레이 주소" });
 			const me = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-			const result = await pullRelayInbox({
-				identity: me,
-				relayUrl,
-				dataDir: deps.dataDir,
-				onEnvelope: createRelayEnvelopeHandler(deps),
-			});
+			const result = await pullRelayInbox({ identity: me, relayUrl, dataDir: deps.dataDir, onEnvelope: createRelayEnvelopeHandler(deps) });
 			return json({ ok: true, ...result });
 		}
 		if (p === "/api/network/relay/provision" && req.method === "POST") {
 			if (deps.isAgent) return ownerOnlyResponse();
-			const result = deps.relayProvisioner?.provision
-				? await deps.relayProvisioner.provision(deps.dataDir)
-				: await provisionUserRelay({ dataDir: deps.dataDir });
-			if (!result.ok) {
-				return json(
-					{
-						ok: false,
-						code: result.code,
-						error: result.error,
-						...(result.loginHint ? { loginHint: result.loginHint } : {}),
-						...(result.detail ? { detail: result.detail } : {}),
-					},
-					result.status,
-				);
-			}
+			const result = deps.relayProvisioner?.provision ? await deps.relayProvisioner.provision(deps.dataDir) : await provisionUserRelay({ dataDir: deps.dataDir });
+			if (!result.ok) return json({ ok: false, code: result.code, error: result.error, ...(result.loginHint ? { loginHint: result.loginHint } : {}), ...(result.detail ? { detail: result.detail } : {}) }, result.status);
 			deps.onRelayChanged?.();
 			const id = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
-			const relayProvision = deps.relayProvisioner?.status
-				? deps.relayProvisioner.status()
-				: checkRelayProvisionStatus({ dataDir: deps.dataDir });
-			const identity = publicProfile(id, {
-				directUrl: result.effective.effectiveDirectUrl,
-				relayUrl: result.effective.effectiveRelayUrl,
-			});
-			deps.broadcast({
-				kind: "net_event",
-				event: "settings_updated",
-				identity,
-				settings: result.settings,
-				effective: result.effective,
-				relayProvision,
-			});
-			return json({
-				ok: true,
-				relayUrl: result.relayUrl,
-				identity,
-				settings: result.settings,
-				effective: result.effective,
-				relayProvision,
-			});
+			const relayProvision = deps.relayProvisioner?.status ? deps.relayProvisioner.status() : checkRelayProvisionStatus({ dataDir: deps.dataDir });
+			const identity = publicProfile(id, { directUrl: result.effective.effectiveDirectUrl, relayUrl: result.effective.effectiveRelayUrl });
+			deps.broadcast({ kind: "net_event", event: "settings_updated", identity, settings: result.settings, effective: result.effective, relayProvision });
+			return json({ ok: true, relayUrl: result.relayUrl, identity, settings: result.settings, effective: result.effective, relayProvision });
 		}
 		if (p === "/api/network/relay/login" && req.method === "POST") {
 			if (deps.isAgent) return ownerOnlyResponse();
-			const result = deps.relayProvisioner?.login
-				? await deps.relayProvisioner.login()
-				: await startWranglerLogin();
+			const result = deps.relayProvisioner?.login ? await deps.relayProvisioner.login() : await startWranglerLogin();
 			return json(result, result.ok ? 200 : (result.status ?? 500));
 		}
 

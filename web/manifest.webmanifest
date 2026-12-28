@@ -9,6 +9,12 @@
   "lang": "ko",
   "background_color": "#f2f4f6",
   "theme_color": "#f2f4f6",
+  "protocol_handlers": [
+    {
+      "protocol": "web+dotz",
+      "url": "/?invite=%s"
+    }
+  ],
   "share_target": {
     "action": "/share-target",
     "method": "POST",

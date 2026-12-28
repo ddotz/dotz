@@ -6,6 +6,8 @@ import { createRelayHandler } from "../extras/cf-net-relay/worker.ts";
 import { cfg } from "./config.ts";
 import { setQuickTunnelForTest, stopQuickTunnel } from "./net-auto-tunnel.ts";
 import { loadNetSettings, resolveEffectiveNetSettings, saveNetSettings } from "./net-contacts.ts";
+import { createSpace } from "./spaces.ts";
+import { writeSpaceSharing } from "./spaces-sync-core.ts";
 import { makeRoute } from "./routes.ts";
 import { loadOrCreateIdentity, sealEnvelope } from "./net-crypto.ts";
 import {
@@ -1326,6 +1328,136 @@ test("routeNetworkPublic uses rightmost non-loopback X-Forwarded-For, honors run
 		alice.cleanup();
 		bob.cleanup();
 		rmSync(dirRl, { recursive: true, force: true });
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("issued invite management (GET/DELETE), invite preview (valid/self/existing/invalid), and contacts sharedSpaces", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("AliceInv");
+	const bob = startNode("BobInv");
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+
+		const inv1 = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "첫번째 초대", ttlHours: 24 }) });
+		expect(inv1.status).toBe(201);
+		expect(inv1.data.inviteUrl).toBe(`https://ddotz.dev/invite/#${inv1.data.code}`);
+		expect(inv1.data.shareText).toContain(inv1.data.inviteUrl);
+		expect(inv1.data.qrSvg).toStartWith("<svg ");
+		expect(alice.events.some((e: any) => e.kind === "net_event" && e.event === "invites_updated")).toBe(true);
+
+		const inv2 = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "두번째 초대", ttlHours: 0 }) });
+		expect(inv2.status).toBe(201);
+
+		const prevValid = await bob.ownerCall("/api/network/invites/preview", { method: "POST", body: JSON.stringify({ code: inv1.data.inviteUrl }) });
+		expect(prevValid.status).toBe(200);
+		expect(prevValid.data).toMatchObject({
+			ok: true,
+			isSelf: false,
+			existingStatus: null,
+			invite: {
+				nonce: inv1.data.invite.nonce,
+				displayName: "AliceInv",
+				note: "첫번째 초대",
+				hasDirect: true,
+				hasRelay: false,
+			},
+		});
+
+		const prevSelf = await alice.ownerCall("/api/network/invites/preview", { method: "POST", body: JSON.stringify({ code: inv1.data.code }) });
+		expect(prevSelf.status).toBe(200);
+		expect(prevSelf.data.isSelf).toBe(true);
+
+		const prevInvalid = await bob.ownerCall("/api/network/invites/preview", { method: "POST", body: JSON.stringify({ code: "not-an-invite" }) });
+		expect(prevInvalid.status).toBe(400);
+
+		const agentDel = await alice.agentCall(`/api/network/invites/${encodeURIComponent(inv2.data.invite.nonce)}`, { method: "DELETE" });
+		expect(agentDel.status).toBe(403);
+		expect(agentDel.data.code).toBe("owner_only");
+
+		const delMissing = await alice.ownerCall("/api/network/invites/no-such-nonce", { method: "DELETE" });
+		expect(delMissing.status).toBe(404);
+
+		const delOk = await alice.ownerCall(`/api/network/invites/${encodeURIComponent(inv2.data.invite.nonce)}`, { method: "DELETE" });
+		expect(delOk.status).toBe(200);
+		expect(delOk.data).toEqual({ ok: true, nonce: inv2.data.invite.nonce });
+
+		const revokedAcc = await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv2.data.code }) });
+		expect(revokedAcc.status).toBe(201);
+		expect(revokedAcc.data.delivery.ok).toBe(false);
+		expect(String(revokedAcc.data.delivery.error || "")).toContain("404");
+
+		const acc1 = await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv1.data.code }) });
+		expect(acc1.status).toBe(201);
+		expect(acc1.data.delivery).toEqual({ ok: true, via: "direct" });
+
+		const aliceId = (await alice.ownerCall("/api/network/me")).data.identity.userId as string;
+		const bobId = (await bob.ownerCall("/api/network/me")).data.identity.userId as string;
+		await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, { method: "POST", body: "{}" });
+
+		const prevExisting = await bob.ownerCall("/api/network/invites/preview", { method: "POST", body: JSON.stringify({ code: inv1.data.code }) });
+		expect(prevExisting.status).toBe(200);
+		expect(prevExisting.data.existingStatus).toBe("active");
+
+		const inv3 = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "최신 활성 초대", ttlHours: 0 }) });
+		expect(inv3.status).toBe(201);
+
+		const listRes = await alice.ownerCall("/api/network/invites");
+		expect(listRes.status).toBe(200);
+		const listed = listRes.data.items as Array<Record<string, any>>;
+		expect(listed.length).toBe(2);
+		expect(listed[0]!.nonce).toBe(inv3.data.invite.nonce);
+		expect(listed[0]!.status).toBe("active");
+		expect(listed[0]!.inviteUrl).toBe(inv3.data.inviteUrl);
+		expect(listed[1]!.nonce).toBe(inv1.data.invite.nonce);
+		expect(listed[1]!.status).toBe("used");
+		expect(listed[1]!.usedBy).toBe(bobId);
+		expect(listed[1]!.usedByName).toBe("BobInv");
+		expect(typeof listed[1]!.usedAt).toBe("string");
+
+		createSpace(alice.dataDir, {
+			id: "wedding-plan",
+			title: "신혼집 매수·네고 플레이북",
+			description: "공유 테스트",
+			html: "<!doctype html><html><body><div>ok</div></body></html>",
+		});
+		writeSpaceSharing(alice.dataDir, {
+			spaceId: "wedding-plan",
+			sharedId: "sh_wedding_1",
+			ownerId: aliceId,
+			role: "owner",
+			keyVersion: 1,
+			spaceKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			lamport: 1,
+			members: [
+				{ userId: aliceId, displayName: "AliceInv", role: "owner", joinedAt: new Date().toISOString() },
+				{ userId: bobId, displayName: "BobInv", role: "editor", joinedAt: new Date().toISOString() },
+			],
+			keyClocks: {},
+			itemClocks: {},
+			seenOps: [],
+			activity: [],
+		});
+
+		const contactsRes = await alice.ownerCall("/api/network/contacts");
+		expect(contactsRes.status).toBe(200);
+		expect(Array.isArray(contactsRes.data.items)).toBe(true);
+		expect(contactsRes.data.sharedSpaces).toHaveLength(1);
+		expect(contactsRes.data.sharedSpaces[0]).toMatchObject({
+			spaceId: "wedding-plan",
+			title: "신혼집 매수·네고 플레이북",
+			sharedId: "sh_wedding_1",
+			role: "owner",
+			ownerId: aliceId,
+			revoked: false,
+		});
+		expect(contactsRes.data.sharedSpaces[0].members).toHaveLength(2);
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}

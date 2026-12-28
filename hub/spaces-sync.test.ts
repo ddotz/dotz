@@ -3,18 +3,21 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRelayHandler } from "../extras/cf-net-relay/worker.ts";
+import { getContact } from "./net-contacts.ts";
 import { loadOrCreateIdentity, sealEnvelope } from "./net-crypto.ts";
 import { routeNetworkOwner, routeNetworkPublic, type NetworkRouteDeps } from "./routes-network.ts";
 import { routeSpaces, type SpaceRouteDeps } from "./routes-spaces.ts";
 import { isPermanentPoisonError } from "./net-transport.ts";
-import { withSpaceLock } from "./spaces.ts";
+import { getSpace, withSpaceLock } from "./spaces.ts";
 import { renderArchetypeSpace } from "./spaces-archetypes.ts";
 import {
 	broadcastLocalStateChange,
 	broadcastLocalUiChange,
+	handleInboundSpaceEnvelope,
 	macForSpaceOp,
 	mergeSharedStateData,
 	prepareLocalStateChange,
+	prepareSpaceDeleteSync,
 	readSpaceSharing,
 	requestSpaceSync,
 	sha256Hex,
@@ -914,6 +917,150 @@ test("metadata-only PATCH and rollback preserve remote sharing.uiAuthorId withou
 		});
 		expect(ownerHtmlPatch.status).toBe(200);
 		expect(readSpaceSharing(alice.dataDir, "trust-sp")?.uiAuthorId).toBe(aliceId);
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("owner deleting a shared space propagates space_deleted to peers, is idempotent, and bypasses sharedSpaces=false", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("DelAlice");
+	const bob = startNode("DelBob");
+	const carol = startNode("DelCarol");
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		await carol.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: carol.baseUrl }) });
+		const { inviterId: aliceId, joinerId: bobId } = await connectPair(alice, bob, bob.baseUrl, true);
+		const { joinerId: carolId } = await connectPair(alice, carol, carol.baseUrl, true);
+
+		const space = renderArchetypeSpace("tracker", { title: "자동 삭제 테스트", data: { items: [{ id: "i1", text: "항목", done: false }] } });
+		await alice.ownerCall("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({ id: "auto-del-sp", title: "자동 삭제 테스트", html: space.html, state: space.state }),
+		});
+		expect((await alice.ownerCall("/api/spaces/auto-del-sp/share", { method: "POST", body: JSON.stringify({ contactId: bobId, role: "editor" }) })).status).toBe(200);
+		expect((await alice.ownerCall("/api/spaces/auto-del-sp/share", { method: "POST", body: JSON.stringify({ contactId: carolId, role: "viewer" }) })).status).toBe(200);
+
+		const bobSpaceId = (await bob.ownerCall("/api/spaces")).data.items[0].id as string;
+		const carolSpaceId = (await carol.ownerCall("/api/spaces")).data.items[0].id as string;
+		const sharedId = readSpaceSharing(alice.dataDir, "auto-del-sp")!.sharedId;
+		expect(getSpace(bob.dataDir, bobSpaceId)).toBeDefined();
+		expect(getSpace(carol.dataDir, carolSpaceId)).toBeDefined();
+
+		const turnOffRes = await carol.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/policy`, {
+			method: "PATCH",
+			body: JSON.stringify({ sharedSpaces: false }),
+		});
+		expect(turnOffRes.status).toBe(200);
+
+		bob.events.length = 0;
+		carol.events.length = 0;
+
+		const delRes = await alice.ownerCall("/api/spaces/auto-del-sp", { method: "DELETE" });
+		expect(delRes.status).toBe(200);
+		expect(delRes.data).toMatchObject({
+			ok: true,
+			id: "auto-del-sp",
+			removed: "auto-del-sp",
+			trashId: delRes.data.removedName,
+			sync: { sent: 2, total: 2 },
+		});
+		expect(getSpace(alice.dataDir, "auto-del-sp")).toBeUndefined();
+		expect(getSpace(bob.dataDir, bobSpaceId)).toBeUndefined();
+		expect(getSpace(carol.dataDir, carolSpaceId)).toBeUndefined();
+		expect((await bob.ownerCall("/api/spaces")).data.items).toEqual([]);
+		expect((await carol.ownerCall("/api/spaces")).data.items).toEqual([]);
+		expect(bob.events.some(e => e.kind === "space_changed" && e.id === bobSpaceId && e.op === "deleted")).toBe(true);
+		expect(carol.events.some(e => e.kind === "space_changed" && e.id === carolSpaceId && e.op === "deleted")).toBe(true);
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir);
+		const bobIdent = loadOrCreateIdentity(bob.dataDir);
+		const aliceOnBob = getContact(bob.dataDir, aliceId)!;
+		const replayPayload = { sharedId, keyVersion: 1, deletedBy: aliceId, deletedAt: new Date().toISOString() };
+		const replayEnv = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_deleted",
+			payload: replayPayload,
+		});
+		const directDup = await handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: aliceOnBob,
+			envelope: replayEnv,
+			payload: replayPayload,
+			broadcast: ev => bob.events.push(ev),
+		});
+		expect(directDup).toEqual({ ok: true, kind: "space_deleted", alreadyRemoved: true });
+
+		const inboxDup = await fetch(`${bob.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(replayEnv),
+			signal: AbortSignal.timeout(5000),
+		});
+		expect(inboxDup.status).toBe(200);
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
+		carol.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("non-owner local DELETE does not delete owner space and forged space_deleted from non-owner is rejected with 403", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("GuardAlice");
+	const bob = startNode("GuardBob");
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl }) });
+		const { inviterId: aliceId, joinerId: bobId } = await connectPair(alice, bob, bob.baseUrl, true);
+
+		const space = renderArchetypeSpace("tracker", { title: "소유자 보호 스페이스", data: { items: [{ id: "i1", text: "항목", done: false }] } });
+		await alice.ownerCall("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({ id: "owner-guard-sp", title: "소유자 보호 스페이스", html: space.html, state: space.state }),
+		});
+		expect((await alice.ownerCall("/api/spaces/owner-guard-sp/share", { method: "POST", body: JSON.stringify({ contactId: bobId, role: "editor" }) })).status).toBe(200);
+
+		const bobSpaceId = (await bob.ownerCall("/api/spaces")).data.items[0].id as string;
+		const sharedId = readSpaceSharing(alice.dataDir, "owner-guard-sp")!.sharedId;
+		expect(prepareSpaceDeleteSync(bob.dataDir, bobSpaceId)).toBeUndefined();
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir);
+		const bobIdent = loadOrCreateIdentity(bob.dataDir);
+		const forgedPayload = { sharedId, keyVersion: 1, deletedBy: bobId, deletedAt: new Date().toISOString() };
+		const forgedEnv = sealEnvelope({
+			sender: bobIdent,
+			recipientUserId: aliceIdent.userId,
+			recipientKxPub: aliceIdent.kxPub,
+			kind: "space_deleted",
+			payload: forgedPayload,
+		});
+		const forgedRes = await fetch(`${alice.baseUrl}/api/net/inbox`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(forgedEnv),
+			signal: AbortSignal.timeout(5000),
+		});
+		expect(forgedRes.status).toBe(403);
+		expect(getSpace(alice.dataDir, "owner-guard-sp")).toBeDefined();
+
+		const bobDelRes = await bob.ownerCall(`/api/spaces/${encodeURIComponent(bobSpaceId)}`, { method: "DELETE" });
+		expect(bobDelRes.status).toBe(200);
+		expect(bobDelRes.data.ok).toBe(true);
+		expect(bobDelRes.data.sync).toBeUndefined();
+		expect(getSpace(bob.dataDir, bobSpaceId)).toBeUndefined();
+		expect(getSpace(alice.dataDir, "owner-guard-sp")).toBeDefined();
+		expect(readSpaceSharing(alice.dataDir, "owner-guard-sp")?.ownerId).toBe(aliceId);
 	} finally {
 		alice.cleanup();
 		bob.cleanup();

@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<title>dotz 초대</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f2f4f6;
+  --surface: #ffffff;
+  --layer: #f2f4f6;
+  --ink: #191f28;
+  --body: #4e5968;
+  --muted: #616b78;
+  --line: #e5e8eb;
+  --accent: #3182f6;
+  --accent-hover: #1b64da;
+  --on-accent: #ffffff;
+  --ok: #0a8754;
+  --err: #e32435;
+  --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121214;
+    --surface: #1d1d21;
+    --layer: #26262b;
+    --ink: #ececf0;
+    --body: #b0b4bc;
+    --muted: #8e939c;
+    --line: #2b2b31;
+    --accent: #4c94ff;
+    --accent-hover: #6aa6ff;
+    --on-accent: #121214;
+    --ok: #3ecf8e;
+    --err: #ff6369;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  width: 100%;
+  max-width: 440px;
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--accent);
+}
+.sender {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.av {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: var(--layer);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  flex: none;
+}
+.sender-tx { min-width: 0; }
+h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.meta {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.note {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--layer);
+  color: var(--body);
+  font-size: 14px;
+}
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.status-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--layer);
+}
+.status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--accent);
+  flex: none;
+}
+.url-code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--body);
+  margin-bottom: 6px;
+}
+.field-row {
+  display: flex;
+  gap: 8px;
+}
+input[type="url"] {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--layer);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 16px;
+}
+input[type="url"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: opacity 150ms ease-out;
+}
+.btn-pri {
+  background: var(--accent);
+  color: var(--on-accent);
+  width: 100%;
+}
+.btn-tonal {
+  background: var(--layer);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.btn-text {
+  background: transparent;
+  color: var(--body);
+  padding: 0 10px;
+}
+@media (hover: hover) {
+  .btn-pri:hover { background: var(--accent-hover); }
+  .btn-tonal:hover { opacity: 0.88; }
+  .btn-text:hover { color: var(--ink); }
+}
+.btn-sub {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+.sep {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 0;
+}
+.err {
+  margin: 0;
+  font-size: 13px;
+  color: var(--err);
+}
+.ok {
+  color: var(--ok);
+}
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+[hidden] { display: none !important; }
+@media (max-width: 480px) {
+  main { padding: 24px 18px; }
+  .field-row { flex-direction: column; }
+  .field-row .btn { width: 100%; }
+}
+</style>
+</head>
+<body>
+<main id="app">
+  <a class="brand" href="https://ddotz.dev/"><span class="brand-dot" aria-hidden="true"></span><span>dotz</span></a>
+  <div id="content" class="stack"></div>
+</main>
+<script>
+(() => {
+  const STORAGE_KEY = "dotz_app_url";
+  const LOCAL_DEFAULT = "http://127.0.0.1:7420";
+  const INVITE_PREFIX = "dotz-invite:v1:";
+  const INVITE_RE = /dotz-invite:v1:[A-Za-z0-9_-]+/;
+  const isKo = /^ko/i.test(navigator.language || "");
+
+  const T = isKo ? {
+    pageTitle: "dotz 초대",
+    inviteFrom: n => `${n}님의 dotz 초대`,
+    expiresAt: s => `만료: ${s}`,
+    expiresNever: "만료 없음 (1회 사용)",
+    redirecting: "내 dotz로 이동 중...",
+    openMine: "내 dotz로 열기",
+    changeUrl: "주소 변경",
+    openLocal: "이 컴퓨터의 dotz 열기",
+    customLabel: "다른 dotz 웹 주소 (Tailscale · Cloudflare 등)",
+    customPh: "https://dotz.example.com",
+    saveOpen: "저장하고 열기",
+    openProto: "dotz 앱으로 열기",
+    copyCode: "초대 코드 복사",
+    copied: "초대 코드를 복사했어요",
+    copyFail: "복사하지 못했어요",
+    invalidUrl: "http:// 또는 https://로 시작하는 올바른 주소를 입력해 주세요",
+    invalidInviteTitle: "유효한 초대 링크가 아니에요",
+    invalidInviteDesc: "초대 링크가 비어 있거나 형식이 올바르지 않아요. 상대방에게 새 초대 링크를 요청해 주세요.",
+    goHome: "ddotz.dev로 이동",
+  } : {
+    pageTitle: "dotz Invite",
+    inviteFrom: n => `dotz invite from ${n}`,
+    expiresAt: s => `Expires: ${s}`,
+    expiresNever: "No expiration (single-use)",
+    redirecting: "Opening your dotz...",
+    openMine: "Open in my dotz",
+    changeUrl: "Change address",
+    openLocal: "Open dotz on this computer",
+    customLabel: "Or enter your dotz web address (Tailscale, Cloudflare, etc.)",
+    customPh: "https://dotz.example.com",
+    saveOpen: "Save & open",
+    openProto: "Open dotz app",
+    copyCode: "Copy invite code",
+    copied: "Copied invite code",
+    copyFail: "Could not copy",
+    invalidUrl: "Enter a valid http:// or https:// address",
+    invalidInviteTitle: "Invalid invite link",
+    invalidInviteDesc: "This invite link is empty or malformed. Ask the sender for a fresh link.",
+    goHome: "Go to ddotz.dev",
+  };
+
+  document.documentElement.lang = isKo ? "ko" : "en";
+  document.title = T.pageTitle;
+
+  function extractCode(raw) {
+    if (typeof raw !== "string") return "";
+    let cur = raw.trim();
+    for (let i = 0; i < 3 && cur; i++) {
+      const m = INVITE_RE.exec(cur);
+      if (m) return m[0];
+      try {
+        const dec = decodeURIComponent(cur);
+        if (dec === cur) break;
+        cur = dec;
+      } catch (err) { void err; break; }
+    }
+    return "";
+  }
+
+  function decodeBase64Url(b64u) {
+    const pad = "=".repeat((4 - (b64u.length % 4)) % 4);
+    const std = (b64u + pad).replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(std);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  function decodeInviteHash(hashStr) {
+    const code = extractCode(String(hashStr || ""));
+    if (!code) return null;
+    try {
+      const payload = JSON.parse(decodeBase64Url(code.slice(INVITE_PREFIX.length)));
+      if (!payload || typeof payload !== "object" || payload.v !== 1 || !payload.profile || typeof payload.profile !== "object") {
+        return null;
+      }
+      const displayName = typeof payload.profile.displayName === "string" && payload.profile.displayName.trim()
+        ? payload.profile.displayName.trim().slice(0, 60)
+        : "dotz";
+      const note = typeof payload.note === "string" ? payload.note.trim().slice(0, 120) : "";
+      const expiresAt = typeof payload.expiresAt === "string" ? payload.expiresAt : "";
+      return { code, displayName, note, expiresAt };
+    } catch (err) {
+      void err;
+      return null;
+    }
+  }
+
+  function normalizeAppUrl(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return "";
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (err) {
+      void err;
+      return "";
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${path}`;
+  }
+
+  function buildTargetUrl(baseUrl, code) {
+    const safe = normalizeAppUrl(baseUrl);
+    if (!safe || !code) return "";
+    return `${safe}/#network/connect/${encodeURIComponent(code)}`;
+  }
+
+  function formatExpiry(iso) {
+    if (!iso) return T.expiresNever;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return T.expiresNever;
+    try {
+      return T.expiresAt(new Intl.DateTimeFormat(isKo ? "ko-KR" : "en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms)));
+    } catch (err) {
+      void err;
+      return T.expiresAt(iso);
+    }
+  }
+
+  function el(tag, props, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k === "text") n.textContent = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
+    return n;
+  }
+
+  function readSavedUrl() {
+    try { return normalizeAppUrl(localStorage.getItem(STORAGE_KEY) || ""); } catch (err) { void err; return ""; }
+  }
+
+  function writeSavedUrl(url) {
+    try { localStorage.setItem(STORAGE_KEY, url); } catch (err) { void err; }
+  }
+
+  window.__dotzInvite = { decodeInviteHash, normalizeAppUrl, buildTargetUrl };
+
+  const root = document.getElementById("content");
+  const info = decodeInviteHash(location.hash);
+
+  if (!info) {
+    root.append(
+      el("h1", { text: T.invalidInviteTitle }),
+      el("p", { class: "meta", text: T.invalidInviteDesc }),
+      el("a", { class: "btn btn-pri", href: "https://ddotz.dev/", text: T.goHome }),
+    );
+    return;
+  }
+
+  const header = el(
+    "div",
+    { class: "sender" },
+    el("span", { class: "av", "aria-hidden": "true", text: info.displayName.slice(0, 1).toUpperCase() }),
+    el(
+      "div",
+      { class: "sender-tx" },
+      el("h1", { text: T.inviteFrom(info.displayName) }),
+      el("p", { class: "meta", text: formatExpiry(info.expiresAt) }),
+    ),
+  );
+  root.append(header);
+  if (info.note) root.append(el("p", { class: "note", text: info.note }));
+
+  const bodySlot = el("div", { class: "stack" });
+  root.append(bodySlot);
+
+  let redirectTimer = 0;
+  function goToApp(baseUrl) {
+    const target = buildTargetUrl(baseUrl, info.code);
+    if (!target) return false;
+    writeSavedUrl(normalizeAppUrl(baseUrl));
+    location.replace(target);
+    return true;
+  }
+
+  function renderSetup(prefill) {
+    clearTimeout(redirectTimer);
+    bodySlot.textContent = "";
+    const errEl = el("p", { class: "err", role: "alert", hidden: true });
+    const urlInput = el("input", {
+      type: "url",
+      id: "dotz-url-in",
+      placeholder: T.customPh,
+      value: prefill || "",
+      autocomplete: "url",
+      inputmode: "url",
+    });
+
+    const localBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-pri",
+        "data-act": "open-local",
+        onclick: () => goToApp(LOCAL_DEFAULT),
+      },
+      el("span", { text: T.openLocal }),
+      el("span", { class: "btn-sub", text: LOCAL_DEFAULT }),
+    );
+
+    const form = el(
+      "form",
+      {
+        class: "stack",
+        onsubmit: ev => {
+          ev.preventDefault();
+          const safe = normalizeAppUrl(urlInput.value);
+          if (!safe) {
+            errEl.textContent = T.invalidUrl;
+            errEl.hidden = false;
+            urlInput.focus();
+            return;
+          }
+          errEl.hidden = true;
+          goToApp(safe);
+        },
+      },
+      el("label", { for: "dotz-url-in", text: T.customLabel }),
+      el(
+        "div",
+        { class: "field-row" },
+        urlInput,
+        el("button", { type: "submit", class: "btn btn-tonal", "data-act": "save-open", text: T.saveOpen }),
+      ),
+      errEl,
+    );
+
+    bodySlot.append(localBtn, el("div", { class: "sep" }), form);
+  }
+
+  function renderAutoRedirect(savedUrl) {
+    bodySlot.textContent = "";
+    const target = buildTargetUrl(savedUrl, info.code);
+    bodySlot.append(
+      el(
+        "div",
+        { class: "status-box", role: "status" },
+        el("div", { class: "status-line" }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", { text: T.redirecting })),
+        el("span", { class: "url-code", text: savedUrl }),
+      ),
+      el("a", { class: "btn btn-pri", href: target, "data-act": "open-saved", text: T.openMine }),
+      el("button", {
+        type: "button",
+        class: "btn btn-tonal",
+        "data-act": "change-url",
+        text: T.changeUrl,
+        onclick: () => renderSetup(savedUrl),
+      }),
+    );
+    redirectTimer = setTimeout(() => { location.replace(target); }, 250);
+  }
+
+  const editMode = new URLSearchParams(location.search).get("edit") === "1";
+  const saved = readSavedUrl();
+  if (saved && !editMode) renderAutoRedirect(saved);
+  else renderSetup(saved);
+
+  const copyStatus = el("span", { class: "meta ok", role: "status", hidden: true });
+  const copyBtn = el("button", {
+    type: "button",
+    class: "btn btn-text",
+    "data-act": "copy-code",
+    text: T.copyCode,
+    onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(info.code);
+        copyStatus.textContent = T.copied;
+        copyStatus.hidden = false;
+      } catch (err) {
+        void err;
+        copyStatus.textContent = T.copyFail;
+        copyStatus.hidden = false;
+      }
+    },
+  });
+
+  const protoHref = `web+dotz://connect/${encodeURIComponent(info.code)}`;
+  root.append(
+    el(
+      "div",
+      { class: "foot" },
+      el("a", { class: "btn btn-text", href: protoHref, "data-act": "open-proto", text: T.openProto }),
+      copyBtn,
+    ),
+    copyStatus,
+  );
+})();
+</script>
+</body>
+</html>

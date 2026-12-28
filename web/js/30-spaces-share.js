@@ -29,6 +29,7 @@ async function spShareRemove(meta, member, onDone) {
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
+    if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
   } catch (e) {
     toast(e.message, true);
   }
@@ -41,6 +42,7 @@ async function spShareUpdateRole(meta, member, nextRole, btn, onDone) {
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
+    if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
   });
 }
 
@@ -51,6 +53,7 @@ async function spShareSubmit(meta, contact, role, btn, onDone) {
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
+    if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
   });
 }
 

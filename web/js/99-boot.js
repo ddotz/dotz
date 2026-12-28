@@ -11,6 +11,12 @@
   pushTapCheck();
   await snapHomeSeed();
   let h = PUSH_FOLLOW ? { view: "home", t: "" } : parseHash();
+  if (!PUSH_FOLLOW && h.view !== "network") {
+    try {
+      const pend = sessionStorage.getItem(PENDING_INVITE_KEY);
+      if (pend) h = { view: "network", t: `connect/${pend}` };
+    } catch (err) { void err; }
+  }
   if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };   // #chat/alert is the 알림 screen: drawn first, then pushOpen lands on the item
   if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
   go(h.view || "home", h.t);
@@ -81,6 +87,7 @@
         if (typeof spLive === "function") spLive(e);
         if (typeof spSideLive === "function") spSideLive(e);
       }
+      if (e.kind === "space_changed" && current === "network" && typeof netLoadAll === "function") netLoadAll(true);
     }
     else if (e.kind === "net_event") { if (typeof netLive === "function") netLive(e); }
     else if (e.kind === "order_updated") { if (typeof orderLive === "function") orderLive(e); }

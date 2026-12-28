@@ -9,9 +9,11 @@ import {
 	assertSafeRemoteOriginAsync,
 	autoDirectUrl,
 	buildInviteAccept,
+	buildInviteUrl,
 	createInvite,
 	extractInviteCode,
 	getContact,
+	inviteStatus,
 	isBlockedIp,
 	listContacts,
 	listInvites,
@@ -22,6 +24,7 @@ import {
 	receiveInviteAccept,
 	removeContact,
 	resolveEffectiveNetSettings,
+	revokeInvite,
 	saveNetSettings,
 	setContactBlocked,
 	setContactVerified,
@@ -130,6 +133,9 @@ test("invite create, parse, expire, self-invite rejection, single-use nonce repl
 		expect(code.startsWith("dotz-invite:v1:")).toBe(true);
 		const invites: NetInviteRecord[] = listInvites(dirA);
 		expect(invites.length).toBe(1);
+		expect(invites[0]!.code).toBe(code);
+		expect(buildInviteUrl(code)).toBe(`https://ddotz.dev/invite/#${code}`);
+		expect(inviteStatus(invites[0]!, now + 60_000)).toBe("active");
 
 		const parsed = parseInviteCode(code, now + 60_000);
 		expect(parsed.nonce).toBe(invite.nonce);
@@ -155,9 +161,35 @@ test("invite create, parse, expire, self-invite rejection, single-use nonce repl
 
 		expect(() => receiveInviteAccept(dirA, req, now + 20_000)).toThrow(NetContactError);
 
+		const afterUse = listInvites(dirA);
+		expect(afterUse[0]!.usedBy).toBe(aliceSide.userId);
+		expect(afterUse[0]!.usedByName).toBe("Bob");
+		expect(afterUse[0]!.usedAt).toBe(new Date(now + 15_000).toISOString());
+		expect(inviteStatus(afterUse[0]!, now + 20_000)).toBe("used");
+
 		createInvite(dirA, { ttlHours: 2, now: now + 3 * 3_600_000 });
-		expect(listInvites(dirA).length).toBe(1);
-		expect(listInvites(dirA)[0]!.usedBy).toBeUndefined();
+		expect(listInvites(dirA).length).toBe(2);
+
+		const oldNow = now + 31 * 24 * 3_600_000;
+		const fresh = createInvite(dirA, { ttlHours: 2, now: oldNow });
+		const pruned = listInvites(dirA);
+		expect(pruned.length).toBe(1);
+		expect(pruned[0]!.nonce).toBe(fresh.invite.nonce);
+		expect(pruned[0]!.usedBy).toBeUndefined();
+
+		const revTarget = createInvite(dirA, { ttlHours: 2, now: oldNow + 1000 });
+		expect(revokeInvite(dirA, revTarget.invite.nonce)).toBe(true);
+		expect(revokeInvite(dirA, revTarget.invite.nonce)).toBe(false);
+		const { req: revokedReq } = buildInviteAccept(dirB, revTarget.invite, undefined, oldNow + 2000);
+		let revokedErr: unknown;
+		try {
+			receiveInviteAccept(dirA, revokedReq, oldNow + 3000);
+		} catch (e) {
+			revokedErr = e;
+		}
+		expect(revokedErr).toBeInstanceOf(NetContactError);
+		expect((revokedErr as NetContactError).status).toBe(404);
+		expect((revokedErr as NetContactError).message).toContain("유효하지 않은 초대 코드예요");
 	} finally {
 		rmSync(dirA, { recursive: true, force: true });
 		rmSync(dirB, { recursive: true, force: true });

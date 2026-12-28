@@ -56,9 +56,14 @@ export type NetInviteRecord = {
 	nonce: string;
 	createdAt: string;
 	expiresAt: string;
+	code?: string;
 	usedBy?: string;
+	usedByName?: string;
+	usedAt?: string;
 	note?: string;
 };
+
+export type NetInviteStatus = "active" | "used" | "expired";
 
 export type SignedInvite = {
 	v: 1;
@@ -126,6 +131,8 @@ export class NetContactError extends Error {
 }
 
 const INVITE_PREFIX = "dotz-invite:v1:";
+const INVITE_URL_BASE = "https://ddotz.dev/invite/";
+const INVITE_RETENTION_MS = 30 * 24 * 3_600_000;
 const INVITE_TOKEN_RE = /dotz-invite:v1:[A-Za-z0-9_-]+/;
 const INVITE_ENCODED_RE = /dotz-invite%3Av1%3A[A-Za-z0-9_-]+/i;
 const ACCEPT_MAX_SKEW_MS = 300_000;
@@ -550,12 +557,32 @@ function saveInvites(dataDir: string, items: NetInviteRecord[]): void {
 	saveJsonState(netFile(dataDir, "invites.json"), items);
 }
 
+export function buildInviteUrl(code: string): string {
+	return `${INVITE_URL_BASE}#${code}`;
+}
+
 const isInviteExpired = (expiresAt: string, nowMs: number): boolean => expiresAt !== "" && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs);
 
-export function createInvite(
-	dataDir: string,
-	opts?: { ttlHours?: number; note?: string; directUrl?: string; relayUrl?: string; now?: number },
-): { code: string; invite: SignedInvite } {
+export function inviteStatus(record: NetInviteRecord, nowMs = Date.now()): NetInviteStatus {
+	if (record.usedBy) return "used";
+	return isInviteExpired(record.expiresAt, nowMs) ? "expired" : "active";
+}
+
+function keepRecentInvite(r: NetInviteRecord, nowMs: number): boolean {
+	if (!r.usedBy && !isInviteExpired(r.expiresAt, nowMs)) return true;
+	const refMs = Date.parse(r.usedAt || r.expiresAt || r.createdAt);
+	return Number.isFinite(refMs) && refMs > nowMs - INVITE_RETENTION_MS;
+}
+
+export function revokeInvite(dataDir: string, nonce: string): boolean {
+	const invites = listInvites(dataDir);
+	const next = invites.filter(i => i.nonce !== nonce);
+	if (next.length === invites.length) return false;
+	saveInvites(dataDir, next);
+	return true;
+}
+
+export function createInvite(dataDir: string, opts?: { ttlHours?: number; note?: string; directUrl?: string; relayUrl?: string; now?: number }): { code: string; invite: SignedInvite } {
 	const me = loadOrCreateIdentity(dataDir);
 	const effective = resolveEffectiveNetSettings(dataDir);
 	const nowMs = opts?.now ?? Date.now();
@@ -565,22 +592,14 @@ export function createInvite(
 	const createdAt = new Date(nowMs).toISOString();
 	const expiresAt = permanent ? "" : new Date(nowMs + ttlHours * 3_600_000).toISOString();
 	const note = typeof opts?.note === "string" && opts.note.trim() ? opts.note.trim().slice(0, 120) : undefined;
-	const endpoints = sanitizeEndpoints({
-		directUrl: opts?.directUrl ?? effective.effectiveDirectUrl,
-		relayUrl: opts?.relayUrl ?? effective.effectiveRelayUrl,
-	});
-	const unsigned: Omit<SignedInvite, "sig"> = {
-		v: 1,
-		nonce,
-		expiresAt,
-		profile: publicProfile(me, endpoints),
-		...(note ? { note } : {}),
-	};
+	const endpoints = sanitizeEndpoints({ directUrl: opts?.directUrl ?? effective.effectiveDirectUrl, relayUrl: opts?.relayUrl ?? effective.effectiveRelayUrl });
+	const unsigned: Omit<SignedInvite, "sig"> = { v: 1, nonce, expiresAt, profile: publicProfile(me, endpoints), ...(note ? { note } : {}) };
 	const invite: SignedInvite = { ...unsigned, sig: signBytes(me.signPriv, inviteSignText(unsigned)) };
-	const invites = listInvites(dataDir).filter(r => !isInviteExpired(r.expiresAt, nowMs));
-	invites.push({ nonce, createdAt, expiresAt, ...(note ? { note } : {}) });
+	const code = `${INVITE_PREFIX}${Buffer.from(JSON.stringify(invite), "utf8").toString("base64url")}`;
+	const invites = listInvites(dataDir).filter(r => keepRecentInvite(r, nowMs));
+	invites.push({ nonce, createdAt, expiresAt, code, ...(note ? { note } : {}) });
 	saveInvites(dataDir, invites.slice(-100));
-	return { code: `${INVITE_PREFIX}${Buffer.from(JSON.stringify(invite), "utf8").toString("base64url")}`, invite };
+	return { code, invite };
 }
 
 export function extractInviteCode(raw: string): string | null {
@@ -704,7 +723,9 @@ export function receiveInviteAccept(
 	if (idx >= 0 && contacts[idx]!.status === "blocked") throw new NetContactError("차단된 사용자의 요청이에요", 403);
 	onVerified?.(from.userId);
 	record.usedBy = from.userId;
-	saveInvites(dataDir, invites.filter(i => !isInviteExpired(i.expiresAt, nowMs)));
+	record.usedByName = from.displayName;
+	record.usedAt = new Date(nowMs).toISOString();
+	saveInvites(dataDir, invites.filter(i => keepRecentInvite(i, nowMs)).slice(-100));
 	return upsertInviteContact(dataDir, contacts, idx, me, from, "pending_in", new Date(nowMs).toISOString());
 }
 
@@ -741,32 +762,16 @@ export function updateContactPolicy(dataDir: string, userId: string, patch: Part
 	}));
 }
 
-export function updateContactEndpoints(
-	dataDir: string,
-	userId: string,
-	endpoints: NetEndpoints,
-	opts?: SafeOriginOpts & { endpointsUpdatedAt?: string },
-): NetContact {
+export function updateContactEndpoints(dataDir: string, userId: string, endpoints: NetEndpoints, opts?: SafeOriginOpts & { endpointsUpdatedAt?: string }): NetContact {
 	const hasDirect = endpoints.directUrl !== undefined;
 	const hasRelay = endpoints.relayUrl !== undefined;
 	const directUrl = hasDirect ? normalizeUrl(endpoints.directUrl, "직접 연결 주소", opts) : undefined;
 	const relayUrl = hasRelay ? normalizeUrl(endpoints.relayUrl, "릴레이 주소", opts) : undefined;
 	return mutateContact(dataDir, userId, current => {
 		const next: NetEndpoints = { ...current.endpoints };
-		if (hasDirect) {
-			if (directUrl) next.directUrl = directUrl;
-			else delete next.directUrl;
-		}
-		if (hasRelay) {
-			if (relayUrl) next.relayUrl = relayUrl;
-			else delete next.relayUrl;
-		}
-		return {
-			...current,
-			endpoints: next,
-			...(opts?.endpointsUpdatedAt ? { endpointsUpdatedAt: opts.endpointsUpdatedAt } : {}),
-			updatedAt: new Date().toISOString(),
-		};
+		if (hasDirect) { if (directUrl) next.directUrl = directUrl; else delete next.directUrl; }
+		if (hasRelay) { if (relayUrl) next.relayUrl = relayUrl; else delete next.relayUrl; }
+		return { ...current, endpoints: next, ...(opts?.endpointsUpdatedAt ? { endpointsUpdatedAt: opts.endpointsUpdatedAt } : {}), updatedAt: new Date().toISOString() };
 	});
 }
 
@@ -781,11 +786,7 @@ export function setContactVerified(dataDir: string, userId: string, verified: bo
 }
 
 export function setContactBlocked(dataDir: string, userId: string, blocked: boolean): NetContact {
-	return mutateContact(dataDir, userId, current => ({
-		...current,
-		status: blocked ? "blocked" : "active",
-		updatedAt: new Date().toISOString(),
-	}));
+	return mutateContact(dataDir, userId, current => ({ ...current, status: blocked ? "blocked" : "active", updatedAt: new Date().toISOString() }));
 }
 
 export function removeContact(dataDir: string, userId: string): boolean {

@@ -2,42 +2,17 @@ import { randomUUID } from "node:crypto";
 import { getContact, resolveEffectiveNetSettings, type NetContact } from "./net-contacts.ts";
 import { loadOrCreateIdentity, sealEnvelope, type NetEnvelope } from "./net-crypto.ts";
 import { deliverEnvelope, type DeliveryResult } from "./net-transport.ts";
-import { createSpace, getSpace, patchSpaceState, SpaceError, updateSpace, withSpaceLock } from "./spaces.ts";
+import { createSpace, getSpace, patchSpaceState, removeSpace, SpaceError, updateSpace, withSpaceLock } from "./spaces.ts";
 import { broadcastSpaceChanged, broadcastSpaceState } from "./spaces-refresh.ts";
 import {
-	assertActiveEditor,
-	assertActiveMember,
-	assertHtmlValidAndHashed,
-	buildLocalStateOpClocks,
-	cloneItemClocks,
-	cloneKeyClocks,
-	findSpaceBySharedId,
-	generateSpaceKey,
-	INTERNAL_SPACE_KEYS,
-	isPlainObject,
-	macFieldsForMembersUpdate,
-	macFieldsForSnapshot,
-	macFieldsForStateOp,
-	macFieldsForUiUpdate,
-	macForSpaceOp,
-	mergeSharedStateData,
-	parseMembers,
-	pushActivity,
-	readSpaceSharing,
-	recordSeenOp,
-	sanitizePlainRecord,
-	sanitizeRemovedItems,
-	seedClocksFromData,
-	sha256Hex,
-	stripInternalSpaceKeys,
-	stripInternalStatePatch,
-	summarizeStatePatch,
-	verifySpaceMac,
-	writeSpaceSharing,
-	type KeyClock,
-	type SharedMember,
-	type SpaceRole,
-	type SpaceSharing,
+	assertActiveEditor, assertActiveMember, assertHtmlValidAndHashed, buildLocalStateOpClocks,
+	cloneItemClocks, cloneKeyClocks, findSpaceBySharedId, generateSpaceKey, INTERNAL_SPACE_KEYS,
+	isPlainObject, macFieldsForMembersUpdate, macFieldsForSnapshot, macFieldsForStateOp,
+	macFieldsForUiUpdate, macForSpaceOp, mergeSharedStateData, parseMembers, pushActivity,
+	readSpaceSharing, recordSeenOp, sanitizePlainRecord, sanitizeRemovedItems, seedClocksFromData,
+	sha256Hex, stripInternalSpaceKeys, stripInternalStatePatch, summarizeStatePatch,
+	verifySpaceMac, writeSpaceSharing,
+	type KeyClock, type SharedMember, type SpaceRole, type SpaceSharing,
 } from "./spaces-sync-core.ts";
 
 export { canEditSpace, findSpaceBySharedId, generateSpaceKey, macForSpaceOp, mergeSharedStateData, publicSharingView, readSpaceSharing, sha256Hex, sharedSummaryOf } from "./spaces-sync-core.ts";
@@ -45,7 +20,7 @@ export type { IncomingStateOp, KeyClock, PublicSpaceSharing, SharedMember, Share
 
 export type PreparedSpaceOp = {
 	opId?: string;
-	kind: "space_state_op" | "space_ui_update";
+	kind: "space_state_op" | "space_ui_update" | "space_deleted";
 	members: SharedMember[];
 	selfUserId: string;
 	payload: Record<string, unknown>;
@@ -346,12 +321,28 @@ export function prepareLocalUiChange(
 	return { kind: "space_ui_update", members: [...sharing.members], selfUserId: me.userId, payload, nowMs };
 }
 
+export function prepareSpaceDeleteSync(dataDir: string, spaceId: string, now?: number): PreparedSpaceOp | undefined {
+	const sharing = readSpaceSharing(dataDir, spaceId);
+	if (!sharing || sharing.revoked || sharing.role !== "owner") return undefined;
+	const me = loadOrCreateIdentity(dataDir);
+	if (sharing.ownerId !== me.userId) return undefined;
+	const nowMs = now ?? Date.now();
+	return {
+		kind: "space_deleted",
+		members: [...sharing.members],
+		selfUserId: me.userId,
+		payload: { sharedId: sharing.sharedId, keyVersion: sharing.keyVersion, deletedBy: me.userId, deletedAt: new Date(nowMs).toISOString() },
+		nowMs,
+	};
+}
+
 export async function deliverPreparedSpaceOp(
 	dataDir: string,
 	prepared: PreparedSpaceOp,
-): Promise<{ opId?: string; sent: number }> {
+): Promise<{ opId?: string; sent: number; total?: number }> {
 	const sent = await deliverToOtherMembers(dataDir, prepared.members, prepared.selfUserId, prepared.kind, prepared.payload, prepared.nowMs);
-	return { ...(prepared.opId ? { opId: prepared.opId } : {}), sent };
+	const total = prepared.kind === "space_deleted" ? prepared.members.filter(m => m.userId !== prepared.selfUserId).length : undefined;
+	return { ...(prepared.opId ? { opId: prepared.opId } : {}), sent, ...(total !== undefined ? { total } : {}) };
 }
 
 export async function broadcastLocalStateChange(
@@ -738,6 +729,18 @@ function handleSpaceSnapshot(dataDir: string, contact: NetContact, payload: Reco
 	return { ok: true, kind: "space_snapshot", spaceId, keyVersion, rev: nextState.rev };
 }
 
+function handleSpaceDeleted(dataDir: string, contact: NetContact, payload: Record<string, unknown>, broadcast: (ev: unknown) => void): Record<string, unknown> {
+	const sharedId = typeof payload.sharedId === "string" ? payload.sharedId.trim() : "";
+	if (!sharedId) throw new SpaceError("공유 삭제 패킷 형식이 올바르지 않아요", 400);
+	const found = findSpaceBySharedId(dataDir, sharedId);
+	if (!found) return { ok: true, kind: "space_deleted", alreadyRemoved: true };
+	const { spaceId, sharing } = found;
+	if (contact.userId !== sharing.ownerId) throw new SpaceError("스페이스 소유자만 공유 스페이스를 삭제할 수 있어요", 403);
+	if (!removeSpace(dataDir, spaceId)) return { ok: true, kind: "space_deleted", alreadyRemoved: true };
+	broadcastSpaceChanged(broadcast, spaceId, "deleted");
+	return { ok: true, kind: "space_deleted", spaceId, removed: true };
+}
+
 export async function handleInboundSpaceEnvelope(opts: {
 	dataDir: string;
 	contact: NetContact;
@@ -746,7 +749,7 @@ export async function handleInboundSpaceEnvelope(opts: {
 	broadcast: (ev: unknown) => void;
 }): Promise<Record<string, unknown>> {
 	const { dataDir, contact, envelope, payload, broadcast } = opts;
-	if (envelope.kind !== "space_revoked" && !contact.policy.sharedSpaces) {
+	if (envelope.kind !== "space_revoked" && envelope.kind !== "space_deleted" && !contact.policy.sharedSpaces) {
 		throw new SpaceError("이 연락처와의 공유 스페이스 권한이 꺼져 있어요", 403);
 	}
 	const sharedId = typeof payload.sharedId === "string" && payload.sharedId.trim() ? payload.sharedId.trim() : "";
@@ -759,6 +762,7 @@ export async function handleInboundSpaceEnvelope(opts: {
 		if (envelope.kind === "space_ui_update") return handleSpaceUiUpdate(dataDir, contact, payload, broadcast);
 		if (envelope.kind === "space_key_rotate") return { kind: "done", result: handleSpaceKeyRotate(dataDir, contact, payload, broadcast) };
 		if (envelope.kind === "space_revoked") return { kind: "done", result: handleSpaceRevoked(dataDir, contact, payload, broadcast) };
+		if (envelope.kind === "space_deleted") return { kind: "done", result: handleSpaceDeleted(dataDir, contact, payload, broadcast) };
 		if (envelope.kind === "space_members_update") return handleSpaceMembersUpdate(dataDir, contact, payload, broadcast);
 		if (envelope.kind === "space_sync_request") return handleSpaceSyncRequest(dataDir, contact, payload);
 		if (envelope.kind === "space_snapshot") return { kind: "done", result: handleSpaceSnapshot(dataDir, contact, payload, broadcast) };

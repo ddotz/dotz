@@ -474,3 +474,45 @@ function setHideUnread(on) {
   if (typeof current !== "undefined" && current === "settings" && typeof renderSettings === "function") renderSettings();
 }
 applyHideUnread();
+const PENDING_INVITE_KEY = "dotz_pending_invite";
+function extractInviteToken(raw) {
+  if (typeof raw !== "string") return "";
+  let cur = raw.trim();
+  for (let i = 0; i < 3 && cur; i++) {
+    const m = /dotz-invite:v1:[A-Za-z0-9_-]+/.exec(cur);
+    if (m) return m[0];
+    try {
+      const dec = decodeURIComponent(cur);
+      if (dec === cur) break;
+      cur = dec;
+    } catch (err) { void err; break; }
+  }
+  return "";
+}
+function capturePendingInvite() {
+  try {
+    const sp = new URLSearchParams(location.search);
+    const fromQuery = sp.get("invite") || "";
+    const h = location.hash.slice(1);
+    const fromHash = h.startsWith("connect=") ? h.slice(8) : h.startsWith("network/connect/") ? h.slice(16) : "";
+    const raw = fromQuery || fromHash;
+    let fallback = "";
+    if (fromHash) { try { fallback = decodeURIComponent(fromHash).trim(); } catch (err) { void err; fallback = fromHash.trim(); } }
+    else if (fromQuery) fallback = fromQuery.trim();
+    const code = extractInviteToken(raw) || fallback;
+    if (code) sessionStorage.setItem(PENDING_INVITE_KEY, code);
+    if (sp.has("invite")) {
+      sp.delete("invite");
+      const qs = sp.toString();
+      history.replaceState(history.state, "", `${location.pathname}${qs ? `?${qs}` : ""}${location.hash}`);
+    }
+  } catch (err) { void err; }
+}
+function takePendingInvite() {
+  try {
+    const v = sessionStorage.getItem(PENDING_INVITE_KEY) || "";
+    if (v) sessionStorage.removeItem(PENDING_INVITE_KEY);
+    return v;
+  } catch (err) { void err; return ""; }
+}
+capturePendingInvite();

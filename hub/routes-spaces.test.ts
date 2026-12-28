@@ -7,6 +7,7 @@ import { AGENT_AUTHOR } from "./agent-author.ts";
 import { chartRoute } from "./chart.ts";
 import { canvasRoute, fileRoute } from "./files.ts";
 import { approveContact, buildInviteAccept, createInvite, parseInviteCode, receiveInviteAccept } from "./net-contacts.ts";
+import { loadOrCreateIdentity } from "./net-crypto.ts";
 import { routeSpaces, routeVisualPreview, type SpaceRouteDeps } from "./routes-spaces.ts";
 import { SPACE_HTML_MAX } from "./spaces.ts";
 import { SPACE_CSP } from "./spaces-serve.ts";
@@ -1027,4 +1028,74 @@ test("onAgentSpaceTouch fires for agent callers including from-report/from-canva
 	expect(canvasRes.status).toBe(201);
 
 	expect(touched).toEqual(["agent-pref-guard", "touch-owner", "touch-owner", "touch-agent", "touch-smart", "touch-report", "touch-canvas"]);
+});
+
+test("DELETE /api/spaces/:id reports best-effort sync for owner shared spaces and omits sync for non-owner copies", async () => {
+	const me = loadOrCreateIdentity(dir);
+	expect((await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({ id: "owner-shared-del", title: "공유 오너 스페이스", archetype: "tracker", state: { items: [] } }),
+	})).status).toBe(201);
+	writeSpaceSharing(dir, {
+		spaceId: "owner-shared-del",
+		sharedId: "sh_owner_del_1",
+		ownerId: me.userId,
+		role: "owner",
+		keyVersion: 1,
+		spaceKey: "k".repeat(32),
+		lamport: 1,
+		members: [
+			{ userId: me.userId, displayName: "Owner", role: "owner", joinedAt: "2026-12-28T00:00:00.000Z" },
+			{ userId: "dotz:offline-peer", displayName: "Offline", role: "editor", joinedAt: "2026-12-28T00:00:00.000Z" },
+		],
+		keyClocks: {},
+		itemClocks: {},
+		seenOps: [],
+		activity: [],
+	});
+
+	const ownerDel = await hit("/api/spaces/owner-shared-del", { method: "DELETE" });
+	expect(ownerDel.status).toBe(200);
+	const ownerDelData = await ownerDel.json();
+	expect(ownerDelData).toMatchObject({
+		ok: true,
+		id: "owner-shared-del",
+		removed: "owner-shared-del",
+		trashId: ownerDelData.removedName,
+		sync: { sent: 0, total: 1 },
+	});
+	expect(events.some(e => e.kind === "space_changed" && e.id === "owner-shared-del" && e.op === "deleted")).toBe(true);
+
+	expect((await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({ id: "editor-copy-del", title: "공유 에디터 사본", archetype: "tracker", state: { items: [] } }),
+	})).status).toBe(201);
+	writeSpaceSharing(dir, {
+		spaceId: "editor-copy-del",
+		sharedId: "sh_editor_del_1",
+		ownerId: "dotz:other-owner",
+		role: "editor",
+		keyVersion: 1,
+		spaceKey: "k".repeat(32),
+		lamport: 1,
+		members: [
+			{ userId: "dotz:other-owner", displayName: "Other", role: "owner", joinedAt: "2026-12-28T00:00:00.000Z" },
+			{ userId: me.userId, displayName: "Editor", role: "editor", joinedAt: "2026-12-28T00:00:00.000Z" },
+		],
+		keyClocks: {},
+		itemClocks: {},
+		seenOps: [],
+		activity: [],
+	});
+
+	const editorDel = await hit("/api/spaces/editor-copy-del", { method: "DELETE" });
+	expect(editorDel.status).toBe(200);
+	const editorDelData = await editorDel.json();
+	expect(editorDelData).toMatchObject({
+		ok: true,
+		id: "editor-copy-del",
+		removed: "editor-copy-del",
+		trashId: editorDelData.removedName,
+	});
+	expect(editorDelData.sync).toBeUndefined();
 });

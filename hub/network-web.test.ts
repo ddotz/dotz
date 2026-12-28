@@ -1,11 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { setQuickTunnelForTest, stopQuickTunnel } from "./net-auto-tunnel.ts";
 import { resolveEffectiveNetSettings, saveNetSettings } from "./net-contacts.ts";
 import { routeNetworkOwner, routeNetworkPublic, type NetworkRouteDeps } from "./routes-network.ts";
+import { createSpace, loadSpaces } from "./spaces.ts";
+import { readSpaceSharing, writeSpaceSharing } from "./spaces-sync-core.ts";
 import { APP_CHUNKS, appAsset, bundle, chunkBundle, indexPage } from "./webapp.ts";
 
 const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
@@ -473,14 +475,26 @@ describe("network UI E2E in headless WebView", () => {
 			const v = new Bun.WebView({ width: 1280, height: 900 });
 			views.push(v);
 			await v.navigate(`${carolBase}/#connect=${encodeURIComponent(bobCode)}`);
-			await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && !!document.querySelector('dialog[open] textarea.fi')`);
+			await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && !!document.querySelector('dialog[open] [data-net-preview="1"]')`);
 
-			const prefilled = await get<{ val: string; hash: string }>(
+			const previewed = await get<{ name: string; note: string; hasRawTa: boolean; priText: string; hash: string }>(
 				v,
-				`return { val: document.querySelector('dialog[open] textarea.fi').value, hash: location.hash };`,
+				`const d = document.querySelector('dialog[open]');
+				return {
+					name: d.querySelector('.net-link-name')?.textContent ?? "",
+					note: d.querySelector('.net-link-note')?.textContent ?? "",
+					hasRawTa: !!d.querySelector('textarea.fi'),
+					priText: d.querySelector('.dact .btn.pri')?.textContent?.trim() ?? "",
+					hash: location.hash,
+				};`,
 			);
-			expect(prefilled.val).toBe(bobCode);
-			expect(prefilled.hash).toBe("#network");
+			expect(previewed).toEqual({
+				name: "Bob",
+				note: "해시 테스트",
+				hasRawTa: false,
+				priText: "바로 연결하기",
+				hash: "#network",
+			});
 
 			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
 			await waitOn(v, `!document.querySelector('dialog[open]')`);
@@ -725,6 +739,228 @@ describe("network UI E2E in headless WebView", () => {
 			await stopQuickTunnel();
 			carolServer.stop(true);
 			rmSync(carolDir, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	test("issued invites management, ?invite= 1-click accept, contact shared spaces UI, and site/invite/index.html", async () => {
+		const daveDir = mkdtempSync(join(tmpdir(), "net-web-dave-"));
+		const daveDeps: NetworkRouteDeps = { dataDir: daveDir, broadcast: () => undefined, defaultName: "Dave" };
+		const siteInviteHtml = readFileSync(join(import.meta.dir, "..", "site", "invite", "index.html"), "utf8");
+		const daveServer = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(req) {
+				const url = new URL(req.url);
+				const p = url.pathname;
+				if (p === "/invite" || p === "/invite/") return new Response(siteInviteHtml, { headers: { "content-type": "text/html; charset=utf-8" } });
+				if (p === "/") return indexPage(req);
+				const asset = appAsset(req, p);
+				if (asset) return asset;
+				if (p === "/api/events") return new Response("event: reset\nid: 1\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+				const pub = await routeNetworkPublic(req, url, daveDeps);
+				if (pub) return pub;
+				const own = await routeNetworkOwner(req, url, daveDeps);
+				if (own) return own;
+				if (p === "/api/spaces" && req.method === "GET") {
+					const items = loadSpaces(daveDir).spaces.map(s => ({ id: s.id, title: s.title, icon: s.icon }));
+					return Response.json({ items, errors: [] });
+				}
+				const shareAdd = /^\/api\/spaces\/([^/]+)\/share$/.exec(p);
+				if (shareAdd && req.method === "POST") {
+					const sid = decodeURIComponent(shareAdd[1]!);
+					const b = (await req.json()) as { contactId: string; role?: string };
+					const me = (await apiJson(daveBase, "/api/network/me")).data.identity;
+					const ct = (await apiJson(daveBase, "/api/network/contacts")).data.items.find((c: any) => c.userId === b.contactId);
+					const cur = readSpaceSharing(daveDir, sid);
+					const role = b.role === "viewer" ? "viewer" : "editor";
+					const baseMembers = cur ? cur.members.filter(m => m.userId !== b.contactId) : [{ userId: me.userId, displayName: me.displayName, role: "owner" as const, joinedAt: new Date().toISOString() }];
+					writeSpaceSharing(daveDir, {
+						spaceId: sid,
+						sharedId: cur?.sharedId ?? `sh_${sid}`,
+						ownerId: cur?.ownerId ?? me.userId,
+						role: "owner",
+						keyVersion: cur?.keyVersion ?? 1,
+						spaceKey: cur?.spaceKey ?? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+						lamport: (cur?.lamport ?? 0) + 1,
+						members: [...baseMembers, { userId: b.contactId, displayName: ct?.displayName ?? "Peer", role, joinedAt: new Date().toISOString() }],
+						keyClocks: {},
+						itemClocks: {},
+						seenOps: [],
+						activity: [],
+					});
+					return Response.json({ ok: true });
+				}
+				const shareRm = /^\/api\/spaces\/([^/]+)\/share\/([^/]+)$/.exec(p);
+				if (shareRm && req.method === "DELETE") {
+					const sid = decodeURIComponent(shareRm[1]!);
+					const uid = decodeURIComponent(shareRm[2]!);
+					const cur = readSpaceSharing(daveDir, sid);
+					if (cur) writeSpaceSharing(daveDir, { ...cur, members: cur.members.filter(m => m.userId !== uid) });
+					return Response.json({ ok: true });
+				}
+				if (p === "/api/state") return Response.json({ name: "dotz", orchestrator: { status: "idle" }, lanes: [], terminals: {}, channels: { work: [] }, discord: {} });
+				if (p === "/api/history") return Response.json({ target: url.searchParams.get("target"), events: [] });
+				if (p === "/api/activity") return Response.json({ items: [], more: false, history: false });
+				if (p === "/api/conversations") return Response.json({ items: [] });
+				if (p === "/api/notices") return Response.json({ unread: 0, items: [] });
+				if (p === "/api/apps") return Response.json({ items: [], errors: [] });
+				return p.startsWith("/api/") ? Response.json({}) : new Response("not found", { status: 404 });
+			},
+		});
+		const daveBase = `http://127.0.0.1:${daveServer.port}`;
+		try {
+			await apiJson(daveBase, "/api/network/me", "PATCH", { displayName: "Dave", directUrl: daveBase });
+			await apiJson(bobBase, "/api/network/me", "PATCH", { displayName: "Bob", directUrl: bobBase });
+			const bobInv = await apiJson(bobBase, "/api/network/invites", "POST", { note: "원클릭 초대 테스트" });
+			expect(bobInv.status).toBe(201);
+			const bobCode = String(bobInv.data.code);
+
+			const v = new Bun.WebView({ width: 1280, height: 900 });
+			views.push(v);
+
+			const protoParam = encodeURIComponent(`web+dotz://connect/${encodeURIComponent(bobCode)}`);
+			await v.navigate(`${daveBase}/?invite=${protoParam}`);
+			await waitOn(v, `current === "network" && APP_CHUNKS_READY.has("network") && NET.loaded && !!document.querySelector('dialog[open] [data-net-preview="1"]')`);
+			const linkState = await get<{ search: string; name: string; note: string; hasTextarea: boolean }>(
+				v,
+				`const d = document.querySelector('dialog[open]');
+				return {
+					search: location.search,
+					name: d.querySelector('.net-link-name')?.textContent ?? "",
+					note: d.querySelector('.net-link-note')?.textContent ?? "",
+					hasTextarea: !!d.querySelector('textarea.fi'),
+				};`,
+			);
+			expect(linkState).toEqual({ search: "", name: "Bob", note: "원클릭 초대 테스트", hasTextarea: false });
+
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]') && NET.tab === "contacts" && NET.contacts.length === 1`);
+
+			const daveId = (await apiJson(daveBase, "/api/network/me")).data.identity.userId as string;
+			const bobId = (await apiJson(bobBase, "/api/network/me")).data.identity.userId as string;
+			await apiJson(bobBase, `/api/network/contacts/${encodeURIComponent(daveId)}/approve`, "POST", {});
+			await apiJson(daveBase, `/api/network/contacts/${encodeURIComponent(bobId)}/approve`, "POST", {});
+
+			const issued = await apiJson(daveBase, "/api/network/invites", "POST", { note: "가족용 초대", ttlHours: 0 });
+			expect(issued.status).toBe(201);
+
+			createSpace(daveDir, { id: "home-buy", title: "신혼집 매수·네고 플레이북", description: "테스트", html: "<!doctype html><html><body>ok</body></html>" });
+			createSpace(daveDir, { id: "trip-plan", title: "도쿄 여행 일정", description: "테스트", html: "<!doctype html><html><body>ok</body></html>" });
+			writeSpaceSharing(daveDir, {
+				spaceId: "home-buy",
+				sharedId: "sh_home_buy",
+				ownerId: daveId,
+				role: "owner",
+				keyVersion: 1,
+				spaceKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+				lamport: 1,
+				members: [
+					{ userId: daveId, displayName: "Dave", role: "owner", joinedAt: new Date().toISOString() },
+					{ userId: bobId, displayName: "Bob", role: "editor", joinedAt: new Date().toISOString() },
+				],
+				keyClocks: {},
+				itemClocks: {},
+				seenOps: [],
+				activity: [],
+			});
+
+			await v.evaluate(`(netLoadAll(true), 0)`);
+			await waitOn(v, `document.querySelectorAll('.net-list-spaces .net-sh-row').length === 1 && document.querySelectorAll('.net-list-invites .net-inv-row').length === 1`);
+
+			const contactsUi = await get<{ sub: string; spaceTitle: string; invNote: string; invStatus: string; docOverflow: boolean }>(
+				v,
+				`return {
+					sub: document.querySelector('.net-list-active .net-crow-sub')?.textContent?.trim() ?? "",
+					spaceTitle: document.querySelector('.net-list-spaces .net-sh-row .hd')?.textContent?.trim() ?? "",
+					invNote: document.querySelector('.net-list-invites .net-inv-row .hd')?.textContent?.trim() ?? "",
+					invStatus: document.querySelector('.net-list-invites .net-inv-row')?.dataset.inviteStatus ?? "",
+					docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				};`,
+			);
+			expect(contactsUi).toEqual({
+				sub: "신혼집 매수·네고 플레이북 공유 중",
+				spaceTitle: "신혼집 매수·네고 플레이북",
+				invNote: "가족용 초대",
+				invStatus: "active",
+				docOverflow: false,
+			});
+
+			await v.evaluate(`(document.querySelector('.net-list-invites [data-net-act="show-issued-qr"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-act="copy-invite-link"]') && !!document.querySelector('dialog[open] .net-qr-wrap svg')`);
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+
+			await v.evaluate(`(document.querySelector('.net-list-invites [data-net-act="revoke-invite"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] .dact .btn.danger')`);
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.danger').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]') && document.querySelectorAll('.net-list-invites .net-inv-row').length === 0`);
+
+			await v.evaluate(`(document.querySelector('.net-list-active [data-net-act="open-policy"]').click(), 0)`);
+			await waitOn(v, `document.querySelectorAll('dialog[open] .net-pol-sp-row').length === 1 && !!document.querySelector('dialog[open] [data-net-act="pol-share-add"]')`);
+
+			await v.evaluate(`(document.querySelector('dialog[open] [data-net-act="pol-share-add"]').click(), 0)`);
+			await waitOn(v, `document.querySelectorAll('dialog[open] .net-pol-sp-row').length === 2`);
+
+			await v.evaluate(`(document.querySelector('dialog[open] .net-pol-sp-row[data-pol-space-id="trip-plan"] [data-net-act="pol-unshare"]').click(), 0)`);
+			await waitOn(v, `document.querySelectorAll('dialog[open] .net-pol-sp-row').length === 1`);
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
+			await waitOn(v, `!document.querySelector('dialog[open]')`);
+
+			const sv = new Bun.WebView({ width: 420, height: 800 });
+			views.push(sv);
+			await sv.navigate(`${daveBase}/invite/#${bobCode}`);
+			await waitOn(sv, `!!window.__dotzInvite && !!document.querySelector('[data-act="open-local"]')`);
+			const siteCheck = await get<{
+				heading: string;
+				note: string;
+				protoHref: string;
+				badJs: string;
+				badData: string;
+				badFile: string;
+				badCred: string;
+				goodLocal: string;
+				goodHttps: string;
+				overflow: boolean;
+			}>(
+				sv,
+				`const api = window.__dotzInvite;
+				return {
+					heading: document.querySelector('h1')?.textContent ?? "",
+					note: document.querySelector('.note')?.textContent ?? "",
+					protoHref: document.querySelector('[data-act="open-proto"]')?.getAttribute('href') ?? "",
+					badJs: api.normalizeAppUrl("javascript:alert(1)"),
+					badData: api.normalizeAppUrl("data:text/html,<script>1</script>"),
+					badFile: api.normalizeAppUrl("file:///etc/passwd"),
+					badCred: api.normalizeAppUrl("https://user:pass@example.com"),
+					goodLocal: api.normalizeAppUrl("http://127.0.0.1:7420/"),
+					goodHttps: api.normalizeAppUrl("https://dotz.example.com/app/"),
+					overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				};`,
+			);
+			expect(siteCheck.heading).toContain("Bob");
+			expect(siteCheck.note).toBe("원클릭 초대 테스트");
+			expect(siteCheck.protoHref).toStartWith("web+dotz://connect/");
+			expect(siteCheck.badJs).toBe("");
+			expect(siteCheck.badData).toBe("");
+			expect(siteCheck.badFile).toBe("");
+			expect(siteCheck.badCred).toBe("");
+			expect(siteCheck.goodLocal).toBe("http://127.0.0.1:7420");
+			expect(siteCheck.goodHttps).toBe("https://dotz.example.com/app");
+			expect(siteCheck.overflow).toBe(false);
+
+			await sv.evaluate(`(() => {
+				const inp = document.querySelector('#dotz-url-in');
+				inp.value = "javascript:alert(1)";
+				document.querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }));
+			})()`);
+			await waitOn(sv, `!document.querySelector('.err').hidden`);
+
+			await sv.evaluate(`(localStorage.setItem("dotz_app_url", "https://dotz.example.com"), 0)`);
+			await sv.navigate(`${daveBase}/invite/?edit=1#${bobCode}`);
+			await waitOn(sv, `document.querySelector('#dotz-url-in')?.value === "https://dotz.example.com"`);
+		} finally {
+			daveServer.stop(true);
+			rmSync(daveDir, { recursive: true, force: true });
 		}
 	}, 30_000);
 });
