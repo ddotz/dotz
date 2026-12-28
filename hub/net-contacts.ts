@@ -6,18 +6,8 @@ import { dirname, join } from "node:path";
 import { writeAtomic } from "./atomic.ts";
 import { cfg } from "./config.ts";
 import {
-	assertValidPublicKeys,
-	canonicalJson,
-	deriveUserId,
-	loadOrCreateIdentity,
-	publicProfile,
-	safetyNumber,
-	signBytes,
-	updateIdentityName,
-	USER_ID_RE,
-	verifyBytes,
-	type NetEndpoints,
-	type NetProfile,
+	assertValidPublicKeys, canonicalJson, deriveUserId, loadOrCreateIdentity, publicProfile,
+	safetyNumber, signBytes, updateIdentityName, USER_ID_RE, verifyBytes, type NetEndpoints, type NetProfile,
 } from "./net-crypto.ts";
 import { cfBase, webBase } from "./weblink.ts";
 
@@ -89,6 +79,7 @@ export type NetSettings = {
 	relayOrigin?: "manual" | "auto";
 	peerRelayUrl?: string;
 	autoTunnel?: boolean;
+	inviteUrlBase?: string;
 };
 
 export type EndpointSource = "manual" | "auto" | "none";
@@ -97,8 +88,10 @@ export type EffectiveNetSettings = {
 	displayName?: string;
 	directUrl?: string;
 	relayUrl?: string;
+	inviteUrlBase?: string;
 	effectiveDirectUrl?: string;
 	effectiveRelayUrl?: string;
+	effectiveInviteUrlBase: string;
 	directSource: EndpointSource;
 	relaySource: EndpointSource;
 	ready: boolean;
@@ -131,7 +124,7 @@ export class NetContactError extends Error {
 }
 
 const INVITE_PREFIX = "dotz-invite:v1:";
-const INVITE_URL_BASE = "https://ddotz.dev/invite/";
+export const DEFAULT_INVITE_URL_BASE = "https://dotz-1fv.pages.dev/invite/";
 const INVITE_RETENTION_MS = 30 * 24 * 3_600_000;
 const INVITE_TOKEN_RE = /dotz-invite:v1:[A-Za-z0-9_-]+/;
 const INVITE_ENCODED_RE = /dotz-invite%3Av1%3A[A-Za-z0-9_-]+/i;
@@ -146,17 +139,11 @@ const PRESET_MAP: Record<RelationPreset, Omit<SharePolicy, "preset" | "preferenc
 	custom: { availability: false, sharedSpaces: false, autoReply: false, meshRelay: false },
 };
 
-function netFile(dataDir: string, name: string): string {
-	return join(dataDir, "network", name);
-}
+const netFile = (dataDir: string, name: string): string => join(dataDir, "network", name);
 
 function loadJsonState<T>(file: string, fallback: T): T {
 	if (!existsSync(file)) return fallback;
-	try {
-		return JSON.parse(readFileSync(file, "utf8")) as T;
-	} catch {
-		return fallback;
-	}
+	try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return fallback; }
 }
 
 function saveJsonState(file: string, data: unknown): void {
@@ -342,6 +329,25 @@ function normalizeUrl(raw: unknown, label: string, opts?: SafeOriginOpts): strin
 	return assertSafeRemoteOrigin(raw, { ...opts, label });
 }
 
+export function normalizeInviteUrlBase(raw: unknown): string | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== "string") throw new NetContactError("초대 링크 주소 형식이 올바르지 않아요", 400);
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (/[\u0000-\u001f\u007f]/.test(trimmed)) throw new NetContactError("초대 링크 주소에 허용되지 않는 문자가 있어요", 400);
+	let parsed: URL;
+	try { parsed = new URL(trimmed); } catch { throw new NetContactError("초대 링크 주소가 올바르지 않아요", 400); }
+	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new NetContactError("초대 링크 주소는 http 또는 https 주소여야 해요", 400);
+	if (parsed.username || parsed.password) throw new NetContactError("초대 링크 주소에 인증 정보를 포함할 수 없어요", 400);
+	const path = !parsed.search && !parsed.pathname.endsWith("/") ? `${parsed.pathname}/` : parsed.pathname;
+	return `${parsed.origin}${path}${parsed.search}`;
+}
+
+function tryNormalizeInviteUrlBase(raw: string | undefined): string | undefined {
+	if (!raw || !raw.trim()) return undefined;
+	try { return normalizeInviteUrlBase(raw); } catch { return undefined; }
+}
+
 function sanitizeEndpoints(endpoints?: NetEndpoints, opts?: SafeOriginOpts): NetEndpoints {
 	const out: NetEndpoints = {};
 	const directUrl = normalizeUrl(endpoints?.directUrl, "직접 연결 주소", opts);
@@ -477,21 +483,22 @@ export function resolveEffectiveNetSettings(dataDir: string, opts?: AutoDirectOp
 	const savedRelay = settings.relayUrl;
 	const effectiveRelayUrl = savedRelay ?? settings.peerRelayUrl;
 	const relaySource: EndpointSource = savedRelay ? (settings.relayOrigin === "auto" ? "auto" : "manual") : settings.peerRelayUrl ? "auto" : "none";
+	const effectiveInviteUrlBase = tryNormalizeInviteUrlBase(settings.inviteUrlBase) ?? tryNormalizeInviteUrlBase(process.env.DOTZ_INVITE_URL_BASE) ?? DEFAULT_INVITE_URL_BASE;
 	return {
 		displayName: settings.displayName,
 		directUrl: settings.directUrl,
 		relayUrl: settings.relayUrl,
+		inviteUrlBase: settings.inviteUrlBase,
 		effectiveDirectUrl,
 		effectiveRelayUrl,
+		effectiveInviteUrlBase,
 		directSource,
 		relaySource,
 		ready: Boolean(effectiveDirectUrl || effectiveRelayUrl),
 	};
 }
 
-export function loadNetSettings(dataDir: string): NetSettings {
-	return loadJsonState<NetSettings>(netFile(dataDir, "settings.json"), {});
-}
+export const loadNetSettings = (dataDir: string): NetSettings => loadJsonState<NetSettings>(netFile(dataDir, "settings.json"), {});
 
 export function saveNetSettings(dataDir: string, patch: NetSettings): NetSettings {
 	const next: NetSettings = { ...loadNetSettings(dataDir) };
@@ -521,6 +528,11 @@ export function saveNetSettings(dataDir: string, patch: NetSettings): NetSetting
 		if (patch.autoTunnel) next.autoTunnel = true;
 		else delete next.autoTunnel;
 	}
+	if (patch.inviteUrlBase !== undefined) {
+		const normalized = normalizeInviteUrlBase(patch.inviteUrlBase);
+		if (normalized) next.inviteUrlBase = normalized;
+		else delete next.inviteUrlBase;
+	}
 	saveJsonState(netFile(dataDir, "settings.json"), next);
 	return next;
 }
@@ -530,13 +542,9 @@ export function listContacts(dataDir: string): NetContact[] {
 	return Array.isArray(list) ? list : [];
 }
 
-function saveContacts(dataDir: string, items: NetContact[]): void {
-	saveJsonState(netFile(dataDir, "contacts.json"), items);
-}
+const saveContacts = (dataDir: string, items: NetContact[]): void => saveJsonState(netFile(dataDir, "contacts.json"), items);
 
-export function getContact(dataDir: string, userId: string): NetContact | undefined {
-	return listContacts(dataDir).find(c => c.userId === userId);
-}
+export const getContact = (dataDir: string, userId: string): NetContact | undefined => listContacts(dataDir).find(c => c.userId === userId);
 
 function mutateContact(dataDir: string, userId: string, updater: (current: NetContact) => NetContact): NetContact {
 	const contacts = listContacts(dataDir);
@@ -553,12 +561,11 @@ export function listInvites(dataDir: string): NetInviteRecord[] {
 	return Array.isArray(list) ? list : [];
 }
 
-function saveInvites(dataDir: string, items: NetInviteRecord[]): void {
-	saveJsonState(netFile(dataDir, "invites.json"), items);
-}
+const saveInvites = (dataDir: string, items: NetInviteRecord[]): void => saveJsonState(netFile(dataDir, "invites.json"), items);
 
-export function buildInviteUrl(code: string): string {
-	return `${INVITE_URL_BASE}#${code}`;
+export function buildInviteUrl(code: string, base?: string): string {
+	const normalizedBase = tryNormalizeInviteUrlBase(base) ?? tryNormalizeInviteUrlBase(process.env.DOTZ_INVITE_URL_BASE) ?? DEFAULT_INVITE_URL_BASE;
+	return `${normalizedBase}#${code}`;
 }
 
 const isInviteExpired = (expiresAt: string, nowMs: number): boolean => expiresAt !== "" && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs);
@@ -643,15 +650,7 @@ export function parseInviteCode(code: string, now?: number): SignedInvite {
 	return { ...unsigned, sig: obj.sig };
 }
 
-function upsertInviteContact(
-	dataDir: string,
-	contacts: NetContact[],
-	idx: number,
-	me: ReturnType<typeof loadOrCreateIdentity>,
-	profile: NetProfile,
-	defaultStatus: "pending_in" | "pending_out",
-	nowIso: string,
-): NetContact {
+function upsertInviteContact(dataDir: string, contacts: NetContact[], idx: number, me: ReturnType<typeof loadOrCreateIdentity>, profile: NetProfile, defaultStatus: "pending_in" | "pending_out", nowIso: string): NetContact {
 	const existing = idx >= 0 ? contacts[idx]! : undefined;
 	const sameKeys = Boolean(existing && existing.signPub === profile.signPub && existing.kxPub === profile.kxPub);
 	const contact: NetContact = {
@@ -673,12 +672,7 @@ function upsertInviteContact(
 	return contact;
 }
 
-export function buildInviteAccept(
-	dataDir: string,
-	invite: SignedInvite,
-	endpoints?: NetEndpoints,
-	now?: number,
-): { req: InviteAcceptRequest; contact: NetContact } {
+export function buildInviteAccept(dataDir: string, invite: SignedInvite, endpoints?: NetEndpoints, now?: number): { req: InviteAcceptRequest; contact: NetContact } {
 	const me = loadOrCreateIdentity(dataDir);
 	if (invite.profile.userId === me.userId) throw new NetContactError("자신의 초대 코드는 수락할 수 없어요", 400);
 	const effective = resolveEffectiveNetSettings(dataDir);
@@ -695,13 +689,7 @@ export function buildInviteAccept(
 	return { req, contact: upsertInviteContact(dataDir, contacts, idx, me, invite.profile, "pending_out", new Date(nowMs).toISOString()) };
 }
 
-export function receiveInviteAccept(
-	dataDir: string,
-	req: InviteAcceptRequest,
-	now?: number,
-	maxSkewMs = ACCEPT_MAX_SKEW_MS,
-	onVerified?: (senderUserId: string) => void,
-): NetContact {
+export function receiveInviteAccept(dataDir: string, req: InviteAcceptRequest, now?: number, maxSkewMs = ACCEPT_MAX_SKEW_MS, onVerified?: (senderUserId: string) => void): NetContact {
 	if (!req || req.v !== 1 || typeof req.nonce !== "string" || !req.nonce || typeof req.sentAt !== "number" || !Number.isFinite(req.sentAt) || typeof req.sig !== "string") {
 		throw new NetContactError("초대 수락 요청 형식이 올바르지 않아요", 400);
 	}

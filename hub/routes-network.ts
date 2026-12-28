@@ -572,13 +572,14 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 	if (p === "/api/network/invites" && req.method === "GET") {
 		const nowMs = Date.now();
 		const who = loadOrCreateIdentity(deps.dataDir, deps.defaultName).displayName || "dotz";
+		const inviteUrlBase = resolveEffectiveNetSettings(deps.dataDir).effectiveInviteUrlBase;
 		const items = [...listInvites(deps.dataDir)]
 			.reverse()
 			.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
 			.map(r => {
 				const status = inviteStatus(r, nowMs);
 				const code = r.code || "";
-				const inviteUrl = code ? buildInviteUrl(code) : "";
+				const inviteUrl = code ? buildInviteUrl(code, inviteUrlBase) : "";
 				const shareText = inviteUrl ? buildInviteShareText(who, inviteUrl, r.note) : "";
 				let qrSvg: string | undefined;
 				if (status === "active" && inviteUrl) { try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; } }
@@ -590,7 +591,7 @@ async function handleOwnerInviteRoute(req: Request, p: string, deps: NetworkRout
 		if (deps.isAgent) return ownerOnlyResponse();
 		const b = await body(req);
 		const created = createInvite(deps.dataDir, { ttlHours: typeof b.ttlHours === "number" ? b.ttlHours : undefined, note: typeof b.note === "string" ? b.note : undefined, directUrl: typeof b.directUrl === "string" ? b.directUrl : undefined, relayUrl: typeof b.relayUrl === "string" ? b.relayUrl : undefined });
-		const inviteUrl = buildInviteUrl(created.code);
+		const inviteUrl = buildInviteUrl(created.code, resolveEffectiveNetSettings(deps.dataDir).effectiveInviteUrlBase);
 		const shareText = buildInviteShareText(created.invite.profile.displayName || "dotz", inviteUrl, created.invite.note);
 		let qrSvg: string | undefined;
 		try { qrSvg = renderQrSvg(inviteUrl); } catch (err) { void err; }
@@ -672,7 +673,7 @@ export async function routeNetworkOwner(
 			if (deps.isAgent) return ownerOnlyResponse();
 			const b = await body(req);
 			const peerRelayPatch = b.peerRelayUrl !== undefined ? { peerRelayUrl: b.peerRelayUrl } : b.relayUrl === "" ? { peerRelayUrl: "" } : {};
-			saveNetSettings(deps.dataDir, { displayName: b.displayName, directUrl: b.directUrl, relayUrl: b.relayUrl, ...peerRelayPatch, ...(typeof b.autoTunnel === "boolean" ? { autoTunnel: b.autoTunnel } : {}) });
+			saveNetSettings(deps.dataDir, { displayName: b.displayName, directUrl: b.directUrl, relayUrl: b.relayUrl, inviteUrlBase: b.inviteUrlBase, ...peerRelayPatch, ...(typeof b.autoTunnel === "boolean" ? { autoTunnel: b.autoTunnel } : {}) });
 			const snap = buildSettingsSnapshot(deps.dataDir, deps.defaultName, undefined, deps.relayProvisioner?.status);
 			const readiness = diagnoseNetworkReadiness({ effectiveDirectUrl: snap.effective.effectiveDirectUrl, effectiveRelayUrl: snap.effective.effectiveRelayUrl, directSource: snap.effective.directSource, meshHelperCount: countMeshHelpers(deps.dataDir) });
 			if (b.relayUrl !== undefined || b.peerRelayUrl !== undefined) deps.onRelayChanged?.();

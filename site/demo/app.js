@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "dc7296cdfc1b";
+const WEB_BUILD = "7cf3ee2d0ff2";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -499,6 +499,48 @@ function setHideUnread(on) {
   if (typeof current !== "undefined" && current === "settings" && typeof renderSettings === "function") renderSettings();
 }
 applyHideUnread();
+const PENDING_INVITE_KEY = "dotz_pending_invite";
+function extractInviteToken(raw) {
+  if (typeof raw !== "string") return "";
+  let cur = raw.trim();
+  for (let i = 0; i < 3 && cur; i++) {
+    const m = /dotz-invite:v1:[A-Za-z0-9_-]+/.exec(cur);
+    if (m) return m[0];
+    try {
+      const dec = decodeURIComponent(cur);
+      if (dec === cur) break;
+      cur = dec;
+    } catch (err) { void err; break; }
+  }
+  return "";
+}
+function capturePendingInvite() {
+  try {
+    const sp = new URLSearchParams(location.search);
+    const fromQuery = sp.get("invite") || "";
+    const h = location.hash.slice(1);
+    const fromHash = h.startsWith("connect=") ? h.slice(8) : h.startsWith("network/connect/") ? h.slice(16) : "";
+    const raw = fromQuery || fromHash;
+    let fallback = "";
+    if (fromHash) { try { fallback = decodeURIComponent(fromHash).trim(); } catch (err) { void err; fallback = fromHash.trim(); } }
+    else if (fromQuery) fallback = fromQuery.trim();
+    const code = extractInviteToken(raw) || fallback;
+    if (code) sessionStorage.setItem(PENDING_INVITE_KEY, code);
+    if (sp.has("invite")) {
+      sp.delete("invite");
+      const qs = sp.toString();
+      history.replaceState(history.state, "", `${location.pathname}${qs ? `?${qs}` : ""}${location.hash}`);
+    }
+  } catch (err) { void err; }
+}
+function takePendingInvite() {
+  try {
+    const v = sessionStorage.getItem(PENDING_INVITE_KEY) || "";
+    if (v) sessionStorage.removeItem(PENDING_INVITE_KEY);
+    return v;
+  } catch (err) { void err; return ""; }
+}
+capturePendingInvite();
 
 // web.access = "cloudflare": the gateway answers an unpaired browser with 403 and X-Dotz-Pair (hub/devices.ts); the app then goes to the pairing page.
 const pairGate = (status, pair) => {
@@ -28006,32 +28048,104 @@ function netRelayAdvNode(opts) {
 
 function netInviteResultNode(r) {
   const name = (NET.me && NET.me.displayName) || "dotz";
-  const shareText = I18N_LANG === "ko" && r.shareText ? r.shareText : TX("network.invite.share_msg", { name, code: r.code });
+  const inviteUrl = r.inviteUrl || (r.code ? `https://ddotz.dev/invite/#${r.code}` : "");
+  const shareText = I18N_LANG === "ko" && r.shareText ? r.shareText : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
   const qrEl = netParseQrSvg(r.qrSvg);
-  const rawDetails = el(
-    "details",
-    { class: "net-inv-raw" },
+  const rawDetails = el("details", { class: "net-inv-raw" },
     el("summary", { class: "sup", text: TX("network.invite.raw_code") }),
-    el(
-      "div",
-      { class: "col" },
+    el("div", { class: "col" },
       el("code", { class: "net-code", text: r.code }),
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-code", text: TX("network.invite.copy_code"), onclick: () => netCopy(r.code) })),
-    ),
-  );
-  return el(
-    "div",
-    { class: "col net-inv-card" },
-    el(
-      "div",
-      { class: "heads" },
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-code", text: TX("network.invite.copy_code"), onclick: () => netCopy(r.code) }))));
+  return el("div", { class: "col net-inv-card" },
+    el("div", { class: "heads" },
       el("span", { class: "hd", text: TX("network.invite.card_summary", { name }) }),
-      el("span", { class: "sup", text: r.invite.expiresAt ? TX("network.invite.expires", { at: kstStamp(r.invite.expiresAt) }) : TX("network.invite.expires_never") }),
-    ),
+      el("span", { class: "sup", text: r.invite && r.invite.expiresAt ? TX("network.invite.expires", { at: kstStamp(r.invite.expiresAt) }) : TX("network.invite.expires_never") })),
     qrEl ? el("div", { class: "net-qr-wrap" }, qrEl, el("span", { class: "sup", text: TX("network.invite.qr_hint") })) : null,
-    el("div", { class: "row net-inv-meta" }, el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) })),
-    rawDetails,
-  );
+    el("div", { class: "row net-inv-meta" },
+      el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-link", text: TX("network.invite.copy_link"), onclick: () => netCopy(inviteUrl || shareText) }),
+      el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) })),
+    rawDetails);
+}
+
+function netInviteConnLabel(inv) {
+  if (inv.hasDirect && inv.hasRelay) return TX("network.invite.conn_direct_relay");
+  if (inv.hasDirect) return TX("network.invite.conn_direct");
+  if (inv.hasRelay) return TX("network.invite.conn_relay");
+  return TX("network.invite.conn_none");
+}
+
+function netInvitePreviewNode(r) {
+  const inv = r.invite || {};
+  const statusTag = r.isSelf
+    ? el("span", { class: "tag warn", text: TX("network.invite.preview_self") })
+    : r.existingStatus === "active"
+      ? el("span", { class: "tag ok", text: TX("network.invite.preview_already") })
+      : r.existingStatus === "blocked"
+        ? el("span", { class: "tag err", text: TX("network.invite.preview_blocked") })
+        : null;
+  return el("div", { class: "col net-link-card", "data-net-preview": "1" },
+    el("div", { class: "row net-link-head" },
+      kkAvatar(inv.displayName || "dotz", "net-av"),
+      el("div", { class: "tx" },
+        el("div", { class: "hd net-link-name", text: inv.displayName || "dotz" }),
+        el("div", { class: "sup", text: netInviteConnLabel(inv) }))),
+    inv.note ? el("div", { class: "net-link-note", text: inv.note }) : null,
+    el("div", { class: "sup", text: inv.expiresAt ? TX("network.invite.expires", { at: kstStamp(inv.expiresAt) }) : TX("network.invite.expires_never") }),
+    statusTag ? el("div", { class: "heads" }, statusTag) : null);
+}
+
+function netSpaceRoleLabel(role) {
+  return role === "viewer" ? TX("network.spaces.role_viewer") : TX("network.spaces.role_editor");
+}
+
+function netSharedSpacesForContact(userId) {
+  return (NET.sharedSpaces || []).filter(sp => (sp.members || []).some(m => m.userId === userId) || sp.ownerId === userId);
+}
+
+function netContactSpacesSummary(c) {
+  const shared = netSharedSpacesForContact(c.userId);
+  if (!shared.length) return TX("network.contact.spaces_none");
+  if (shared.length === 1) return TX("network.contact.spaces_one", { title: shared[0].title });
+  return TX("network.contact.spaces_many", { title: shared[0].title, n: shared.length - 1 });
+}
+
+function netPolicySpacesNodes(opts) {
+  const { contact, allSpaces, onRole, onOpen, onUnshare, onAdd } = opts;
+  const shared = netSharedSpacesForContact(contact.userId);
+  const sharedIds = new Set(shared.map(s => s.spaceId));
+  const nodes = [el("div", { class: "sec net-pol-sec", text: TX("network.spaces.section_title") })];
+  if (!shared.length) {
+    nodes.push(el("div", { class: "sup", text: TX("network.contact.spaces_none") }));
+  } else {
+    nodes.push(el("div", { class: "list net-pol-sp-list" }, ...shared.map(sp => {
+      const isOwner = sp.role === "owner" && !sp.revoked;
+      const member = (sp.members || []).find(m => m.userId === contact.userId);
+      const role = isOwner ? (member && member.role === "viewer" ? "viewer" : "editor") : sp.role;
+      const badge = sp.revoked ? el("span", { class: "tag err", text: TX("network.spaces.revoked") })
+        : isOwner ? el("span", { class: "tag", text: netSpaceRoleLabel(role) })
+        : el("span", { class: "tag pri", text: `${TX("network.spaces.shared_with_me")} · ${netSpaceRoleLabel(role)}` });
+      return el("div", { class: "li net-pol-sp-row", "data-pol-space-id": sp.spaceId },
+        el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd", text: sp.title }), badge)),
+        liEnd(
+          isOwner ? rowToggle({ label: TX("network.spaces.role_label"), opts: [["editor", TX("network.spaces.role_editor")], ["viewer", TX("network.spaces.role_viewer")]], value: role, onPick: (nr, btn) => onRole(sp, nr, btn) }) : null,
+          el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "pol-open-space", text: TX("network.spaces.open"), onclick: () => onOpen(sp) }),
+          isOwner ? el("button", { type: "button", class: "btn text inrow err-t", "data-net-act": "pol-unshare", text: TX("network.spaces.unshare"), onclick: ev => onUnshare(sp, ev.currentTarget) }) : null));
+    })));
+  }
+  const nonOwned = new Set((NET.sharedSpaces || []).filter(s => s.role !== "owner").map(s => s.spaceId));
+  const addable = contact.status === "active" ? allSpaces.filter(s => s && s.id && !sharedIds.has(s.id) && !nonOwned.has(s.id)) : [];
+  if (addable.length) {
+    let pickedId = addable[0].id;
+    let pickedRole = "editor";
+    const spBtn = selectButton({ label: TX("network.spaces.add_label"), items: addable.map(s => ({ value: s.id, label: s.title || s.id })), value: pickedId, onPick: v => { pickedId = v; } });
+    spBtn.classList.add("net-pol-sel");
+    spBtn.setAttribute("data-net-pol-space", "1");
+    const roleBtn = selectButton({ label: TX("network.spaces.role_label"), items: [{ value: "editor", label: TX("network.spaces.role_editor") }, { value: "viewer", label: TX("network.spaces.role_viewer") }], value: pickedRole, onPick: v => { pickedRole = v; } });
+    roleBtn.classList.add("net-pol-role");
+    roleBtn.setAttribute("data-net-pol-role", "1");
+    nodes.push(el("div", { class: "row net-pol-add-row" }, spBtn, roleBtn, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "pol-share-add", text: TX("network.spaces.add_btn"), onclick: ev => onAdd(addable.find(s => s.id === pickedId), pickedRole, ev.currentTarget) })));
+  }
+  return nodes;
 }
 
 function netProfileConnCard(opts) {
@@ -28218,102 +28332,80 @@ function netPendingInRow(c) {
 
 function netActiveContactRow(c) {
   const st = netContactStatusMeta(c.status);
-  return el(
-    "div",
-    { class: "li net-crow", "data-contact-id": c.userId },
+  return el("div", { class: "li net-crow", "data-contact-id": c.userId },
     kkAvatar(c.displayName, "net-av"),
-    el(
-      "div",
-      { class: "tx" },
-      el(
-        "div",
-        { class: "heads" },
+    el("div", { class: "tx" },
+      el("div", { class: "heads" },
         el("span", { class: `dot ${st.dot}`, "aria-hidden": "true" }),
         el("span", { class: "hd", text: c.displayName }),
-        c.verified ? el("span", { class: "tag ok", text: TX("network.safety.verified_badge") }) : null,
-      ),
-    ),
+        c.verified ? el("span", { class: "tag ok", text: TX("network.safety.verified_badge") }) : null),
+      el("div", { class: "sup net-crow-sub", text: netContactSpacesSummary(c) })),
     liEnd(
-      el("button", {
-        type: "button",
-        class: "btn tonal inrow",
-        "data-net-act": "start-chat",
-        text: TX("network.action.start_chat"),
-        onclick: () => netStartThreadDialog(c),
-      }),
-      el("button", {
-        type: "button",
-        class: "btn text inrow",
-        "data-net-act": "open-policy",
-        text: TX("network.action.policy"),
-        onclick: () => netPolicyDialog(c),
-      }),
-    ),
-  );
+      el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "start-chat", text: TX("network.action.start_chat"), onclick: () => netStartThreadDialog(c) }),
+      el("button", { type: "button", class: "btn text inrow", "data-net-act": "open-policy", text: TX("network.action.policy"), onclick: () => netPolicyDialog(c) })));
+}
+
+function netSharedSpaceRow(sp) {
+  const isOwner = sp.role === "owner";
+  const myId = NET.me && NET.me.userId;
+  const others = (sp.members || []).filter(m => m.userId !== myId);
+  const memberSummary = others.length ? others.map(m => `${m.displayName} (${netSpaceRoleLabel(m.role)})`).join(" · ") : TX("network.spaces.no_members");
+  const statusTag = sp.revoked ? el("span", { class: "tag err", text: TX("network.spaces.revoked") })
+    : isOwner ? el("span", { class: "tag pri", text: TX("network.spaces.owned_by_me") })
+    : el("span", { class: "tag", text: `${TX("network.spaces.shared_with_me")} · ${netSpaceRoleLabel(sp.role)}` });
+  return el("div", { class: "li net-crow net-sh-row", "data-shared-space-id": sp.spaceId },
+    el("div", { class: "tx" },
+      el("div", { class: "heads" }, el("span", { class: "hd", text: sp.title }), statusTag),
+      el("div", { class: "sup net-crow-sub", text: memberSummary })),
+    liEnd(
+      el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "open-space", text: TX("network.spaces.open"), onclick: () => go("space", sp.spaceId) }),
+      isOwner && !sp.revoked ? el("button", { type: "button", class: "btn text inrow", "data-net-act": "manage-space-share", text: TX("network.spaces.manage"), onclick: () => netOpenSpaceShare(sp) }) : null));
+}
+
+function netIssuedInviteRow(inv) {
+  const isActive = inv.status === "active";
+  const tagCls = isActive ? "tag ok" : inv.status === "used" ? "tag pri" : "tag off";
+  const tagText = isActive ? TX("network.invites.status_active")
+    : inv.status === "used" ? (inv.usedByName ? TX("network.invites.status_used_by", { name: inv.usedByName }) : TX("network.invites.status_used"))
+    : TX("network.invites.status_expired");
+  const expText = inv.expiresAt ? TX("network.invite.expires", { at: kstStamp(inv.expiresAt) }) : TX("network.invite.ttl_never");
+  const metaParts = [inv.createdAt ? kstStamp(inv.createdAt) : "", expText].filter(Boolean).join(" · ");
+  return el("div", { class: "li net-crow net-inv-row", "data-invite-nonce": inv.nonce, "data-invite-status": inv.status },
+    el("div", { class: "tx" },
+      el("div", { class: "heads" }, el("span", { class: "hd", text: inv.note || TX("network.invites.default_note") }), el("span", { class: tagCls, text: tagText })),
+      el("div", { class: "sup net-crow-sub", text: metaParts })),
+    liEnd(
+      isActive && (inv.inviteUrl || inv.code) ? el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "copy-issued-link", text: TX("network.invites.copy_link"), onclick: () => netCopy(inv.inviteUrl || inv.code) }) : null,
+      isActive && inv.code ? el("button", { type: "button", class: "btn text inrow", "data-net-act": "show-issued-qr", text: TX("network.invites.show_qr"), onclick: () => netInviteDetailDialog(inv) }) : null,
+      el("button", { type: "button", class: "btn text inrow err-t", "data-net-act": isActive ? "revoke-invite" : "delete-invite", text: isActive ? TX("network.invites.revoke") : TX("network.invites.delete"), onclick: ev => netRevokeInvite(inv, ev.currentTarget, !isActive) })));
 }
 
 function netOtherContactRow(c) {
   const st = netContactStatusMeta(c.status);
   const isBlocked = c.status === "blocked";
-  return el(
-    "div",
-    { class: "li net-crow", "data-contact-id": c.userId },
+  return el("div", { class: "li net-crow", "data-contact-id": c.userId },
     kkAvatar(c.displayName, "net-av"),
-    el(
-      "div",
-      { class: "tx" },
-      el(
-        "div",
-        { class: "heads" },
-        el("span", { class: `dot ${st.dot}`, "aria-hidden": "true" }),
-        el("span", { class: "hd", text: c.displayName }),
-        el("span", { class: `tag ${st.tag}`, text: st.label }),
-      ),
-    ),
+    el("div", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: `dot ${st.dot}`, "aria-hidden": "true" }), el("span", { class: "hd", text: c.displayName }), el("span", { class: `tag ${st.tag}`, text: st.label }))),
     liEnd(
-      isBlocked
-        ? el("button", {
-            type: "button",
-            class: "btn tonal inrow",
-            text: TX("network.action.unblock"),
-            onclick: ev => netToggleBlock(c, false, ev.currentTarget),
-          })
-        : null,
-      el("button", {
-        type: "button",
-        class: "btn text inrow",
-        text: isBlocked ? TX("network.action.policy") : TX("network.action.remove"),
-        onclick: () => (isBlocked ? netPolicyDialog(c) : netRemoveContact(c)),
-      }),
-    ),
-  );
+      isBlocked ? el("button", { type: "button", class: "btn tonal inrow", text: TX("network.action.unblock"), onclick: ev => netToggleBlock(c, false, ev.currentTarget) }) : null,
+      el("button", { type: "button", class: "btn text inrow", text: isBlocked ? TX("network.action.policy") : TX("network.action.remove"), onclick: () => (isBlocked ? netPolicyDialog(c) : netRemoveContact(c)) })));
 }
 
 function netContactsView() {
   const pendingIn = NET.contacts.filter(c => c.status === "pending_in");
   const active = NET.contacts.filter(c => c.status === "active");
   const others = NET.contacts.filter(c => c.status === "pending_out" || c.status === "blocked");
-  if (!NET.contacts.length) return netOnboardingCard();
+  const sharedSpaces = Array.isArray(NET.sharedSpaces) ? NET.sharedSpaces : [];
+  const invites = Array.isArray(NET.invites) ? NET.invites : [];
+  if (!NET.contacts.length && !sharedSpaces.length && !invites.length) return netOnboardingCard();
 
   const out = el("div", { class: "net-contacts" });
-  if (pendingIn.length) {
-    out.append(
-      el("div", { class: "sec", text: TX("network.contacts.pending_in_title") }),
-      el("div", { class: "list net-list-pending" }, ...pendingIn.map(netPendingInRow)),
-    );
-  }
-  if (active.length) {
-    out.append(
-      el("div", { class: "sec", text: TX("network.contacts.active_title") }),
-      el("div", { class: "list net-list-active" }, ...active.map(netActiveContactRow)),
-    );
-  }
-  if (others.length) {
-    out.append(
-      el("div", { class: "sec", text: TX("network.contacts.other_title") }),
-      el("div", { class: "list net-list-other" }, ...others.map(netOtherContactRow)),
-    );
-  }
+  if (!NET.contacts.length) out.append(netOnboardingCard());
+  if (pendingIn.length) out.append(el("div", { class: "sec", text: TX("network.contacts.pending_in_title") }), el("div", { class: "list net-list-pending" }, ...pendingIn.map(netPendingInRow)));
+  if (active.length) out.append(el("div", { class: "sec", text: TX("network.contacts.active_title") }), el("div", { class: "list net-list-active" }, ...active.map(netActiveContactRow)));
+  if (others.length) out.append(el("div", { class: "sec", text: TX("network.contacts.other_title") }), el("div", { class: "list net-list-other" }, ...others.map(netOtherContactRow)));
+  if (sharedSpaces.length) out.append(el("div", { class: "sec", text: TX("network.spaces.section_title") }), el("div", { class: "list net-list-spaces" }, ...sharedSpaces.map(netSharedSpaceRow)));
+  if (invites.length) out.append(el("div", { class: "sec", text: TX("network.invites.section_title") }), el("div", { class: "list net-list-invites" }, ...invites.map(netIssuedInviteRow)));
   return out;
 }
 
@@ -28646,6 +28738,8 @@ const NET = {
   pendingInvite: "",
   onboardHint: "",
   contacts: [],
+  invites: [],
+  sharedSpaces: [],
   threads: [],
   loaded: false,
   fail: false,
@@ -28751,13 +28845,16 @@ async function netSelectThread(threadId) {
 async function netLoadAll(silent) {
   if (!silent) NET.fail = false;
   try {
-    const [meRes, contactsRes, threadsRes] = await Promise.all([
+    const [meRes, contactsRes, threadsRes, invitesRes] = await Promise.all([
       api("/api/network/me"),
       api("/api/network/contacts"),
       api("/api/network/threads"),
+      api("/api/network/invites").catch(err => { void err; return { items: [] }; }),
     ]);
     netApplyMe(meRes);
     NET.contacts = Array.isArray(contactsRes.items) ? contactsRes.items : [];
+    NET.sharedSpaces = Array.isArray(contactsRes.sharedSpaces) ? contactsRes.sharedSpaces : [];
+    NET.invites = Array.isArray(invitesRes && invitesRes.items) ? invitesRes.items : [];
     const prevById = new Map(NET.threads.map(t => [t.id, t]));
     const incoming = Array.isArray(threadsRes.items) ? threadsRes.items : [];
     NET.threads = incoming.map(t => {
@@ -28928,21 +29025,85 @@ function netInviteCreateDialog() {
             resultBox.hidden = false;
             clear(resultBox).append(netInviteResultNode(r));
             if (dialogHandle) dialogHandle.setActions(buildActions());
+            netLoadAll(true);
           });
         },
       },
     ];
   }
 
-  const body = el(
-    "div",
-    { class: "col" },
+  const body = el("div", { class: "col" },
     el("div", { class: "tf" }, el("label", { text: TX("network.invite.note_label") }), noteInput),
     el("div", { class: "tf" }, el("span", { class: "lb", text: TX("network.invite.ttl_label") }), ttlRow),
-    hintSlot,
-    resultBox,
-  );
+    hintSlot, resultBox);
   dialogHandle = dialog({ classic: true, title: TX("network.invite.create_title"), body, actions: buildActions() });
+}
+
+function netInviteDetailDialog(inv) {
+  const body = el("div", { class: "net-inv-out" }, netInviteResultNode({
+    code: inv.code, inviteUrl: inv.inviteUrl, shareText: inv.shareText, qrSvg: inv.qrSvg,
+    invite: { expiresAt: inv.expiresAt || "", note: inv.note || "" },
+  }));
+  dialog({ classic: true, title: TX("network.invites.detail_title"), body, actions: [{ label: TX("common.close"), kind: "pri", onclick: c => c() }] });
+}
+
+async function netRevokeInvite(inv, btn, skipConfirm) {
+  if (!skipConfirm) {
+    const ok = await ask(TX("network.invites.revoke_title"), TX("network.invites.revoke_body"), TX("network.invites.revoke"), true);
+    if (!ok) return;
+  }
+  await busy(btn, async () => {
+    await api(`/api/network/invites/${enc(inv.nonce)}`, "DELETE");
+    NET.invites = NET.invites.filter(i => i.nonce !== inv.nonce);
+    toast(skipConfirm ? TX("network.invites.deleted_toast") : TX("network.invites.revoked_toast"));
+    if (current === "network") netRender();
+  });
+}
+
+function netInviteLinkDialog(code) {
+  const box = el("div", { class: "col net-link-box" }, emptyNode(TX("common.loading"), null, { compact: true }));
+  const h = dialog({ classic: true, title: TX("network.invite.link_title"), body: box, actions: [{ label: TX("common.close"), onclick: c => c() }] });
+  api("/api/network/invites/preview", "POST", { code }).then(r => {
+    clear(box).append(netInvitePreviewNode(r));
+    const blocked = r.isSelf || r.existingStatus === "active" || r.existingStatus === "blocked";
+    h.setActions(blocked
+      ? [{ label: TX("common.close"), kind: "pri", onclick: c => c() }]
+      : [
+          { label: TX("common.cancel"), onclick: c => c() },
+          {
+            label: TX("network.invite.connect_now"),
+            kind: "pri",
+            onclick: async (close, btn) => {
+              await busy(btn, async () => {
+                const acc = await api("/api/network/invites/accept", "POST", { code });
+                if (acc && acc.contact) netUpsertContact(acc.contact);
+                NET.tab = "contacts";
+                close();
+                netDeliveryToast(acc, TX("network.invite.accepted"));
+                if (current === "network") netRender();
+                netLoadAll(true);
+              });
+            },
+          },
+        ]);
+  }).catch(err => {
+    clear(box).append(
+      el("div", { class: "col net-link-card" },
+        el("span", { class: "tag err", text: TX("network.invite.preview_invalid") }),
+        err && err.message ? el("div", { class: "sup", text: err.message }) : null),
+    );
+    h.setActions([
+      { label: TX("common.close"), onclick: c => c() },
+      { label: TX("network.invite.paste_manual"), kind: "pri", onclick: close => { close(); netInviteAcceptDialog(); } },
+    ]);
+  });
+}
+
+async function netOpenSpaceShare(sp) {
+  try {
+    if (typeof spShareDialog !== "function") await loadChunk("spaces");
+    if (typeof spShareDialog === "function") spShareDialog({ id: sp.spaceId, title: sp.title });
+  } catch (e) { toast(e.message, true); }
 }
 
 function netInviteAcceptDialog(prefillCode) {
@@ -29021,49 +29182,29 @@ function netProfileDialog(openAdvanced) {
   }
   paintStatus();
 
-  const idRow = el(
-    "div",
-    { class: "row net-id-row" },
+  const idRow = el("div", { class: "row net-id-row" },
     el("code", { class: "net-code-sm", text: me.userId || "" }),
-    me.userId ? el("button", { type: "button", class: "btn text sm", text: TX("network.action.copy"), onclick: () => netCopy(me.userId) }) : null,
-  );
-  const advDetails = el(
-    "details",
-    { class: "net-adv", ...(openAdvanced ? { open: true } : {}) },
+    me.userId ? el("button", { type: "button", class: "btn text sm", text: TX("network.action.copy"), onclick: () => netCopy(me.userId) }) : null);
+  const advDetails = el("details", { class: "net-adv", ...(openAdvanced ? { open: true } : {}) },
     el("summary", { class: "sup", text: TX("network.profile.advanced") }),
-    el(
-      "div",
-      { class: "col" },
+    el("div", { class: "col" },
       el("div", { class: "sup", text: TX("network.profile.advanced_desc") }),
       el("div", { class: "tf" }, el("span", { class: "lb", text: TX("network.profile.user_id") }), idRow),
-      advConnSlot,
-      relayAdvSlot,
+      advConnSlot, relayAdvSlot,
       el("div", { class: "tf" }, el("label", { text: TX("network.profile.direct_url") }), directIn),
-      el("div", { class: "tf" }, el("label", { text: TX("network.profile.relay_url") }), relayIn),
-    ),
-  );
-  const body = el(
-    "div",
-    { class: "col" },
-    el("div", { class: "tf" }, el("label", { text: TX("network.profile.name") }), nameIn),
-    statusSlot,
-    advDetails,
-  );
+      el("div", { class: "tf" }, el("label", { text: TX("network.profile.relay_url") }), relayIn)));
   dialog({
     classic: true,
     title: TX("network.profile.title"),
-    body,
+    body: el("div", { class: "col" }, el("div", { class: "tf" }, el("label", { text: TX("network.profile.name") }), nameIn), statusSlot, advDetails),
     actions: [
       { label: TX("common.cancel"), onclick: c => c() },
       {
-        label: TX("common.save"),
-        kind: "pri",
+        label: TX("common.save"), kind: "pri",
         onclick: async (close, btn) => {
           await busy(btn, async () => {
             const r = await api("/api/network/me", "PATCH", { displayName: nameIn.value.trim(), directUrl: directIn.value.trim(), relayUrl: relayIn.value.trim() });
-            netApplyMe(r);
-            close();
-            toast(TX("network.profile.saved"));
+            netApplyMe(r); close(); toast(TX("network.profile.saved"));
             if (current === "network") netRender();
           });
         },
@@ -29126,7 +29267,10 @@ async function netRemoveContact(contact) {
 function netPolicyDialog(contact) {
   const st = { ...contact.policy };
   let verified = !!contact.verified;
+  let allSpaces = [];
+  let closeRef = () => {};
   const presets = ["family", "friend", "colleague", "custom"];
+  const spacesSlot = el("div", { class: "col net-pol-spaces" });
   const presetRow = el("div", { class: "chips net-dlg-chips", role: "radiogroup", "aria-label": TX("network.preset.label") });
   const coreList = el("div", { class: "list" });
   const extraList = el("div", { class: "list" });
@@ -29134,119 +29278,83 @@ function netPolicyDialog(contact) {
   const verifySlot = el("div", { class: "row net-verify-row" });
   const notesArea = el("textarea", { class: "fi net-ta", rows: "2", placeholder: TX("network.scope.custom_notes_ph") });
   notesArea.value = st.customNotes || "";
+  const coreFields = [["sharedSpaces", TX("network.scope.shared_spaces"), TX("network.scope.shared_spaces_desc")], ["availability", TX("network.scope.availability"), TX("network.scope.availability_desc")], ["autoReply", TX("network.scope.auto_reply"), TX("network.scope.auto_reply_desc")]];
+  const extraFields = [["preferences", TX("network.scope.preferences"), TX("network.scope.preferences_desc")], ["askBeforeCommit", TX("network.scope.ask_before_commit"), TX("network.scope.ask_before_commit_desc")], ["meshRelay", TX("network.scope.mesh_relay"), TX("network.scope.mesh_relay_desc")]];
 
-  const coreFields = [
-    ["sharedSpaces", TX("network.scope.shared_spaces"), TX("network.scope.shared_spaces_desc")],
-    ["availability", TX("network.scope.availability"), TX("network.scope.availability_desc")],
-    ["autoReply", TX("network.scope.auto_reply"), TX("network.scope.auto_reply_desc")],
-  ];
-  const extraFields = [
-    ["preferences", TX("network.scope.preferences"), TX("network.scope.preferences_desc")],
-    ["askBeforeCommit", TX("network.scope.ask_before_commit"), TX("network.scope.ask_before_commit_desc")],
-    ["meshRelay", TX("network.scope.mesh_relay"), TX("network.scope.mesh_relay_desc")],
-  ];
+  function paintSpaces() {
+    clear(spacesSlot).append(...netPolicySpacesNodes({
+      contact,
+      allSpaces,
+      onRole: (sp, nextRole, btn) => busy(btn, async () => {
+        await api(`/api/spaces/${enc(sp.spaceId)}/share`, "POST", { contactId: contact.userId, role: nextRole });
+        toast(TX("network.spaces.role_updated", { title: sp.title, role: netSpaceRoleLabel(nextRole) }));
+        await netLoadAll(true); paintSpaces();
+      }),
+      onOpen: sp => { closeRef(); go("space", sp.spaceId); },
+      onUnshare: (sp, btn) => busy(btn, async () => {
+        await api(`/api/spaces/${enc(sp.spaceId)}/share/${enc(contact.userId)}`, "DELETE");
+        toast(TX("network.spaces.unshared_toast", { title: sp.title }));
+        await netLoadAll(true); paintSpaces();
+      }),
+      onAdd: (picked, role, btn) => {
+        if (!picked) return;
+        return busy(btn, async () => {
+          await api(`/api/spaces/${enc(picked.id)}/share`, "POST", { contactId: contact.userId, role });
+          toast(TX("network.spaces.shared_toast", { title: picked.title || picked.id }));
+          await netLoadAll(true); paintSpaces();
+        });
+      },
+    }));
+  }
 
   function paintSafety() {
-    clear(safetyHead).append(
-      el("span", { class: "sup", text: TX("network.safety_number") }),
-      verified ? el("span", { class: "tag ok", text: TX("network.safety.verified_badge") }) : null,
-    );
-    clear(verifySlot).append(
-      el(
-        "button",
-        {
-          type: "button",
-          role: "checkbox",
-          class: `chip net-verify-btn${verified ? " on" : ""}`,
-          "aria-checked": String(verified),
-          "data-net-act": "verify-safety",
-          onclick: async ev => {
-            const next = !verified;
-            if (await netToggleVerify(contact, next, ev.currentTarget)) { verified = next; paintSafety(); }
-          },
-        },
-        icon(verified ? "checkCircle" : "radio"),
-        el("span", { text: TX("network.safety.verify_label") }),
-      ),
-    );
+    clear(safetyHead).append(el("span", { class: "sup", text: TX("network.safety_number") }), verified ? el("span", { class: "tag ok", text: TX("network.safety.verified_badge") }) : null);
+    clear(verifySlot).append(el("button", {
+      type: "button", role: "checkbox", class: `chip net-verify-btn${verified ? " on" : ""}`, "aria-checked": String(verified), "data-net-act": "verify-safety",
+      onclick: async ev => { const next = !verified; if (await netToggleVerify(contact, next, ev.currentTarget)) { verified = next; paintSafety(); } },
+    }, icon(verified ? "checkCircle" : "radio"), el("span", { text: TX("network.safety.verify_label") })));
   }
 
   const paintSwitchRow = ([key, label, desc]) =>
-    el(
-      "div",
-      { class: "li" },
-      el("span", { class: "tx" }, el("div", { class: "hd", text: label }), el("div", { class: "sup", text: desc })),
-      liEnd(kkSwitch(!!st[key], label, `net-scope:${key}`, next => { st[key] = next; st.preset = "custom"; paintForm(); })),
-    );
+    el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd", text: label }), el("div", { class: "sup", text: desc })), liEnd(kkSwitch(!!st[key], label, `net-scope:${key}`, next => { st[key] = next; st.preset = "custom"; paintForm(); })));
 
   function paintForm() {
-    clear(presetRow).append(
-      ...presets.map(p =>
-        el("button", { type: "button", role: "radio", class: `chip${st.preset === p ? " on" : ""}`, "aria-checked": String(st.preset === p), text: netPresetLabel(p), onclick: () => { st.preset = p; Object.assign(st, NET_PRESET_DEFAULTS[p]); paintForm(); } }),
-      ),
-    );
+    clear(presetRow).append(...presets.map(p => el("button", { type: "button", role: "radio", class: `chip${st.preset === p ? " on" : ""}`, "aria-checked": String(st.preset === p), text: netPresetLabel(p), onclick: () => { st.preset = p; Object.assign(st, NET_PRESET_DEFAULTS[p]); paintForm(); } })));
     clear(coreList).append(...coreFields.map(paintSwitchRow));
     clear(extraList).append(...extraFields.map(paintSwitchRow));
   }
+  paintSpaces();
   paintSafety();
   paintForm();
+  api("/api/spaces").then(r => { allSpaces = Array.isArray(r && r.items) ? r.items : []; paintSpaces(); }).catch(err => { void err; });
 
   const isBlocked = contact.status === "blocked";
-  let closeRef = () => {};
-  const dangerRow = el(
-    "div",
-    { class: "row net-policy-danger" },
+  const dangerRow = el("div", { class: "row net-policy-danger" },
     el("button", { type: "button", class: "btn tonal sm", text: isBlocked ? TX("network.action.unblock") : TX("network.action.block"), onclick: async ev => { await netToggleBlock(contact, !isBlocked, ev.currentTarget); closeRef(); } }),
-    el("button", { type: "button", class: "btn text sm err-t", text: TX("network.action.remove"), onclick: async () => { if (await netRemoveContact(contact)) closeRef(); } }),
-  );
-  const advPolicy = el(
-    "details",
-    { class: "net-adv" },
+    el("button", { type: "button", class: "btn text sm err-t", text: TX("network.action.remove"), onclick: async () => { if (await netRemoveContact(contact)) closeRef(); } }));
+  const advPolicy = el("details", { class: "net-adv" },
     el("summary", { class: "sup", text: TX("network.policy.advanced") }),
-    el(
-      "div",
-      { class: "col" },
+    el("div", { class: "col" },
       el("div", { class: "tf" }, el("span", { class: "lb", text: TX("network.preset.label") }), presetRow),
       extraList,
       el("div", { class: "tf" }, el("label", { text: TX("network.scope.custom_notes") }), notesArea),
-      el(
-        "div",
-        { class: "net-safety-box" },
-        safetyHead,
-        el(
-          "div",
-          { class: "row net-safety-row" },
-          el("code", { class: "net-safety-num", text: contact.safetyNumber || "" }),
-          contact.safetyNumber ? el("button", { type: "button", class: "btn tonal sm net-safety-copy", text: TX("network.action.copy"), onclick: () => netCopy(contact.safetyNumber) }) : null,
-        ),
-        el("span", { class: "sup", text: TX("network.safety_hint") }),
-        verifySlot,
-      ),
-    ),
-  );
-
-  const body = el("div", { class: "col" }, coreList, advPolicy, dangerRow);
+      el("div", { class: "net-safety-box" }, safetyHead,
+        el("div", { class: "row net-safety-row" }, el("code", { class: "net-safety-num", text: contact.safetyNumber || "" }), contact.safetyNumber ? el("button", { type: "button", class: "btn tonal sm net-safety-copy", text: TX("network.action.copy"), onclick: () => netCopy(contact.safetyNumber) }) : null),
+        el("span", { class: "sup", text: TX("network.safety_hint") }), verifySlot)));
 
   const h = dialog({
     classic: true,
     title: TX("network.policy.title", { name: contact.displayName }),
-    body,
+    body: el("div", { class: "col" }, spacesSlot, coreList, advPolicy, dangerRow),
     actions: [
       { label: TX("common.cancel"), onclick: c => c() },
       {
-        label: TX("common.save"),
-        kind: "pri",
+        label: TX("common.save"), kind: "pri",
         onclick: async (close, btn) => {
           await busy(btn, async () => {
             const r = await api(`/api/network/contacts/${enc(contact.userId)}/policy`, "PATCH", {
-              preset: st.preset,
-              availability: !!st.availability,
-              preferences: !!st.preferences,
-              sharedSpaces: !!st.sharedSpaces,
-              autoReply: !!st.autoReply,
-              askBeforeCommit: !!st.askBeforeCommit,
-              meshRelay: !!st.meshRelay,
-              customNotes: notesArea.value.trim(),
+              preset: st.preset, availability: !!st.availability, preferences: !!st.preferences, sharedSpaces: !!st.sharedSpaces,
+              autoReply: !!st.autoReply, askBeforeCommit: !!st.askBeforeCommit, meshRelay: !!st.meshRelay, customNotes: notesArea.value.trim(),
             });
             if (r && r.contact) netUpsertContact(r.contact);
             close();
@@ -29266,36 +29374,22 @@ function netStartThreadDialog(preselectedContact) {
   if (!active.length) { netSetTab("contacts"); return; }
   let contactId = preselectedContact ? preselectedContact.userId : active[0].userId;
   let isProposal = false;
-
   const contactChips = el("div", { class: "chips net-dlg-chips", role: "radiogroup", "aria-label": TX("network.start.contact") });
   function paintContacts() {
-    clear(contactChips).append(
-      ...active.map(c =>
-        el("button", { type: "button", role: "radio", class: `chip${contactId === c.userId ? " on" : ""}`, "aria-checked": String(contactId === c.userId), text: c.displayName, onclick: () => { contactId = c.userId; paintContacts(); } }),
-      ),
-    );
+    clear(contactChips).append(...active.map(c => el("button", { type: "button", role: "radio", class: `chip${contactId === c.userId ? " on" : ""}`, "aria-checked": String(contactId === c.userId), text: c.displayName, onclick: () => { contactId = c.userId; paintContacts(); } })));
   }
   paintContacts();
-
   const topicIn = el("input", { class: "fi", type: "text", placeholder: TX("network.start.topic_ph"), autocomplete: "off" });
   const textArea = el("textarea", { class: "fi net-ta", rows: "3", placeholder: TX("network.start.text_ph") });
   const propSlot = el("div", { class: "list" });
   function paintProp() {
-    clear(propSlot).append(
-      el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd", text: TX("network.start.proposal") })), liEnd(kkSwitch(isProposal, TX("network.start.proposal"), "net-start:proposal", next => { isProposal = next; paintProp(); }))),
-    );
+    clear(propSlot).append(el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd", text: TX("network.start.proposal") })), liEnd(kkSwitch(isProposal, TX("network.start.proposal"), "net-start:proposal", next => { isProposal = next; paintProp(); }))));
   }
   paintProp();
-
-  const body = el(
-    "div",
-    { class: "col" },
+  const body = el("div", { class: "col" },
     el("div", { class: "tf" }, el("span", { class: "lb", text: TX("network.start.contact") }), contactChips),
     el("div", { class: "tf" }, el("label", { text: TX("network.start.topic") }), topicIn),
-    el("div", { class: "tf" }, el("label", { text: TX("network.start.text") }), textArea),
-    propSlot,
-  );
-
+    el("div", { class: "tf" }, el("label", { text: TX("network.start.text") }), textArea), propSlot);
   dialog({
     classic: true,
     title: TX("network.start.title"),
@@ -29303,24 +29397,15 @@ function netStartThreadDialog(preselectedContact) {
     actions: [
       { label: TX("common.cancel"), onclick: c => c() },
       {
-        label: TX("network.start.submit"),
-        kind: "pri",
+        label: TX("network.start.submit"), kind: "pri",
         onclick: async (close, btn) => {
-          const topic = topicIn.value.trim();
-          const text = textArea.value.trim();
+          const topic = topicIn.value.trim(), text = textArea.value.trim();
           if (!contactId || !topic || !text) return;
           await busy(btn, async () => {
-            const r = await api("/api/network/threads", "POST", {
-              contactId,
-              topic,
-              text,
-              kind: isProposal ? "proposal" : "message",
-            });
+            const r = await api("/api/network/threads", "POST", { contactId, topic, text, kind: isProposal ? "proposal" : "message" });
             if (r && r.thread) {
               netUpsertThread(r.thread, true);
-              NET.selThread = r.thread.id;
-              NET.detail = r.thread;
-              NET.tab = "threads";
+              NET.selThread = r.thread.id; NET.detail = r.thread; NET.tab = "threads";
               navSync("network", `network/${enc(r.thread.id)}`);
             }
             close();
@@ -29391,6 +29476,10 @@ function netLive(e) {
   if (e.event === "settings_updated") { netApplyMe(e); if (!e.identity && !e.effective) netLoadAll(true); }
   if (e.contact) netUpsertContact(e.contact);
   if (e.thread) { netSetReplying(e.thread.id, false); netUpsertThread(e.thread, true); }
+  if (e.event === "invites_updated" || e.event === "invite_received" || e.event === "contact_removed") {
+    if (current === "network") netLoadAll(true);
+    return;
+  }
   if (current === "network") { netRender(); if (!e.contact && !e.thread && e.event !== "auto_reply_started" && e.event !== "settings_updated") netLoadAll(true); }
 }
 
@@ -29413,11 +29502,12 @@ function netEnter(tgt) {
   netRoute(tgt);
   netRender();
   netLoadAll(false);
-  if (NET.pendingInvite) {
-    const code = NET.pendingInvite;
+  const stored = typeof takePendingInvite === "function" ? takePendingInvite() : "";
+  const code = NET.pendingInvite || stored;
+  if (code) {
     NET.pendingInvite = "";
     navSync("network", "network");
-    netInviteAcceptDialog(code);
+    netInviteLinkDialog(code);
   }
 }
 function netBack() {
@@ -31915,6 +32005,7 @@ async function spShareRemove(meta, member, onDone) {
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
+    if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
   } catch (e) {
     toast(e.message, true);
   }
@@ -31927,6 +32018,7 @@ async function spShareUpdateRole(meta, member, nextRole, btn, onDone) {
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
+    if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
   });
 }
 
@@ -31937,6 +32029,7 @@ async function spShareSubmit(meta, contact, role, btn, onDone) {
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
+    if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
   });
 }
 
@@ -39778,6 +39871,12 @@ function rvMonitors(s) {
   pushTapCheck();
   await snapHomeSeed();
   let h = PUSH_FOLLOW ? { view: "home", t: "" } : parseHash();
+  if (!PUSH_FOLLOW && h.view !== "network") {
+    try {
+      const pend = sessionStorage.getItem(PENDING_INVITE_KEY);
+      if (pend) h = { view: "network", t: `connect/${pend}` };
+    } catch (err) { void err; }
+  }
   if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };   // #chat/alert is the 알림 screen: drawn first, then pushOpen lands on the item
   if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
   go(h.view || "home", h.t);
@@ -39848,6 +39947,7 @@ function rvMonitors(s) {
         if (typeof spLive === "function") spLive(e);
         if (typeof spSideLive === "function") spSideLive(e);
       }
+      if (e.kind === "space_changed" && current === "network" && typeof netLoadAll === "function") netLoadAll(true);
     }
     else if (e.kind === "net_event") { if (typeof netLive === "function") netLive(e); }
     else if (e.kind === "order_updated") { if (typeof orderLive === "function") orderLive(e); }

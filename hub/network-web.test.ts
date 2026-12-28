@@ -906,6 +906,34 @@ describe("network UI E2E in headless WebView", () => {
 			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn:not(.pri)').click(), 0)`);
 			await waitOn(v, `!document.querySelector('dialog[open]')`);
 
+			await v.evaluate(`(document.querySelector('[data-net-act="profile"]').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] details.net-adv')`);
+			await v.evaluate(`(document.querySelector('dialog[open] details.net-adv summary').click(), 0)`);
+			await waitOn(v, `!!document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]')`);
+			const invBaseField = await get<{ placeholder: string; value: string }>(
+				v,
+				`const inp = document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]');
+				return { placeholder: inp.placeholder, value: inp.value };`,
+			);
+			expect(invBaseField).toEqual({ placeholder: "https://dotz-1fv.pages.dev/invite/", value: "" });
+			await v.evaluate(`(() => {
+				const inp = document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]');
+				inp.value = "https://custom-inv.example/join";
+				document.querySelector('dialog[open] .dact .btn.pri').click();
+			})()`);
+			await waitOn(v, `!document.querySelector('dialog[open]') && NET.settings?.inviteUrlBase === "https://custom-inv.example/join/" && NET.effective?.effectiveInviteUrlBase === "https://custom-inv.example/join/"`);
+			const customInv = await apiJson(daveBase, "/api/network/invites", "POST", { note: "custom-ui" });
+			expect(customInv.status).toBe(201);
+			expect(customInv.data.inviteUrl).toBe(`https://custom-inv.example/join/#${customInv.data.code}`);
+
+			await v.evaluate(`(netProfileDialog(true), 0)`);
+			await waitOn(v, `document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]')?.value === "https://custom-inv.example/join/"`);
+			await v.evaluate(`(() => {
+				document.querySelector('dialog[open] [data-net-field="inviteUrlBase"]').value = "";
+				document.querySelector('dialog[open] .dact .btn.pri').click();
+			})()`);
+			await waitOn(v, `!document.querySelector('dialog[open]') && !NET.settings?.inviteUrlBase && NET.effective?.effectiveInviteUrlBase === "https://dotz-1fv.pages.dev/invite/"`);
+
 			const sv = new Bun.WebView({ width: 420, height: 800 });
 			views.push(sv);
 			await sv.navigate(`${daveBase}/invite/#${bobCode}`);

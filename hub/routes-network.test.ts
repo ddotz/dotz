@@ -1344,7 +1344,7 @@ test("issued invite management (GET/DELETE), invite preview (valid/self/existing
 
 		const inv1 = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "첫번째 초대", ttlHours: 24 }) });
 		expect(inv1.status).toBe(201);
-		expect(inv1.data.inviteUrl).toBe(`https://ddotz.dev/invite/#${inv1.data.code}`);
+		expect(inv1.data.inviteUrl).toBe(`https://dotz-1fv.pages.dev/invite/#${inv1.data.code}`);
 		expect(inv1.data.shareText).toContain(inv1.data.inviteUrl);
 		expect(inv1.data.qrSvg).toStartWith("<svg ");
 		expect(alice.events.some((e: any) => e.kind === "net_event" && e.event === "invites_updated")).toBe(true);
@@ -1458,6 +1458,53 @@ test("issued invite management (GET/DELETE), invite preview (valid/self/existing
 	} finally {
 		alice.cleanup();
 		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("PATCH /api/network/me inviteUrlBase and DOTZ_INVITE_URL_BASE update GET/POST /api/network/invites", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	const prevEnv = process.env.DOTZ_INVITE_URL_BASE;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	delete process.env.DOTZ_INVITE_URL_BASE;
+	const alice = startNode("AliceBase");
+	try {
+		const bad = await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ inviteUrlBase: "javascript:alert(1)" }) });
+		expect(bad.status).toBe(400);
+
+		const patched = await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ inviteUrlBase: "https://my-dotz.example/invite" }) });
+		expect(patched.status).toBe(200);
+		expect(patched.data.settings.inviteUrlBase).toBe("https://my-dotz.example/invite/");
+		expect(patched.data.effective.effectiveInviteUrlBase).toBe("https://my-dotz.example/invite/");
+
+		const created = await alice.ownerCall("/api/network/invites", { method: "POST", body: JSON.stringify({ note: "custom base" }) });
+		expect(created.status).toBe(201);
+		expect(created.data.inviteUrl).toBe(`https://my-dotz.example/invite/#${created.data.code}`);
+		expect(created.data.shareText).toContain(created.data.inviteUrl);
+
+		const listed1 = await alice.ownerCall("/api/network/invites");
+		expect(listed1.status).toBe(200);
+		expect(listed1.data.items[0].inviteUrl).toBe(`https://my-dotz.example/invite/#${created.data.code}`);
+
+		process.env.DOTZ_INVITE_URL_BASE = "https://env-dotz.example/join";
+		const cleared = await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ inviteUrlBase: "" }) });
+		expect(cleared.status).toBe(200);
+		expect(cleared.data.settings.inviteUrlBase).toBeUndefined();
+		expect(cleared.data.effective.effectiveInviteUrlBase).toBe("https://env-dotz.example/join/");
+
+		const listed2 = await alice.ownerCall("/api/network/invites");
+		expect(listed2.status).toBe(200);
+		expect(listed2.data.items[0].inviteUrl).toBe(`https://env-dotz.example/join/#${created.data.code}`);
+
+		delete process.env.DOTZ_INVITE_URL_BASE;
+		const listed3 = await alice.ownerCall("/api/network/invites");
+		expect(listed3.status).toBe(200);
+		expect(listed3.data.items[0].inviteUrl).toBe(`https://dotz-1fv.pages.dev/invite/#${created.data.code}`);
+	} finally {
+		alice.cleanup();
+		if (prevEnv === undefined) delete process.env.DOTZ_INVITE_URL_BASE;
+		else process.env.DOTZ_INVITE_URL_BASE = prevEnv;
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}

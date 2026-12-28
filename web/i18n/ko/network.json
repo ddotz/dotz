@@ -143,6 +143,8 @@
   "network.profile.relay_short": "오프라인 보관함",
   "network.profile.direct_url": "내 서버 주소 (직접 운영 시)",
   "network.profile.relay_url": "오프라인 보관함 주소 (직접 운영 시)",
+  "network.profile.invite_url_base": "초대 링크 기본 URL (선택)",
+  "network.profile.invite_url_base_hint": "비워 두면 기본 dotz-1fv.pages.dev/invite/ 주소를 써요.",
   "network.profile.saved": "프로필 설정을 저장했어요",
   "network.profile.relay_pulled": "보관함에서 {n}건을 가져왔어요",
   "network.profile.relay_error": "보관함 확인 중 오류 {n}건: {err}",

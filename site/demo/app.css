@@ -2671,6 +2671,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .fs-ign:disabled { opacity: .55; }
 .ib.fs-x { width: 44px; height: 44px; border-radius: var(--r-ctl); color: var(--fg-3); }
 .fs-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-6) var(--sp-4); }
+.fs-body:not(.panel):last-child, .fs-body:not(.panel):has(+ .fs-ft:empty) { padding-bottom: var(--sp-5); }
 .fs-body.panel { margin: 0 var(--sp-4); padding: var(--sp-4); border-radius: var(--r-ctl); background: var(--fs-fill); }
 .fs-body.fit { flex: 0 1 auto; }
 .fs-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -2692,6 +2693,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
   .fs-card:not(.mid) :is(.card, .list, .app-sw) :is(.btn.tonal, .btn.outlined) { background: var(--layer); }   /* but a pale button on a card inside the sheet keeps its own grey, or it would vanish into the card */   /* the sheet is --bg and a pale button is --layer, the same grey in light: the button sits on --card */
   .fs-hd { padding-left: max(var(--sp-4), env(safe-area-inset-left)); padding-right: max(var(--sp-2), env(safe-area-inset-right)); }
   .fs-body { padding-left: max(var(--sp-4), env(safe-area-inset-left)); padding-right: max(var(--sp-4), env(safe-area-inset-right)); }
+  .fs-body:not(.panel):last-child, .fs-body:not(.panel):has(+ .fs-ft:empty) { padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom)); }
   .fs-body.panel { margin: 0 max(var(--sp-2), env(safe-area-inset-left)); padding: var(--sp-4); }
   .fs-ft { padding: var(--sp-3) max(var(--sp-4), env(safe-area-inset-right)) max(var(--sp-4), env(safe-area-inset-bottom)) max(var(--sp-4), env(safe-area-inset-left)); }
   .fs-ft.row .btn:only-child { flex: 1; }
@@ -2701,7 +2703,9 @@ dialog.fs-card::backdrop { background: var(--scrim); }
   .fs-bd:has(> .fs-card.mid) { align-items: flex-end; background: var(--scrim); }
   dialog.dlg.fs-card.mid[open] { margin: auto 0 0; }
   /* the sheet is a card, so a field in it takes the fill a field has on a card (on the full screen it sits on --bg) */
-  .fs-card.mid, dialog.dlg.fs-card.mid[open] { --ff-fill: var(--ff-pop); height: fit-content; max-height: min(86dvh, 820px, calc(var(--vvh, 100dvh) - var(--sp-2))); border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--card); padding-top: 0; }
+  .fs-card.mid, dialog.dlg.fs-card.mid[open] { --ff-fill: var(--ff-pop); height: fit-content; max-height: min(86dvh, 820px, calc(var(--vvh, 100dvh) - var(--sp-2))); border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--card); box-shadow: var(--shadow-sheet); padding-top: 0; }
+  .fs-card.mid > .fs-body:not(.panel):last-child, .fs-card.mid > .fs-body:not(.panel):has(+ .fs-ft:empty) { padding-bottom: calc(var(--sp-6) + env(safe-area-inset-bottom)); }
+  .fs-card.mid > .fs-ft { padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom)); }
 }
 
 /* ---------- 원문 보기 (web/js/10-draft-original.js): the mail or comment a draft answers, as its own panel next to the draft ---------- */
@@ -6621,11 +6625,14 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .sp-hd-title { display: flex; align-items: center; gap: var(--sp-15); min-width: 0; }
 .sp-ro-tag { flex: none; }
 .sp-sh-box { gap: var(--sp-2); }
-.sp-sh-sec { margin-top: var(--sp-1); }
+.sp-sh-box .empty.compact { padding: var(--sp-3) var(--sp-4); }
+.sp-sh-sec { margin: var(--sp-3) var(--sp-1) 0; }
+.sp-sh-sec:first-child { margin-top: 0; }
 .sp-sh-av { display: inline-flex; align-items: center; justify-content: center; width: var(--sp-8); height: var(--sp-8); border-radius: 50%; background: var(--layer); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 600; flex: none; }
 .sp-sh-acts { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1); flex: none; }
-.sp-sh-add { gap: var(--sp-2); }
+.sp-sh-add:not(.list) { display: flex; flex-direction: column; gap: var(--sp-3); }
 .sp-sh-net-row { justify-content: center; }
+.sp-sh-net-row .btn { padding: 0 var(--sp-4); }
 .sp-sh-note { padding: var(--sp-2) 0; }
 .sp-act-box { display: flex; flex-direction: column; gap: var(--sp-2); }
 .sp-act-row .li-end { flex: none; }
@@ -7685,8 +7692,10 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
 .net-ob-hint { font-family: var(--mono); word-break: break-word; }
 
 .net-contacts { display: flex; flex-direction: column; }
+.net-contacts .net-onboard { margin-bottom: var(--sp-4); }
 .net-crow { align-items: center; gap: var(--sp-3); min-height: var(--row-h); }
 .net-crow .li-end { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1); flex: none; align-self: center; }
+.net-crow-sub { margin-top: var(--sp-05); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .net-av { flex: none; }
 .net-safety-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); margin-top: var(--sp-1); }
 .net-safety-code { font-family: var(--mono); font-size: var(--fs-meta); line-height: var(--lh-meta); padding: var(--sp-05) var(--sp-15); border-radius: var(--r-seg-in); background: var(--layer); color: var(--fg); letter-spacing: .04em; }
@@ -7742,6 +7751,18 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
 .net-dlg-chips { padding-bottom: 0; }
 .net-inv-out { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
 .net-inv-card { gap: var(--sp-3); }
+.net-inv-meta { flex-wrap: wrap; gap: var(--sp-2); }
+.net-link-card { gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
+.net-link-head { align-items: center; gap: var(--sp-3); }
+.net-link-name { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 600; color: var(--fg); }
+.net-link-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-seg); background: var(--card); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); }
+.net-pol-spaces { gap: var(--sp-2); }
+.net-pol-sec { margin: 0; }
+.net-pol-sp-row { align-items: center; gap: var(--sp-2); }
+.net-pol-sp-row .li-end { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1); flex: none; }
+.net-pol-add-row { align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.net-pol-sel { flex: 1; min-width: 140px; }
+.net-pol-role { flex: none; width: auto; }
 .net-qr-wrap { display: flex; flex-direction: column; align-items: center; gap: var(--sp-15); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--card); border: 1px solid var(--line); text-align: center; }
 .net-qr-img { width: 176px; height: 176px; max-width: 100%; border-radius: var(--r-seg-in); background: #fff; padding: var(--sp-1); }
 .net-adv summary, .net-inv-raw summary { cursor: pointer; user-select: none; padding: var(--sp-1) 0; }
@@ -7768,6 +7789,8 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
   .net-dacts { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .net-crow { flex-wrap: wrap; }
   .net-crow .li-end { width: 100%; justify-content: flex-end; margin-top: var(--sp-1); }
+  .net-pol-sp-row { flex-wrap: wrap; }
+  .net-pol-sp-row .li-end { width: 100%; justify-content: flex-end; margin-top: var(--sp-1); }
   .net-send-full { display: none; }
   .net-send-short { display: inline; }
 }

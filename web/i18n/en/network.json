@@ -143,6 +143,8 @@
   "network.profile.relay_short": "Offline inbox",
   "network.profile.direct_url": "Custom server URL (self-hosted)",
   "network.profile.relay_url": "Offline inbox URL (self-hosted)",
+  "network.profile.invite_url_base": "Invite link base URL (optional)",
+  "network.profile.invite_url_base_hint": "Leave blank to use the default dotz-1fv.pages.dev/invite/ URL.",
   "network.profile.saved": "Saved profile settings",
   "network.profile.relay_pulled": "Pulled {n} items from offline inbox",
   "network.profile.relay_error": {

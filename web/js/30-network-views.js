@@ -69,7 +69,8 @@ function netRelayAdvNode(opts) {
 
 function netInviteResultNode(r) {
   const name = (NET.me && NET.me.displayName) || "dotz";
-  const inviteUrl = r.inviteUrl || (r.code ? `https://ddotz.dev/invite/#${r.code}` : "");
+  const inviteBase = (NET.effective && NET.effective.effectiveInviteUrlBase) || "https://dotz-1fv.pages.dev/invite/";
+  const inviteUrl = r.inviteUrl || (r.code ? `${inviteBase}#${r.code}` : "");
   const shareText = I18N_LANG === "ko" && r.shareText ? r.shareText : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
   const qrEl = netParseQrSvg(r.qrSvg);
   const rawDetails = el("details", { class: "net-inv-raw" },

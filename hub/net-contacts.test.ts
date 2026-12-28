@@ -11,6 +11,7 @@ import {
 	buildInviteAccept,
 	buildInviteUrl,
 	createInvite,
+	DEFAULT_INVITE_URL_BASE,
 	extractInviteCode,
 	getContact,
 	inviteStatus,
@@ -19,6 +20,7 @@ import {
 	listInvites,
 	loadNetSettings,
 	NetContactError,
+	normalizeInviteUrlBase,
 	parseInviteCode,
 	presetPolicy,
 	receiveInviteAccept,
@@ -134,7 +136,7 @@ test("invite create, parse, expire, self-invite rejection, single-use nonce repl
 		const invites: NetInviteRecord[] = listInvites(dirA);
 		expect(invites.length).toBe(1);
 		expect(invites[0]!.code).toBe(code);
-		expect(buildInviteUrl(code)).toBe(`https://ddotz.dev/invite/#${code}`);
+		expect(buildInviteUrl(code)).toBe(`https://dotz-1fv.pages.dev/invite/#${code}`);
 		expect(inviteStatus(invites[0]!, now + 60_000)).toBe("active");
 
 		const parsed = parseInviteCode(code, now + 60_000);
@@ -404,5 +406,51 @@ test("permanent invite (ttlHours: 0) never expires by time, stays single-use, an
 		setWebBase(prevWebBase);
 		rmSync(dirA, { recursive: true, force: true });
 		rmSync(dirB, { recursive: true, force: true });
+	}
+});
+
+test("inviteUrlBase normalization, env override, settings persistence, and buildInviteUrl precedence", () => {
+	const dir = makeTempDir();
+	const prevEnv = process.env.DOTZ_INVITE_URL_BASE;
+	try {
+		delete process.env.DOTZ_INVITE_URL_BASE;
+		expect(DEFAULT_INVITE_URL_BASE).toBe("https://dotz-1fv.pages.dev/invite/");
+		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://dotz-1fv.pages.dev/invite/#dotz-invite:v1:abc");
+		expect(buildInviteUrl("dotz-invite:v1:abc", "https://custom.example/invite")).toBe("https://custom.example/invite/#dotz-invite:v1:abc");
+
+		expect(normalizeInviteUrlBase("https://custom.example/invite")).toBe("https://custom.example/invite/");
+		expect(normalizeInviteUrlBase("https://custom.example/invite/")).toBe("https://custom.example/invite/");
+		expect(normalizeInviteUrlBase("https://custom.example")).toBe("https://custom.example/");
+		expect(normalizeInviteUrlBase("http://127.0.0.1:8787/invite#old")).toBe("http://127.0.0.1:8787/invite/");
+		expect(normalizeInviteUrlBase("https://custom.example/invite?from=qr#frag")).toBe("https://custom.example/invite?from=qr");
+		expect(normalizeInviteUrlBase("")).toBeUndefined();
+		expect(normalizeInviteUrlBase("   ")).toBeUndefined();
+
+		for (const bad of ["javascript:alert(1)", "ftp://example.com/invite", "data:text/html,hi", "not-a-url", "https://user:pass@example.com/invite"]) {
+			expect(() => normalizeInviteUrlBase(bad)).toThrow(NetContactError);
+			expect(() => saveNetSettings(dir, { inviteUrlBase: bad })).toThrow(NetContactError);
+		}
+
+		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://dotz-1fv.pages.dev/invite/");
+
+		process.env.DOTZ_INVITE_URL_BASE = "https://env.example/join";
+		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://env.example/join/");
+		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://env.example/join/#dotz-invite:v1:abc");
+
+		saveNetSettings(dir, { inviteUrlBase: "https://saved.example/i#strip" });
+		expect(loadNetSettings(dir).inviteUrlBase).toBe("https://saved.example/i/");
+		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://saved.example/i/");
+
+		saveNetSettings(dir, { inviteUrlBase: "" });
+		expect(loadNetSettings(dir).inviteUrlBase).toBeUndefined();
+		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://env.example/join/");
+
+		process.env.DOTZ_INVITE_URL_BASE = "javascript:alert(1)";
+		expect(resolveEffectiveNetSettings(dir).effectiveInviteUrlBase).toBe("https://dotz-1fv.pages.dev/invite/");
+		expect(buildInviteUrl("dotz-invite:v1:abc")).toBe("https://dotz-1fv.pages.dev/invite/#dotz-invite:v1:abc");
+	} finally {
+		if (prevEnv === undefined) delete process.env.DOTZ_INVITE_URL_BASE;
+		else process.env.DOTZ_INVITE_URL_BASE = prevEnv;
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

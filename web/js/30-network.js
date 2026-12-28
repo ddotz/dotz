@@ -417,6 +417,7 @@ function netProfileDialog(openAdvanced) {
   const nameIn = el("input", { class: "fi", type: "text", value: settings.displayName || me.displayName || "" });
   const directIn = el("input", { class: "fi", type: "url", value: settings.directUrl || "", placeholder: "https://..." });
   const relayIn = el("input", { class: "fi", type: "url", value: settings.relayUrl || "", placeholder: "https://..." });
+  const inviteBaseIn = el("input", { class: "fi", type: "url", "data-net-field": "inviteUrlBase", value: settings.inviteUrlBase || "", placeholder: "https://dotz-1fv.pages.dev/invite/" });
 
   function paintStatus() {
     const s = NET.settings || {};
@@ -461,7 +462,8 @@ function netProfileDialog(openAdvanced) {
       el("div", { class: "tf" }, el("span", { class: "lb", text: TX("network.profile.user_id") }), idRow),
       advConnSlot, relayAdvSlot,
       el("div", { class: "tf" }, el("label", { text: TX("network.profile.direct_url") }), directIn),
-      el("div", { class: "tf" }, el("label", { text: TX("network.profile.relay_url") }), relayIn)));
+      el("div", { class: "tf" }, el("label", { text: TX("network.profile.relay_url") }), relayIn),
+      el("div", { class: "tf" }, el("label", { text: TX("network.profile.invite_url_base") }), inviteBaseIn, el("div", { class: "sup", text: TX("network.profile.invite_url_base_hint") }))));
   dialog({
     classic: true,
     title: TX("network.profile.title"),
@@ -472,9 +474,12 @@ function netProfileDialog(openAdvanced) {
         label: TX("common.save"), kind: "pri",
         onclick: async (close, btn) => {
           await busy(btn, async () => {
-            const r = await api("/api/network/me", "PATCH", { displayName: nameIn.value.trim(), directUrl: directIn.value.trim(), relayUrl: relayIn.value.trim() });
+            const nextBase = inviteBaseIn.value.trim();
+            const baseChanged = nextBase !== (settings.inviteUrlBase || "");
+            const r = await api("/api/network/me", "PATCH", { displayName: nameIn.value.trim(), directUrl: directIn.value.trim(), relayUrl: relayIn.value.trim(), inviteUrlBase: nextBase });
             netApplyMe(r); close(); toast(TX("network.profile.saved"));
-            if (current === "network") netRender();
+            if (baseChanged) netLoadAll(true);
+            else if (current === "network") netRender();
           });
         },
       },
