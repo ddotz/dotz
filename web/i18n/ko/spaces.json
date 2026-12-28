@@ -20,7 +20,7 @@
   "spaces.rev": "v{rev}",
   "spaces.state_rev": "상태 {rev}",
   "spaces.edit_agent": "에이전트에게 수정 요청",
-  "spaces.edit_prompt": "[Space: {title} ({id})] ",
+  "spaces.edit_prompt": "#{title} ",
   "spaces.history": "변경 기록",
   "spaces.history_empty": "저장된 이전 버전이 없어요",
   "spaces.history_failed": "변경 기록을 불러오지 못했어요",

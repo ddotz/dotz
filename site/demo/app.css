@@ -1958,6 +1958,9 @@ a.inv-pill:active, .md a.inv-pill:active { transform: scale(.99); opacity: .9; }
 .inv-pill-note { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inv-pill-cta { flex: none; display: inline-flex; align-items: center; font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--accent); white-space: nowrap; padding-left: var(--sp-1); }
 
+a.sp-mn, .md a.sp-mn { display: inline; padding: var(--sp-05) var(--sp-15); border-radius: var(--r-seg); background: var(--row-sel); color: var(--accent); font-weight: 500; text-decoration: none; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+@media (hover: hover) { a.sp-mn:hover, .md a.sp-mn:hover { text-decoration: underline; text-underline-offset: 2px; } }
+
 /* 메신저 화면: the primary action row, the shared onboarding panel, and the closed "직접 입력" disclosure. */
 .ms-adv { margin: var(--sp-5) var(--sp-1) var(--sp-2); }
 .ms-adv > summary { display: flex; align-items: center; min-height: 32px; color: var(--fg-2); font: 600 13px/20px var(--font); cursor: pointer; list-style: none; }

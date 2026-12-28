@@ -72,6 +72,7 @@
   "chat.sl.bg_task_model": "백그라운드 작업 · {model}",
   "chat.sl.conv_running": "대화 · 진행 중",
   "chat.sl.now_running": "지금 진행 중 · 골라서 지칭하기",
+  "chat.sl.spaces": "스페이스",
   "chat.sl.optional": "{name} · 비워도 돼요",
   "chat.arg.target": "대상",
   "chat.arg.level": "강도",

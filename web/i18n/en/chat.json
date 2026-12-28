@@ -75,6 +75,7 @@
   "chat.sl.bg_task_model": "Background task · {model}",
   "chat.sl.conv_running": "Conversation · in progress",
   "chat.sl.now_running": "In progress now · pick one to mention",
+  "chat.sl.spaces": "Spaces",
   "chat.sl.optional": "{name} · optional",
   "chat.arg.target": "Target",
   "chat.arg.level": "Level",

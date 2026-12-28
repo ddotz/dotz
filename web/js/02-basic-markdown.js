@@ -67,6 +67,98 @@ document.addEventListener("click", ev => {
   ev.preventDefault();
   netOpenInvite(code);
 });
+document.addEventListener("click", ev => {
+  const link = ev.target && ev.target.closest ? ev.target.closest("a.sp-mn[data-space-mn]") : null;
+  if (!link || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const id = link.getAttribute("data-space-mn") || "";
+  if (!id || typeof go !== "function") return;
+  ev.preventDefault();
+  go("space", id);
+});
+const SP_MN_LEAD = "(^|[\\s(\\[{>\\u201c\\u2018\\u300c\\u300e\\uff08\\u3010])";
+const SP_MN_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026])";
+const SP_MN_HTML_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026]|&quot;|&#39;|&lt;|&gt;)";
+function spMentionCatalog(fetchIfNeeded) {
+  const src = fetchIfNeeded && typeof spMentionPool === "function" ? spMentionPool() : typeof spMentionList === "function" ? spMentionList() : [];
+  const seen = new Set();
+  const list = [];
+  for (const sp of src) {
+    const title = String((sp && sp.title) || "").trim();
+    if (!sp || !sp.id || !title || seen.has(title)) continue;
+    seen.add(title);
+    list.push({ id: sp.id, title });
+  }
+  return list.sort((a, b) => b.title.length - a.title.length);
+}
+function spMentionHtml(html) {
+  if (!html || !html.includes("#")) return html;
+  const list = spMentionCatalog(true);
+  if (!list.length) return html;
+  const byKey = new Map(list.map(sp => [esc(sp.title), sp]));
+  const re = new RegExp(`${SP_MN_LEAD}#(${[...byKey.keys()].map(escRe).join("|")})${SP_MN_HTML_TAIL}`, "g");
+  return html.split(/(<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|\0\d+\0)/gi).map((part, i) => {
+    if (i % 2 === 1 || !part.includes("#")) return part;
+    return part.replace(re, (m, lead, key) => {
+      const sp = byKey.get(key);
+      return sp ? `${lead}<a class="sp-mn" href="#space/${encodeURIComponent(sp.id)}" data-space-mn="${esc(sp.id)}">#${key}</a>` : m;
+    });
+  }).join("");
+}
+function spMentionSplit(text, re, byTitle) {
+  const out = [];
+  let at = 0;
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const sp = byTitle.get(m[2]);
+    if (!sp) continue;
+    const hashAt = m.index + m[1].length;
+    if (hashAt > at) out.push(text.slice(at, hashAt));
+    out.push(el("a", { class: "sp-mn", href: `#space/${encodeURIComponent(sp.id)}`, "data-space-mn": sp.id, text: `#${sp.title}` }));
+    at = hashAt + 1 + m[2].length;
+  }
+  if (!out.length) return null;
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+function spMentionNodes(parts) {
+  if (!Array.isArray(parts) || !parts.some(p => typeof p === "string" && p.includes("#"))) return parts;
+  const list = spMentionCatalog(true);
+  if (!list.length) return parts;
+  const byTitle = new Map(list.map(sp => [sp.title, sp]));
+  const re = new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g");
+  const out = [];
+  for (const p of parts) {
+    if (typeof p !== "string" || !p.includes("#")) { out.push(p); continue; }
+    const segs = spMentionSplit(p, re, byTitle);
+    if (segs) out.push(...segs);
+    else out.push(p);
+  }
+  return out;
+}
+function spMentionRefresh() {
+  const list = spMentionCatalog(false);
+  if (!list.length) return;
+  const byTitle = new Map(list.map(sp => [sp.title, sp]));
+  const re = new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g");
+  for (const root of document.querySelectorAll(".timeline .ub, .timeline .bm .md")) {
+    if (!root.textContent || !root.textContent.includes("#")) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue || !n.nodeValue.includes("#")) continue;
+      const p = n.parentElement;
+      if (p && p.closest("a, code, pre, button, .cb, .sp-chat-card, .inv-pill, .ans-chart")) continue;
+      nodes.push(n);
+    }
+    for (const n of nodes) {
+      const segs = spMentionSplit(n.nodeValue, re, byTitle);
+      if (!segs) continue;
+      const frag = document.createDocumentFragment();
+      frag.append(...segs);
+      n.replaceWith(frag);
+    }
+  }
+}
 function inline(s, plainLinks) {
   const plain = plainLinks === true;
   const codes = [];
@@ -96,9 +188,10 @@ function inline(s, plainLinks) {
       })
       .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
   }
-  return out
-    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>")
-    .replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+  out = out
+    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>");
+  if (!plain) out = spMentionHtml(out);
+  return out.replace(/\0(\d+)\0/g, (_, n) => codes[n]);
 }
 const CHOICE_BULLET = /^\s*[-*•]\s+(\S[\s\S]*)$/;
 function choiceInline(s) { return inline(s, true); }

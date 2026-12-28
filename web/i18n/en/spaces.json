@@ -20,7 +20,7 @@
   "spaces.rev": "v{rev}",
   "spaces.state_rev": "State {rev}",
   "spaces.edit_agent": "Edit with agent",
-  "spaces.edit_prompt": "[Space: {title} ({id})] ",
+  "spaces.edit_prompt": "#{title} ",
   "spaces.history": "History",
   "spaces.history_empty": "No saved snapshots yet",
   "spaces.history_failed": "Couldn't load history",

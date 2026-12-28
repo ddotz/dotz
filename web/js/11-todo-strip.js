@@ -367,7 +367,7 @@ function msgNode(e, inRow) {
   switch (e.kind) {
     case "message": case "lane_message": case "_cmd": {
       const via = e.kind === "_cmd" ? TX("home.msg.cmd") : e.source === "discord" ? "Discord" : e.source === "terminal" ? TX("home.msg.terminal") : "";
-      const ub = el("div", { class: "ub" }, ...atkParts(text, e.files, e)), long = text.length > 420 || text.split("\n").length > 6;
+      const ub = el("div", { class: "ub" }, ...spMentionNodes(atkParts(text, e.files, e))), long = text.length > 420 || text.split("\n").length > 6;
       if (long) ub.classList.add("clamp");
       const more = long ? el("button", { class: "ubm", type: "button", onclick: () => { const c = ub.classList.toggle("clamp"); more.textContent = c ? TX("home.msg.more") : TX("home.fold.close"); } }, TX("home.msg.more")) : null;
       const base = [hm, via].filter(Boolean).join(" · "), mt = el("div", { class: "mt", text: base }), mid = e.mid || e.message_id || "";

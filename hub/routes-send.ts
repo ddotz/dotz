@@ -14,6 +14,7 @@ import { mailByKey } from "./mail.ts";
 import { attachmentLines, FileError, ownerFiles } from "./files.ts";
 import { ownerElements, pickedLines } from "./picked.ts";
 import { ownerRefs, refLines } from "./mentions.ts";
+import { getSpace } from "./spaces.ts";
 import { lanes } from "./lanes.ts";
 import { orch } from "./orchestrator.ts";
 import { enqueue, queueItems, restore, take } from "./queue.ts";
@@ -114,6 +115,7 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 			task: id => [...bgWork.list(), ...convs.conversations().flatMap(c => c.bg.list())].find(w => w.id === id),
 			lane: name => lanes.get(name),
 			conv: key => { const c = convs.conversations().find(x => x.primary === key); return c && { name: c.meta.name, live: convs.live(c) }; },
+			space: id => { const s = getSpace(DATA_DIR, id); return s ? { title: s.meta.title, kind: s.meta.archetype || "custom" } : undefined; },
 		});
 		if (!String(b.text ?? "").trim() && !files.length && !elements.length) return json({ error: "text required" }, 400);
 		const text = String(b.text ?? "");

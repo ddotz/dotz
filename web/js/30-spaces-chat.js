@@ -104,6 +104,19 @@ function spChatSeed(items) {
   SPC.fail = false;
   SPC.fetching.add("loaded");
   spChatPaintCards();
+  if (typeof spMentionRefresh === "function") spMentionRefresh();
+  if (typeof updateHints === "function" && typeof ta !== "undefined" && document.activeElement === ta && ta.value.includes("#")) updateHints();
+}
+
+function spMentionList() {
+  const raw = typeof SP !== "undefined" && SP && Array.isArray(SP.items) && SP.loaded ? SP.items : [...SPC.cache.values()];
+  const stamp = s => Date.parse(s.stateUpdatedAt || s.updatedAt || s.createdAt || "") || 0;
+  return raw.filter(s => s && s.id).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || stamp(b) - stamp(a));
+}
+
+function spMentionPool() {
+  if (!SPC.fetching.has("loaded") && !(typeof SP !== "undefined" && SP && SP.loaded)) spChatFetch();
+  return spMentionList();
 }
 
 function spChatCardMeta(meta) {
@@ -336,6 +349,7 @@ function spChatLive(e) {
     if (e.op === "deleted" && e.id) {
       SPC.cache.delete(e.id);
       spChatPaintCards();
+      if (typeof updateHints === "function" && typeof ta !== "undefined" && document.activeElement === ta && ta.value.includes("#")) updateHints();
     } else {
       spChatFetch();
     }

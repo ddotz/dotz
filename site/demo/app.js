@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "0a83c4aab59d";
+const WEB_BUILD = "7b2b79cecdaa";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2262,6 +2262,98 @@ document.addEventListener("click", ev => {
   ev.preventDefault();
   netOpenInvite(code);
 });
+document.addEventListener("click", ev => {
+  const link = ev.target && ev.target.closest ? ev.target.closest("a.sp-mn[data-space-mn]") : null;
+  if (!link || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const id = link.getAttribute("data-space-mn") || "";
+  if (!id || typeof go !== "function") return;
+  ev.preventDefault();
+  go("space", id);
+});
+const SP_MN_LEAD = "(^|[\\s(\\[{>\\u201c\\u2018\\u300c\\u300e\\uff08\\u3010])";
+const SP_MN_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026])";
+const SP_MN_HTML_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026]|&quot;|&#39;|&lt;|&gt;)";
+function spMentionCatalog(fetchIfNeeded) {
+  const src = fetchIfNeeded && typeof spMentionPool === "function" ? spMentionPool() : typeof spMentionList === "function" ? spMentionList() : [];
+  const seen = new Set();
+  const list = [];
+  for (const sp of src) {
+    const title = String((sp && sp.title) || "").trim();
+    if (!sp || !sp.id || !title || seen.has(title)) continue;
+    seen.add(title);
+    list.push({ id: sp.id, title });
+  }
+  return list.sort((a, b) => b.title.length - a.title.length);
+}
+function spMentionHtml(html) {
+  if (!html || !html.includes("#")) return html;
+  const list = spMentionCatalog(true);
+  if (!list.length) return html;
+  const byKey = new Map(list.map(sp => [esc(sp.title), sp]));
+  const re = new RegExp(`${SP_MN_LEAD}#(${[...byKey.keys()].map(escRe).join("|")})${SP_MN_HTML_TAIL}`, "g");
+  return html.split(/(<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|\0\d+\0)/gi).map((part, i) => {
+    if (i % 2 === 1 || !part.includes("#")) return part;
+    return part.replace(re, (m, lead, key) => {
+      const sp = byKey.get(key);
+      return sp ? `${lead}<a class="sp-mn" href="#space/${encodeURIComponent(sp.id)}" data-space-mn="${esc(sp.id)}">#${key}</a>` : m;
+    });
+  }).join("");
+}
+function spMentionSplit(text, re, byTitle) {
+  const out = [];
+  let at = 0;
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const sp = byTitle.get(m[2]);
+    if (!sp) continue;
+    const hashAt = m.index + m[1].length;
+    if (hashAt > at) out.push(text.slice(at, hashAt));
+    out.push(el("a", { class: "sp-mn", href: `#space/${encodeURIComponent(sp.id)}`, "data-space-mn": sp.id, text: `#${sp.title}` }));
+    at = hashAt + 1 + m[2].length;
+  }
+  if (!out.length) return null;
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+function spMentionNodes(parts) {
+  if (!Array.isArray(parts) || !parts.some(p => typeof p === "string" && p.includes("#"))) return parts;
+  const list = spMentionCatalog(true);
+  if (!list.length) return parts;
+  const byTitle = new Map(list.map(sp => [sp.title, sp]));
+  const re = new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g");
+  const out = [];
+  for (const p of parts) {
+    if (typeof p !== "string" || !p.includes("#")) { out.push(p); continue; }
+    const segs = spMentionSplit(p, re, byTitle);
+    if (segs) out.push(...segs);
+    else out.push(p);
+  }
+  return out;
+}
+function spMentionRefresh() {
+  const list = spMentionCatalog(false);
+  if (!list.length) return;
+  const byTitle = new Map(list.map(sp => [sp.title, sp]));
+  const re = new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g");
+  for (const root of document.querySelectorAll(".timeline .ub, .timeline .bm .md")) {
+    if (!root.textContent || !root.textContent.includes("#")) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue || !n.nodeValue.includes("#")) continue;
+      const p = n.parentElement;
+      if (p && p.closest("a, code, pre, button, .cb, .sp-chat-card, .inv-pill, .ans-chart")) continue;
+      nodes.push(n);
+    }
+    for (const n of nodes) {
+      const segs = spMentionSplit(n.nodeValue, re, byTitle);
+      if (!segs) continue;
+      const frag = document.createDocumentFragment();
+      frag.append(...segs);
+      n.replaceWith(frag);
+    }
+  }
+}
 function inline(s, plainLinks) {
   const plain = plainLinks === true;
   const codes = [];
@@ -2291,9 +2383,10 @@ function inline(s, plainLinks) {
       })
       .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
   }
-  return out
-    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>")
-    .replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+  out = out
+    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>");
+  if (!plain) out = spMentionHtml(out);
+  return out.replace(/\0(\d+)\0/g, (_, n) => codes[n]);
 }
 const CHOICE_BULLET = /^\s*[-*•]\s+(\S[\s\S]*)$/;
 function choiceInline(s) { return inline(s, true); }
@@ -10118,7 +10211,7 @@ function msgNode(e, inRow) {
   switch (e.kind) {
     case "message": case "lane_message": case "_cmd": {
       const via = e.kind === "_cmd" ? TX("home.msg.cmd") : e.source === "discord" ? "Discord" : e.source === "terminal" ? TX("home.msg.terminal") : "";
-      const ub = el("div", { class: "ub" }, ...atkParts(text, e.files, e)), long = text.length > 420 || text.split("\n").length > 6;
+      const ub = el("div", { class: "ub" }, ...spMentionNodes(atkParts(text, e.files, e))), long = text.length > 420 || text.split("\n").length > 6;
       if (long) ub.classList.add("clamp");
       const more = long ? el("button", { class: "ubm", type: "button", onclick: () => { const c = ub.classList.toggle("clamp"); more.textContent = c ? TX("home.msg.more") : TX("home.fold.close"); } }, TX("home.msg.more")) : null;
       const base = [hm, via].filter(Boolean).join(" · "), mt = el("div", { class: "mt", text: base }), mid = e.mid || e.message_id || "";
@@ -11467,6 +11560,11 @@ let SL = { items: [], idx: -1, hide: "" };
 // (hub/mentions.ts turns them into [지칭] lines), so "이거 멈춰" names one id.
 let MENTIONS = [];
 let sendCid = null;   // {text, id}: the id of the send in flight or failed, see sendChat
+function addMentionRef(ref) {
+  if (!ref || !ref.kind || !ref.id) return;
+  const item = { kind: ref.kind, id: ref.id, label: ref.label || ref.id };
+  MENTIONS = MENTIONS.filter(r => !(r.kind === item.kind && r.id === item.id)).concat(item);
+}
 function mnItems() {
   const work = w => ({ kind: "task", id: w.id, label: w.description || w.id, sub: w.model ? TX("chat.sl.bg_task_model", { model: w.model }) : TX("chat.sl.bg_task") });
   const convs = ((S && S.convs) || []).filter(c => convRunning(c));
@@ -11482,7 +11580,17 @@ function mnParse() {
   const at = ta.selectionStart ?? ta.value.length, m = ta.value.slice(0, at).match(/(^|\s)@([^\s@]*)$/);
   return m ? { from: at - m[2].length - 1, to: at, q: m[2].toLowerCase() } : null;
 }
-const mnRefs = text => MENTIONS.filter(r => text.includes(`@${r.label}`)).map(({ kind, id, label }) => ({ kind, id, label }));
+function spMnParse() {
+  const at = ta.selectionStart ?? ta.value.length, m = ta.value.slice(0, at).match(/(^|\s)#([^\s#]*)$/);
+  return m ? { from: at - m[2].length - 1, to: at, q: m[2].toLowerCase() } : null;
+}
+function activeMention(v) {
+  const m = v.includes("@") ? mnParse() : null;
+  const s = v.includes("#") ? spMnParse() : null;
+  if (m && s) return s.from > m.from ? { stage: "sp", ...s } : { stage: "mn", ...m };
+  return m ? { stage: "mn", ...m } : s ? { stage: "sp", ...s } : null;
+}
+const mnRefs = text => MENTIONS.filter(r => text.includes(`${r.kind === "space" ? "#" : "@"}${r.label}`)).map(({ kind, id, label }) => ({ kind, id, label }));
 // Where the caret is in "/cmd a b c": which command, which args are done, and the partial token being typed.
 function slParse(v) {
   const m = v.match(/^\/(\S*)(\s+([\s\S]*))?$/);
@@ -11494,7 +11602,7 @@ function slParse(v) {
   return { stage: "arg", cmd, done, q, i: done.length };
 }
 function updateHints() {
-  const box = $("#hints"), v = ta.value, p = slParse(v) || (v.includes("@") ? (() => { const m = mnParse(); return m && { stage: "mn", ...m }; })() : null);
+  const box = $("#hints"), v = ta.value, p = slParse(v) || activeMention(v);
   const off = () => { if (box.hidden && !SL.items.length && SL.idx === -1) return; box.hidden = true; clear(box); SL.items = []; SL.idx = -1; };
   if (!p || v === SL.hide || document.activeElement !== ta) return off();
   SL.hide = "";
@@ -11504,6 +11612,20 @@ function updateHints() {
     items = all.filter(hit).sort((x, y) => (y.label.toLowerCase().startsWith(p.q) ? 1 : 0) - (x.label.toLowerCase().startsWith(p.q) ? 1 : 0)).slice(0, 40)
       .map(it => { const tok = `@${it.label} `; return { kind: "mn", it, fill: `${v.slice(0, p.from)}${tok}${v.slice(p.to)}`, caret: p.from + tok.length }; });
     head = el("div", { class: "sl-hd" }, el("span", { class: "tx", text: TX("chat.sl.now_running") }));
+  } else if (p.stage === "sp") {
+    const raw = typeof spMentionPool === "function" ? spMentionPool() : [];
+    const all = raw.map(sp => {
+      const label = sp.title || sp.id;
+      const rawKind = sp.archetype || sp.kind || "";
+      const kindLabel = rawKind && typeof spArchLabel === "function" ? spArchLabel(rawKind) : rawKind;
+      return { kind: "space", id: sp.id, label, sub: kindLabel ? `${kindLabel} · ${sp.id}` : sp.id };
+    });
+    const hit = it => it.label.toLowerCase().includes(p.q) || it.id.toLowerCase().includes(p.q);
+    const pre = it => (it.label.toLowerCase().startsWith(p.q) || it.id.toLowerCase().startsWith(p.q) ? 1 : 0);
+    const matched = p.q ? all.filter(hit).sort((x, y) => pre(y) - pre(x)) : all;
+    items = matched.slice(0, 40)
+      .map(it => { const tok = `#${it.label} `; return { kind: "sp", it, fill: `${v.slice(0, p.from)}${tok}${v.slice(p.to)}`, caret: p.from + tok.length }; });
+    head = el("div", { class: "sl-hd" }, el("span", { class: "tx", text: TX("chat.sl.spaces") }));
   } else if (p.stage === "cmd") {
     const pool = CMDS.filter(x => !x.desk || (S && S.desk));
     const pre = pool.filter(x => x.c.startsWith(p.q)), sub = pool.filter(x => !x.c.startsWith(p.q) && x.c.includes(p.q.slice(1)));
@@ -11529,6 +11651,7 @@ function updateHints() {
       it.kind === "cmd"
         ? [el("span", { class: "c", text: it.x.c }), (it.x.args || []).length ? el("span", { class: "ar" }, ...it.x.args.map(x => el("span", { class: "sl-a", text: `${x.n}${x.opt ? "?" : ""}` }))) : null, el("span", { class: "d", text: it.x.d })]
         : it.kind === "mn" ? [el("span", { class: "c", text: `@${it.it.label}` }), el("span", { class: "d", text: it.it.sub })]
+        : it.kind === "sp" ? [el("span", { class: "c", text: `#${it.it.label}` }), el("span", { class: "d", text: it.it.sub })]
         : [el("span", { class: "c", text: it.val }), it.lab ? el("span", { class: "d", text: it.lab }) : null]);
     // Taps and clicks must not take focus from the textarea (the phone keyboard stays up).
     b.addEventListener("pointerdown", ev => ev.preventDefault());
@@ -11551,7 +11674,7 @@ function slMark() {
 function slPick(i) {
   const it = SL.items[i];
   if (!it) return;
-  if (it.kind === "mn") MENTIONS = MENTIONS.filter(r => !(r.kind === it.it.kind && r.id === it.it.id)).concat(it.it);
+  if (it.kind === "mn" || it.kind === "sp") addMentionRef(it.it);
   const at = it.caret ?? it.fill.length;
   ta.value = it.fill; ta.focus(); ta.setSelectionRange(at, at);
   autosize(); saveDraft(); updateHints();
@@ -14439,9 +14562,14 @@ function pmResults(D) {
 const CU_TAG = "[프로젝트 커스텀 · 개인 설정]";
 const CU_KEY = "builtin:custom";
 const CU = { D: null, fail: false, sig: "", sheet: null };
-function cuAsk(text, to = MAIN) {
+function cuAsk(text, to = MAIN, refs) {
   openTarget(to || MAIN, lastChatView());
-  ta.value = text; autosize(); saveDraft(); updateHints(); ta.focus();
+  ta.value = text;
+  if (Array.isArray(refs) && typeof addMentionRef === "function") {
+    for (const r of refs) addMentionRef(r);
+  }
+  autosize(); saveDraft(); updateHints(); ta.focus();
+  ta.setSelectionRange(text.length, text.length);
 }
 const cuText = i => el("span", { class: "tx" }, el("div", { class: "hd", title: i.title, text: i.title }), i.line ? el("div", { class: "sup", text: i.line }) : null);
 // 내 규칙: the newest few here, every rule behind the list's 더 보기 (hub/custom.ts newestRules sets the order). A row is one short title; a tap
@@ -31824,6 +31952,19 @@ function spChatSeed(items) {
   SPC.fail = false;
   SPC.fetching.add("loaded");
   spChatPaintCards();
+  if (typeof spMentionRefresh === "function") spMentionRefresh();
+  if (typeof updateHints === "function" && typeof ta !== "undefined" && document.activeElement === ta && ta.value.includes("#")) updateHints();
+}
+
+function spMentionList() {
+  const raw = typeof SP !== "undefined" && SP && Array.isArray(SP.items) && SP.loaded ? SP.items : [...SPC.cache.values()];
+  const stamp = s => Date.parse(s.stateUpdatedAt || s.updatedAt || s.createdAt || "") || 0;
+  return raw.filter(s => s && s.id).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || stamp(b) - stamp(a));
+}
+
+function spMentionPool() {
+  if (!SPC.fetching.has("loaded") && !(typeof SP !== "undefined" && SP && SP.loaded)) spChatFetch();
+  return spMentionList();
 }
 
 function spChatCardMeta(meta) {
@@ -32056,6 +32197,7 @@ function spChatLive(e) {
     if (e.op === "deleted" && e.id) {
       SPC.cache.delete(e.id);
       spChatPaintCards();
+      if (typeof updateHints === "function" && typeof ta !== "undefined" && document.activeElement === ta && ta.value.includes("#")) updateHints();
     } else {
       spChatFetch();
     }
@@ -32902,11 +33044,11 @@ async function spHandleAskAgent(id, reqId, d, ctx) {
     return;
   }
   const title = (ctx && ctx.title) || (detail && detail.meta && detail.meta.title) || id;
-  const prefix = TX("spaces.edit_prompt", { title, id });
+  const prefix = TX("spaces.edit_prompt", { title });
   const fullText = contextText ? `${prefix}${prompt}\n\n${contextText}` : `${prefix}${prompt}`;
   const sendTarget = ctx && ctx.side && current === "chat" ? target : MAIN;
   try {
-    await api("/api/message", "POST", spMessageBody(fullText, sendTarget));
+    await api("/api/message", "POST", { ...spMessageBody(fullText, sendTarget), refs: [{ kind: "space", id, label: title }] });
     toast(TX("spaces.ask_agent.sent"));
     spReplyFrame(id, reqId, { ok: true, result: { ok: true } }, frame);
   } catch (e) {
@@ -33673,7 +33815,8 @@ function spRenderList() {
 }
 
 function spEditWithAgent(meta) {
-  cuAsk(TX("spaces.edit_prompt", { title: meta.title, id: meta.id }), MAIN);
+  const title = meta.title || meta.id;
+  cuAsk(TX("spaces.edit_prompt", { title }), MAIN, [{ kind: "space", id: meta.id, label: title }]);
 }
 
 async function spTogglePin(meta) {

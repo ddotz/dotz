@@ -325,7 +325,8 @@ function spRenderList() {
 }
 
 function spEditWithAgent(meta) {
-  cuAsk(TX("spaces.edit_prompt", { title: meta.title, id: meta.id }), MAIN);
+  const title = meta.title || meta.id;
+  cuAsk(TX("spaces.edit_prompt", { title }), MAIN, [{ kind: "space", id: meta.id, label: title }]);
 }
 
 async function spTogglePin(meta) {

@@ -510,9 +510,14 @@ function pmResults(D) {
 const CU_TAG = "[프로젝트 커스텀 · 개인 설정]";
 const CU_KEY = "builtin:custom";
 const CU = { D: null, fail: false, sig: "", sheet: null };
-function cuAsk(text, to = MAIN) {
+function cuAsk(text, to = MAIN, refs) {
   openTarget(to || MAIN, lastChatView());
-  ta.value = text; autosize(); saveDraft(); updateHints(); ta.focus();
+  ta.value = text;
+  if (Array.isArray(refs) && typeof addMentionRef === "function") {
+    for (const r of refs) addMentionRef(r);
+  }
+  autosize(); saveDraft(); updateHints(); ta.focus();
+  ta.setSelectionRange(text.length, text.length);
 }
 const cuText = i => el("span", { class: "tx" }, el("div", { class: "hd", title: i.title, text: i.title }), i.line ? el("div", { class: "sup", text: i.line }) : null);
 // 내 규칙: the newest few here, every rule behind the list's 더 보기 (hub/custom.ts newestRules sets the order). A row is one short title; a tap

@@ -256,11 +256,11 @@ async function spHandleAskAgent(id, reqId, d, ctx) {
     return;
   }
   const title = (ctx && ctx.title) || (detail && detail.meta && detail.meta.title) || id;
-  const prefix = TX("spaces.edit_prompt", { title, id });
+  const prefix = TX("spaces.edit_prompt", { title });
   const fullText = contextText ? `${prefix}${prompt}\n\n${contextText}` : `${prefix}${prompt}`;
   const sendTarget = ctx && ctx.side && current === "chat" ? target : MAIN;
   try {
-    await api("/api/message", "POST", spMessageBody(fullText, sendTarget));
+    await api("/api/message", "POST", { ...spMessageBody(fullText, sendTarget), refs: [{ kind: "space", id, label: title }] });
     toast(TX("spaces.ask_agent.sent"));
     spReplyFrame(id, reqId, { ok: true, result: { ok: true } }, frame);
   } catch (e) {
