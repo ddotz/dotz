@@ -74,6 +74,7 @@ bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
      --text "미니멀한 세라믹 머그컵" --aspect 1:1 --json
    ```
    - 이미 완성된 영문 프롬프트를 그대로 보낼 때만 `--raw --prompt "..."`를 붙여요.
+   - **시착샷 비율·크기 검수 (주얼리·가방·의류)**: 시착·착용 이미지를 생성할 때는 프롬프트에 치수(mm/cm)만 적지 말고 실물 착용 레퍼런스 이미지를 `--ingredient`로 병행해 크기·비율 오차를 줄이고, 사용자에게 전달하기 전 반드시 `read_file`로 열어 크기·비율이 자연스러운지 시각 검수한 뒤 전송해요.
 
 3. **결과 보고**
    - 2~3줄 한국어 디렉팅 요약(구도·스타일·조명 또는 카메라·오디오)
@@ -343,6 +344,7 @@ bun {repo}/features/flow-studio/bin/flow.ts postprocess \
 
 - 출력 파일은 프로젝트 모드에서는 프로젝트 폴더에 `<pluginId>-<원본이름>`으로 저장되어 `meta.json`의 `delivered` 배열에 기록되고 `[file] /abs/path`로 출력돼요.
 - `--file` 단발 모드에서는 `--plugin <id>` 지정 시 해당 플러그인을, 생략 시 파일 종류(`image`/`video`)에 맞는 활성 `trigger: "auto"` 플러그인을 순차 적용해 `~/.dotz/flow/postprocessed/`(또는 `--output`)에 새 파일로 저장하며 원본 파일은 절대 수정하지 않아요.
+- **`postprocess --file` 적용 대상 제한**: `postprocess --file`은 AI 생성·합성 결과물(워터마크 제거·AI 썸네일 후처리 등) 전용이에요. 웹에서 수집한 공식 상품 사진이나 브랜드 원본 이미지에는 절대 돌리지 마세요.
 - 설치·활성화된 플러그인이 없으면 오류 없이 안내 메시지를 출력하고 정상 종료해요.
 
 ### 4-3. 표준 플러그인 메타 규격 (`plugin.json` `schemaVersion: 1`) 및 입출력 프로토콜

@@ -173,6 +173,58 @@ const resolveGenerateSubmitButton = async (p) => {
 `.trim();
 }
 
+export function selectHistoryTileSource(): string {
+	return `
+const selectHistoryTile = async (p, targetIdx) => {
+  if (typeof targetIdx !== "number" || targetIdx < 0) {
+    return { ok: true, selectedHistoryIndex: -1, historyCount: 0 };
+  }
+  const hRegion = p.getByRole("region", { name: /기록|History/i }).first();
+  const visible = await hRegion.isVisible({ timeout: 2500 }).catch(() => false);
+  if (!visible) {
+    if (targetIdx === 0) return { ok: true, selectedHistoryIndex: 0, historyCount: 0 };
+    return {
+      ok: false,
+      reason: "history_index_out_of_range",
+      message: "Requested historyIndex " + targetIdx + " but Flow History panel is not visible (available tiles: 0)",
+      historyCount: 0,
+    };
+  }
+  const tileImgs = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
+  let cnt = await tileImgs.count().catch(() => 0);
+  let items = tileImgs;
+  if (cnt === 0) {
+    const fallbackItems = hRegion.locator('button, a, [role="button"], [role="option"], [role="listitem"], [role="group"]');
+    cnt = await fallbackItems.count().catch(() => 0);
+    items = fallbackItems;
+  }
+  if (cnt === 0 && targetIdx === 0) {
+    return { ok: true, selectedHistoryIndex: 0, historyCount: 0 };
+  }
+  if (targetIdx >= cnt) {
+    return {
+      ok: false,
+      reason: "history_index_out_of_range",
+      message: "Requested historyIndex " + targetIdx + " is out of range for Flow History panel (available tiles: " + cnt + ")",
+      historyCount: cnt,
+    };
+  }
+  try {
+    await items.nth(targetIdx).click({ force: true });
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "history_select_failed",
+      message: "Failed to click Flow History tile " + targetIdx + ": " + String(err && err.message ? err.message : err),
+      historyCount: cnt,
+    };
+  }
+  await sleep(1500);
+  return { ok: true, selectedHistoryIndex: targetIdx, historyCount: cnt };
+};
+`.trim();
+}
+
 export function nativeExtractHelpersSource(): string {
 	return `
 const collectHistoryCount = async (p) => {

@@ -17,6 +17,7 @@ export type FlowAsset = {
 	assetId: string;
 	kind: "image" | "video";
 	version: number;
+	historyIndex?: number;
 	parentAssetId?: string;
 	prompt: string;
 	koSummary?: string;
@@ -127,6 +128,9 @@ export function recordAsset(
 		assetId: asset.assetId,
 		kind: asset.kind,
 		version,
+		...(typeof asset.historyIndex === "number" && Number.isFinite(asset.historyIndex) && asset.historyIndex >= 0
+			? { historyIndex: Math.floor(asset.historyIndex) }
+			: {}),
 		...(asset.parentAssetId ? { parentAssetId: asset.parentAssetId } : {}),
 		prompt: asset.prompt,
 		...(asset.koSummary ? { koSummary: asset.koSummary } : {}),
@@ -148,6 +152,44 @@ export function recordAsset(
 	};
 	writeAtomic(metaPath(dataDir, project.projectId), `${JSON.stringify(nextProject, null, 2)}\n`);
 	return recorded;
+}
+
+export function resolveAssetHistoryIndex(
+	project: Pick<FlowProject, "assets">,
+	asset: Pick<FlowAsset, "assetId" | "version" | "historyIndex">,
+): number {
+	if (typeof asset.historyIndex === "number" && Number.isFinite(asset.historyIndex) && asset.historyIndex >= 0) {
+		return Math.floor(asset.historyIndex);
+	}
+	const sameAsset = project.assets
+		.map((item, order) => ({ item, order }))
+		.filter(({ item }) => item.assetId === asset.assetId)
+		.sort((a, b) => a.item.version - b.item.version || a.order - b.order);
+	const idx = sameAsset.findIndex(({ item }) => item.version === asset.version);
+	return idx >= 0 ? idx : 0;
+}
+
+export function nextAssetHistoryIndex(
+	project: Pick<FlowProject, "assets"> | null | undefined,
+	assetId: string,
+	reportedHistoryIndex?: number,
+): number {
+	if (typeof reportedHistoryIndex === "number" && Number.isFinite(reportedHistoryIndex) && reportedHistoryIndex >= 0) {
+		return Math.floor(reportedHistoryIndex);
+	}
+	const sameAsset = (project?.assets ?? []).filter(a => a.assetId === assetId);
+	if (sameAsset.length === 0) return 0;
+	const maxKnown = sameAsset.reduce(
+		(max, item, idx) =>
+			Math.max(
+				max,
+				typeof item.historyIndex === "number" && Number.isFinite(item.historyIndex) && item.historyIndex >= 0
+					? Math.floor(item.historyIndex)
+					: idx,
+			),
+		-1,
+	);
+	return Math.max(sameAsset.length, maxKnown + 1);
 }
 
 function findAssetIndex(assets: FlowAsset[], match: { version?: number; assetId?: string }): number {

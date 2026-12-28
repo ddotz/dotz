@@ -11,7 +11,7 @@ import type {
 } from "./plugin-manifest.ts";
 import { getPlugin, listPlugins, runAutoPostprocessPlugins, runPostprocessPlugin, type PostprocessPluginResult } from "./plugins.ts";
 import type { PolicyRetryAttempt } from "./retry.ts";
-import { flowRoot, getProject, listProjects, nextAssetPath, recordAsset, recordDeliveredVariant, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
+import { flowRoot, getProject, listProjects, nextAssetHistoryIndex, nextAssetPath, recordAsset, recordDeliveredVariant, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
 
 type ParsedArgs = {
 	command: string;
@@ -43,6 +43,10 @@ export type ReplResult = {
 	objects?: FlowDetectedObject[];
 	assets?: ReplGeneratedAsset[];
 	transformApplied?: boolean;
+	historyIndex?: number;
+	selectedHistoryIndex?: number;
+	historyCount?: number;
+	requestedHistoryIndex?: number;
 	alreadySignedIn?: boolean;
 	signedIn?: boolean;
 	retriesExhausted?: boolean;
@@ -723,6 +727,7 @@ export function finalizeGeneratedAssets(opts: {
 				assetId: item.assetId,
 				kind: opts.kind,
 				version,
+				historyIndex: nextAssetHistoryIndex(getProject(opts.dataDir, projectId), item.assetId),
 				prompt: opts.prompt,
 				koSummary: opts.koSummary,
 				editUrl: item.editUrl,

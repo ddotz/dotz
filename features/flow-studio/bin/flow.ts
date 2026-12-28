@@ -54,8 +54,10 @@ import {
 	flowRoot,
 	getProject,
 	listProjects,
+	nextAssetHistoryIndex,
 	nextAssetPath,
 	recordAsset,
+	resolveAssetHistoryIndex,
 	updateAssetObjects,
 } from "../lib/store.ts";
 import { handleFonts, handleStory, handleStyles } from "../lib/story-cli.ts";
@@ -476,6 +478,10 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 	const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
 	const asJson = boolFlag(flags, "json");
 	const effectiveRegion = region ?? (modeCount === 0 && srcBbox ? { ...(objectName ? { label: objectName } : {}), bbox: srcBbox } : undefined);
+	const parentHistoryIndex = resolveAssetHistoryIndex(project, parent);
+	const sameAssetEntries = project.assets.filter(a => a.assetId === parent.assetId);
+	const isLatestForAsset = sameAssetEntries[sameAssetEntries.length - 1]?.version === parent.version;
+	const targetHistoryIndex = strFlag(flags, "version") || !isLatestForAsset ? parentHistoryIndex : undefined;
 
 	const retryOut = runWithPolicyRetry({
 		initialPrompt: compiled.prompt,
@@ -491,7 +497,7 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 				transform,
 				objectAction,
 				objectName: targetObjName,
-				historyIndex: strFlag(flags, "version") ? Math.max(0, parent.version - 1) : undefined,
+				historyIndex: targetHistoryIndex,
 				hasUserInstruction: Boolean(instruction),
 				exportResolution: strFlag(flags, "export-resolution"),
 				allowPaidExport: boolFlag(flags, "allow-paid-export"),
@@ -521,6 +527,7 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 			assetId: result.assetId,
 			kind: parent.kind,
 			version: nextVersion,
+			historyIndex: nextAssetHistoryIndex(project, result.assetId, result.historyIndex),
 			parentAssetId: parent.assetId,
 			prompt: retryOut.finalPrompt,
 			koSummary: compiled.koSummary,
@@ -589,6 +596,7 @@ function handleAnimate(flags: Record<string, string | boolean>, dataDir: string)
 	const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
 	const asJson = boolFlag(flags, "json");
 	const initialPrompt = text ?? "Gentle natural cinematic motion in the scene";
+	const animateHistoryIndex = strFlag(flags, "version") ? resolveAssetHistoryIndex(project, parent) : undefined;
 
 	const retryOut = runWithPolicyRetry({
 		initialPrompt,
@@ -598,6 +606,7 @@ function handleAnimate(flags: Record<string, string | boolean>, dataDir: string)
 			const script = buildAnimateScript({
 				editUrl: parent.editUrl,
 				prompt: attemptIndex === 0 && !text ? undefined : attemptPrompt,
+				historyIndex: animateHistoryIndex,
 				exportResolution: strFlag(flags, "export-resolution"),
 				allowPaidExport: boolFlag(flags, "allow-paid-export"),
 				outputPath,

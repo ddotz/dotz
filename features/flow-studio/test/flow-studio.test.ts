@@ -68,16 +68,20 @@ import {
 	flowRoot,
 	getProject,
 	listProjects,
+	nextAssetHistoryIndex,
 	nextAssetPath,
 	projectDir,
 	recordAsset,
 	recordDeliveredVariant,
+	resolveAssetHistoryIndex,
 	updateAssetObjects,
 	type FlowAsset,
 	type FlowDeliveredVariant,
 	type FlowDetectedObject,
 	type FlowProject,
 } from "../lib/store.ts";
+import { runLayersPipeline } from "../lib/layers.ts";
+import { encodeRgbaPng } from "../lib/png-codec.ts";
 
 const tempDirs: string[] = [];
 
@@ -1969,5 +1973,329 @@ console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { step: "
 		expect(script).toContain("renameProjectTitle");
 		const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => unknown;
 		expect(() => new AsyncFunction(script)).not.toThrow();
+	});
+});
+
+describe("asset-local historyIndex resolution and out-of-range failure", () => {
+	test("multi-asset project computes asset-local historyIndex instead of global version - 1", () => {
+		const dir = makeTempDir();
+		const proj = { projectId: "proj-multi", projectUrl: "https://flow.google.com/project/proj-multi", title: "Multi Asset" };
+
+		for (let v = 1; v <= 4; v++) {
+			recordAsset(dir, proj, {
+				assetId: `other-${v}`,
+				kind: "image",
+				version: v,
+				prompt: `other ${v}`,
+				editUrl: `https://flow.google.com/project/proj-multi/edit/other-${v}`,
+				localPath: nextAssetPath(dir, "proj-multi", "image", v),
+			});
+		}
+		const v5 = recordAsset(dir, proj, {
+			assetId: "assetA",
+			kind: "image",
+			version: 5,
+			prompt: "assetA original",
+			editUrl: "https://flow.google.com/project/proj-multi/edit/assetA",
+			localPath: nextAssetPath(dir, "proj-multi", "image", 5),
+		});
+		for (let v = 6; v <= 11; v++) {
+			recordAsset(dir, proj, {
+				assetId: `other-${v}`,
+				kind: "image",
+				version: v,
+				prompt: `other ${v}`,
+				editUrl: `https://flow.google.com/project/proj-multi/edit/other-${v}`,
+				localPath: nextAssetPath(dir, "proj-multi", "image", v),
+			});
+		}
+		const v12 = recordAsset(dir, proj, {
+			assetId: "assetA",
+			kind: "image",
+			version: 12,
+			parentAssetId: "assetA",
+			prompt: "assetA edit 1",
+			editUrl: "https://flow.google.com/project/proj-multi/edit/assetA",
+			localPath: nextAssetPath(dir, "proj-multi", "image", 12),
+		});
+
+		const stored = getProject(dir, "proj-multi")!;
+		expect(resolveAssetHistoryIndex(stored, v5)).toBe(0);
+		expect(resolveAssetHistoryIndex(stored, v12)).toBe(1);
+		expect(nextAssetHistoryIndex(stored, "assetA")).toBe(2);
+		expect(nextAssetHistoryIndex(stored, "assetA", 4)).toBe(4);
+		expect(nextAssetHistoryIndex(stored, "brand-new")).toBe(0);
+
+		const v13 = recordAsset(dir, proj, {
+			assetId: "assetA",
+			kind: "image",
+			version: 13,
+			historyIndex: 4,
+			parentAssetId: "assetA",
+			prompt: "assetA edit with explicit historyIndex",
+			editUrl: "https://flow.google.com/project/proj-multi/edit/assetA",
+			localPath: nextAssetPath(dir, "proj-multi", "image", 13),
+		});
+		const updated = getProject(dir, "proj-multi")!;
+		expect(v13.historyIndex).toBe(4);
+		expect(resolveAssetHistoryIndex(updated, v13)).toBe(4);
+		expect(nextAssetHistoryIndex(updated, "assetA")).toBe(5);
+	});
+
+	test("buildEditScript fails explicitly when historyIndex is out of range instead of silently skipping", async () => {
+		const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
+			...args: string[]
+		) => (...fnArgs: unknown[]) => Promise<void>;
+
+		const runMockEdit = async (opts: {
+			historyIndex: number;
+			historyVisible: boolean;
+			tileCount: number;
+		}) => {
+			const script = buildEditScript({
+				editUrl: "https://flow.google.com/project/p1/edit/assetA",
+				kind: "image",
+				prompt: "Resize earrings smaller",
+				historyIndex: opts.historyIndex,
+				outputPath: "/tmp/mock-edit.png",
+			});
+
+			let closed = false;
+			const clickedTiles: number[] = [];
+			let editClicked = false;
+			let generated = false;
+			let historyCountNow = opts.tileCount;
+			const emitted: Record<string, unknown>[] = [];
+
+			const makeNoopLoc = (visible = false, overrides: Record<string, unknown> = {}) => {
+				const loc: Record<string, unknown> = {
+					first: () => loc,
+					last: () => loc,
+					filter: () => loc,
+					locator: () => loc,
+					nth: () => loc,
+					count: async () => 0,
+					isVisible: async () => visible,
+					isDisabled: async () => false,
+					waitFor: async () => {
+						if (!visible) throw new Error("not visible");
+					},
+					click: async () => {},
+					hover: async () => {},
+					getAttribute: async () => "",
+					boundingBox: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+					evaluate: async () => "ok",
+					evaluateAll: async () => [],
+					pressSequentially: async () => {},
+					...overrides,
+				};
+				return loc;
+			};
+
+			const mockTiles = {
+				count: async () => historyCountNow,
+				nth: (idx: number) => ({
+					click: async () => {
+						clickedTiles.push(idx);
+					},
+				}),
+			};
+
+			const mockHistoryRegion = {
+				first: () => mockHistoryRegion,
+				isVisible: async () => opts.historyVisible,
+				locator: (sel: string) => (sel.includes("타일") ? mockTiles : makeNoopLoc()),
+			};
+
+			const mockEditBox = makeNoopLoc(true, {
+				evaluate: async () => "Resize earrings smaller",
+			});
+
+			const mockGenBtn = makeNoopLoc(true, {
+				isDisabled: async () => false,
+				click: async () => {
+					generated = true;
+					historyCountNow = opts.tileCount + 1;
+				},
+			});
+
+			const mockDlBtn = makeNoopLoc(true, {
+				isDisabled: async () => false,
+				getAttribute: async () => "",
+				click: async () => {},
+			});
+
+			const mockTab = {
+				url: () => "https://flow.google.com/project/p1/edit/assetA",
+				getByRole: (role: string, rOpts?: { name?: RegExp }) => {
+					const nameStr = rOpts?.name ? String(rOpts.name) : "";
+					if (role === "region" && /History|기록/.test(nameStr)) return mockHistoryRegion;
+					if (role === "textbox") return mockEditBox;
+					if (role === "button" && /생성 시작|Generate/.test(nameStr)) return mockGenBtn;
+					if (role === "button" && /다운로드|Download/.test(nameStr)) return mockDlBtn;
+					return makeNoopLoc();
+				},
+				locator: (sel: string) => {
+					if (sel === "canvas") return makeNoopLoc(true);
+					if (sel === "button") {
+						return {
+							filter: (fOpts?: { hasText?: RegExp }) => {
+								const txt = fOpts?.hasText ? String(fOpts.hasText) : "";
+								if (/수정|Edit/.test(txt)) {
+									return {
+										...makeNoopLoc(true),
+										filter: () => ({
+											...makeNoopLoc(true),
+											click: async () => {
+												editClicked = true;
+											},
+										}),
+									};
+								}
+								return makeNoopLoc();
+							},
+						};
+					}
+					return makeNoopLoc();
+				},
+				evaluate: async (fn: unknown) => {
+					const src = String(fn);
+					if (src.includes("tileImgs")) return historyCountNow;
+					if (src.includes("toDataURL")) return generated ? "after-sig" : "before-sig";
+					if (src.includes("policyRe")) return { blocked: false, message: "" };
+					if (src.includes("recaptcha")) return "";
+					return [];
+				},
+				keyboard: {
+					press: async () => {},
+					insertText: async () => {},
+				},
+				waitForEvent: async () => ({
+					suggestedFilename: () => "edited.png",
+					path: async () => "/tmp/mock-edit.png",
+				}),
+			};
+
+			const mockConsole = {
+				log: (line: string) => {
+					const idx = String(line).indexOf("FLOW_RESULT_JSON:");
+					if (idx >= 0) {
+						emitted.push(JSON.parse(String(line).slice(idx + "FLOW_RESULT_JSON:".length)) as Record<string, unknown>);
+					}
+				},
+			};
+
+			const runner = new AsyncFunction("openTab", "closeTab", "sleep", "console", "fs", script);
+			await runner(
+				async () => mockTab,
+				async () => {
+					closed = true;
+				},
+				async () => {},
+				mockConsole,
+				{ mkdir: async () => {}, stat: async () => ({ size: 1024 }) },
+			);
+
+			return { result: emitted.at(-1), clickedTiles, editClicked, generated, closed };
+		};
+
+		const outOfRange = await runMockEdit({ historyIndex: 11, historyVisible: true, tileCount: 2 });
+		expect(outOfRange.result?.ok).toBe(false);
+		expect(outOfRange.result?.reason).toBe("history_index_out_of_range");
+		expect(outOfRange.result?.requestedHistoryIndex).toBe(11);
+		expect(outOfRange.result?.historyCount).toBe(2);
+		expect(outOfRange.clickedTiles).toEqual([]);
+		expect(outOfRange.editClicked).toBe(false);
+		expect(outOfRange.generated).toBe(false);
+		expect(outOfRange.closed).toBe(true);
+
+		const hiddenNonZero = await runMockEdit({ historyIndex: 1, historyVisible: false, tileCount: 0 });
+		expect(hiddenNonZero.result?.ok).toBe(false);
+		expect(hiddenNonZero.result?.reason).toBe("history_index_out_of_range");
+		expect(hiddenNonZero.result?.historyCount).toBe(0);
+		expect(hiddenNonZero.generated).toBe(false);
+
+		const inRange = await runMockEdit({ historyIndex: 1, historyVisible: true, tileCount: 2 });
+		expect(inRange.result?.ok).toBe(true);
+		expect(inRange.clickedTiles).toEqual([1]);
+		expect(inRange.generated).toBe(true);
+		expect(inRange.result?.selectedHistoryIndex).toBe(1);
+		expect(inRange.result?.historyIndex).toBe(2);
+		expect(inRange.result?.historyCount).toBe(3);
+
+		const freshZero = await runMockEdit({ historyIndex: 0, historyVisible: false, tileCount: 0 });
+		expect(freshZero.result?.ok).toBe(true);
+		expect(freshZero.generated).toBe(true);
+		expect(freshZero.result?.selectedHistoryIndex).toBe(0);
+	});
+
+	test("runLayersPipeline passes asset-local historyIndex in a multi-asset project", () => {
+		const dir = makeTempDir();
+		const proj = { projectId: "proj-layers-multi", projectUrl: "https://flow.google.com/project/proj-layers-multi", title: "Layers Multi" };
+		const rgba = Buffer.alloc(16 * 16 * 4, 255);
+		const samplePng = encodeRgbaPng(16, 16, rgba);
+		const srcV5 = join(dir, "v5.png");
+		const srcV12 = join(dir, "v12.png");
+		writeFileSync(srcV5, samplePng);
+		writeFileSync(srcV12, samplePng);
+
+		for (let v = 1; v <= 4; v++) {
+			recordAsset(dir, proj, {
+				assetId: `other-${v}`,
+				kind: "image",
+				version: v,
+				prompt: `other ${v}`,
+				editUrl: `https://flow.google.com/project/proj-layers-multi/edit/other-${v}`,
+				localPath: srcV5,
+			});
+		}
+		recordAsset(dir, proj, {
+			assetId: "assetA",
+			kind: "image",
+			version: 5,
+			prompt: "assetA original",
+			editUrl: "https://flow.google.com/project/proj-layers-multi/edit/assetA",
+			localPath: srcV5,
+			objects: [{ name: "Earring", bbox: [200, 200, 500, 500] }],
+		});
+		for (let v = 6; v <= 11; v++) {
+			recordAsset(dir, proj, {
+				assetId: `other-${v}`,
+				kind: "image",
+				version: v,
+				prompt: `other ${v}`,
+				editUrl: `https://flow.google.com/project/proj-layers-multi/edit/other-${v}`,
+				localPath: srcV5,
+			});
+		}
+		recordAsset(dir, proj, {
+			assetId: "assetA",
+			kind: "image",
+			version: 12,
+			parentAssetId: "assetA",
+			prompt: "assetA edit 1",
+			editUrl: "https://flow.google.com/project/proj-layers-multi/edit/assetA",
+			localPath: srcV12,
+			objects: [{ name: "Earring", bbox: [220, 220, 480, 480] }],
+		});
+
+		const seenDeleteHistoryIdx: Array<number | undefined> = [];
+		const out = runLayersPipeline(
+			{ dataDir: dir, projectId: "proj-layers-multi", version: 12, objects: ["Earring"], outDir: join(dir, "layers-v12") },
+			{
+				alphaEngine: "pure",
+				extractObjectLayer: ({ outputPath }) => {
+					writeFileSync(outputPath, samplePng);
+					return { ok: true, filePath: outputPath };
+				},
+				deleteObjectFromAsset: ({ editUrl, historyIndex, outputPath }) => {
+					seenDeleteHistoryIdx.push(historyIndex);
+					writeFileSync(outputPath, samplePng);
+					return { ok: true, filePath: outputPath, editUrl };
+				},
+			},
+		);
+		expect(out.ok).toBe(true);
+		expect(seenDeleteHistoryIdx).toEqual([1]);
 	});
 });

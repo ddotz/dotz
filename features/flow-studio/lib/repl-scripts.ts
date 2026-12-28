@@ -1,5 +1,10 @@
 import type { FlowObjectAction, FlowRegion, FlowTransform, MediaKind } from "./meta-prompt.ts";
-import { configureSettingsHelperSource, generatePromptHelpersSource, nativeExtractHelpersSource } from "./repl-extract.ts";
+import {
+	configureSettingsHelperSource,
+	generatePromptHelpersSource,
+	nativeExtractHelpersSource,
+	selectHistoryTileSource,
+} from "./repl-extract.ts";
 import { downloadAssetsAndEmitFragment, openFlowProjectFragment, pollProjectAssetsFragment } from "./repl-fragments.ts";
 import { capReplTimeout, deriveFlowProjectTitle, replCatchFinallySource, sharedHelpersSource } from "./repl-helpers.ts";
 
@@ -160,6 +165,7 @@ export function buildEditScript(opts: {
 	return wrapRepl(`
 const CFG = ${cfg};
 ${sharedHelpersSource()}
+${selectHistoryTileSource()}
 ${nativeExtractHelpersSource()}
 
 const mapPt = (pt, box) => {
@@ -233,16 +239,17 @@ try {
     return;
   }
 
-  if (typeof CFG.historyIndex === "number" && CFG.historyIndex >= 0) {
-    const hRegion = tab.getByRole("region", { name: /기록|History/i }).first();
-    if (await hRegion.isVisible({ timeout: 2500 }).catch(() => false)) {
-      const tiles = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
-      const cnt = await tiles.count().catch(() => 0);
-      if (CFG.historyIndex < cnt) {
-        await tiles.nth(CFG.historyIndex).click({ force: true }).catch(() => false);
-        await sleep(1500);
-      }
-    }
+  const histSel = await selectHistoryTile(tab, CFG.historyIndex);
+  if (!histSel.ok) {
+    emitResult({
+      ok: false,
+      reason: histSel.reason,
+      message: histSel.message,
+      url: tab.url(),
+      requestedHistoryIndex: CFG.historyIndex,
+      historyCount: histSel.historyCount,
+    });
+    return;
   }
 
   const beforeUrl = tab.url();
@@ -435,10 +442,16 @@ try {
   const objects = CFG.kind === "image" ? await collectDetectedObjects(tab, CFG.aspect).catch(() => []) : [];
   const finalUrl = tab.url();
   const ids = extractFlowIds(finalUrl);
+  const afterHistoryCount = await collectHistoryCount(tab);
+  const finalAssetId = ids.assetId || beforeIds.assetId;
+  const createdHistoryIndex =
+    finalAssetId && finalAssetId !== beforeIds.assetId
+      ? (afterHistoryCount > 0 ? afterHistoryCount - 1 : 0)
+      : (afterHistoryCount > 0 ? afterHistoryCount - 1 : undefined);
   emitResult({
     ok: true,
     projectId: ids.projectId || beforeIds.projectId,
-    assetId: ids.assetId || beforeIds.assetId,
+    assetId: finalAssetId,
     projectUrl: "https://flow.google.com/project/" + (ids.projectId || beforeIds.projectId),
     editUrl: finalUrl,
     outputPath: CFG.outputPath,
@@ -446,6 +459,9 @@ try {
     suggestedFilename: dlInfo.suggestedFilename,
     objects,
     transformApplied,
+    ...(typeof createdHistoryIndex === "number" ? { historyIndex: createdHistoryIndex } : {}),
+    ...(histSel.selectedHistoryIndex >= 0 ? { selectedHistoryIndex: histSel.selectedHistoryIndex } : {}),
+    historyCount: afterHistoryCount,
   });
 ${replCatchFinallySource()}
 `);
@@ -454,6 +470,7 @@ ${replCatchFinallySource()}
 export function buildAnimateScript(opts: {
 	editUrl: string;
 	prompt?: string;
+	historyIndex?: number;
 	exportResolution?: string;
 	allowPaidExport?: boolean;
 	outputPath: string;
@@ -463,6 +480,7 @@ export function buildAnimateScript(opts: {
 	const cfg = JSON.stringify({
 		editUrl: opts.editUrl,
 		prompt: opts.prompt ?? "",
+		historyIndex: typeof opts.historyIndex === "number" && opts.historyIndex >= 0 ? Math.floor(opts.historyIndex) : -1,
 		exportResolution: opts.exportResolution ?? "",
 		allowPaidExport: Boolean(opts.allowPaidExport),
 		outputPath: opts.outputPath,
@@ -472,6 +490,7 @@ export function buildAnimateScript(opts: {
 	return wrapRepl(`
 const CFG = ${cfg};
 ${sharedHelpersSource()}
+${selectHistoryTileSource()}
 
 let tab;
 try {
@@ -485,16 +504,17 @@ try {
     return;
   }
 
-  if (typeof CFG.historyIndex === "number" && CFG.historyIndex >= 0) {
-    const hRegion = tab.getByRole("region", { name: /기록|History/i }).first();
-    if (await hRegion.isVisible({ timeout: 2500 }).catch(() => false)) {
-      const tiles = hRegion.locator('img[alt*="타일"], img[alt*="tile" i]');
-      const cnt = await tiles.count().catch(() => 0);
-      if (CFG.historyIndex < cnt) {
-        await tiles.nth(CFG.historyIndex).click({ force: true }).catch(() => false);
-        await sleep(1500);
-      }
-    }
+  const histSel = await selectHistoryTile(tab, CFG.historyIndex);
+  if (!histSel.ok) {
+    emitResult({
+      ok: false,
+      reason: histSel.reason,
+      message: histSel.message,
+      url: tab.url(),
+      requestedHistoryIndex: CFG.historyIndex,
+      historyCount: histSel.historyCount,
+    });
+    return;
   }
 
   const beforeIds = extractFlowIds(tab.url());
