@@ -213,7 +213,7 @@ const fileWords = withFileWords(({ document, audio, english: own }) => {
 	const english = `${ENGLISH_NOUN}${own}`;
 	return { noun: new RegExp(noun, "i"), askEn: new RegExp(`\\b(?:please|could you|can you|would you)\\b[^.\\n]{0,40}\\b(?:send|share|attach|forward)\\b[^.\\n]{0,40}\\b(?:${english}|copy)s?\\b`, "i") };
 });
-const ASK = /요청|신청(?!서)|받을 수|받고 싶|부탁|보내\s*주(?!신(?!다면)|셨|셔서|었|어서)|보내\s*줘|보내\s*달|(?:공유|전달)\s*해?\s*(?:주(?!신(?!다면)|셨|셔서|었|어서)|달)|주세요|주시면|주실 수|주실래/;
+const ASK = /요청(?!\s*(?:서류|자료|파일|문서|양식|서식|건|사항|내용|하신|하셨|주신|주셨|드린|드렸|받은|받았|한|해\s*주신|해\s*주셨))|신청(?!서)|받을 수|받고 싶|부탁|보내\s*주(?!신(?!다면)|셨|셔서|었|어서)|보내\s*줘|보내\s*달|(?:공유|전달)\s*해?\s*(?:주(?!신(?!다면)|셨|셔서|었|어서)|달)|주세요|주시면|주실 수|주실래/;
 const NON_FILE_ASK = /(?:참고|검토|확인|양해|이해|협조|연락|회신|답변|답장|주의|유념)\s*(?:을\s*|를\s*)?부탁|(?:확인|검토|참고|말씀|회신|답변|답장|연락|이해|양해|체크|고려|수정|반영)\s*해\s*(?:주(?:세요|시면|실\s*수|실래)|줘)|(?:알려|봐|보아|살펴봐?)\s*(?:주(?:세요|시면|실\s*수|실래)|줘)/g;
 
 // A comment reply and the mail that rides on its card (hub/comments/engine.ts) are checked against each other after either one changes, without a

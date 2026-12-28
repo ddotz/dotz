@@ -56,6 +56,9 @@ describe("the warning heuristic", () => {
 		expect(mailAsksFile({ subject: "문서 요청드립니다", text: "1탄, 2탄 다 받을 수 있을까요?" })).toBe(true);
 		expect(mailAsksFile({ subject: "Re: 안녕하세요 선생님, 문서와 음원 부탁드립니다.", text: "지난 번 공유해 주신 문서로 잘 마쳤습니다. 정말 감사합니다." })).toBe(false);
 		expect(mailAsksFile({ subject: "답장: 계약서 부탁드립니다", text: "잘 받았습니다 감사합니다!" })).toBe(false);
+		expect(mailAsksFile({ subject: "Re: 서류 요청드립니다", text: "요청서류 회신드리니 확인 부탁드립니다." })).toBe(false);
+		expect(mailAsksFile({ subject: "요청서류 회신", text: "요청서류 회신드리니 확인 부탁드립니다." })).toBe(false);
+		expect(mailAsksFile({ subject: "서류 요청드립니다", text: "확인 부탁드립니다." })).toBe(true);
 	});
 	test("the Discord block says 첨부: 없음 with the reason, and the parser raises the warning from it", async () => {
 		enable(env);
