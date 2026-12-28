@@ -44,7 +44,13 @@ function canvasDoc(html) {
     const k = a.name.toLowerCase(), v = a.value.replace(/[\u0000-\u0020]/g, "").toLowerCase();
     if (k.startsWith("on") || k === "srcdoc" || (CANVAS_URL_ATTR.test(k) && /^(javascript|vbscript|data:text\/html)/.test(v))) n.removeAttribute(a.name);
   }
-  doc.head.prepend(Object.assign(doc.createElement("meta"), { httpEquiv: "Content-Security-Policy", content: CANVAS_CSP }), Object.assign(doc.createElement("base"), { target: "_blank" }));
+  const hasViewport = [...doc.querySelectorAll("meta[name]")].some(m => /^viewport$/i.test(m.getAttribute("name") || ""));
+  const headNodes = [
+    Object.assign(doc.createElement("meta"), { httpEquiv: "Content-Security-Policy", content: CANVAS_CSP }),
+    Object.assign(doc.createElement("base"), { target: "_blank" }),
+  ];
+  if (!hasViewport) headNodes.push(Object.assign(doc.createElement("meta"), { name: "viewport", content: "width=device-width, initial-scale=1" }));
+  doc.head.prepend(...headNodes);
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
