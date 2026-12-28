@@ -60,10 +60,11 @@ export function nextReply(cur: MailReply | undefined, ev: MailReplyEvent): MailR
 // name one of the owner's addresses (he is only in CC / BCC, or it went to a group / distribution list) never expects one, nor does a mail he
 // wrote himself, also one addressed to other people as well (owner 2026-11-05: "내가 나한테 보낸거는 답장 필요 안하는걸 디폴트로"); else
 // a request in the subject or the text does (asks, questions, deadlines), and a mail that only delivers an answer does not.
-const BULK_SUBJECT = /^\s*[[(]?\s*(?:광고|ad|advertisement)\s*[\])]|^\s*[[(]?\s*(?:공지|공고|announcement|notice)\s*[\]):：]|스팸\s*리포트|spam report|뉴스레터|newsletter|시황|일일\s*(?:보고|리포트)|weekly digest|webinar|웨비나|unsubscribe|수신\s*거부|out of office|부재\s*중|자동\s*(?:응답|발송)|auto-?reply/i;
-const ASKS = /요청|부탁|회신\s*(?:바랍|부탁|주|요망|해)|답변\s*(?:바랍|부탁|주|요망|해)|답장\s*(?:바랍|부탁|주)|문의|검토\s*(?:해|부탁|요청|후|바랍)|확인\s*(?:부탁|요청|해\s*주|바랍|하시고)|의견\s*(?:을|주|부탁|바랍)|제출\s*(?:해|부탁|바랍|요망)|견적|주시기\s*바랍|주시면|주세요|해\s*주실|해\s*주시|가능(?:하신지|할까요|한지|하실까요)|어떻게\s*생각|까지\s*(?:회신|제출|송부|보내)|[?？]|\b(?:please|could you|can you|would you|let me know|kindly|asap)\b|(?<!\bpull\s+)(?<!\bmerge\s+)\brequest\b/i;
+const BULK_SUBJECT = /^\s*[[(]?\s*(?:광고|ad|advertisement)\s*[\])]|^\s*[[(]?\s*(?:공지|공고|홍보|announcement|notice)\s*[\]):：]|^\s*[[(][^\]\)\n]{1,20}홍보\s*[\])]|스팸\s*리포트|spam report|뉴스레터|newsletter|시황|일일\s*(?:보고|리포트)|weekly digest|webinar|웨비나|unsubscribe|수신\s*거부|out of office|부재\s*중|자동\s*(?:응답|발송)|auto-?reply/i;
+const ASKS = /요청|부탁|회신\s*(?:바랍|부탁|주|요망|해)|답변\s*(?:바랍|부탁|주|요망|해)|답장\s*(?:바랍|부탁|주)|문의(?!처|는|\s*[:：)]|\s*(?:전화|번호|메일|이메일|e-?mail|연락처|담당|창구|방법|안내|시간)|\s*사항(?:은|\s*[:：]))|검토\s*(?:해|부탁|요청|후|바랍)|확인\s*(?:부탁|요청|해\s*주|바랍|하시고)|의견\s*(?:을|주|부탁|바랍)|제출\s*(?:해|부탁|바랍|요망)|견적|주시기\s*바랍|주시면|주세요|해\s*주실|해\s*주시|가능(?:하신지|할까요|한지|하실까요)|어떻게\s*생각|까지\s*(?:회신|제출|송부|보내)|[?？]|\b(?:please|could you|can you|would you|let me know|kindly|asap)\b|(?<!\bpull\s+)(?<!\bmerge\s+)\brequest\b/i;
 const TODO = /(?:^(?:[-*•]\s*)?(?:\*\*)?할\s*일(?:\*\*)?\s*[:：]|\*\*할\s*일\*\*\s*(?:[:：•·-]))[\s\S]*/m;
 const TODO_NONE = /^(?:[-*•]\s*)?(?:\*\*)?할\s*일(?:\*\*)?\W*\s*(?:•|-|·)?\s*없음/;
+const TODO_NONE_LINE = /^(?:[-*•·]\s*)?(?:\*\*)?할\s*일\s*없음(?:\*\*)?(?:\s*[:：]|\s*$)/m;
 // Making something for the sender counts (작성, 견적, 해설, 자료 준비...): what is made goes back to him.
 const REPLY_TODO = /회신|답장|답변|제출|작성|송부|발송|보내|알려|의견|초안|참석\s*여부|견적|해설|자료\s*(?:준비|정리|제공|전달)|reply|respond|send/i;
 const ANSWERS = /답변\s*(?:전달|드립니다|드려요|입니다)|회신\s*(?:드립니다|드려요|입니다)|감사합니다\.?\s*$/i;
@@ -143,6 +144,7 @@ export function replyExpected(m: ReplyCue, own: ReadonlySet<string> = ownAddress
 	// things goes back to the sender (회신, 제출, 작성해 보내기, 참석 여부...); "없음" or only reading and checking owes none.
 	const todo = TODO.exec(text)?.[0];
 	if (todo) return !TODO_NONE.test(todo) && REPLY_TODO.test(todo);
+	if (TODO_NONE_LINE.test(text)) return false;
 	return asksSomething(m.subject, text);
 }
 function asksSomething(subject: string, text: string): boolean {

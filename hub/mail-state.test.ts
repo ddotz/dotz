@@ -305,6 +305,34 @@ describe("classification and migration edge cases", () => {
 		expect(m("[Announcement] Office closed", "Please note.")).toBe(false);
 	});
 
+	test("할 일 없음 prefix, 홍보 bulk tags, and contact-info 문의 notices do not trigger 답장 필요", () => {
+		expect(m("[타기관 홍보] 2027 국제 심포지엄 안내", "할 일 없음: 회원 전체에게 보낸 타기관 홍보 메일이야. 사전등록은 5월 1일까지이고 문의는 info@example.com / 02-000-0000야.")).toBe(false);
+		expect(m("2027 국제 심포지엄 안내", "할 일 없음: 회원 전체에게 보낸 타기관 홍보 메일이야. 사전등록은 5월 1일까지이고 문의는 info@example.com / 02-000-0000야.")).toBe(false);
+		expect(m("2027 행사 안내", "할 일 없음: 행사 일정을 알리는 안내 메일입니다. 참가 신청을 부탁드립니다.")).toBe(false);
+		expect(m("일정 안내", "요약: 행사 안내\n할 일 없음")).toBe(false);
+		expect(m("일정 안내", "- **할 일 없음**: 참고용 안내 메일입니다.")).toBe(false);
+		expect(m("일정 안내", "할 일 없음: 참고 안내\n할 일: 참석 여부 회신")).toBe(true);
+		expect(m("일정 확인", "할 일 없음으로 정리하기 전에 일정 확인 부탁드립니다.")).toBe(true);
+		expect(m("[타기관 홍보] 2027 국제 심포지엄 안내", "사전등록 부탁드립니다.")).toBe(false);
+		expect(m("[타학회 홍보] 정기 학술대회 안내", "참여 부탁드립니다.")).toBe(false);
+		expect(m("[행사 홍보] 워크숍 개최 안내", "문의드립니다.")).toBe(false);
+		expect(m("[홍보] 세미나 안내", "확인 부탁드립니다.")).toBe(false);
+		expect(m("홍보: 2027 심포지엄 안내", "확인 부탁드립니다.")).toBe(false);
+		expect(m("홍보 문구 검토 부탁드립니다", "초안 확인 부탁드립니다.")).toBe(true);
+		expect(m("행사 홍보 자료 요청", "파일 보내주세요.")).toBe(true);
+		expect(m("[홍보팀] 보도자료 검토 요청", "의견 주세요.")).toBe(true);
+		expect(m("2027 심포지엄 안내", "사전등록은 5월 1일까지이고 문의는 info@example.com / 02-000-0000야.")).toBe(false);
+		expect(m("2027 심포지엄 안내", "문의처: OO학회 사무국 (info@example.com)")).toBe(false);
+		expect(m("2027 심포지엄 안내", "문의: info@example.com")).toBe(false);
+		expect(m("2027 심포지엄 안내", "문의전화: 02-000-0000")).toBe(false);
+		expect(m("2027 심포지엄 안내", "문의사항은 info@example.com으로 연락 바랍니다.")).toBe(false);
+		expect(m("행사 안내", "참가 절차 문의드립니다.")).toBe(true);
+		expect(m("행사 안내", "등록비 관련 문의가 있습니다.")).toBe(true);
+		expect(m("일정 관련", "여쭤보고 싶은 문의")).toBe(true);
+		expect(m("일정 관련", "문의사항이 있어 연락드립니다.")).toBe(true);
+		expect(m("[문의] 계약 조건", "안녕하세요, 조건 확인차 연락드립니다.")).toBe(true);
+	});
+
 	test("migrateMails normalizes addresses, compares timestamps across offsets, and ignores empty or (제목 없음) subjects", () => {
 		const rows: StoredMail[] = [
 			{ key: "in-tz", subject: "견적서", from: '"Kim, Min" <k.im+work@gmail.com>', at: "2026-10-24T10:00:00+09:00", needsReply: true },
