@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "558f27c8d572";
+const WEB_BUILD = "3ad0fd3a3a04";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -20852,7 +20852,13 @@ function canvasDoc(html) {
     const k = a.name.toLowerCase(), v = a.value.replace(/[\u0000-\u0020]/g, "").toLowerCase();
     if (k.startsWith("on") || k === "srcdoc" || (CANVAS_URL_ATTR.test(k) && /^(javascript|vbscript|data:text\/html)/.test(v))) n.removeAttribute(a.name);
   }
-  doc.head.prepend(Object.assign(doc.createElement("meta"), { httpEquiv: "Content-Security-Policy", content: CANVAS_CSP }), Object.assign(doc.createElement("base"), { target: "_blank" }));
+  const hasViewport = [...doc.querySelectorAll("meta[name]")].some(m => /^viewport$/i.test(m.getAttribute("name") || ""));
+  const headNodes = [
+    Object.assign(doc.createElement("meta"), { httpEquiv: "Content-Security-Policy", content: CANVAS_CSP }),
+    Object.assign(doc.createElement("base"), { target: "_blank" }),
+  ];
+  if (!hasViewport) headNodes.push(Object.assign(doc.createElement("meta"), { name: "viewport", content: "width=device-width, initial-scale=1" }));
+  doc.head.prepend(...headNodes);
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
@@ -21586,6 +21592,47 @@ function flowDirSvg(tag, attrs) {
   return n;
 }
 
+function flowDirSimplify(pts) {
+  if (pts.length <= 3) return pts;
+  const filtered = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = filtered[filtered.length - 1], cur = pts[i];
+    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= 18) filtered.push(cur);
+  }
+  if (filtered.length <= 16) return filtered;
+  const out = [];
+  const step = (filtered.length - 1) / 15;
+  for (let i = 0; i < 16; i++) out.push(filtered[Math.min(filtered.length - 1, Math.round(i * step))]);
+  return out;
+}
+
+function flowDirPoint(ev, svg) {
+  const r = svg.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const x = Math.round(Math.max(0, Math.min(1000, ((ev.clientX - r.left) / r.width) * 1000)));
+  const y = Math.round(Math.max(0, Math.min(1000, ((ev.clientY - r.top) / r.height) * 1000)));
+  return [x, y];
+}
+
+function flowDirFitMediaBox(stage, mediaBox, mediaEl) {
+  if (!stage || !mediaBox || !mediaEl) return false;
+  const natW = mediaEl.videoWidth || mediaEl.naturalWidth, natH = mediaEl.videoHeight || mediaEl.naturalHeight, st = mediaBox.style;
+  if (!natW || !natH) {
+    if (!mediaBox.classList.contains("fitted")) return false;
+    mediaBox.classList.remove("fitted"); st.width = st.height = "";
+    return true;
+  }
+  const cs = getComputedStyle(stage), p = k => parseFloat(cs[k]) || 0;
+  const availW = stage.clientWidth - p("paddingLeft") - p("paddingRight");
+  const availH = stage.clientHeight - p("paddingTop") - p("paddingBottom");
+  if (availW < 1 || availH < 1) return false;
+  const scale = Math.min(1, availW / natW, availH / natH);
+  const fitW = `${Math.min(availW, natW * scale).toFixed(2)}px`, fitH = `${Math.min(availH, natH * scale).toFixed(2)}px`;
+  const changed = st.width !== fitW || st.height !== fitH || !mediaBox.classList.contains("fitted");
+  if (changed) { st.width = fitW; st.height = fitH; mediaBox.classList.add("fitted"); }
+  return changed;
+}
+
 function flowDirPlaceBox(node, box) {
   node.style.left = `${(box[0] / 10).toFixed(2)}%`;
   node.style.top = `${(box[1] / 10).toFixed(2)}%`;
@@ -21920,9 +21967,16 @@ const FLOW_DIR = {
   enteringObj: false,
   upserting: false,
   untrack: null,
+  ro: null,
   mediaSrc: "",
   refs: null,
 };
+
+function flowDirFitMedia() {
+  if (!FLOW_DIR.open || !FLOW_DIR.refs) return false;
+  const { stage, mediaBox, media } = FLOW_DIR.refs;
+  return flowDirFitMediaBox(stage, mediaBox, media);
+}
 
 function flowDirUntrack() {
   if (typeof FLOW_DIR.untrack === "function") {
@@ -21957,28 +22011,6 @@ function flowDirStopVideo() {
   try { vid.pause(); } catch { return; }
   vid.removeAttribute("src");
   try { vid.load(); } catch { return; }
-}
-
-function flowDirSimplify(pts) {
-  if (pts.length <= 3) return pts;
-  const filtered = [pts[0]];
-  for (let i = 1; i < pts.length; i++) {
-    const prev = filtered[filtered.length - 1], cur = pts[i];
-    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= 18) filtered.push(cur);
-  }
-  if (filtered.length <= 16) return filtered;
-  const out = [];
-  const step = (filtered.length - 1) / 15;
-  for (let i = 0; i < 16; i++) out.push(filtered[Math.min(filtered.length - 1, Math.round(i * step))]);
-  return out;
-}
-
-function flowDirPoint(ev, svg) {
-  const r = svg.getBoundingClientRect();
-  if (!r.width || !r.height) return null;
-  const x = Math.round(Math.max(0, Math.min(1000, ((ev.clientX - r.left) / r.width) * 1000)));
-  const y = Math.round(Math.max(0, Math.min(1000, ((ev.clientY - r.top) / r.height) * 1000)));
-  return [x, y];
 }
 
 function flowDirPreview() {
@@ -22458,6 +22490,9 @@ function flowDirRenderMedia() {
   flowDirStopVideo();
   const { mediaBox, stage } = FLOW_DIR.refs;
   clear(mediaBox);
+  mediaBox.classList.remove("fitted");
+  mediaBox.style.width = "";
+  mediaBox.style.height = "";
   const showPath = FLOW_DIR.comparing && FLOW_DIR.versions.length > 0 ? FLOW_DIR.versions[0].localPath : FLOW_DIR.path;
   const showVideo = FLOW_DIR.comparing && FLOW_DIR.versions.length > 0
     ? (FLOW_DIR.versions[0].kind === "video" || VID_RE.test(FLOW_DIR.versions[0].localPath))
@@ -22469,8 +22504,11 @@ function flowDirRenderMedia() {
     stage.classList.remove("loading");
     mediaEl = el("video", { class: "fd-vid", controls: true, playsinline: true, preload: "metadata", src });
     mediaEl.addEventListener("loadedmetadata", () => {
+      flowDirFitMedia();
       try { if (mediaEl.currentTime === 0 && mediaEl.duration > 0.1) mediaEl.currentTime = 0.05; } catch { return; }
+      if (FLOW_DIR.open) flowDirectorSyncPicks();
     }, { once: true });
+    mediaEl.addEventListener("resize", flowDirFitMedia);
     FLOW_DIR.refs.video = mediaEl;
     mediaBox.classList.toggle("drawing", !FLOW_DIR.comparing && FLOW_DIR.frameSec != null);
   } else {
@@ -22479,6 +22517,7 @@ function flowDirRenderMedia() {
     const onReady = () => {
       stage.classList.remove("loading");
       mediaEl.classList.add("fd-reveal");
+      flowDirFitMedia();
       if (FLOW_DIR.open) flowDirectorSyncPicks();
     };
     mediaEl.addEventListener("load", onReady, { once: true });
@@ -22491,6 +22530,7 @@ function flowDirRenderMedia() {
   const svg = flowDirSvg("svg", { class: "fd-svg", viewBox: "0 0 1000 1000", preserveAspectRatio: "none" });
   flowDirBindSvg(svg);
   const badges = el("div", { class: "fd-badges", "aria-hidden": "true" });
+  FLOW_DIR.refs.media = mediaEl;
   FLOW_DIR.refs.fx = fx;
   FLOW_DIR.refs.svg = svg;
   FLOW_DIR.refs.badges = badges;
@@ -22499,6 +22539,7 @@ function flowDirRenderMedia() {
     stage.classList.remove("loading");
     mediaEl.classList.add("fd-reveal");
   }
+  flowDirFitMedia();
   FLOW_DIR.refs.vbar.hidden = !showVideo || FLOW_DIR.comparing;
   flowDirectorSyncPicks();
 }
@@ -22616,6 +22657,7 @@ async function flowDirLoadMeta(path) {
 function flowDirectorReset() {
   flowDirUntrack();
   flowDirStopVideo();
+  if (FLOW_DIR.ro) { FLOW_DIR.ro.disconnect(); FLOW_DIR.ro = null; }
   FLOW_DIR.open = false;
   FLOW_DIR.path = "";
   FLOW_DIR.name = "";
@@ -22672,18 +22714,26 @@ function flowDirectorOpen(path, name, pc) {
   const doneBtn = el("button", { class: "fd-btn fd-done-btn", type: "button", hidden: true, text: TX("chat.fd.done_back"), onclick: canvasClose });
   const status = el("div", { class: "fd-status" }, pill, hintEl, doneBtn);
   const body = el("div", { class: "fd-body" }, toolbar, stage, verWrap, status);
-  FLOW_DIR.refs = { pane, stage, seg, objBtn, boxBtn, lassoBtn, modeBtns: [boxBtn, lassoBtn], vbar, grabBtn, obar, objResetBtn, objDelBtn, undoBtn, clearBtn, cmpBtn, doneBtn, mediaBox, fx: null, svg: null, badges: null, video: null, verWrap, verList, pill, hintEl };
+  FLOW_DIR.refs = { pane, stage, seg, objBtn, boxBtn, lassoBtn, modeBtns: [boxBtn, lassoBtn], vbar, grabBtn, obar, objResetBtn, objDelBtn, undoBtn, clearBtn, cmpBtn, doneBtn, mediaBox, media: null, fx: null, svg: null, badges: null, video: null, verWrap, verList, pill, hintEl };
   pane.append(body);
+  if (typeof ResizeObserver === "function") {
+    FLOW_DIR.ro = new ResizeObserver(() => {
+      if (flowDirFitMedia() && FLOW_DIR.mode === "object" && FLOW_DIR.selectedObj && !FLOW_DIR.drag) flowDirectorSyncPicks();
+    });
+    FLOW_DIR.ro.observe(stage);
+  }
   flowDirHeader();
   flowDirRenderMedia();
   if (!FLOW_DIR.pc) flowDirLoadMeta(path);
 }
 
 addEventListener("resize", () => {
-  if (FLOW_DIR.open && FLOW_DIR.narrow !== narrowChat()) {
+  if (!FLOW_DIR.open) return;
+  if (FLOW_DIR.narrow !== narrowChat()) {
     flowDirHeader();
     flowDirStatus();
   }
+  flowDirFitMedia();
 });
 
 /* ---------- 모니터링 sources: one per integration that contacts the owner first (메일, 메신저, 인스타그램, 유튜브 ...) ---------- */
