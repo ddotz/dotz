@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "a162fc220562";
+const WEB_BUILD = "ff4a77f01dce";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -10,8 +10,8 @@ const TX_PLURAL = new Intl.PluralRules(TX_LOCALE);
 // word + the first form of `pair` ("이/가", "을/를", "은/는", "과/와", "으로/로") when the word ends in a final consonant, else the second;
 // a last letter that is not Hangul takes the second form, and 로 follows ㄹ.
 function txJosa(word, pair) {
-  const [a, b] = String(pair).split("/"), w = String(word), c = w.slice(-1).charCodeAt(0) - 0xac00;
-  const final = c >= 0 && c <= 11171 ? c % 28 : 0;
+  const [a, b] = String(pair).split("/"), w = String(word), code = w.slice(-1).charCodeAt(0);
+  const final = code >= 0xac00 && code <= 0xd7a3 ? (code - 0xac00) % 28 : code >= 48 && code <= 57 ? [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][code - 48] : 0;
   return `${w}${final && !(a === "\uc73c\ub85c" && final === 8) ? a : b}`;
 }
 function TX(key, vars) {
@@ -562,6 +562,8 @@ const { validateSpec, specChildren, elementPlain, deriveSpec, deriveBasicSpec, C
 const SPEC_LIMITS = { bytes: 64 * 1024, elements: 200, depth: 2, string: 20000, rows: 200, cells: 12 };
 const str = (v) => typeof v === "string" && v.length <= SPEC_LIMITS.string;
 const nonEmpty = (v) => str(v) && !!v.trim();
+const singleLine = (v) => nonEmpty(v) && !v.includes(`
+`);
 const bool = (v) => typeof v === "boolean";
 const obj = (need, may = {}) => (v) => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -578,6 +580,15 @@ const lines = (prefix, rows) => rows.map((r) => `${prefix}${r}`).join(`
 const headed = (head, body) => head ? `**${head}**
 ${body}` : body;
 const factValue = (r) => r.value ?? `${r.from} → ${r.to}`;
+const factRow = (may) => {
+  const base = obj({ key: nonEmpty }, may);
+  return (v) => {
+    if (!base(v))
+      return false;
+    const r = v;
+    return r.value !== undefined && r.from === undefined && r.to === undefined || r.value === undefined && r.from !== undefined && r.to !== undefined;
+  };
+};
 const CATALOG = {
   Message: { props: obj({}), plain: () => "" },
   Status: { props: obj({ tone: (v) => typeof v === "string" && ["done", "run", "wait", "ask", "fail"].includes(v) }), plain: (p) => `[${p.tone}]` },
@@ -591,15 +602,15 @@ const CATALOG = {
   Steps: { props: obj({ items: list(nonEmpty) }, { head: nonEmpty }), plain: (p) => headed(p.head, p.items.map((x, i) => `${i + 1}. ${x}`).join(`
 `)) },
   Schedule: {
-    props: obj({ rows: list(obj({ time: (v) => typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v), text: nonEmpty })) }, { head: nonEmpty }),
+    props: obj({ rows: list(obj({ time: (v) => typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v), text: singleLine })) }, { head: nonEmpty }),
     plain: (p) => headed(p.head, lines("- ", p.rows.map((r) => `${r.time} ${r.text}`)))
   },
   Facts: {
-    props: obj({ rows: list(obj({ key: nonEmpty }, { value: str, from: str, to: str })) }, { head: nonEmpty }),
+    props: obj({ rows: list(factRow({ value: str, from: str, to: str })) }, { head: nonEmpty }),
     plain: (p) => headed(p.head, lines("- ", p.rows.map((r) => `${r.key}: ${factValue(r)}`)))
   },
   Section: {
-    props: obj({ title: nonEmpty, rows: list(obj({ key: nonEmpty }, { value: str, from: str, to: str, count: str })) }),
+    props: obj({ title: nonEmpty, rows: list(factRow({ value: str, from: str, to: str, count: str })) }),
     plain: (p) => headed(p.title, lines("- ", p.rows.map((r) => `**${r.key}${r.count ? ` (${r.count})` : ""}:** ${factValue(r)}`)))
   },
   Table: {
@@ -685,7 +696,8 @@ function validateSpec(x) {
       issues.push(`${id}: bad props for ${e.type}`);
     if (e.children !== undefined && (!Array.isArray(e.children) || e.type !== "Message"))
       issues.push(`${id}: only the Message holds children`);
-    if (strings(e.props).some((t) => BAD_LINK.test(t)))
+    const linkProps = e.type === "Code" ? e.props && typeof e.props === "object" ? { lang: e.props.lang } : {} : e.props;
+    if (strings(linkProps).some((t) => BAD_LINK.test(t)))
       issues.push(`${id}: link scheme`);
   }
   const kids = s.elements[s.root]?.children ?? [];
@@ -816,13 +828,20 @@ const D_OPT = /^\s*(?:\*\*)?\s*(\d+)\)\s*(.+?)\s*(?:\*\*)?\s*$/;
 const DRAFT_REF = /\(\s*[A-Za-z0-9][A-Za-z0-9_.:-]{1,63}\)\s*$/;
 const HEAD_MARK = /^\[[^\]\n]{1,10}\]/;
 function isDraft(text) {
-  let fence = false, head = false, quoted = false;
+  let fence = 0, head = false, quoted = false;
   for (const line of text.split(`
 `)) {
-    if (/^\s*```/.test(line))
-      fence = !fence;
-    if (fence)
+    if (fence) {
+      const c = FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence)
+        fence = 0;
       continue;
+    }
+    const o = FENCE_OPEN.exec(line);
+    if (o) {
+      fence = o[1].length;
+      continue;
+    }
     const h = DECISION_HEAD.exec(line);
     if (h) {
       if (DRAFT_REF.test(h[1]))
@@ -863,6 +882,46 @@ function choiceOf(p) {
     options.push({ n: Number(o[1]), label: o[2], ...desc !== undefined ? { desc } : {} });
   }
   return options.length >= 2 ? mk("Choice", { question: h[1], ...evidence.length ? { evidence } : {}, options }) : null;
+}
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|"))
+    s = s.slice(1);
+  if (s.endsWith("|") && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(s))
+    s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  for (let i = 0;i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "`") {
+      let end = i;
+      while (s[end] === "`")
+        end++;
+      const ticks = s.slice(i, end);
+      const close = s.indexOf(ticks, end);
+      if (close >= 0) {
+        cur += s.slice(i, close + ticks.length).replace(/\\\|/g, "|");
+        i = close + ticks.length - 1;
+        continue;
+      }
+      cur += ticks;
+      i = end - 1;
+      continue;
+    }
+    if (ch === "\\" && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 function blocks(text, last, shape, meta) {
   const items = [], src = unquoteChoices(text.split(`
@@ -926,7 +985,11 @@ function blocks(text, last, shape, meta) {
     if (!table)
       return;
     const [head, ...rest] = table.head ? table.rows : [null, ...table.rows];
-    add(mk("Table", { rows: rest, ...head ? { head } : {} }));
+    if (rest.length)
+      add(mk("Table", { rows: rest, ...head ? { head } : {} }));
+    else
+      add(mk("Text", { text: table.raw.join(`
+`) }));
     table = null;
   };
   const choiceBullet = (at) => {
@@ -965,16 +1028,17 @@ function blocks(text, last, shape, meta) {
       flushP();
       flushL();
       if (!table)
-        table = { rows: [], head: false };
-      if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) {
+        table = { rows: [], head: false, raw: [] };
+      table.raw.push(line);
+      if (/^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line)) {
         if (table.rows.length === 1)
           table.head = true;
       } else
-        table.rows.push(line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+        table.rows.push(splitTableRow(line));
       continue;
     }
     flushT();
-    if (meta.test(line) || /^\s*-#\s/.test(line)) {
+    if (meta.test(line) && !(list && /^\s*-\s+/.test(line)) || /^\s*-#\s/.test(line)) {
       flushP();
       flushL();
       const ev = shape && last ? ANS_EVIDENCE.exec(line.trim()) : null;
@@ -995,12 +1059,8 @@ function blocks(text, last, shape, meta) {
       list.items.push({ text: m[3], sub });
     } else if (m = line.match(/^\s*>\s?(.*)/)) {
       flushL();
-      if (para.length) {
-        const q = quote;
-        quote = [];
+      if (para.length)
         flushP();
-        quote = q;
-      }
       quote.push(m[1]);
     } else if (m = line.match(/^#{1,6}\s+(.*)/)) {
       flushP();
@@ -1014,6 +1074,7 @@ function blocks(text, last, shape, meta) {
       flushP();
       flushL();
     } else {
+      flushQ();
       flushL();
       para.push(line);
     }
@@ -1064,23 +1125,73 @@ function chartOf(code) {
   const title = json.card?.title;
   return [mk("Chart", { spec, ...typeof title === "string" && title.trim() ? { title } : {} })];
 }
-const FENCE_SPLIT = /(?:^|\n)[ \t]{0,3}```([^\n`]*)\n?([\s\S]*?)(?:```[ \t]*(?=\n|$)|$)/;
+const FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
+const FENCE_TRAIL = /(?<!`)```[ \t]*\r?$/;
+function splitFences(source) {
+  const lines = source.split(`
+`), segs = [];
+  let buf = [], fence = 0, lang = "";
+  const flushText = () => {
+    if (buf.length)
+      segs.push({ kind: "text", text: buf.join(`
+`) });
+    buf = [];
+  };
+  for (const line of lines) {
+    if (fence) {
+      const c = FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence) {
+        segs.push({ kind: "fence", lang, code: buf.join(`
+`) });
+        buf = [];
+        fence = 0;
+        lang = "";
+      } else if (fence === 3 && FENCE_TRAIL.test(line)) {
+        buf.push(line.replace(FENCE_TRAIL, ""));
+        segs.push({ kind: "fence", lang, code: buf.join(`
+`) });
+        buf = [];
+        fence = 0;
+        lang = "";
+      } else
+        buf.push(line);
+      continue;
+    }
+    const o = FENCE_OPEN.exec(line);
+    if (o) {
+      flushText();
+      fence = o[1].length;
+      lang = o[2];
+      continue;
+    }
+    buf.push(line);
+  }
+  if (fence)
+    segs.push({ kind: "fence", lang, code: buf.join(`
+`) });
+  else
+    flushText();
+  return segs;
+}
 function parse(source, shape, relayed, bot) {
   const text = source.replace(REC_MARK, "$1");
   if (shape && isDraft(text))
     return null;
-  const parts = text.split(FENCE_SPLIT), out = [], meta = metaLine(bot);
-  for (let i = 0;i < parts.length; i += 3) {
-    out.push(...blocks(parts[i], i === parts.length - 1, shape, meta));
-    if (i + 2 >= parts.length)
-      break;
-    const lang = parts[i + 1], code = parts[i + 2];
+  const segs = splitFences(text), out = [], meta = metaLine(bot);
+  for (let i = 0;i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.kind === "text") {
+      out.push(...blocks(seg.text, i === segs.length - 1, shape, meta));
+      continue;
+    }
+    const { lang, code } = seg;
     if (!relayed && lang.trim() === "목록")
       out.push(rowsOf(code));
     else if (!relayed && lang.trim() === "chart" && code.trim())
       out.push(...chartOf(code));
     else
-      out.push(mk("Code", { code: code.replace(/\n$/, ""), ...!relayed && lang ? { lang } : {} }));
+      out.push(mk("Code", { code, ...!relayed && lang ? { lang } : {} }));
   }
   return out;
 }
@@ -2027,8 +2138,10 @@ const WPH_COPY = [".sup", ".note", ".empty", ".hc-none", ".bell-none", ".dr-none
 // ellipsize their text (an inline-block there would hide whole phrases instead of trimming the last line)
 const WPH_SKIP = ["pre", "code", "kbd", "samp", "textarea", "input", "select", "svg", "a", "[contenteditable]", ".btn", ".chip", ".tag", ".mb", ".mb-txt", ".tv-body",
   ".clamp", "[class*='clamp']", ".ntf .bd2", ".ml-snip", ".qt", ".lg-q", ".lb", ".pj-sc .tx", ".hm-n .s", ".hm-sh .s", ".wh", ".rq-orig", ".md", ".ds-t", ".dc-q", ".dc-ds",
+  ".ds-ds", ".ds-lb", ".dc-lb", ".rq-body", ".net-msg-body", ".hub-draft-body", ".hub-linked-body", ".hub-orig-body", ".crv-body", ".crv-m-body", ".crv-note",
+  ".ord-body", ".ord-step-body", ".ord-owner-note", ".dk-body", ".dk-ol-body", ".ms-body", ".tq-body",
   ".mr-sum", ".dr-ob", ".kk-lp-t", ".kk-lp-d", ".fr-sum", ".rc-title", ".mt-head .sup", ".ended .sup", ".sh-t .sup", ".rq-text", ".dc-dr-b", ".dr-body", ".tq-tx", ".ra-other-tx",
-  ".dr-sub", ".dc-dr-v", ".wph", "#tl", "style", "script", ".xterm", ".sh-term"].join(", ");
+  ".dr-sub", ".dc-dr-v", ".wph", ".timeline", ".pane-chat", "#mon-tl", ".composer", "style", "script", ".xterm", ".sh-term"].join(", ");
 
 function phraseFrag(tree) {
   const box = (into, text) => { const b = document.createElement("span"); b.className = "wph"; if (text) b.append(text); into.append(b); return b; };
@@ -2066,7 +2179,7 @@ function phraseText(t) {
 }
 
 const WPH_PRUNE = new Set(["PRE", "CODE", "TEXTAREA", "INPUT", "SELECT", "SCRIPT", "STYLE", "svg", "A"]);
-const WPH_SKIP_EL = n => n.id === "composer" || n.id === "hints" || n.classList.contains("ta-hl") || n.classList.contains("ta-tok");
+const WPH_SKIP_EL = n => n.id === "composer" || n.id === "hints" || n.id === "mon-tl" || n.classList.contains("composer") || n.classList.contains("timeline") || n.classList.contains("pane-chat") || n.classList.contains("ta-hl") || n.classList.contains("ta-tok");
 function phraseIn(n) {
   if (n.nodeType === 3) { if (n.isConnected) phraseText(n); return; }
   if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || WPH_SKIP_EL(n) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
@@ -2080,7 +2193,7 @@ function phraseIn(n) {
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
   new MutationObserver(muts => {
     for (const m of muts) {
-      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, .composer, #hints, .timeline, .pane-chat, #mon-tl")) continue;
       for (const n of m.addedNodes) phraseIn(n);
     }
   }).observe(document.body, { childList: true, subtree: true });
@@ -2110,7 +2223,15 @@ const ansRow = (key, value) => `<div class="rc-row"><span class="rc-k">${inline(
 // is short; a mark left open across the cut (** or a backtick) keeps the paragraph as written.
 function ansLeadHtml(para) {
   const first = para[0], one = (ANS_SENTENCE.exec(first) || [first.length <= ANS_LEAD_MAX ? first : ""])[0];
-  if (!one || one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
+  if (!one) return "";
+  if (one.length < first.length) {
+    if (one.split("`").length % 2 === 0) return "";
+    const clean = one.replace(/`[^`]*`/g, "");
+    if (clean.split("**").length % 2 === 0 || clean.split("~~").length % 2 === 0) return "";
+    if (clean.replace(/\*\*/g, "").split("*").length % 2 === 0) return "";
+    if ((clean.match(/\[/g) || []).length !== (clean.match(/\]/g) || []).length || /\]\([^)]*$/.test(clean)) return "";
+    if (first[one.length] === "(" && clean.endsWith("]")) return "";
+  } else if (one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
   return `<p><span class="ans-lead">${inline(one)}</span>${[inline(first.slice(one.length)), ...para.slice(1).map(inline)].join("<br>")}</p>`;
 }
 function ansFiles(files) {
@@ -2121,7 +2242,7 @@ function ansFiles(files) {
 
 /* ---------- the spec as html ---------- */
 // A changed value ("5,308ms → 36ms") is the old one struck and the new one strong; any other value is a line of text.
-const specValue = r => r.from !== undefined ? `<span class="rc-d nw-chg"><s>${inline(r.from)}</s> → <em>${inline(r.to)}</em></span>` : inline(r.value);
+const specValue = r => r.from !== undefined && r.to !== undefined ? `<span class="rc-d nw-chg"><s>${inline(r.from)}</s> → <em>${inline(r.to)}</em></span>` : inline(r.value ?? "");
 const specHead = head => head ? `<p>${inline(`**${head}**`)}</p>` : "";
 const specCard = body => `<div class="ans-card">${body}</div>`;
 const specLines = text => text.split("\n").map(inline).join("<br>");
@@ -2153,7 +2274,7 @@ const SPEC_HTML = {
   Heading: p => `<p class="h"><b>${inline(p.text)}</b></p>`,
   Bullets: p => { const t = p.ordered ? "ol" : "ul"; return `${specHead(p.head)}<${t}>${p.items.map(i => `<li${i.sub ? ' class="sub"' : ""}>${inline(i.text)}</li>`).join("")}</${t}>`; },
   Steps: p => specHead(p.head) + specCard(`<div class="rc-rows ans-steps">${p.items.map((x, i) => ansRow(String(i + 1), inline(x))).join("")}</div>`),
-  Schedule: p => specHead(p.head) + specCard(timeRowsHtml(p.rows.map(r => ({ text: `${r.time} ${r.text}` })))),
+  Schedule: p => specHead(p.head) + specCard(`<div class="rc-rows">${p.rows.map(r => rcRowHtml(r.time, r.text)).join("")}</div>`),
   Facts: p => specHead(p.head) + specCard(`<div class="rc-rows ans-keys${p.rows.some(r => (r.value ?? `${r.from} → ${r.to}`).length > ANS_WORDY) ? " ans-wordy" : ""}">${p.rows.map(r => ansRow(r.key, specValue(r))).join("")}</div>`),
   Section: p => `<div class="rc-sh"><span>${inline(p.title)}</span></div>${p.rows.map(r => `<div class="rc-row ans-li"><span class="rc-k">${inline(r.key)}</span>${r.count ? `<span class="ans-n">${esc(r.count)}</span>` : ""}<span class="rc-w">${specValue(r)}</span></div>`).join("")}`,
   Table: specTableHtml,
@@ -2278,7 +2399,7 @@ document.addEventListener("click", ev => {
   ev.preventDefault();
   go("space", id);
 });
-const SP_MN_LEAD = "(^|[\\s(\\[{>\\u201c\\u2018\\u300c\\u300e\\uff08\\u3010])";
+const SP_MN_LEAD = "(^|[\\s(\\[{>\"'\\u201c\\u2018\\u300c\\u300e\\uff08\\u3010]|&quot;|&#39;|&lt;|&gt;)";
 const SP_MN_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026])";
 const SP_MN_HTML_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026]|&quot;|&#39;|&lt;|&gt;)";
 function spMentionCatalog(fetchIfNeeded) {
@@ -2366,35 +2487,50 @@ function inline(s, plainLinks) {
   const plain = plainLinks === true;
   const codes = [];
   const stash = html => { codes.push(html); return `\0${codes.length - 1}\0`; };
+  const fmtInline = t => t
+    .replace(/\*\*(?=\S)((?:(?!\*\*(?!\*))[^\n])+?)(?<=\S)\*\*(?!\*)/g, "<b>$1</b>")
+    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>")
+    .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1<i>$2</i>");
   const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
     else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
     return `\0${codes.length - 1}\0`;
   });
   let out = dropIdNote(esc(held))
-    .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plain ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
-    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, label, url) => {
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s()\0]|\((?:(?!&(?:lt|gt|quot|#39);)[^\s()\0])*\))+)\)/g, (_, label, url) => {
       if (plain) return label;
       const rawUrl = url.replace(/&amp;/g, "&");
       const inv = extractInviteToken(rawUrl) || (isShortInviteUrl(rawUrl) ? rawUrl : "");
-      return `<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${label}</a>`;
+      return stash(`<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${fmtInline(label)}</a>`);
     });
   if (!plain) {
     out = out
-      .replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, (_, lead, url) => {
+      .replace(/(^|[^"'>=\w])(https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s<\0\uAC00-\uD7A3\u3130-\u318F\u4E00-\u9FFF])+)/g, (m, lead, raw) => {
+        let url = raw, trail = "";
+        while (url) {
+          if (lead === "~" && url.endsWith("~~")) { trail = "~~" + trail; url = url.slice(0, -2); continue; }
+          const ch = url.at(-1);
+          if (ch === ")" && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) { trail = ch + trail; url = url.slice(0, -1); continue; }
+          if (/[.,:!?\]'"]/.test(ch) || (lead === "*" && ch === "*") || (ch === ";" && !/&amp;$/.test(url))) { trail = ch + trail; url = url.slice(0, -1); continue; }
+          break;
+        }
+        if (!/^https?:\/\/\S/.test(url)) return m;
         const rawUrl = url.replace(/&amp;/g, "&");
         const inv = extractInviteToken(rawUrl);
-        if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}`;
-        if (isShortInviteUrl(rawUrl)) return `${lead}${stash(invitePillHtml(rawUrl, rawUrl))}`;
-        return `${lead}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+        if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}${trail}`;
+        if (isShortInviteUrl(rawUrl)) return `${lead}${stash(invitePillHtml(rawUrl, rawUrl))}${trail}`;
+        return `${lead}${stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}${trail}`;
       })
       .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
   }
-  out = out
-    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>");
+  out = out.replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => {
+    const n = esc(targetName(`ch:${a || b}`));
+    return stash(plain ? n : `<a href="#chat/ch:${a || b}">${n}</a>`);
+  });
+  out = fmtInline(out);
   if (!plain) out = spMentionHtml(out);
-  return out.replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+  for (let pass = 0; pass < 4 && out.includes("\0"); pass++) out = out.replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+  return out;
 }
 const CHOICE_BULLET = /^\s*[-*•]\s+(\S[\s\S]*)$/;
 function choiceInline(s) { return inline(s, true); }
@@ -2407,7 +2543,7 @@ function choiceDescHtml(s) {
   }).join("\n");
 }
 // A "|---|" separator row of a table.
-const isSep = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+const isSep = line => /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line);
 const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Source lists (a heading line over link lines) are read in hub/message-spec-derive.ts; each becomes a row of the card drawn here from the URL string alone: no fetch, no favicon.
 // The given name over the site and a short path, or the site over the short path. The full URL stays in the row as clipped text, the only selectable part, so copying the message gives the original URLs.
@@ -2433,12 +2569,14 @@ document.addEventListener("mousedown", ev => {
   sourceRowPressedSelected = sourceRowSelected(row) ? row : null;
   const href = row.getAttribute("href"), done = new AbortController();
   row.removeAttribute("href");
-  for (const end of ["mouseup", "dragend"]) addEventListener(end, () => { row.setAttribute("href", href); done.abort(); }, { capture: true, signal: done.signal });
+  const restore = () => { row.setAttribute("href", href); done.abort(); };
+  for (const end of ["mouseup", "dragend", "pointercancel"]) addEventListener(end, restore, { capture: true, signal: done.signal });
+  addEventListener("blur", restore, { signal: done.signal });
 }, true);
 function sourceListHtml({ head, items }) {
   const rows = items.map(({ title, href }) => {
     const url = new URL(href), site = url.hostname.replace(/^www\./, ""), path = sourcePath(url), sub = title ? [site, path].filter(Boolean).join(" · ") : path;
-    return `<a class="mlist-row" href="${esc(href)}" title="${esc(href)}" target="_blank" rel="noopener noreferrer"><span class="mlist-url" aria-hidden="true">${esc(href)}</span><span class="mlist-av" aria-hidden="true">${esc(site[0].toUpperCase())}</span><div class="mlist-main"><div class="mlist-t">${esc(title || site)}</div>${sub ? `<div class="mlist-s">${esc(sub)}</div>` : ""}</div></a>`;
+    return `<a class="mlist-row" href="${esc(href)}" title="${esc(href)}" target="_blank" rel="noopener noreferrer"><span class="mlist-url" aria-hidden="true">${esc(href)}</span><span class="mlist-av" aria-hidden="true">${esc((site[0] || url.hostname[0] || "·").toUpperCase())}</span><div class="mlist-main"><div class="mlist-t">${esc(title || site)}</div>${sub ? `<div class="mlist-s">${esc(sub)}</div>` : ""}</div></a>`;
   });
   return `<div class="mlist mlist-src">${head ? `<div class="mlist-h">${esc(head)}</div>` : ""}${rows.join("")}</div>`;
 }
@@ -2505,21 +2643,60 @@ const MK_JOIN = "[ \\t]*[,/·][ \\t]*";
 const MK_NAMES = "(?:\uB9C8\uCEE4|\uD45C\uC2DC|\uD45C\uC2DD|\uBB38\uAD6C|\uC81C\uC5B4\uC5B4|\uB2E8\uC5B4|\uD1A0\uD070|\uAE00\uC790|\uC2E0\uD638|\uCC98\uB9AC|\uB204\uCD9C|\uAC19\uC740|marker|sentinel|token|word)";
 const MK_MENTION = new RegExp(`(?<![\\w가-힣"'\\[\`*/])${MK_TOKEN}(?:${MK_JOIN}${MK_TOKEN}){0,7}(?!${MK_JOIN}(?:\`|\\*\\*)?\\[)(?=[,!?…)]|\\.(?![A-Za-z0-9])|[ \\t]+(?!${MK_NAMES})|[ \\t]*$)|(\`[^\`\\n]+\`)`, "gi");
 const mkPlainWords = line => line.includes("[") ? line.replace(MK_MENTION, (m, span) => span ?? m.replace(/(?:`|\*\*)?\[([^\]]+)\](?:`|\*\*)?/g, (_, word) => MK_WORDS[word.toLowerCase()])) : line;
+const MK_CONFIDENCE = /[ \t]*(?:`\[(High|Medium|Low|Unknown)\]`|\[(High|Medium|Low|Unknown)\])(?=[ \t.,!?;:)\n]|$)/g;
+const mkCleanProse = line => mkPlainWords(line).replace(MK_CONFIDENCE, "");
+const MK_RESOLVES_LINE = /^[ \t]*<resolves>[^<\n]*<\/resolves>[ \t]*\r?$/;
+const MK_FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const MK_FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
+function stripProjectInfoOutsideFences(text) {
+  if (!text.includes("<project-info>")) return text;
+  const lines = text.split("\n"), chunks = [];
+  let buf = [], fence = 0;
+  const flush = fenced => { if (buf.length) chunks.push({ fenced, text: buf.join("\n") }); buf = []; };
+  for (const line of lines) {
+    if (fence) {
+      buf.push(line);
+      const c = MK_FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence) { flush(true); fence = 0; }
+      continue;
+    }
+    const o = MK_FENCE_OPEN.exec(line);
+    if (o) { flush(false); fence = o[1].length; buf.push(line); continue; }
+    buf.push(line);
+  }
+  flush(!!fence);
+  const kept = [];
+  for (const c of chunks) {
+    if (c.fenced || !c.text.includes("<project-info>")) { kept.push(c.text); continue; }
+    const cleaned = c.text.replace(/^[ \t]*<project-info>[\s\S]*?(?:<\/project-info>|$)[ \t]*\r?\n?/g, "").replace(/\s*<project-info>[\s\S]*?(?:<\/project-info>|$)/g, "");
+    if (cleaned) kept.push(cleaned);
+  }
+  return kept.join("\n");
+}
 const forRe = () => new RegExp(`^\\s*(?:-#?\\s+)?(?:\\*\\*)?(?:For (?:${escRe(botName)}|땃쥐):|(?:${escRe(botName)}|땃쥐) 몫:)`, "i");
 // keepFiles: a message body keeps its `[file]` lines for the attachment chips (fileLines, 15-attachments.js); mdNode drops them.
 function stripMarkers(text, keepFiles = false, own = true) {
   text = String(text ?? "");
-  if (!/\[|몫:|For |<project-info>|\n[ \t]*-\s*$/.test(text)) return text;
-  text = text.replace(/\s*<project-info>[\s\S]*?(?:<\/project-info>|$)/g, "");
-  let fence = false, opened = false, tail = -1;
+  if (!/\[|몫:|For |<project-info>|<resolves>|\n[ \t]*-\s*$/i.test(text)) return text;
+  text = stripProjectInfoOutsideFences(text);
+  let fence = 0, opened = false, tail = -1;
   const out = [], fors = [], prose = [], forLine = forRe();
   for (const [i, line] of text.split("\n").entries()) {
-    if (/^\s*```/.test(line) || fence) {
-      if (/^\s*```/.test(line)) fence = !fence;
+    if (fence) {
+      const c = MK_FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence) fence = 0;
       out.push(line);
       if (line.trim()) tail = -1;
       continue;
     }
+    const fo = MK_FENCE_OPEN.exec(line);
+    if (fo) {
+      fence = fo[1].length;
+      out.push(line);
+      if (line.trim()) tail = -1;
+      continue;
+    }
+    if (MK_RESOLVES_LINE.test(line)) continue;
     if (/^[ \t]*\[file\][ \t]/i.test(line)) { if (keepFiles) out.push(line); continue; }
     if (forLine.test(line)) { fors.push(line); continue; }
     let l = line, mark = "", at = 0;
@@ -2558,7 +2735,7 @@ function stripMarkers(text, keepFiles = false, own = true) {
     if (out[tail].trim() === "-" && out.slice(0, tail).some(l => l.trim())) out[tail] = "";
     else out[tail] = out[tail].replace(MK_CLOSE, m => MK_FAIL.test(m) ? ` ${TX("base.mark.fail")}` : "");
   }
-  for (const i of prose) out[i] = mkPlainWords(out[i]);
+  for (const i of prose) out[i] = mkCleanProse(out[i]);
   return out.join("\n");
 }
 const MK_FAIL_LEAD = /^\s*(?:\*\*|`)?\[(?:fail|실패|warn|경고)\]/i;
@@ -2850,7 +3027,8 @@ function chartDraw(spec, width) {
   let p = chartDrawn.get(k);
   if (!p) {
     p = api("/api/chart", "POST", { spec, width: width || undefined })
-      .catch(e => e.data || (chartDrawn.delete(k), { ok: false, note: TX("base.chart.load_failed") }));
+      .catch(e => e.data || { ok: false, note: TX("base.chart.load_failed") })
+      .then(r => { if (!r || !r.ok) chartDrawn.delete(k); return r; });
     chartDrawn.set(k, p);
   }
   return p;
@@ -2954,17 +3132,26 @@ function chartBarNode(fig) {
     el("button", { type: "button", class: "chart-act", title: TX("visual.chart.svg"), "aria-label": TX("visual.chart.svg"), text: "SVG", onclick: () => chartSaveSvg(fig) }),
     el("button", { type: "button", class: "chart-act", title: TX("visual.chart.revise"), "aria-label": TX("visual.chart.revise"), onclick: () => chartPick(fig) }, icon("pick"), el("span", { text: TX("visual.chart.revise") })));
 }
-const chartImg = (svg, theme, label) => `<img class="ans-chart-${theme}" alt="${esc(label)}" src="${URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }))}">`;
-async function chartFill(fig) {
+const chartImg = (svg, theme, label) => `<img class="ans-chart-${theme}" alt="${esc(label)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">`;
+async function chartFill(fig, waited = false) {
+  if (!waited && (!fig.isConnected || fig.clientWidth === 0)) {
+    fig.dataset.drawing = "1";
+    const defer = typeof requestAnimationFrame === "function" ? requestAnimationFrame : cb => setTimeout(cb, 0);
+    defer(() => {
+      if (!fig.isConnected) { delete fig.dataset.drawing; return; }
+      chartFill(fig, true);
+    });
+    return;
+  }
+  if (!fig.isConnected) { delete fig.dataset.drawing; return; }
   fig.dataset.drawing = "1";
   fig.classList.add("is-loading");
   const spec = fig.dataset.chart, label = fig.getAttribute("aria-label") || TX("base.chart.label"), r = await chartDraw(spec, fig.clientWidth);
-  if (!fig.isConnected) return;
+  if (!fig.isConnected) { delete fig.dataset.drawing; fig.classList.remove("is-loading"); return; }
   fig.classList.remove("is-loading");
   if (r && r.ok) {
     fig.__chartData = { spec, label, light: r.light, dark: r.dark };
     fig.innerHTML = chartImg(r.light, "light", label) + chartImg(r.dark, "dark", label);
-    for (const img of fig.querySelectorAll("img")) img.addEventListener("load", () => URL.revokeObjectURL(img.src), { once: true });
     fig.append(chartBarNode(fig));
   } else fig.outerHTML = `${codeBlockHtml("json", spec)}<p class="meta">${esc((r && r.note) || TX("base.chart.draw_failed"))}</p>`;
 }
@@ -4876,7 +5063,7 @@ function hubHeadNode(tone, badgeText, entry, nav) {
   return el("div", { class: "hub-head" },
     el("div", { class: "hub-head-tx" },
       el("div", { class: "hub-head-top" },
-        el("span", { class: `hub-badge ${tone}` }, el("span", { class: `hub-dot ${tone}`, "aria-hidden": "true" }), badgeText),
+        el("span", { class: tone ? `hub-badge ${tone}` : "hub-badge" }, el("span", { class: tone ? `hub-dot ${tone}` : "hub-dot", "aria-hidden": "true" }), badgeText),
         el("span", { class: "hub-head-end" }, mobNav, el("span", { class: "hub-head-time", text: hubTimeText(entry.at) }))),
       el("h2", { class: "hub-title", text: entry.title }),
       entry.meta ? el("div", { class: "hub-meta", text: entry.meta }) : null),
@@ -5180,7 +5367,7 @@ function hubDetailQuestion(entry, idx, total, nav) {
 }
 
 function hubDetailAlert(entry, idx, total, nav) {
-  const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri", busy = HUB.busyId === entry.id;
+  const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "", busy = HUB.busyId === entry.id;
   const hasLedger = !!(entry.notice && typeof ledgerHasItems === "function" && ledgerHasItems(entry.notice.ledger)), hasOrder = !!(entry.notice && typeof orderHasCard === "function" && orderHasCard(entry.notice.order)), bodyNodes = hasLedger || hasOrder ? [] : hubBodyNodes(entry.body, entry.notice, entry.id);
   const markRead = () => (ntNeeds(entry.notice) ? hubRunBusy(entry.id, async () => { if (await ntIgnore(entry.notice)) hubAdvance(entry.id, TX("home.hub.toast_read")); }) : (ntRead(entry.notice), hubAdvance(entry.id, TX("home.hub.toast_read"))));
   const cardEl = hasLedger ? ledgerCardNode(entry.notice.ledger, { notice: entry.notice, inHub: true, onAllDone: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("notice.ledger.all_done")); } }) : hasOrder ? orderCardNode(entry.notice.order, { notice: entry.notice, inHub: true }) : null;
@@ -6039,7 +6226,7 @@ function workRow(w) {
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: w.description })), el("span", { class: "ha", text: line })),
     el("span", { class: run || done ? "hs" : `hs ${tone}`, text: end }));
   const row = el("div", { class: "hr hrx", "data-work": w.id }, m,
-    act ? el("button", { class: "btn text", type: "button", style: "flex:none;margin-right:var(--sp-2)", "data-act": "retry", onclick: ev => act[1](ev.currentTarget), text: act[0] }) : null);
+    act ? el("button", { class: "btn text inrow", type: "button", "data-act": "retry", onclick: ev => act[1](ev.currentTarget), text: act[0] }) : null);
   return done ? markerFirst(row, m, resultMarker(`w:${w.id}`, resultChips(w))) : row;
 }
 
@@ -6939,7 +7126,7 @@ function draftFilesNode(d, o = {}) {
     });
     const items = DRF.lib[ref] || [];
     const lib = can && DRF.menu[ref] === "lib" ? el("div", { class: "dr-lib", role: "list" }, ...(items.length ? items.map(it => el("button", { class: "dr-li", type: "button", role: "listitem", disabled: busy, title: it.rel, onclick: () => put(() => sg.add.push({ name: it.name || it.rel, size: it.size, library: it.rel }), async () => { await drfWrite(ref, { library: it.rel }); DRF.menu[ref] = ""; }) },
-      el("span", { class: "dr-fn", text: it.rel }), it.match ? el("span", { class: "dr-hit", text: TX("decision.file.match") }) : null, el("span", { class: "dr-fm", text: it.size }))) : [el("div", { class: "dr-none", text: DRF.lib[ref] ? TX("decision.file.folder_empty") : TX("common.loading") })])) : null;
+      el("span", { class: "dr-fn", text: it.name || it.rel }), it.match ? el("span", { class: "dr-hit", text: TX("decision.file.match") }) : null, el("span", { class: "dr-fm", text: it.size }))) : [el("div", { class: "dr-none", text: DRF.lib[ref] ? TX("decision.file.folder_empty") : TX("common.loading") })])) : null;
     const menu = can && DRF.menu[ref] === "menu" ? el("div", { class: "dr-menu" },
       el("button", { class: "btn tonal", type: "button", onclick: () => pickers.click() }, TX("decision.file.from_device")),
       st.library ? el("button", { class: "btn tonal", type: "button", onclick: openLib }, TX("decision.file.from_folder")) : null) : null;
@@ -7162,8 +7349,8 @@ function renderSheet(box, dc, picks, step) {
     // One compact row under the names every surface uses: the first choice (보내기) filled, 고치기 tonal, the rest as text. This card is not the queue's, so its 고치기 is an
     // instruction to the bot only; the queue's card (30-notices.js ntDraftSheet opens it when the queue holds the draft) also takes the owner's own text.
     const opts = dc.blocks[0].options;
-    if (mail) foot.append(el("div", { class: "dr-act dr-row rq-acts" }, ...opts.map((o, i) => el("button", { class: i === 0 ? "btn sm dr-send" : o.label === DRAFT_EDIT ? "btn tonal sm" : `btn text sm${o.label === "보내지 않기" ? " dr-drop" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, st && picks[0] && picks[0].n === o.n ? dcStText(dc, st) : o.label))));   // the reply card's row
-    else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `dc-act${i === 0 ? " main" : o.label === DRAFT_EDIT ? " alt" : ""}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
+    if (mail) foot.append(el("div", { class: "dr-act dr-row rq-acts" }, ...opts.map((o, i) => el("button", { class: i === 0 ? "btn sm dr-send" : o.label === DRAFT_EDIT ? "btn tonal sm" : `btn text sm${o.label === "보내지 않기" ? " dr-drop" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, st && picks[0] && picks[0].n === o.n ? dcStText(dc, st) : o.label))));
+    else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `btn ${i === 0 ? "sm dc-act main" : o.label === DRAFT_EDIT ? "tonal sm dc-act alt" : "text sm dc-act"}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
   } else if (dc.blocks.length > 1) foot.append(...multiNodes(dc, picks, st));
   else {
     const blk = dc.blocks[step]; if (blk) { if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title })); const ev = dcEvNode(blk); if (ev) foot.append(ev); for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st)); }
@@ -7617,7 +7804,8 @@ function dcHoldFailed(n, h) {
   const opt = h.n === undefined ? null : (n.decision.options || []).find(o => o.n === h.n) || null;
   dcForget(n.decision.to, n.id);
   if (h.note) ntGiveBack(n, h);
-  if (!dcGoneFail(n, { data: { code: h.code } }, opt, h.note) || !(NS.node && String(NS.id) === String(n.id))) toast(TX("decision.hold_failed", { title: ntShort(ntPlain(n.title), 24), error: h.error }), true);
+  const errText = typeof errorKo === "function" ? errorKo(String(h.error || "")) : String(h.error || "");
+  if (!dcGoneFail(n, { data: { code: h.code } }, opt, h.note) || !(NS.node && String(NS.id) === String(n.id))) toast(TX("decision.hold_failed", { title: ntShort(ntPlain(n.title), 24), error: errText }), true);
   setTimeout(() => { ntSheetPaint(); paintDecision(); });
 }
 function dcHeldToast(n, held, sheet) {
@@ -7824,6 +8012,11 @@ function raUndoToast(item, msg) {
     toast(msg, false, { label: TX("common.undo"), onclick: () => raAct(latest, "undo") }, 10000);
   }
 }
+const raErrKo = s => {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  return typeof noticeKo === "function" ? noticeKo(t, { ...(typeof NK !== "undefined" ? NK : {}), error: true }) : t;
+};
 function raUndoBarNode(undos, cls = "") {
   if (!undos || !undos.length) return null;
   return el("div", { class: `rq-undo-bar${cls ? ` ${cls}` : ""}` }, ...undos.map(it => {
@@ -7833,7 +8026,7 @@ function raUndoBarNode(undos, cls = "") {
     return el("div", { class: "rq-undo-item", "data-ref": it.ref },
       el("span", { class: "rq-undo-who", text: [who || app, app && who && app !== who ? app : ""].filter(Boolean).join(" · ") }),
       rqSendNode(it),
-      f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: f.why ? `${f.text} · ${f.why}` : f.text }) : null);
+      f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: raErrKo(f.why ? `${f.text} · ${f.why}` : f.text) }) : null);
   }));
 }
 async function raConfirm(ref, fn) {
@@ -7931,7 +8124,7 @@ function raLive(e) {
   if (e.item) RA.items.set(e.item.ref, e.item);
   const it = RA.items.get(e.ref);
   if (e.send && it) it.send = e.send;
-  if (e.why) RA.fail.set(e.ref, { text: e.why });
+  if (e.why) RA.fail.set(e.ref, { text: raErrKo(e.why) });
   if (e.why && RA.asked.has(e.ref)) { RA.fix.set(e.ref, { ...(RA.fix.get(e.ref) || raFixNew()), ...RA.asked.get(e.ref) }); RA.asked.delete(e.ref); }   // the revise failed: its line is back in the panel
   if (e.next) { RA.asked.delete(e.ref); raFixMove(e.ref, e.next); }
   if (e.next && RA.nodes.has(e.ref)) {
@@ -8033,7 +8226,7 @@ async function raAct(item, action, args = {}) {
       RA.fail.set(ref, { text: TX(action === "undo" ? "reply.undo_net" : sends ? "reply.act_net" : "reply.act_net_change") });
       return false;
     }
-    RA.fail.set(ref, { text: d.error || TX("reply.act_fail"), why: Array.isArray(d.lint) ? d.lint.join(" · ") : "" });
+    RA.fail.set(ref, { text: raErrKo(d.error) || TX("reply.act_fail"), why: Array.isArray(d.lint) ? d.lint.map(raErrKo).filter(Boolean).join(" · ") : "" });
     return false;
   } finally {
     RA.busy.delete(ref);
@@ -8181,7 +8374,7 @@ function rqSendNode(item) {
   }
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return s.how === "external" ? el("div", { class: "rq-sent", role: "status", "data-state": "external" }, icon("check"), el("span", { text: TX("triage.sent.external") }), s.at ? el("span", { class: "rq-sent-at", text: `· ${typeof rqWhen === "function" ? rqWhen(s.at) : TX("decision.just_now")}` }) : null) : rqSentNode();
-  const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
+  const why = raErrKo(s.reason ? s.reason.text : ""), has = k => (s.actions || []).includes(k);
   const forget = () => {
     raAct(item, "forget").then(ok => {
       if (!ok || RA.items.get(item.ref)?.send) return;
@@ -8198,7 +8391,7 @@ function rqSendNode(item) {
     const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
     const goSend = extra => (raNeedsConfirm(item, extra) ? raConfirm(item.ref, () => raSendArgs(item, extra)).then(a => a && raAct(item, "send", a)) : raAct(item, "send", extra));
     const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", sendLbl, () => goSend({}), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => goSend({ part: "mail" }), "btn tonal sm")] : [];
-    if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => raAct(item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true })));
+    if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => raAct(item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true }), acts.length ? "btn text sm" : "btn tonal sm"));
     if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn text sm" : "btn tonal sm"));
     if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
     if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item, { pickAccount: true })));
@@ -8300,7 +8493,7 @@ function rqFixNodes(item, lead) {
       if (hasRows && (rows.files.remove.length || rows.files.add.length)) {
         st.busy = true; RA.fail.delete(ref); raPaint(ref);
         try { filesPayload = await raPrepareFiles(rowRef, rows.files); }
-        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : e.message }); raPaint(ref); return; }
+        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : raErrKo(e.message) }); raPaint(ref); return; }
         st.busy = false;
       }
       const editPart = p => ({ text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}) });
@@ -8346,7 +8539,7 @@ function rqFixNodes(item, lead) {
     foot: el("div", { class: "rq-edit" }, hand ? null : seg,
       note ? el("div", { class: "kk-rq", text: d.mail ? TX("reply.fix.note_part", { part: st.part === "mail" ? TX("common.mail") : TX("mon.cm.reply") }) : TX("reply.fix.note") }) : null, note,
       raOtherNode(f, st),
-      f ? el("div", { class: "ra-lint err", role: "alert", text: f.why || f.text }) : null,
+      f ? el("div", { class: "ra-lint err", role: "alert", text: raErrKo(f.why || f.text) }) : null,
       again.length ? el("div", { class: "ra-lint", role: "status", "data-k": "fix-repick", text: TX("reply.fix.repick", { n: again.length, names: again.join(", ") }) }) : null,
       el("div", { class: "btns" }, go, el("button", { class: "btn text sm", type: "button", "data-k": "fix-close", disabled: off(), text: TX("common.close"), onclick: close }))),
     card: { ...(mailKind && hand ? { subject: subject("reply") } : {}),
@@ -8530,7 +8723,12 @@ const RQ_WHOLE = new Set();   // card keys a c.open card unfolded once (its orig
 const rqPress = new Map(), rqFail = new Map();
 const RQ_PRESS = { send: TX("decision.pending.send"), fix: TX("decision.pending.revise"), drop: TX("decision.pending.drop"), skip: TX("decision.pending.drop") };
 const rqNtKey = n => `nt:${n.id}`;
-const rqFailOf = (e, act) => ((e && e.data) || {}).code === "changed" ? { text: TX("reply.changed"), code: "changed" } : ({ text: act === "send" ? (e instanceof TypeError ? TX("decision.fail.send_offline") : TX("decision.fail.send")) : e instanceof TypeError ? TX("decision.fail.act_offline") : TX("decision.fail.act"), why: e instanceof TypeError ? "" : String((e && e.message) || "") });   // changed: the hub refused a 보내기 of a version the card no longer shows
+const rqErrKo = s => {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  return typeof noticeKo === "function" ? noticeKo(t, { ...(typeof NK !== "undefined" ? NK : {}), error: true }) : t;
+};
+const rqFailOf = (e, act) => ((e && e.data) || {}).code === "changed" ? { text: TX("reply.changed"), code: "changed" } : ({ text: act === "send" ? (e instanceof TypeError ? TX("decision.fail.send_offline") : TX("decision.fail.send")) : e instanceof TypeError ? TX("decision.fail.act_offline") : TX("decision.fail.act"), why: e instanceof TypeError ? "" : rqErrKo((e && e.message) || "") });
 // The app key of an instance id ("mail-2" -> "mail", a peer's "kakao~h1" -> "kakao").
 const rqBase = app => String(app || "").split("~")[0].split("-")[0];
 const rqAppName = app => (RQ_APPS[rqBase(app)] || [""])[0];
@@ -8651,7 +8849,7 @@ function rqIssuesDraft(d, part = "") {
 const rqAsIsAsk = d => { const issues = (d.attachIssues || []).join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
 const rqAttachWarnNode = issues => el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") })));
 // The line a failed action leaves above the buttons. f: { text, why, code (the server's reason when the card must tell one from another: `changed`) }
-const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: f.why || "", text: f.text });
+const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: rqErrKo(f.why || ""), text: rqErrKo(f.text || "") });
 // The original a draft answers, as a quiet quote (owner 2026-11-03): muted, behind one 2px left rule, two lines by default with a
 // 원문 보기 toggle. It reads as someone else's words, plainly separate from the draft under it (원칙 5). Open state is kept per card key.
 // When the draft has a ref (o.ref, o.t = its conversation), 원문 보기 always shows and opens the full original under the quote: a mail's sender, subject, date and
@@ -8939,9 +9137,18 @@ function ledgerNoticeSub(n, fallback) {
 }
 
 function ledgerDetailEyebrow(n) {
-  return (n && (n.nk === "ledger" || ledgerHasItems(n.ledger)))
-    ? el("span", { class: "fs-ey", text: TX("notice.ledger.title") })
-    : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") });
+  if (n && (n.nk === "ledger" || ledgerHasItems(n.ledger))) {
+    return el("span", { class: "fs-ey", text: TX("notice.ledger.title") });
+  }
+  if (n && (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order)))) {
+    const st = n.order && n.order.status;
+    if (st === "failed" || n.tone === "fail") return el("span", { class: "fs-ey err", text: TX("conv.nt.problem") });
+    const k = n.order && n.order.kind;
+    const label = k === "booking" ? TX("order.kind.booking") : k === "inquiry" ? TX("order.kind.inquiry") : TX("order.kind.order");
+    const tone = st === "completed" || n.tone === "done" ? " done" : (st === "awaiting_approval" || st === "handoff" || st === "blocked" || n.tone === "wait" ? " warn" : "");
+    return el("span", { class: `fs-ey${tone}`, text: label });
+  }
+  return el("span", { class: "fs-ey err", text: TX("conv.nt.problem") });
 }
 
 function ledgerDetailNodes(n, fallback) {
@@ -9015,8 +9222,22 @@ function ledgerStateLabel(state) {
   return TX("notice.ledger.st_cleared");
 }
 
+function ledgerDueLabel(due) {
+  const s = String(due || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s;
+  const d = new Date(`${s}T00:00:00+09:00`);
+  if (isNaN(d)) return s;
+  const loc = typeof TX_LOCALE === "string" ? TX_LOCALE : "ko-KR";
+  const nowY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric" }).format(Date.now());
+  const opts = nowY === m[1]
+    ? { timeZone: "Asia/Seoul", month: "long", day: "numeric" }
+    : { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric" };
+  return new Intl.DateTimeFormat(loc, opts).format(d);
+}
+
 function ledgerDotTone(it) {
-  if (it.state) return "ok";
+  if (it.state) return it.state === "done" ? "ok" : "";
   if (it.kind === "overdue") return "err";
   if (it.kind === "due" || it.kind === "stalled" || it.kind === "waiting") return "warn";
   return "";
@@ -9027,53 +9248,55 @@ function ledgerCardNode(data, opts = {}) {
   const host = el("div", { class: flat ? "lg-wrap lg-flat" : "lg-wrap lg-card", "data-lg-date": data.date || "" });
   const busy = new Set();
 
-  async function actLedger(it, action, key) {
+  async function actLedger(it, action, key, btn) {
     if (busy.has(key)) return;
     busy.add(key);
-    const prev = it.state;
+    const undo = typeof pressWait === "function" ? pressWait(btn) : () => {};
     const nextState = action === "done" ? "done" : "cancelled";
-    it.state = nextState;
-    ledgerSyncNoticeItems({ kind: "ledger", id: it.id, state: nextState });
-    paint();
+    let settled = false;
     try {
       await api(`/api/ledger/${enc(it.id)}/${action}`, "POST", {});
-      toast(action === "done" ? TX("notice.ledger.toast_done") : TX("notice.ledger.toast_cancelled"));
-      const act = ledgerActionable(data.items);
-      if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
+      settled = true;
     } catch (err) {
       if (err && err.status === 409) {
-        toast(action === "done" ? TX("notice.ledger.toast_done") : TX("notice.ledger.toast_cancelled"));
+        settled = true;
       } else {
-        it.state = prev;
-        ledgerSyncNoticeItems({ kind: "ledger", id: it.id, state: prev });
+        undo();
         toast((err && err.message) || TX("notice.err.request"), true);
       }
     } finally {
       busy.delete(key);
-      paint();
     }
+    if (!settled) return;
+    it.state = nextState;
+    ledgerSyncNoticeItems({ kind: "ledger", id: it.id, state: nextState });
+    paint();
+    toast(action === "done" ? TX("notice.ledger.toast_done") : TX("notice.ledger.toast_cancelled"));
+    const act = ledgerActionable(data.items);
+    if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
   }
 
-  async function actClearStalled(it, key) {
+  async function actClearStalled(it, key, btn) {
     if (busy.has(key) || !it.key) return;
     busy.add(key);
-    const prev = it.state;
-    it.state = "cleared";
-    ledgerSyncNoticeItems({ kind: "stalled", key: it.key, line: it.line, state: "cleared" });
-    paint();
+    const undo = typeof pressWait === "function" ? pressWait(btn) : () => {};
+    let settled = false;
     try {
       await api("/api/ledger/stalled/clear", "POST", { key: it.key, ...(it.line ? { line: it.line } : {}) });
-      toast(TX("notice.ledger.toast_cleared"));
-      const act = ledgerActionable(data.items);
-      if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
+      settled = true;
     } catch (err) {
-      it.state = prev;
-      ledgerSyncNoticeItems({ kind: "stalled", key: it.key, line: it.line, state: prev });
+      undo();
       toast((err && err.message) || TX("notice.err.request"), true);
     } finally {
       busy.delete(key);
-      paint();
     }
+    if (!settled) return;
+    it.state = "cleared";
+    ledgerSyncNoticeItems({ kind: "stalled", key: it.key, line: it.line, state: "cleared" });
+    paint();
+    toast(TX("notice.ledger.toast_cleared"));
+    const act = ledgerActionable(data.items);
+    if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
   }
 
   function rowNode(it, idx) {
@@ -9087,28 +9310,30 @@ function ledgerCardNode(data, opts = {}) {
 
     if (it.kind === "due" || it.kind === "overdue" || it.kind === "tomorrow") {
       titleText = it.title || "";
-      metaParts = [ledgerKindLabel(it.kind), it.due ? String(it.due).slice(5) : "", it.next || ""].filter(Boolean);
+      metaParts = [ledgerKindLabel(it.kind), it.due ? ledgerDueLabel(it.due) : "", it.next || ""].filter(Boolean);
       if (!resolved && it.id) {
         actions.push(
-          el("button", { class: "btn tonal sm lg-btn", type: "button", disabled: isBusy, "data-act": "done", text: TX("notice.ledger.done"), onclick: () => actLedger(it, "done", rk) }),
-          el("button", { class: "btn text sm lg-btn", type: "button", disabled: isBusy, "data-act": "cancel", text: TX("notice.ledger.drop"), onclick: () => actLedger(it, "cancel", rk) }),
+          el("button", { class: "btn tonal inrow lg-btn", type: "button", disabled: isBusy, "data-act": "done", text: TX("notice.ledger.done"), onclick: ev => actLedger(it, "done", rk, ev.currentTarget) }),
+          el("button", { class: "btn text inrow lg-btn", type: "button", disabled: isBusy, "data-act": "cancel", text: TX("notice.ledger.drop"), onclick: ev => actLedger(it, "cancel", rk, ev.currentTarget) }),
         );
       }
     } else if (it.kind === "stalled") {
-      titleText = it.project || it.key || ledgerKindLabel("stalled");
+      const resolvedKey = it.key && typeof targetName === "function" ? targetName(it.key) : "";
+      const safeFallback = resolvedKey && !/^(?:lane|ch|th):/.test(resolvedKey) ? resolvedKey : "";
+      titleText = it.project || safeFallback || ledgerKindLabel("stalled");
       metaParts = [it.line || "", it.days > 0 ? TX("notice.ledger.days", { n: it.days }) : ""].filter(Boolean);
       if (!resolved) {
         if (it.key) {
           actions.push(
-            el("button", { class: "btn tonal sm lg-btn", type: "button", disabled: isBusy, "data-act": "open", text: TX("notice.ledger.open_channel"), onclick: () => ledgerOpenChannel(it.key) }),
-            el("button", { class: "btn text sm lg-btn", type: "button", disabled: isBusy, "data-act": "clear", text: TX("notice.ledger.clear"), onclick: () => actClearStalled(it, rk) }),
+            el("button", { class: "btn tonal inrow lg-btn", type: "button", disabled: isBusy, "data-act": "open", text: TX("notice.ledger.open_channel"), onclick: () => ledgerOpenChannel(it.key) }),
+            el("button", { class: "btn text inrow lg-btn", type: "button", disabled: isBusy, "data-act": "clear", text: TX("notice.ledger.clear"), onclick: ev => actClearStalled(it, rk, ev.currentTarget) }),
           );
         }
       }
     } else if (it.kind === "waiting") {
       titleText = TX("notice.ledger.waiting_title", { n: Number(it.count || 0) });
       actions.push(
-        el("button", { class: "btn tonal sm lg-btn", type: "button", "data-act": "approvals", text: TX("notice.ledger.open_approvals"), onclick: ledgerOpenApprovals }),
+        el("button", { class: "btn tonal inrow lg-btn", type: "button", "data-act": "approvals", text: TX("notice.ledger.open_approvals"), onclick: ledgerOpenApprovals }),
       );
     }
 
@@ -9670,13 +9895,39 @@ function rcLabel(line) {
   return m && RC_LABELS.has(m[1].trim()) ? m[1].trim() : "";
 }
 // The original goes under a "원문" line (a mail) or a ```원문 fence (a watch report); everything before it is what the poster said.
+const RC_FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const RC_FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
 function rcSplit(text) {
-  let t = String(text ?? "").replace(/\r/g, "").trim();
-  const raws = [];
-  t = t.replace(/(?:^|\n)```원문\n([\s\S]*?)\n?```[ \t]*(?=\n|$)/g, (_, r) => { raws.push(r); return "\n"; }).trim();
-  const m = t.match(/(?:^|\n)원문[ \t]*\n([\s\S]*)$/);
-  if (m) { raws.push(m[1]); t = t.slice(0, m.index).trim(); }
-  return { text: t, raw: raws.join("\n\n").trim() };
+  const lines = String(text ?? "").replace(/\r/g, "").trim().split("\n");
+  const keep = [], raws = [];
+  let fence = 0, rawFence = false, rawBuf = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      const close = RC_FENCE_CLOSE.exec(line);
+      if (close && close[1].length >= fence) {
+        if (rawFence) { raws.push(rawBuf.join("\n")); rawBuf = []; rawFence = false; }
+        else keep.push(line);
+        fence = 0;
+      } else if (rawFence) rawBuf.push(line);
+      else keep.push(line);
+      continue;
+    }
+    const open = RC_FENCE_OPEN.exec(line);
+    if (open) {
+      fence = open[1].length;
+      if (open[2].trim() === "원문") { rawFence = true; rawBuf = []; }
+      else keep.push(line);
+      continue;
+    }
+    if (/^원문[ \t]*$/.test(line) && i + 1 < lines.length) {
+      raws.push(lines.slice(i + 1).join("\n"));
+      break;
+    }
+    keep.push(line);
+  }
+  if (rawFence && rawBuf.length) raws.push(rawBuf.join("\n"));
+  return { text: keep.join("\n").trim(), raw: raws.join("\n\n").trim() };
 }
 // [{h: label or "", body}]: text before the first label is its own unlabelled section.
 function rcSections(text) {
@@ -9694,16 +9945,28 @@ function rcSections(text) {
 // markdown renderer (02-basic-markdown.js) draws a table. Code fences stay as they are.
 function rcRawMd(raw) {
   const out = [];
-  let run = [], fence = false;
-  const cellRow = l => /^\s*\|/.test(l) ? false : (l.match(/\s\|\s/g) || []).length >= 1;
+  let run = [], fence = 0;
+  const cellRow = l => !/^\s*\|/.test(l) && /\s\|\s/.test(l);
+  const splitCells = l => l.split(/\s\|(?=\s)/).map(c => c.trim().replace(/\|/g, "\\|"));
   const flush = () => {
-    if (run.length >= 2) out.push(...run.map((l, i) => `| ${l.split("|").map(c => c.trim()).join(" | ")} |${i === 0 ? `\n|${" --- |".repeat(l.split("|").length)}` : ""}`));
-    else out.push(...run);
+    const hasSep = run.length >= 2 && isSep(run[1]);
+    const body = hasSep ? run.slice(2) : run.slice(1);
+    if (run.length >= 2 && body.length > 0) {
+      const head = splitCells(run[0]);
+      out.push(`| ${head.join(" | ")} |`, `|${" --- |".repeat(head.length)}`, ...body.map(l => `| ${splitCells(l).join(" | ")} |`));
+    } else out.push(...run);
     run = [];
   };
   for (const l of String(raw ?? "").replace(/\r/g, "").split("\n")) {
-    if (/^\s*```/.test(l)) { flush(); fence = !fence; out.push(l); continue; }
-    if (!fence && cellRow(l)) run.push(l); else { flush(); out.push(l); }
+    if (fence) {
+      const c = RC_FENCE_CLOSE.exec(l);
+      if (c && c[1].length >= fence) fence = 0;
+      out.push(l);
+      continue;
+    }
+    const o = RC_FENCE_OPEN.exec(l);
+    if (o) { flush(); fence = o[1].length; out.push(l); continue; }
+    if (cellRow(l)) run.push(l); else { flush(); out.push(l); }
   }
   flush();
   return out.join("\n");
@@ -9776,18 +10039,24 @@ const HCB_MAIL = /메일\s*\d+통/;
 const HCB_COUNT = /\d+\s*(?:개|통|건|명)/;
 const HCB_BRIEF = /아침\s*브리핑/;
 const HCB_SCHED = /^\s*(?:#{1,6}\s*)?(?:\*\*)?오늘\s*일정(?:\s*[:·(]?\s*\d+\s*[개건]\)?|\s*없음)?(?:\*\*)?\s*$/;
+const HCB_SKIP = /^\s*(?:#{1,6}\s|(?:근거:|출처:|Evidence:|Source:|-#\s))/i;
 const hcbHead = s => String(s).trim().replace(/^#{1,6}\s*/, "").replace(/^\*\*|\*\*$/g, "").trim();
-const hcbNums = s => { const out = []; String(s).split(/(\d+)/).forEach((p, i) => out.push(i % 2 ? el("span", { class: "hcb-n", text: p }) : p)); return out; };
+const hcbInlineHtml = s => inline(s).split(/(<a\b[^>]*>[\s\S]*?<\/a>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>|&#\d+;|&[a-z]+;)/gi).map((p, i) => i % 2 ? p : p.replace(/(\d+)/g, '<span class="hcb-n">$1</span>')).join("");
 function hcBriefParse(text) {
   const lines = String(text ?? "").replace(/\r/g, "").split("\n");
-  if (!/브리핑|아침/.test(text) && !HCB_MAIL.test(text)) return null;
-  let a = -1, b = -1, s1 = -1, sched = -1, mail = -1, brief = false, fence = false;
+  if (!HCB_BRIEF.test(text) && !HCB_MAIL.test(text)) return null;
+  let a = -1, b = -1, s1 = -1, sched = -1, mail = -1, brief = false, fence = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*```/.test(lines[i])) { fence = !fence; continue; }
-    if (fence) continue;
+    if (fence) {
+      const c = RC_FENCE_CLOSE.exec(lines[i]);
+      if (c && c[1].length >= fence) fence = 0;
+      continue;
+    }
+    const o = RC_FENCE_OPEN.exec(lines[i]);
+    if (o) { fence = o[1].length; continue; }
     if (!brief && HCB_BRIEF.test(lines[i])) brief = true;
     if (sched < 0 && HCB_SCHED.test(lines[i])) sched = i;
-    if (mail < 0 && !HCB_ITEM.test(lines[i]) && HCB_MAIL.test(lines[i])) mail = i;
+    if (mail < 0 && !HCB_ITEM.test(lines[i]) && !HCB_SKIP.test(lines[i]) && HCB_MAIL.test(lines[i])) mail = i;
     if (a < 0 && HCB_ROW.test(lines[i])) {
       let j = i;
       while (j + 1 < lines.length && HCB_ROW.test(lines[j + 1])) j++;
@@ -9797,12 +10066,13 @@ function hcBriefParse(text) {
       i = j;
     }
   }
+  if (!brief && mail < 0) return null;
   if (a >= 0) {
     let h = a - 1;
     while (h >= 0 && !lines[h].trim()) h--;
     const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? hcbHead(lines[h]) : "";
     const pre = lines.slice(0, head ? h : a).join("\n").trim();
-    return { pre, head, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
+    return { pre, head, morning: brief, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
   }
   if (!brief || (mail < 0 && sched < 0)) return null;
   if (sched >= 0) {
@@ -9812,6 +10082,7 @@ function hcBriefParse(text) {
     return {
       pre: lines.slice(0, sched).join("\n").trim(),
       head: hcbHead(lines[sched]),
+      morning: brief,
       rows: hasOne ? [{ text: lines[r].replace(/^\s*[-*\u2022]\s+/, "").trim() }] : [],
       post: lines.slice(hasOne ? r + 1 : sched + 1),
     };
@@ -9823,27 +10094,36 @@ function hcBriefParse(text) {
     return {
       pre: lines.slice(0, head ? h : s1).join("\n").trim(),
       head,
+      morning: brief,
       rows: [{ text: lines[s1].replace(/^\s*[-*\u2022]\s+/, "").trim() }],
       post: lines.slice(s1 + 1),
     };
   }
-  return { pre: lines.slice(0, mail).join("\n").trim(), head: "", rows: [], post: lines.slice(mail) };
+  return { pre: lines.slice(0, mail).join("\n").trim(), head: "", morning: brief, rows: [], post: lines.slice(mail) };
 }
 function hcBriefNode(text) {
   const p = hcBriefParse(text);
   if (!p) return null;
   const kids = [];
   if (p.pre) kids.push(answerNode(p.pre));
-  const tag = /브리핑|아침/.test(text) ? el("span", { class: "tag pri", text: TX("home.result.morning") }) : null;
+  const tag = p.morning ? el("span", { class: "tag pri", text: TX("home.result.morning") }) : null;
   const card = el("div", { class: "hcb-card", ...(p.rows.length ? { safeHtml: timeRowsHtml(p.rows) } : {}) });
-  if (tag || p.head) card.prepend(el("div", { class: "hcb-hd" }, tag, p.head ? el("span", { class: "hcb-h" }, ...hcbNums(p.head)) : null));
+  if (tag || p.head) card.prepend(el("div", { class: "hcb-hd" }, tag, p.head ? el("span", { class: "hcb-h", safeHtml: hcbInlineHtml(p.head) }) : null));
   kids.push(card);
-  let plain = [];
+  let plain = [], fence = 0;
   const flush = () => { const s = plain.join("\n").trim(); plain = []; if (s) kids.push(answerNode(s)); };
   for (const l of p.post) {
+    if (fence) {
+      const c = RC_FENCE_CLOSE.exec(l);
+      if (c && c[1].length >= fence) fence = 0;
+      plain.push(l);
+      continue;
+    }
+    const o = RC_FENCE_OPEN.exec(l);
+    if (o) { fence = o[1].length; plain.push(l); continue; }
     if (!l.trim()) { plain.push(l); continue; }
-    if (!HCB_ITEM.test(l) && HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", {}, ...hcbNums(l.trim())))); }
-    else if (!HCB_ITEM.test(l) && HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln" }, ...hcbNums(l.trim()))); }
+    if (!HCB_ITEM.test(l) && !HCB_SKIP.test(l) && HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", { safeHtml: hcbInlineHtml(l.trim()) }))); }
+    else if (!HCB_ITEM.test(l) && !HCB_SKIP.test(l) && HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln", safeHtml: hcbInlineHtml(l.trim()) })); }
     else plain.push(l);
   }
   flush();
@@ -10206,6 +10486,7 @@ function dqMark(md, blocks) {
   });
 }
 // `inRow`: drawn inside an unfolded row (11-worklog.js wlFull), which is the message's one fold.
+const cleanHandoff = s => noHandoff(String(s ?? "").replace(/^\s*<project-info>[\s\S]*?(?:<\/project-info>|$)\s*/g, ""));
 function msgNode(e, inRow) {
   const text = String(e.text ?? ""), hm = kstHM(e.ts);
   // Nothing to read: an outbox record with no text and no card is not a bubble (a deferral note must never look like an empty one).
@@ -10282,7 +10563,7 @@ function msgNode(e, inRow) {
     default: {
       const fromLane = typeof e.source === "string" && e.source.startsWith("lane:");
       // A session's report or answer is a full message; its mid-turn progress line (update_key), new or stored, reads as the live status.
-      const { tone: mark, claim, text: parsed, emoji } = e.kind === "out" || e.kind === "lane_report" ? statedTone(noHandoff(text), true) : { tone: "", text };
+      const { tone: mark, claim, text: parsed, emoji } = e.kind === "out" || e.kind === "lane_report" ? statedTone(cleanHandoff(text), true) : { tone: "", text };
       const isNote = e.kind === "out" && !!e.update_key && !e.live && (fromLane || (typeof e.target === "string" && e.target.startsWith("lane:"))) && !parseChoices(parsed).blocks.length;
       // A stored [run] or [wait] draws no tag of its own: syncLiveTags gives the newest report the state of now.
       const parked = parkedTone(mark) && !e.live && !isNote, tone = parked || (mark === "done" && asProposalPending(parsed)) ? "" : isNote ? mark || "run" : mark;
@@ -10321,12 +10602,15 @@ function msgNode(e, inRow) {
       const shown = inl ? inlineBody(fl.text) : pc && pc.blocks.length ? choiceBody(fl.text) : fl.text;
       // A spec stored before the hub read an emoji mark holds that mark in its first line: such an answer is drawn from its text, the mark read above.
       const stale = emoji && !Object.values(e.spec?.elements ?? {}).some(x => x?.type === "Status");
-      const md = answer ? answerNode(shown, { shaped: fl.files.length > 0 || spIds.length > 0, spec: (pc && pc.blocks.length) || stale ? null : e.spec }) : mdNode(shown, "md", !!e.relay), files = e.relay ? null : pathFiles(md, host);
-      if (pc && pc.blocks.length > 1 && !inl) dqMark(md, pc.blocks);
       // A briefing-shaped answer (schedule rows, a mail line, counts) is drawn as a card of rows and chips (11-resultcard.js hcBriefNode).
       const brief = e.kind === "out" && !e.relay && !(pc && pc.blocks.length) ? hcBriefNode(fl.text) : null;
-      if (e.kind === "out" && !isRestart(e)) streamIn(brief || md, `${e.ts}|${text.length}`, e.ts);
-      const ev = answer && (fl.files.length || spIds.length) ? md.querySelector(":scope > .ans-ev:last-child") : null;   // the evidence line stays the last thing, under the files
+      const md = brief ? null : (answer ? answerNode(shown, { shaped: fl.files.length > 0 || spIds.length > 0, spec: (pc && pc.blocks.length) || stale ? null : e.spec }) : mdNode(shown, "md", !!e.relay));
+      const root = brief || md;
+      const files = e.relay ? null : pathFiles(root, host);
+      if (md && pc && pc.blocks.length > 1 && !inl) dqMark(md, pc.blocks);
+      if (e.kind === "out" && !isRestart(e)) streamIn(root, `${e.ts}|${text.length}`, e.ts);
+      const ev = answer && (fl.files.length || spIds.length) ? (brief ? brief.querySelector(":scope > .md:last-child > .ans-ev:last-child") : md.querySelector(":scope > .ans-ev:last-child")) : null;   // the evidence line stays the last thing, under the files
+      if (ev && brief && ev.parentElement && ev.parentElement.childNodes.length === 1) { const evBox = ev.parentElement; ev.remove(); evBox.remove(); }
       const spConvert = answer && !spIds.length && !brief && !(pc && pc.blocks.length) && typeof spConvertNode === "function" ? spConvertNode(fl.text, spIds) : null;
       return el("div", { class: `bm${card}`, ...liveAttr, ...(pc && pc.blocks.length > 1 ? { "data-dat": e.ts } : {}) }, head, rpQuote(e), brief ? (tone || parked || claim ? [toneLead(el("div", { class: "md" }), tone, claim), brief] : brief) : toneLead(md, tone, claim), inl ? dcInline(e, parsed, pc) : null, (answer ? ansFiles : filesNode)(host ? fl.files.map(f => ({ ...f, pc: host })) : fl.files), files, spCards, spConvert, ev);
     }
@@ -10408,7 +10692,7 @@ function chatPush(en, bulk) {
       for (const [k, v] of CS.prog) if (v.target === t) dropProgress(k);
     }
     // Repeated [run]/[wait] reports are one message, as on Discord (hub/lanewire.ts): the newest takes the place of the one before it, until another message stands between.
-    const parked = e.kind === "lane_report" && !e.answering && parkedTone(statedTone(noHandoff(String(e.text ?? ""))).tone);
+    const parked = e.kind === "lane_report" && !e.answering && parkedTone(statedTone(cleanHandoff(String(e.text ?? ""))).tone);
     if (parked && CS.parked) csParkedDrop();
     const g = wake && wake.lead ? newGroup(wake) : null, n = g ? g.node : wake ? null : wlIs(e) ? wlNode(e) : dlMarks(msgNode(e), e);
     if (wake) csWakeSet({ ts: e.ts, from: wake.from, rows: [], day: null, began: false, ended: false, meta: wake });
@@ -10470,13 +10754,33 @@ function markLive() {
 // The words the owner reads for a watch event or a schedule fire; mirrors hub/watchtext.ts (the hub composes the same text for the bell, Discord and
 // the 알림 conversation; this one words the events the web gets raw: inbox "watch" and "schedule"). Raw output never goes in the prose: a one-line
 // summary where it is generic, the raw text folded under a "원문" fence (02-basic-markdown.js renders it collapsed).
+function wtErrorKo(raw, withNotice, fallback = false) {
+  const m = String(raw || "").trim();
+  if (!m) return "";
+  const colon = /^(.{1,60}?):\s+([^\n]+)$/.exec(m);
+  if (colon && WT_HANGUL.test(colon[1]) && !WT_HANGUL.test(colon[2])) return colon[1];
+  if (WT_HANGUL.test(m)) return withNotice && typeof noticeKo === "function" ? noticeKo(m, { ...(typeof NK !== "undefined" ? NK : {}), error: true }) : m;
+  const code = Number((/^HTTP (\d{3})/.exec(m) || [])[1] || 0);
+  if (code) {
+    if (code === 401) return TX("notice.err.signin");
+    if (code === 403) return TX("notice.err.denied");
+    if (code === 404) return TX("notice.err.notfound");
+    if (code === 408 || code === 504) return TX("notice.err.slow");
+    if (code === 429) return TX("notice.err.toomany");
+    return code >= 500 ? TX("notice.err.server") : TX("notice.err.request");
+  }
+  if (/failed to fetch|network ?error|load failed|econn|enotfound|network/i.test(m)) return TX("notice.err.network");
+  if (/time(?:d)? ?out|etimedout/i.test(m)) return TX("notice.err.slow");
+  if (/unauthori[sz]ed|forbidden/i.test(m)) return TX("notice.err.denied");
+  if (/not found|enoent/i.test(m)) return TX("notice.err.notfound");
+  return fallback && /[A-Za-z]{2,}/.test(m) ? TX("home.watch.err_generic") : m;
+}
 function watchReasonKo(reason) {
   const r = String(reason || "").trim();
   if (r === "output changed" || r === "change") return TX("home.watch.changed");
   if (r === "match" || r.startsWith("matched /")) return TX("home.watch.matched");
   if (r === "fail") return TX("home.watch.check_failed");
   if (r === "recovered") return TX("home.watch.recovered");
-  // hub/release-exit.ts SLOT_SKIPPED_EXIT: the release-slot watch fails every minute of a skipped slot; that is one skipped slot, not that many failed checks.
   if (/^failed \d+ times in a row.*\(exit 3\)$/.test(r)) return TX("home.watch.slot_skipped");
   const fails = (r.match(/^failed (\d+) times in a row/) || [])[1];
   if (fails) return TX("home.watch.fails", { n: Number(fails) });
@@ -10484,12 +10788,35 @@ function watchReasonKo(reason) {
   if (r.startsWith("stopped after")) return TX("home.watch.stopped");
   if (r.startsWith("needs the owner's approval for a second factor")) return TX("home.watch.second_factor");
   if (r.startsWith("needs the owner")) return TX("home.watch.needs_approval");
-  return r;
+  return r ? (WT_HANGUL.test(r) ? r : wtErrorKo(r, false)) : "";
 }
+const WT_APPS = {
+  kakao: TX("home.watch.w_kakao"), Messenger: TX("home.watch.w_kakao"), instagram: TX("home.watch.w_instagram"), ig: TX("home.watch.w_instagram"),
+  youtube: TX("home.watch.w_youtube"), yt: TX("home.watch.w_youtube"), gmail: TX("home.watch.w_gmail"), naver: TX("home.watch.w_naver"),
+  daum: TX("home.watch.w_daum"), discord: TX("home.watch.w_discord"), telegram: TX("home.watch.w_telegram"), slack: TX("home.watch.w_slack"),
+  github: TX("home.watch.w_github"), notion: TX("home.watch.w_notion"),
+};
+const WT_WORDS = {
+  ...WT_APPS, sns: "SNS", webmail: TX("home.watch.w_mail"), comment: TX("home.watch.w_comment"), comments: TX("home.watch.w_comment"),
+  dm: "DM", inbox: TX("home.watch.w_inbox"), due: TX("home.watch.w_due"), tokens: TX("home.watch.w_tokens"), metadata: TX("home.watch.w_metadata"),
+  login: TX("home.watch.w_login"), logout: TX("home.watch.w_logout"), new: TX("home.watch.w_new"), stock: TX("home.watch.w_stock"),
+  build: TX("home.watch.w_build"), update: TX("home.watch.w_update"), updates: TX("home.watch.w_update"), upgrade: TX("home.watch.w_upgrade"),
+  security: TX("home.watch.w_security"), check: TX("home.watch.w_check"), price: TX("home.watch.w_price"), mail: TX("home.watch.w_mail"),
+  patch: TX("home.watch.w_patch"), version: TX("home.watch.w_version"), release: TX("home.watch.w_release"), status: TX("home.watch.w_status"),
+  deploy: TX("home.watch.w_deploy"), error: TX("home.watch.w_error"), session: TX("home.watch.w_session"), keepalive: TX("home.watch.w_keepalive"),
+};
+const WT_APP_KEY = new RegExp(`(?<![\\w.-])(?:${Object.keys(WT_APPS).join("|")})(?![\\w.-])`, "g");
 function humanLabel(label, fallback = TX("common.monitoring")) {
   const s = String(label || "").trim();
   if (!s) return fallback;
-  return /^[a-z0-9][a-z0-9_-]*$/.test(s) ? s.replace(/[-_]+/g, " ") : s;
+  if (/^[a-z0-9][a-z0-9_-]*$/.test(s)) {
+    const parts = s.replace(/^ch[-_ ](?:ch|\d+)[-_ ]\d+$/i, "").split(/[-_\s]+/).filter(Boolean);
+    if (parts[0] && parts[0].toLowerCase() === "sns" && WT_APPS[(parts[1] || "").toLowerCase()]) parts.shift();
+    const words = parts.map(p => WT_WORDS[p.toLowerCase()] || p);
+    if (parts[0] && parts[0].toLowerCase() === "webmail" && words.length > 1) [words[0], words[1]] = [words[1], words[0]];
+    return words.join(" ") || s.replace(/[-_]+/g, " ");
+  }
+  return s.replace(WT_APP_KEY, k => WT_APPS[k]);
 }
 const WT_ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})/, WT_HANGUL = /[가-힣]/, WT_PAIR = /(?:^|\s)[A-Za-z_][\w.-]*=\S+/g;
 function isMachineOutput(text) {
@@ -10511,10 +10838,11 @@ function watchSummary(output, now, tz) {
   const lines = o.split("\n").filter(l => l.trim()).length, log = !count && lines > 2, at = (log ? (o.match(WT_ISO_ALL) || []).at(-1) : undefined) || (o.match(WT_ISO) || [])[0];
   return [count > 0 ? TX("home.watch.news", { n: count }) : "", log ? TX("home.watch.log_lines", { n: lines }) : "", at ? (log ? TX("home.watch.last", { time: clockKo(at, now, tz) }) : clockKo(at, now, tz)) : ""].filter(Boolean).join(" · ");
 }
+const wtSlice = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
 function rawFence(raw) {
   const lines = String(raw || "").trim().split("\n").filter(l => l.trim());
-  let body = lines.slice(0, 5).map(l => (l.length > 160 ? `${l.slice(0, 159)}…` : l)).join("\n");
-  if (body.length > 600) body = `${body.slice(0, 599)}…`;
+  let body = lines.slice(0, 5).map(l => (l.length > 160 ? `${wtSlice(l, 159)}…` : l)).join("\n");
+  if (body.length > 600) body = `${wtSlice(body, 599)}…`;
   else if (lines.length > 5) body += "\n…";
   return `\`\`\`원문\n${body.replace(/```/g, "'''")}\n\`\`\``;
 }
@@ -10538,7 +10866,7 @@ const wtPlain = l => {
   const letters = (l.match(/[가-힣A-Za-z0-9]/g) || []).length;
   return /[가-힣A-Za-z]{2,}/.test(l) && letters >= l.length * 0.6;
 };
-const wtCut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const wtCut = (s, n) => (s.length > n ? wtSlice(s, n - 1) + "…" : s);
 const wtRows = list => [...list.slice(0, 3), ...(list.length > 3 ? [TX("home.watch.more", { n: list.length - 3 })] : [])].map(l => "- " + l);
 // hub/watchtext.ts keepMoved / changeTitle: a removed item still among the added ones changed kind, it did not go; the title counts the change.
 const WT_KIND = /^([^:\n]{1,20}?):\s+(\S.*)$/;
@@ -10594,13 +10922,38 @@ function wtMatchItems(text, title) {
   if (!kind || kind.includes(" · ")) return text;
   return text.replace(/^([ \t]*(?:[-•][ \t]+)?)([^:\n]{1,20}?):[ \t]+(?=\S)/gm, (m, pre, k) => (k === kind ? pre : m));
 }
+const wtHiddenJsonKey = k =>
+  /^(?:id|ids|uuid|token|secret|path|dir|cwd)$/i.test(k) ||
+  /(?:_|-)(?:id|ids|uuid|token|secret|path|dir|key)$/i.test(k) ||
+  /[a-z](?:Id|Ids|Uuid|Token|Secret|Path|Dir|Key)$/.test(k);
+function wtFlatItem(x, now, tz) {
+  if (x === null || x === undefined) return "";
+  if (typeof x !== "object") return wtTidy(String(x), now, tz);
+  if (Array.isArray(x)) return x.map(y => wtFlatItem(y, now, tz)).filter(Boolean).join(", ");
+  const head = ["title", "name", "label", "message", "status", "state"].map(k => x[k]).find(v => typeof v === "string" || typeof v === "number");
+  if (head !== undefined) return wtTidy(String(head), now, tz);
+  const parts = [];
+  for (const [k, val] of Object.entries(x)) {
+    if (wtHiddenJsonKey(k) || val === null || val === undefined || typeof val === "object") continue;
+    const s = wtTidy(String(val), now, tz);
+    if (s) parts.push((WT_JSON_KEY[k.toLowerCase()] || k) + " " + (WT_JSON_VALUE[s.toLowerCase()] || s));
+    if (parts.length >= 2) break;
+  }
+  return parts.join(" · ");
+}
 function wtFlat(v, key, out, now, tz) {
-  if (out.length >= 8) return;
-  if (v && typeof v === "object" && !Array.isArray(v)) {
-    for (const [k, x] of Object.entries(v)) if (!/(?:^|_)(?:id|uuid|token)$/i.test(k)) wtFlat(x, key ? key + "." + k : k, out, now, tz);
+  if (out.length >= 8 || v === null || v === undefined) return;
+  if (typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, x] of Object.entries(v)) if (!wtHiddenJsonKey(k)) wtFlat(x, key ? key + "." + k : k, out, now, tz);
     return;
   }
-  const val = Array.isArray(v) ? v.map(x => (x && typeof x === "object" ? JSON.stringify(x) : String(x))).join(", ") : String(v);
+  let val = "";
+  if (Array.isArray(v)) {
+    const parts = v.map(x => wtFlatItem(x, now, tz)).filter(Boolean);
+    val = parts.length ? parts.join(", ") : v.length ? String(v.length) : "";
+  } else {
+    val = String(v);
+  }
   const shown = wtTidy(val, now, tz);
   if (shown) out.push((key ? key.split(".").map(k => WT_JSON_KEY[k.toLowerCase()] || k).filter((w, i, a) => w !== a[i - 1]).join(" ") : TX("home.watch.value")) + ": " + wtCut(WT_JSON_VALUE[shown.toLowerCase()] || shown, 80));
 }
@@ -10615,10 +10968,12 @@ function describeOutput(output, opts = {}) {
   const fail = /^DOTZ_FAIL[ =:]([a-z0-9-]{1,20})\b/m.exec(out);
   if (fail) {
     const said = wtLines(out, opts.now, opts.tz).filter(l => !l.startsWith("DOTZ_") && WT_HANGUL.test(l) && !isMachineOutput(l)).slice(0, 2);
-    // The rest of the DOTZ_FAIL line is the check's own reason; a kind without a phrase keeps its word in front of it (hub/watchtext.ts).
     const rest = wtTidy(out.slice(fail.index + fail[0].length).split("\n", 1)[0].replace(/^[\s:=]+/, ""), opts.now, opts.tz);
-    const why = rest && !isMachineOutput(rest) ? wtCut(WT_FAIL[fail[1]] ? rest : fail[1] + " " + rest, 120) : "";
-    return { text: [WT_FAIL[fail[1]] || TX("home.watch.check_failed"), ...(why ? [why] : []), ...said.map(l => wtCut(l, 120))].join("\n"), readable: true };
+    const head = WT_FAIL[fail[1]] || TX("home.watch.check_failed");
+    const rawWhy = rest && !isMachineOutput(rest) ? (WT_FAIL[fail[1]] ? rest : fail[1] + " " + rest) : "";
+    const koWhy = rawWhy ? wtErrorKo(rawWhy, true, true) : "";
+    const why = koWhy && koWhy !== head ? wtCut(koWhy, 120) : "";
+    return { text: [head, ...(why ? [why] : []), ...said.map(l => wtCut(l, 120))].join("\n"), readable: true };
   }
   if (/^[{[]/.test(out)) {
     try {
@@ -17920,7 +18275,7 @@ const accMut = (btn, call, msg, close, err) => {
   const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
   return err ? usRun(btn, err, run) : busy(btn, run);
 };
-async function accCopy(text) { try { await navigator.clipboard.writeText(text); toast(TX("connect.copied")); } catch { toast(TX("chat.att.copy_failed"), true); } }
+async function accCopy(text) { const ok = await copyText(text); toast(ok ? TX("connect.copied") : TX("chat.att.copy_failed"), !ok); }
 function accTags(a, pin) {
   const t = [];
   // a.current: the account requests really use (OmO skips a blocked one); blocked_tag: "한도 걸림 · 01:00까지"
@@ -18180,13 +18535,13 @@ function rulesDialog(pid = "anthropic") {
     return el("div", { class: "list", "data-rule": String(i) }, el("div", { class: "li", style: "flex-direction:column;align-items:stretch;gap:var(--sp-3)" },
       el("div", { class: "row", style: "flex-wrap:wrap" }, nm,
         el("div", { class: "row rl-ord" },
-          el("button", { type: "button", class: "btn text", disabled: i === 0, onclick: () => move(i, i - 1) }, TX("settings.fb.up")),
-          el("button", { type: "button", class: "btn text", disabled: i === n - 1, onclick: () => move(i, i + 1) }, TX("settings.fb.down")),
-          el("button", { type: "button", class: "btn danger", onclick: () => { list().splice(i, 1); paint(); } }, TX("common.delete")))),
+          el("button", { type: "button", class: "btn text inrow", disabled: i === 0, onclick: () => move(i, i - 1) }, TX("settings.fb.up")),
+          el("button", { type: "button", class: "btn text inrow", disabled: i === n - 1, onclick: () => move(i, i + 1) }, TX("settings.fb.down")),
+          el("button", { type: "button", class: "btn danger inrow", onclick: () => { list().splice(i, 1); paint(); } }, TX("common.delete")))),
       dayField(...days),
       field(TX("connect.rules.hours"), time("from", TX("connect.rules.from")), el("span", { class: "sup", text: "~" }), time("to", TX("connect.rules.to"))),
       el("div", {}, lbl(TX("connect.rules.if")), el("div", { class: "col", style: "gap:var(--sp-2)" }, ...conds.map(condRow),
-        el("div", {}, el("button", { type: "button", class: "btn text", "data-cond-add": "", onclick: () => { conds.push({ five_hour_left_below: 20 }); paint(); } }, icon("add"), TX("connect.rules.cond_add"))))),
+        el("div", {}, el("button", { type: "button", class: "btn text inrow", "data-cond-add": "", onclick: () => { conds.push({ five_hour_left_below: 20 }); paint(); } }, icon("add"), TX("connect.rules.cond_add"))))),
       el("div", {}, lbl(TX("connect.rules.then")), el("div", { class: "row rl-do", style: "flex-wrap:wrap" }, ...doCtl)),
       say));
   }
@@ -18309,7 +18664,7 @@ function dvNew(self) {
       el("ol", { class: "steps" }, ...steps(o).map(s => el("li", { text: s }))),
       el("div", { class: "tf" }, el("label", { text: TX("connect.dev.addr"), for: addr.id }), el("div", { class: "ms-copy" }, addr,
         self ? el("a", { class: "btn tonal", href: o.url, target: "_blank", rel: "noopener", text: TX("connect.dev.open_page") })
-          : el("button", { type: "button", class: "btn tonal", onclick: () => { try { navigator.clipboard.writeText(o.url); } catch {} toast(TX("connect.copied")); }, text: TX("connect.copy") }))));
+          : el("button", { type: "button", class: "btn tonal", onclick: async () => { const ok = await copyText(o.url); toast(ok ? TX("connect.copied") : TX("chat.att.copy_failed"), !ok); }, text: TX("connect.copy") }))));
   });
   const body = el("div", { class: "col" },
     el("div", { class: "sup", text: TX("connect.dev.code_note") }),
@@ -21289,15 +21644,19 @@ matchMedia("(max-width: 1099px)").addEventListener("change", () => {
 
 const DKV = {
   path: "", name: "", pc: "", kind: "pptx",
-  slides: [], idx: 0, grid: false, notes: false, full: false,
-  keyHandler: null, pane: null,
+  slides: [], idx: 0, grid: false, notes: false, full: false, narrow: null,
+  keyHandler: null, resizeHandler: null, pane: null,
 };
 
 function deckViewerReset() {
-  if (DKV.keyHandler) { removeEventListener("keydown", DKV.keyHandler); DKV.keyHandler = null; }
-  if (DKV.pane) DKV.pane.classList.remove("dk-full");
+  if (DKV.keyHandler) { removeEventListener("keydown", DKV.keyHandler, true); DKV.keyHandler = null; }
+  if (DKV.resizeHandler) { removeEventListener("resize", DKV.resizeHandler); DKV.resizeHandler = null; }
+  if (DKV.pane) {
+    DKV.pane.classList.remove("dk-full");
+    for (const n of DKV.pane.querySelectorAll(".dk-print-all")) n.remove();
+  }
   DKV.path = ""; DKV.name = ""; DKV.pc = ""; DKV.kind = "pptx";
-  DKV.slides = []; DKV.idx = 0; DKV.grid = false; DKV.notes = false; DKV.full = false; DKV.pane = null;
+  DKV.slides = []; DKV.idx = 0; DKV.grid = false; DKV.notes = false; DKV.full = false; DKV.narrow = null; DKV.pane = null;
 }
 
 function dkParseHtmlSlides(html) {
@@ -21392,11 +21751,44 @@ function dkSaveSpace(btn) {
   });
 }
 
+function dkSlidePrintNode(s) {
+  let content;
+  if (s.htmlDoc) {
+    content = el("iframe", { class: "dk-sframe", title: s.title, sandbox: "", srcdoc: s.htmlDoc });
+  } else if (s.imageUrl) {
+    const img = el("img", { class: "dk-simg", src: s.imageUrl, alt: s.title, draggable: "false" });
+    img.addEventListener("error", () => img.replaceWith(dkOutlineNode(s)), { once: true });
+    content = img;
+  } else {
+    content = dkOutlineNode(s);
+  }
+  return el("section", { class: "dk-print-slide" },
+    el("div", { class: "dk-frame" }, content),
+    DKV.notes && s.notes ? el("p", { class: "dk-print-notes", text: s.notes }) : null);
+}
+
 function dkPrint() {
+  const pane = DKV.pane;
+  let printAll = null;
+  if (pane && DKV.slides.length) {
+    for (const old of pane.querySelectorAll(".dk-print-all")) old.remove();
+    printAll = el("div", { class: "dk-print-all" }, ...DKV.slides.map(dkSlidePrintNode));
+    pane.append(printAll);
+  }
   document.body.classList.add("rv-printing");
-  const done = () => document.body.classList.remove("rv-printing");
+  let cleaned = false;
+  const mq = typeof matchMedia === "function" ? matchMedia("print") : null;
+  const onMq = ev => { if (!ev.matches) done(); };
+  const done = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove("rv-printing");
+    if (printAll) printAll.remove();
+    removeEventListener("afterprint", done);
+    if (mq && mq.removeEventListener) mq.removeEventListener("change", onMq);
+  };
   addEventListener("afterprint", done, { once: true });
-  setTimeout(done, 4000);
+  if (mq && mq.addEventListener) mq.addEventListener("change", onMq);
   window.print();
 }
 
@@ -21438,16 +21830,29 @@ async function deckViewerOpen(path, name, pc = "", opts = {}) {
   const prBtn = el("button", { class: "ib", type: "button", title: TX("visual.rv.print"), "aria-label": TX("visual.rv.print"), onclick: dkPrint }, icon("print"));
   const dlBtn = el("a", { class: "ib", href: fileUrl(path, true, pc), download: DKV.name, title: TX("chat.att.download"), "aria-label": TX("chat.att.download") }, icon("download"));
 
-  const narrow = narrowChat();
-  const head = el("header", { class: "apps-hd dk-hd" },
-    narrow ? el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("back")) : null,
-    el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon("slides")),
-    el("div", { class: "apps-hb" }, el("h2", { class: "apps-n", text: DKV.name }), el("p", { class: "apps-p", title: path }, countBadge)),
-    reviseBtn, gridBtn, notesBtn, fullBtn, prBtn, spBtn, dlBtn,
-    narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("close")));
+  const buildHead = () => {
+    DKV.narrow = narrowChat();
+    return el("header", { class: "apps-hd dk-hd" },
+      DKV.narrow ? el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("back")) : null,
+      el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon("slides")),
+      el("div", { class: "apps-hb" }, el("h2", { class: "apps-n", text: DKV.name }), el("p", { class: "apps-p", title: path }, countBadge)),
+      reviseBtn, gridBtn, notesBtn, fullBtn, prBtn, spBtn, dlBtn,
+      DKV.narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("close")));
+  };
+  const syncHead = () => {
+    const old = pane.querySelector(".dk-hd");
+    const next = buildHead();
+    if (old) old.replaceWith(next); else pane.prepend(next);
+  };
 
   const body = el("div", { class: "dk-body" }, stage, gridBox, notesBox, strip);
-  pane.append(head, body);
+  pane.append(buildHead(), body);
+
+  DKV.resizeHandler = () => {
+    if (DKV.path !== path || !pane.isConnected || pane.hidden) return;
+    if (DKV.narrow !== narrowChat()) syncHead();
+  };
+  addEventListener("resize", DKV.resizeHandler);
 
   const step = delta => {
     if (!DKV.slides.length) return;
@@ -23952,9 +24357,13 @@ function kkMode(item, shown, pc) {
 
 const LBP = { dlg: null, blobs: [], metaCache: new Map() };
 
-function lbpCleanupBlobs() {
-  for (const u of LBP.blobs) URL.revokeObjectURL(u);
+function lbpCleanupBlobs(deferMs = 0) {
+  const old = LBP.blobs;
   LBP.blobs = [];
+  if (!old.length) return;
+  const revoke = () => { for (const u of old) URL.revokeObjectURL(u); };
+  if (deferMs > 0) setTimeout(revoke, deferMs);
+  else revoke();
 }
 
 function lbpSrcOf(item) {
@@ -23981,6 +24390,19 @@ function lbpThumbOf(item) {
   return item.path ? thumbUrl(item.path, item.pc) : "";
 }
 
+async function lbpBlobToPng(blob) {
+  if (!blob || blob.type === "image/png") return blob;
+  if (typeof createImageBitmap !== "function") return blob;
+  const bmp = await createImageBitmap(blob);
+  try {
+    const c = el("canvas", { width: String(bmp.width), height: String(bmp.height) });
+    c.getContext("2d").drawImage(bmp, 0, 0);
+    return await new Promise(res => c.toBlob(res, "image/png"));
+  } finally {
+    if (typeof bmp.close === "function") bmp.close();
+  }
+}
+
 async function lbpCopyImage(imgEl, item) {
   try {
     if (!navigator.clipboard || typeof ClipboardItem === "undefined") throw new Error("no-clip");
@@ -23994,7 +24416,9 @@ async function lbpCopyImage(imgEl, item) {
       blob = await api(fileUrl(item.path, false, item.pc), "GET", undefined, 0, false, { raw: "blob" });
     }
     if (!blob) throw new Error("no-blob");
-    await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })]);
+    const pngBlob = await lbpBlobToPng(blob);
+    if (!pngBlob) throw new Error("no-blob");
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
     toast(TX("visual.lb.copied"));
   } catch {
     toast(TX("visual.lb.copy_failed"), true);
@@ -24144,7 +24568,7 @@ function lightboxProOpen(items, start = 0, opts = null) {
   let infoOpen = false, z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
   const pts = new Map();
   const h = dialog({ title: items[i].name || "", body: el("div"), onclose: () => {
-    stopVid(); lbpCleanupBlobs(); img.removeAttribute("src");
+    stopVid(); lbpCleanupBlobs(5000); img.removeAttribute("src");
     if (LBP.dlg === d) LBP.dlg = null;
   } });
   const d = h.node;
@@ -24160,8 +24584,12 @@ function lightboxProOpen(items, start = 0, opts = null) {
   const vid = el("video", { class: "lb-vid", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", hidden: true });
   const drawer = el("aside", { class: "lbp-drawer", hidden: true });
   const strip = el("div", { class: "lbp-strip", hidden: items.length < 2 });
-  const tab = el("a", { target: "_blank", rel: "noopener" }, TX("chat.att.new_tab"));
-  const dl = el("a", {}, TX("chat.att.download"));
+  const tab = el("a", { class: "lbp-act", target: "_blank", rel: "noopener", onclick: () => {
+    const u = tab.getAttribute("href") || "";
+    const k = LBP.blobs.indexOf(u);
+    if (k >= 0) { LBP.blobs.splice(k, 1); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+  } }, TX("chat.att.new_tab"));
+  const dl = el("a", { class: "lbp-act" }, TX("chat.att.download"));
 
   const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
   const zoom = (nz, nx = 0, ny = 0) => {
@@ -24175,7 +24603,7 @@ function lightboxProOpen(items, start = 0, opts = null) {
   const infoBtn = el("button", { class: "lbp-act", type: "button", title: TX("visual.lb.info_hint"), "aria-label": TX("visual.lb.info"), onclick: () => { infoOpen = !infoOpen; drawer.hidden = !infoOpen; infoBtn.classList.toggle("on", infoOpen); if (infoOpen) lbpLoadMeta(items[i], img, drawer); } }, icon("info"));
   const copyBtn = el("button", { class: "lbp-act", type: "button", title: TX("visual.lb.copy_img"), "aria-label": TX("visual.lb.copy_img"), onclick: () => lbpCopyImage(img, items[i]) }, icon("copy"));
   const reviseBtn = el("button", { class: "lbp-act pri", type: "button", onclick: () => lbpRevise(items[i], () => d.close()) }, icon("pick"), el("span", { text: TX("visual.lb.revise") }));
-  const editBtn = el("button", { class: "lb-edit", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path) openFlowDirector(cur.path, cur.name, cur.pc); } });
+  const editBtn = el("button", { class: "lb-edit lbp-act", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path) openFlowDirector(cur.path, cur.name, cur.pc); } });
   const zoomOutBtn = el("button", { class: "lbp-act lbp-ic", type: "button", "aria-label": TX("visual.lb.zoom_out"), onclick: () => zoom(z - 0.5, x, y) }, icon("zoomOut"));
   const zoomInBtn = el("button", { class: "lbp-act lbp-ic", type: "button", "aria-label": TX("visual.lb.zoom_in"), onclick: () => zoom(z + 0.5, x, y) }, icon("zoomIn"));
   const zoomResetBtn = el("button", { class: "lbp-act lbp-zbtn", type: "button", title: TX("visual.lb.zoom_reset"), onclick: () => zoom(1) }, zoomLab);
@@ -24210,7 +24638,13 @@ function lightboxProOpen(items, start = 0, opts = null) {
     zoomOutBtn.hidden = zoomInBtn.hidden = zoomResetBtn.hidden = isVid || mode !== "single";
     tab.hidden = !src || mode !== "single";
     dl.hidden = !src || mode !== "single";
-    if (src) { tab.href = src; dl.href = f.path ? fileUrl(f.path, true, f.pc) : src; dl.download = f.name || "image"; }
+    if (src) {
+      tab.href = src;
+      dl.href = f.path ? fileUrl(f.path, true, f.pc) : src;
+      dl.download = f.chartSvg
+        ? (f.name ? (/\.svg$/i.test(f.name) ? f.name : `${f.name}.svg`) : "chart.svg")
+        : (f.name || (f.path ? f.path.split("/").pop() : "") || "image");
+    }
     if (mode !== "single" && canCompare) {
       clear(stageHost).append(lbpCompareStage(items, cmpA, cmpB, mode, splitPct, p => { splitPct = p; }, k => { cmpA = k; paint(); }, k => { cmpB = k; paint(); }));
     } else {
@@ -28307,19 +28741,21 @@ async function netCopyInviteLink(url) {
 }
 
 function netInviteResultNode(r) {
-  const name = (NET.me && NET.me.displayName) || "dotz";
+  const name = (r.invite && r.invite.profile && r.invite.profile.displayName) || (NET.me && NET.me.displayName) || "dotz";
   const space = (r.invite && r.invite.space) || r.space || null;
   const inviteBase = (NET.effective && NET.effective.effectiveInviteUrlBase) || "https://dotz-1fv.pages.dev/invite/";
   const fallbackFrag = r.code ? (r.code.startsWith("dotz-invite:v1:") ? `v1.${r.code.slice(15)}` : r.code) : "";
   const inviteUrl = r.inviteUrl || (fallbackFrag ? `${inviteBase}#${fallbackFrag}` : "");
   const title = space ? TX("network.invite.space_card_summary", { title: space.title }) : TX("network.invite.card_summary", { name });
   const note = r.invite && typeof r.invite.note === "string" ? r.invite.note.trim() : "";
+  const baseShareText = space
+    ? TX("network.invite.space_share_msg", { title: space.title, url: inviteUrl || r.code })
+    : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
   const shareText = I18N_LANG === "ko" && r.shareText
     ? r.shareText
-    : space
-      ? TX("network.invite.space_share_msg", { title: space.title, url: inviteUrl || r.code })
-      : TX("network.invite.share_msg", { name, url: inviteUrl || r.code });
-  const nativeText = space ? TX("network.invite.space_share_native_text", { title: space.title }) : TX("network.invite.share_native_text", { name });
+    : note ? `${note}\n${baseShareText}` : baseShareText;
+  const baseNativeText = space ? TX("network.invite.space_share_native_text", { title: space.title }) : TX("network.invite.share_native_text", { name });
+  const nativeText = note ? `${baseNativeText}\n${note}` : baseNativeText;
   const qrEl = netParseQrSvg(r.qrSvg);
   const expiry = r.invite && r.invite.expiresAt ? TX("network.invite.expires", { at: kstStamp(r.invite.expiresAt) }) : TX("network.invite.expires_never");
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -28346,7 +28782,7 @@ function netInviteResultNode(r) {
     el("div", { class: "row net-inv-meta" },
       el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-link", text: TX("network.invite.copy_link"), onclick: () => netCopyInviteLink(inviteUrl || shareText) }),
       el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) }),
-      canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share(inviteUrl ? { title, text: nativeText, url: inviteUrl } : { title, text: shareText }).catch(err => { void err; }) }) : null),
+      canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share(inviteUrl ? { title, text: nativeText, url: inviteUrl } : { title, text: shareText }).catch(err => { if (err && err.name === "AbortError") return; netCopy(shareText); }) }) : null),
     rawDetails);
 }
 
@@ -28431,7 +28867,7 @@ function netPolicySpacesNodes(opts) {
     const roleBtn = selectButton({ label: TX("network.spaces.role_label"), items: [{ value: "editor", label: TX("network.spaces.role_editor") }, { value: "viewer", label: TX("network.spaces.role_viewer") }], value: pickedRole, onPick: v => { pickedRole = v; } });
     roleBtn.classList.add("net-pol-role");
     roleBtn.setAttribute("data-net-pol-role", "1");
-    nodes.push(el("div", { class: "row net-pol-add-row" }, spBtn, roleBtn, el("button", { type: "button", class: "btn tonal sm", "data-net-act": "pol-share-add", text: TX("network.spaces.add_btn"), onclick: ev => onAdd(addable.find(s => s.id === pickedId), pickedRole, ev.currentTarget) })));
+    nodes.push(el("div", { class: "row net-pol-add-row" }, spBtn, roleBtn, el("button", { type: "button", class: "btn tonal", "data-net-act": "pol-share-add", text: TX("network.spaces.add_btn"), onclick: ev => onAdd(addable.find(s => s.id === pickedId), pickedRole, ev.currentTarget) })));
   }
   return nodes;
 }
@@ -28440,7 +28876,7 @@ function netProfileConnCard(opts) {
   const { eff, installHint, onAutoConnect, onPull, onDisconnectRelay } = opts;
   const acts = [];
   if (!eff.ready) {
-    acts.push(el("button", { type: "button", class: "btn pri sm", "data-net-act": "auto-connect", text: TX("network.auto.connect_btn"), onclick: ev => onAutoConnect(ev.currentTarget) }));
+    acts.push(el("button", { type: "button", class: "btn tonal sm", "data-net-act": "auto-connect", text: TX("network.auto.connect_btn"), onclick: ev => onAutoConnect(ev.currentTarget) }));
   }
   if (eff.effectiveRelayUrl) {
     acts.push(el("button", { type: "button", class: "btn tonal sm", "data-net-act": "relay-pull", text: TX("network.action.relay_pull"), onclick: ev => onPull(ev.currentTarget) }));
@@ -28509,7 +28945,7 @@ function netTransportPill() {
   return el("button", {
     type: "button", class: "net-conn-pill", "data-net-act": "transport-pill", "data-net-method": rd.method, "data-net-ready": rd.ready ? "1" : "0",
     "aria-label": TX("network.transport.aria", { state: label }), onclick: ev => (rd.ready ? netProfileDialog() : netAutoConnect(ev.currentTarget)),
-  }, el("span", { class: `dot ${rd.ready ? "pri" : "warn"}`, "aria-hidden": "true" }), el("span", { text: label }));
+  }, el("span", { class: `dot ${rd.ready ? "ok" : "warn"}`, "aria-hidden": "true" }), el("span", { text: label }));
 }
 
 function netTopBar() {
@@ -28540,7 +28976,7 @@ function netTopBar() {
           el("span", { text: TX("network.mesh.pull_btn") }),
         )
       : null,
-    el("button", { type: "button", class: `btn ${NET.contacts.length ? "pri" : "tonal"} sm`, "data-net-act": "invite-create", onclick: () => netInviteCreateDialog() }, icon("add"), el("span", { text: TX("network.action.invite_create") })),
+    el("button", { type: "button", class: `btn ${NET.tab === "contacts" && NET.contacts.length ? "pri" : "tonal"} sm`, "data-net-act": "invite-create", onclick: () => netInviteCreateDialog() }, icon("add"), el("span", { text: TX("network.action.invite_create") })),
     el("button", { type: "button", class: "btn tonal sm", "data-net-act": "invite-accept", text: TX("network.action.invite_accept"), onclick: () => netInviteAcceptDialog() }),
     el("button", { type: "button", class: "btn text sm", "data-net-act": "profile", text: TX("network.action.profile"), onclick: () => netProfileDialog() }),
   );
@@ -28567,7 +29003,7 @@ function netPendingInRow(c) {
       ps ? el("div", { class: "heads net-pending-space", "data-pending-space": ps.id }, el("span", { class: "tag pri", text: TX("network.contact.pending_space", { title: ps.title, role: netSpaceRoleLabel(ps.role) }) })) : null,
       netSafetyLine(c)),
     liEnd(
-      el("button", { type: "button", class: "btn pri inrow", "data-net-act": "approve-contact", text: TX("network.action.approve"), onclick: ev => netApproveContact(c, ev.currentTarget) }),
+      el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "approve-contact", text: TX("network.action.approve"), onclick: ev => netApproveContact(c, ev.currentTarget) }),
       el("button", { type: "button", class: "btn text inrow", "data-net-act": "block-contact", text: TX("network.action.block"), onclick: ev => netToggleBlock(c, true, ev.currentTarget) })));
 }
 
@@ -28723,7 +29159,7 @@ function netApprovalCard(thread) {
 
   return el(
     "div",
-    { class: "card net-approval att", "data-approval-id": p.id },
+    { class: "net-approval att", "data-approval-id": p.id },
     el(
       "div",
       { class: "heads" },
@@ -28893,12 +29329,14 @@ function netThreadsView() {
   const hasActiveContact = NET.contacts.some(c => c.status === "active");
   if (!NET.threads.length) {
     if (!NET.contacts.length) return netOnboardingCard();
-    return emptyNode(TX("network.threads.empty"), null, {
+    const empty = emptyNode(TX("network.threads.empty"), null, {
       more: [
         el("div", { class: "sup", text: TX("network.threads.empty_hint") }),
-        hasActiveContact ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "new-thread", text: TX("network.action.new_thread"), onclick: () => netStartThreadDialog() }) : null,
+        hasActiveContact ? el("button", { type: "button", class: "btn pri sm", "data-net-act": "new-thread", text: TX("network.action.new_thread"), onclick: () => netStartThreadDialog() }) : null,
       ],
     });
+    empty.classList.add("net-empty");
+    return empty;
   }
 
   const listPane = el(
@@ -29259,7 +29697,7 @@ function netInviteCreateDialog() {
   }).catch(err => { void err; });
 
   function buildActions() {
-    if (generated) return [{ label: TX("common.close"), kind: "pri", onclick: c => c() }];
+    if (generated) return [{ label: TX("common.close"), onclick: c => c() }];
     return [
       { label: TX("common.close"), onclick: c => c() },
       {
@@ -29305,7 +29743,7 @@ function netInviteDetailDialog(inv) {
     code: inv.code, inviteUrl: inv.inviteUrl, shareText: inv.shareText, qrSvg: inv.qrSvg,
     invite: { expiresAt: inv.expiresAt || "", note: inv.note || "", ...(inv.space ? { space: inv.space } : {}) },
   }));
-  dialog({ classic: true, title: TX("network.invites.detail_title"), body, actions: [{ label: TX("common.close"), kind: "pri", onclick: c => c() }] });
+  dialog({ classic: true, title: TX("network.invites.detail_title"), body, actions: [{ label: TX("common.close"), onclick: c => c() }] });
 }
 
 async function netRevokeInvite(inv, btn, skipConfirm) {
@@ -29329,7 +29767,7 @@ function netInviteLinkDialog(code) {
     const space = r.invite && r.invite.space ? r.invite.space : null;
     const blocked = r.isSelf || r.existingStatus === "blocked" || (!space && r.existingStatus === "active");
     h.setActions(blocked
-      ? [{ label: TX("common.close"), kind: "pri", onclick: c => c() }]
+      ? [{ label: TX("common.close"), onclick: c => c() }]
       : [
           { label: TX("common.cancel"), onclick: c => c() },
           {
@@ -29446,7 +29884,7 @@ function netProfileDialog(openAdvanced) {
 
   const idRow = el("div", { class: "row net-id-row" },
     el("code", { class: "net-code-sm", text: me.userId || "" }),
-    me.userId ? el("button", { type: "button", class: "btn text sm", text: TX("network.action.copy"), onclick: () => netCopy(me.userId) }) : null);
+    me.userId ? el("button", { type: "button", class: "btn text inrow", text: TX("network.action.copy"), onclick: () => netCopy(me.userId) }) : null);
   const advDetails = el("details", { class: "net-adv", ...(openAdvanced ? { open: true } : {}) },
     el("summary", { class: "sup", text: TX("network.profile.advanced") }),
     el("div", { class: "col" },
@@ -29643,9 +30081,12 @@ function netStartThreadDialog(preselectedContact) {
   paintContacts();
   const topicIn = el("input", { class: "fi", type: "text", placeholder: TX("network.start.topic_ph"), autocomplete: "off" });
   const textArea = el("textarea", { class: "fi net-ta", rows: "3", placeholder: TX("network.start.text_ph") });
-  const propSlot = el("div", { class: "list" });
+  const propSlot = el("div", { class: "net-toggle-row" });
   function paintProp() {
-    clear(propSlot).append(el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd", text: TX("network.start.proposal") })), liEnd(kkSwitch(isProposal, TX("network.start.proposal"), "net-start:proposal", next => { isProposal = next; paintProp(); }))));
+    clear(propSlot).append(
+      el("span", { class: "net-toggle-lbl", text: TX("network.start.proposal") }),
+      kkSwitch(isProposal, TX("network.start.proposal"), "net-start:proposal", next => { isProposal = next; paintProp(); }),
+    );
   }
   paintProp();
   const body = el("div", { class: "col" },
@@ -29662,7 +30103,9 @@ function netStartThreadDialog(preselectedContact) {
         label: TX("network.start.submit"), kind: "pri",
         onclick: async (close, btn) => {
           const topic = topicIn.value.trim(), text = textArea.value.trim();
-          if (!contactId || !topic || !text) return;
+          if (!contactId) return;
+          if (!topic) { topicIn.focus(); return; }
+          if (!text) { textArea.focus(); return; }
           await busy(btn, async () => {
             const r = await api("/api/network/threads", "POST", { contactId, topic, text, kind: isProposal ? "proposal" : "message" });
             if (r && r.thread) {
@@ -30525,8 +30968,8 @@ function ntShort(line, max = 60) {
   const one = String(line).replace(/\s+/g, " ").trim();
   const base = (/^.*?[.!?。？！](?=\s|$)/.exec(one) || [one])[0].replace(/[.。]+$/, "");
   if (base.length <= max) return base;
-  const cut = base.slice(0, max), sp = cut.lastIndexOf(" ");
-  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+  const cut = base.slice(0, max).replace(/[\uD800-\uDBFF]$/, ""), sp = cut.lastIndexOf(" ");
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…`;
 }
 // A notice sheet's title is one short line and its body the rest. A title that is not the text's own first sentence (a question, a block title)
 // keeps the whole text as the body; a first sentence that had to be cut stays in the body in full.
@@ -30556,7 +30999,7 @@ async function ntLoginOpen(id) {
 }
 function ntDetailPaint(n) {
   clear(NS.h.box).append(
-    fsHead([typeof ledgerDetailEyebrow === "function" ? ledgerDetailEyebrow(n) : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") })], { close: () => ntSheetClose() }),
+    fsHead([typeof ledgerDetailEyebrow === "function" ? ledgerDetailEyebrow(n) : (n && (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order))) && n.tone !== "fail" && (!n.order || n.order.status !== "failed")) ? el("span", { class: "fs-ey warn", text: TX(n.order && n.order.kind === "booking" ? "order.kind.booking" : n.order && n.order.kind === "inquiry" ? "order.kind.inquiry" : "order.kind.order") }) : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") })], { close: () => ntSheetClose() }),
     el("div", { class: "fs-body" },
       el("h2", { class: "ds-t", id: "ds-t", text: ntPlain(n.title) || TX("misc.nsc.one") }),
       el("div", { class: "ds-m", text: ntWhen(n) }),
@@ -30707,7 +31150,7 @@ function ordStatusInfo(status) {
   if (status === "awaiting_approval") return { label: TX("order.status.awaiting_approval"), tone: "warn" };
   if (status === "approved") return { label: TX("order.status.approved"), tone: "ok" };
   if (status === "blocked") return { label: TX("order.status.blocked"), tone: "warn" };
-  if (status === "handoff") return { label: TX("order.status.handoff"), tone: "pri" };
+  if (status === "handoff") return { label: TX("order.status.handoff"), tone: "warn" };
   if (status === "completed") return { label: TX("order.status.completed"), tone: "ok" };
   if (status === "rejected") return { label: TX("order.status.rejected"), tone: "muted" };
   if (status === "failed") return { label: TX("order.status.failed"), tone: "err" };
@@ -30787,11 +31230,26 @@ function ordHeaderNode(order) {
       st.label));
 }
 
+function ordDateText(ymd) {
+  const s = String(ymd || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s;
+  const d = new Date(`${s}T00:00:00+09:00`);
+  if (isNaN(d)) return s;
+  const loc = typeof TX_LOCALE === "string" ? TX_LOCALE : "ko-KR";
+  const nowY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric" }).format(Date.now());
+  const opts = nowY === m[1]
+    ? { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short" }
+    : { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" };
+  return new Intl.DateTimeFormat(loc, opts).format(d);
+}
+
 function ordScheduleNode(schedule) {
   if (!schedule || typeof schedule !== "object") return null;
   const pills = [];
   if (schedule.date) {
-    const dText = schedule.endDate ? `${schedule.date} ~ ${schedule.endDate}` : schedule.date;
+    const start = ordDateText(schedule.date);
+    const dText = schedule.endDate ? `${start} ~ ${ordDateText(schedule.endDate)}` : start;
     pills.push(el("span", { class: "ord-pill", text: dText }));
   }
   if (schedule.time) pills.push(el("span", { class: "ord-pill", text: schedule.time }));
@@ -30866,7 +31324,7 @@ function ordStepsNode(order) {
   const items = steps.map(s => {
     const tone = s.status === "done" || s.status === "run" || s.status === "warn" || s.status === "fail" ? s.status : "done";
     const shot = ordSafeFile(s.screenshotUrl);
-    const when = s.at && typeof kstTime === "function" ? kstTime(s.at) : "";
+    const when = s.at ? (typeof rcWhen === "function" ? rcWhen(s.at) : typeof kstHM === "function" ? kstHM(s.at) : "") : "";
     return el("div", { class: `ord-step ord-step-${tone}` },
       el("span", { class: "ord-step-dot" }),
       el("div", { class: "ord-step-body" },
@@ -31064,7 +31522,7 @@ function ordActionsNode(host, order, st) {
 
   return el("div", { class: "ord-act-wrap" },
     el("div", { class: "ord-acts" },
-      el("button", { class: "btn sm ord-act-pri", type: "button", disabled: st.busy, text: approveLabel, onclick: () => sendDecision("approve") }),
+      el("button", { class: st.revising ? "btn tonal sm ord-act-pri" : "btn sm ord-act-pri", type: "button", disabled: st.busy, text: approveLabel, onclick: () => sendDecision("approve") }),
       el("button", { class: "btn tonal sm", type: "button", disabled: st.busy, text: TX("order.act.revise"), onclick: () => {
         st.revising = !st.revising;
         orderRenderCard(host, order, st.opts);
@@ -31492,10 +31950,11 @@ async function monDraftRun(n, opt) {
   if ((await p) === false) monDraftPaint(n);
 }
 
-const RPV = { path: "", name: "", pc: "", kind: "", text: "", tocOpen: false, pdfMode: "", scrollEl: null, activeSec: "" };
+const RPV = { path: "", name: "", pc: "", kind: "", text: "", tocOpen: false, pdfMode: "", scrollEl: null, activeSec: "", narrow: null, resizeHandler: null };
 
 function reportViewerReset() {
-  RPV.path = ""; RPV.name = ""; RPV.pc = ""; RPV.kind = ""; RPV.text = ""; RPV.tocOpen = false; RPV.pdfMode = ""; RPV.scrollEl = null; RPV.activeSec = "";
+  if (RPV.resizeHandler) { removeEventListener("resize", RPV.resizeHandler); RPV.resizeHandler = null; }
+  RPV.path = ""; RPV.name = ""; RPV.pc = ""; RPV.kind = ""; RPV.text = ""; RPV.tocOpen = false; RPV.pdfMode = ""; RPV.scrollEl = null; RPV.activeSec = ""; RPV.narrow = null;
 }
 
 function rvSaveSpace(btn) {
@@ -31509,10 +31968,35 @@ function rvSaveSpace(btn) {
 }
 
 function rvPrint() {
+  if (RPV.kind === "pdf") {
+    const frame = document.querySelector("#canvas .rv-pdf-frame");
+    if (frame && frame.contentWindow) {
+      try {
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+        return;
+      } catch (err) {
+        void err;
+      }
+    }
+    if (RPV.pdfMode === "native") {
+      window.open(fileUrl(RPV.path, false, RPV.pc), "_blank", "noopener");
+      return;
+    }
+  }
   document.body.classList.add("rv-printing");
-  const done = () => document.body.classList.remove("rv-printing");
+  let cleaned = false;
+  const mq = typeof matchMedia === "function" ? matchMedia("print") : null;
+  const onMq = ev => { if (!ev.matches) done(); };
+  const done = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove("rv-printing");
+    removeEventListener("afterprint", done);
+    if (mq && mq.removeEventListener) mq.removeEventListener("change", onMq);
+  };
   addEventListener("afterprint", done, { once: true });
-  setTimeout(done, 4000);
+  if (mq && mq.addEventListener) mq.addEventListener("change", onMq);
   window.print();
 }
 
@@ -31539,6 +32023,7 @@ function rvPickSection(heading, excerpt) {
 
 function rvBuildHead(pane, hasToc, onToggleToc, extraBtns = []) {
   const narrow = narrowChat();
+  RPV.narrow = narrow;
   const tocBtn = hasToc ? el("button", {
     class: `ib rv-toc-tog${RPV.tocOpen ? " on" : ""}`,
     type: "button",
@@ -31607,7 +32092,11 @@ function rvEnhanceMd(article, tocList) {
       im.classList.add("rv-img");
       im.addEventListener("click", () => {
         if (typeof lightboxProOpen === "function") {
-          const list = items.map(x => ({ name: x.name, path: x.src.startsWith("/api/file?path=") ? decodeURIComponent(x.src.slice(15).split("&")[0]) : "", pc: RPV.pc }));
+          const list = items.map(x => {
+            const p = x.src.startsWith("/api/file?path=") ? decodeURIComponent(x.src.slice(15).split("&")[0]) : "";
+            const base = p ? p.split("/").pop() : "";
+            return { name: base || x.name, path: p, pc: RPV.pc };
+          });
           if (list[k].path) lightboxProOpen(list, k);
         }
       });
@@ -31711,11 +32200,22 @@ async function reportViewerOpen(path, name, pc = "", opts = {}) {
         rvRenderPdfPages(body, path, RPV.name, pc);
       }
     };
+    const syncPdfHead = () => {
+      const old = pane.querySelector(".rv-hd");
+      const next = rvBuildHead(pane, false, null, [switchBtn].filter(Boolean));
+      if (old) old.replaceWith(next); else pane.prepend(next);
+    };
     pane.append(rvBuildHead(pane, false, null, [switchBtn].filter(Boolean)), body);
+    RPV.resizeHandler = () => {
+      if (RPV.path !== path || !pane.isConnected || pane.hidden) return;
+      if (RPV.narrow !== narrowChat()) syncPdfHead();
+    };
+    addEventListener("resize", RPV.resizeHandler);
     paintPdf();
     return;
   }
 
+  let hasEntries = true;
   const toc = el("nav", { class: "rv-toc", "aria-label": TX("visual.rv.toc") });
   const scroller = el("div", { class: "rv-scroll" }, el("div", { class: "rv-status", text: TX("common.loading") }));
   const wrap = el("div", { class: `rv-wrap${RPV.tocOpen ? " toc-on" : ""}` }, toc, scroller);
@@ -31725,8 +32225,18 @@ async function reportViewerOpen(path, name, pc = "", opts = {}) {
     const btn = pane.querySelector(".rv-toc-tog");
     if (btn) btn.classList.toggle("on", RPV.tocOpen);
   };
+  const syncMdHead = () => {
+    const old = pane.querySelector(".rv-hd");
+    const next = rvBuildHead(pane, hasEntries, toggleToc);
+    if (old) old.replaceWith(next); else pane.prepend(next);
+  };
   pane.append(rvBuildHead(pane, true, toggleToc), wrap);
   RPV.scrollEl = scroller;
+  RPV.resizeHandler = () => {
+    if (RPV.path !== path || !pane.isConnected || pane.hidden) return;
+    if (RPV.narrow !== narrowChat()) syncMdHead();
+  };
+  addEventListener("resize", RPV.resizeHandler);
 
   try {
     let text = typeof opts.text === "string" ? opts.text : await api(fileUrl(path, false, pc), "GET", undefined, 0, false, { raw: "text" });
@@ -31740,6 +32250,7 @@ async function reportViewerOpen(path, name, pc = "", opts = {}) {
     clear(scroller).append(article);
     const entries = rvEnhanceMd(article, toc);
     if (!entries.length) {
+      hasEntries = false;
       toc.hidden = true;
       wrap.classList.remove("toc-on");
       const btn = pane.querySelector(".rv-toc-tog");
@@ -32423,6 +32934,8 @@ function spShareInviteSection(meta) {
         if (typeof netInviteResultNode !== "function" && typeof loadChunk === "function") await loadChunk("network");
         const r = await api("/api/network/invites", "POST", { spaceId: meta.id, spaceRole: role, ttlHours: 0 });
         outSlot.hidden = false;
+        createBtn.classList.remove("pri");
+        createBtn.classList.add("tonal");
         if (typeof netInviteResultNode === "function") clear(outSlot).append(netInviteResultNode(r));
         if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
       }),
@@ -32666,7 +33179,7 @@ function spFollowupRow(f) {
       "span",
       { class: "li-end sp-fu-acts" },
       f.actionPrompt
-        ? el("button", { class: "btn pri inrow", type: "button", "data-sp-fu-act": f.key, text: TX("spaces.followups.act"), onclick: ev => spFollowupRun(f, ev.currentTarget) })
+        ? el("button", { class: "btn tonal inrow", type: "button", "data-sp-fu-act": f.key, text: TX("spaces.followups.act"), onclick: ev => spFollowupRun(f, ev.currentTarget) })
         : null,
       el("button", { class: "btn tonal inrow", type: "button", text: TX("spaces.followups.open"), onclick: () => go("space", f.spaceId) }),
       el("button", { class: "btn text inrow", type: "button", text: TX("spaces.followups.later"), onclick: () => spFollowupSnooze(f) }),
@@ -32781,8 +33294,8 @@ function spConvergeBar(meta, state, opts) {
               "div",
               { class: "sp-conv-pend-acts" },
               ...(cands.length
-                ? cands.map(c => el("button", { type: "button", class: "btn soft inrow sp-conv-apply", "data-sp-converge-apply": it.id, "data-sp-converge-candidate": c, text: c, onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts, c) }))
-                : [el("button", { type: "button", class: "btn soft inrow sp-conv-apply", "data-sp-converge-apply": it.id, text: TX("spaces.converge.apply"), onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts) })]),
+                ? cands.map(c => el("button", { type: "button", class: "btn tonal inrow sp-conv-apply", "data-sp-converge-apply": it.id, "data-sp-converge-candidate": c, text: c, onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts, c) }))
+                : [el("button", { type: "button", class: "btn tonal inrow sp-conv-apply", "data-sp-converge-apply": it.id, text: TX("spaces.converge.apply"), onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts) })]),
               el("button", {
                 type: "button",
                 class: "btn text inrow sp-conv-dismiss",
@@ -32807,7 +33320,7 @@ function spConvergeBar(meta, state, opts) {
     el(
       "summary",
       { class: "sp-conv-sum" },
-      icon("spark", "sp-conv-ic"),
+      icon("refresh", "sp-conv-ic"),
       el("span", {
         class: "sp-conv-cnt",
         text: pending.length ? TX("spaces.converge.card_pending", { count: pending.length }) : TX("spaces.converge.banner", { count: log.length }),
@@ -32864,9 +33377,91 @@ function spPrintHref(id) {
   return `/spaces/${enc(id)}/?theme=light&print=1`;
 }
 
+let spPrintCleanup = null;
+
 function spOpenPrint(id) {
   if (!id) return;
-  window.open(spPrintHref(id), "_blank", "noopener");
+  if (spPrintCleanup) { spPrintCleanup(); spPrintCleanup = null; }
+  const detailPromise = api(`/api/spaces/${enc(id)}`).then(
+    detail => ({ detail, error: null }),
+    err => ({ detail: null, error: err }),
+  );
+  const frame = el("iframe", {
+    class: "sp-print-frame",
+    sandbox: "allow-scripts allow-forms allow-modals",
+    referrerpolicy: "no-referrer",
+    src: spPrintHref(id),
+    title: id,
+    "aria-hidden": "true",
+    style: "position:fixed;left:-9999px;top:0;width:1024px;height:768px;border:0;pointer-events:none",
+  });
+  let closed = false;
+  let timer = 0;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearTimeout(timer);
+    removeEventListener("message", onMsg);
+    frame.remove();
+    if (spPrintCleanup === cleanup) spPrintCleanup = null;
+  };
+  const onMsg = ev => {
+    if (closed || !frame.isConnected || ev.source !== frame.contentWindow) return;
+    const d = ev.data;
+    if (!d || typeof d !== "object" || d.source !== "dotz-space" || d.id !== id) return;
+    if (d.kind === "ready") {
+      spPostFrame(frame, { source: "dotz-space", id, kind: "theme", theme: "light" });
+      detailPromise.then(({ detail }) => {
+        if (closed) return;
+        if (detail && detail.state) spPushState(detail.state, frame, id);
+      });
+      return;
+    }
+    if (d.kind === "get-state") {
+      detailPromise.then(({ detail }) => {
+        if (closed) return;
+        if (detail && detail.state) {
+          spReplyFrame(id, d.reqId, { ok: true, state: detail.state }, frame);
+          return;
+        }
+        api(`/api/spaces/${enc(id)}/state`)
+          .then(r => { if (!closed) spReplyFrame(id, d.reqId, { ok: true, state: r.state }, frame); })
+          .catch(e => { if (!closed) spReplyFrame(id, d.reqId, { ok: false, error: (e && e.message) || "" }, frame); });
+      });
+      return;
+    }
+    if (d.kind === "render-chart") {
+      spHandleRenderChart(id, d.reqId, d, frame);
+      return;
+    }
+    if (d.kind === "load-image") {
+      detailPromise.then(({ detail }) => {
+        if (closed) return;
+        const access = spSpaceAccess(detail);
+        if (access.remoteAuthored) {
+          const url = spResolveImageUrl(id, d || {});
+          const assetPrefix = `/api/spaces/${enc(id)}/assets/`;
+          if (!url || !url.startsWith(assetPrefix)) {
+            spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame);
+            return;
+          }
+        }
+        spHandleLoadImage(id, d.reqId, d, frame);
+      });
+      return;
+    }
+    if (d.kind === "print-done") {
+      setTimeout(cleanup, 300);
+      return;
+    }
+    if (d.reqId) {
+      spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame);
+    }
+  };
+  addEventListener("message", onMsg);
+  timer = setTimeout(cleanup, 60000);
+  spPrintCleanup = cleanup;
+  document.body.append(frame);
 }
 
 function spFrameSrc(meta, nonce, opts) {
@@ -33253,13 +33848,33 @@ function spBridgeMessage(ev, ctx) {
     if (d.reqId) spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
     return;
   }
-  if (d.kind === "load-image" || d.kind === "fetch-data" || d.kind === "open-url" || d.kind === "render-chart" || d.kind === "print" || d.kind === "download-file") {
+  if (d.kind === "print") {
+    spOpenPrint(id);
+    if (d.reqId) spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
+    return;
+  }
+  if (d.kind === "copy-text") {
+    const text = String(d.text || "").slice(0, 8192);
+    if (!text) {
+      if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("chat.att.copy_failed") }, frame);
+      return;
+    }
+    Promise.resolve(typeof copyText === "function" ? copyText(text) : false).then(
+      ok => {
+        if (d.reqId) spReplyFrame(id, d.reqId, ok ? { ok: true, result: { ok: true } } : { ok: false, error: TX("chat.att.copy_failed") }, frame);
+      },
+      err => {
+        if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: (err && err.message) || TX("chat.att.copy_failed") }, frame);
+      },
+    );
+    return;
+  }
+  if (d.kind === "load-image" || d.kind === "fetch-data" || d.kind === "open-url" || d.kind === "render-chart" || d.kind === "download-file") {
     if (access.untrusted) { if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame); return; }
     if (d.kind === "load-image") return spHandleLoadImage(id, d.reqId, d, frame);
     if (d.kind === "fetch-data") return void api(`/api/spaces/${enc(id)}/fetch`, "POST", { url: String(d.url || ""), accept: d.accept, timeoutMs: d.timeoutMs }).then(r => spReplyFrame(id, d.reqId, { ok: true, result: r }, frame), e => spReplyFrame(id, d.reqId, { ok: false, error: (e && e.message) || TX("spaces.sync_failed") }, frame));
     if (d.kind === "open-url") { const u = String(d.url || "").trim(); if (/^https?:\/\//i.test(u)) window.open(u, "_blank", "noopener,noreferrer"); return spReplyFrame(id, d.reqId, { ok: /^https?:\/\//i.test(u) }, frame); }
     if (d.kind === "render-chart") return spHandleRenderChart(id, d.reqId, d, frame);
-    if (d.kind === "print") { spOpenPrint(id); return spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame); }
     const ok = spTriggerDownload(d.path);
     if (d.reqId) spReplyFrame(id, d.reqId, ok ? { ok: true, result: { ok: true } } : { ok: false, error: TX("chat.att.cant_open") }, frame);
   }
@@ -33314,7 +33929,7 @@ function spSideHeader(meta, state, detail) {
     el(
       "div",
       { class: "sp-side-acts" },
-      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("download")),
+      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("print")),
       el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.fullscreen"), title: TX("spaces.side.fullscreen"), onclick: () => { const curId = meta.id; spaceSideClose(); go("space", curId); } }, icon("open")),
       narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.close"), title: TX("common.close"), onclick: spaceSideClose }, icon("close")),
     ),
@@ -33776,7 +34391,7 @@ function spEnsureListShell(root) {
       { class: "sp-create-box" },
       el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }),
     ),
-    el("button", { class: "btn fill sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
+    el("button", { class: "btn sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
   );
   const chips = el(
     "div",
@@ -33974,7 +34589,7 @@ function spBuildHeader(meta, state) {
             icon("chat"),
             el("span", { text: access.readonly ? TX("spaces.side.open_short") : TX("spaces.side.chat_edit") }),
           ),
-      narrow ? null : ib(TX("spaces.print_pdf"), "download", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
+      narrow ? null : ib(TX("spaces.print_pdf"), "print", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
       narrow || access.readonly ? null : ib(TX("spaces.history"), "list", () => spHistoryOpen(meta, { readonly: access.readonly })),
       ib(TX("spaces.menu"), "more", ev => spMenu(ev.currentTarget, meta, { readonly: access.readonly, viewer: access.viewer, narrow }), { "aria-haspopup": "listbox", "aria-expanded": "false" }),
     ),
@@ -35717,10 +36332,13 @@ const nscUnreadIn = k => {
     return c + 1;
   }, 0);
 };
-const nscGroup = n => (ntLaterTwin(n) ? "past" : ntNeeds(n) || n.waits ? "need" : n.read ? "past" : "news");
+const nscOrderNeeds = n => !!n && (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order)))
+  && !n.dismissed && !n.ignored && !n.handled
+  && (n.order ? (n.order.status === "awaiting_approval" || n.order.status === "handoff" || n.order.status === "blocked") : (!n.read && n.tone === "wait"));
+const nscGroup = n => (ntLaterTwin(n) ? "past" : ntNeeds(n) || n.waits || nscOrderNeeds(n) ? "need" : n.read ? "past" : "news");
 const nscReadable = () => nscIn(NSC.f).filter(n => !n.read && !ntNeeds(n) && !ntLaterTwin(n));
 const nscLoginCard = n => !!n.decision && (String(n.decision.to || "").startsWith("auth:") || (n.decision.options || []).some(o => o.action === "watch-reconnect"));
-const nscTone = n => ntNeeds(n) || n.waits === "login" || nscLoginCard(n) || n.tone === "warn" ? "warn" : n.tone === "fail" ? "err" : n.tone === "done" || n.cls === "result" ? "ok" : "";
+const nscTone = n => ntNeeds(n) || n.waits === "login" || nscLoginCard(n) || nscOrderNeeds(n) || n.tone === "warn" || n.tone === "wait" ? "warn" : n.tone === "fail" ? "err" : n.tone === "done" || n.cls === "result" ? "ok" : "";
 // The tag word of the prototype's D.notices, from the notice's own kind, tone and app: the app is the integration key (mail, kakao, instagram/youtube/site = 댓글)
 // or the prefix of the conversation it lives in. A word the data does not give is not made up: the rest is 감시 / 경고 / the app's name / 새 소식.
 const NSC_APP_TAG = { mail: TX("common.mail"), kakao: TX("decision.app.kakao"), instagram: TX("misc.nsc.comments"), youtube: TX("misc.nsc.comments"), site: TX("misc.nsc.comments") };
@@ -35733,6 +36351,10 @@ function nscTag(n) {
   if (ntIsDec(n)) return n.decision.draft ? (app === "kakao" ? TX("decision.app.kakao") : TX("misc.nsc.tag_reply")) : TX("common.decision");
   if (n.waits === "fail" || n.tone === "fail") return TX("home.sys.failed");
   if (n.tone === "ask") return TX("misc.nsc.tag_ask");
+  if (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order))) {
+    const k = n.order && n.order.kind;
+    return k === "booking" ? TX("order.kind.booking") : k === "inquiry" ? TX("order.kind.inquiry") : TX("order.kind.order");
+  }
   if (n.nk === "ledger") return TX("notice.ledger.title");
   if (ntIsSched(n)) return TX("misc.nsc.tag_sched");
   if (n.cls === "result") return n.tone === "done" ? TX("misc.nsc.tag_done") : TX("settings.notify.result_label");
@@ -35777,10 +36399,13 @@ function nscSummary(n, text = n.text) {
   return String(text || "").split("\n").map(ntPlain).find(l => l && l !== title) || ntLaneNote(n) || (src ? pcTargetName(src, n.pc) : TX("misc.nsc.one"));
 }
 // The time at the row's end stays short: 방금, the hour today, 어제, then the date.
+const NSC_MD = new Intl.DateTimeFormat(TX_LOCALE, { ...KST, month: "long", day: "numeric" });
 function nscWhen(t) {
   if (Date.now() - Date.parse(t) < 60000) return TX("home.ago.now");
   if (kstDay(t) === kstDay(Date.now())) return kstHM(t);
-  return kstDay(t) === kstDay(Date.now() - 86400000) ? TX("project.yesterday") : dayLabel(t).replace(/ \(.\)$/, "");
+  if (kstDay(t) === kstDay(Date.now() - 86400000)) return TX("project.yesterday");
+  const d = new Date(t);
+  return isNaN(d) ? "" : NSC_MD.format(d);
 }
 const NSC_ASK_TAIL = / · ([^·]+\?)$/u;
 function nscHead(title) {
@@ -35867,7 +36492,7 @@ function nscPaint(force, fresh = false) {
     if (el0.dataset.c !== String(c)) { el0.dataset.c = String(c); rollCount(el0, c ? String(c) : ""); }
   }
   nscBox.all.hidden = !(NT.loaded && readable);   // the unread count is the tabs' own
-  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
+  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
   if (!force && sig === NSC.sig) return;
   NSC.sig = sig;
   const first = !nscBox.list.firstChild, arrived = NT.loaded ? freshKeys(NSC.seen, rows.map(n => n.id)) : new Set();
@@ -37886,15 +38511,21 @@ function codeBlockHtml(lang, code) {
 /* ---------- clipboard ---------- */
 // navigator.clipboard needs a secure context (https or localhost) and a user gesture; the hidden-textarea copy covers a plain-http tailnet address and older browsers.
 async function copyText(text) {
+  const val = String(text ?? "");
   try {
-    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(val); return true; }
   } catch {}
+  const prev = document.activeElement;
   const ta = el("textarea", { readonly: "", "aria-hidden": "true", tabindex: "-1", style: "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px" });
-  ta.value = text;
-  (document.querySelector("dialog[open]:not([data-leaving])") || document.body).append(ta);
+  ta.value = val;
+  const dlgs = document.querySelectorAll("dialog[open]:not([data-leaving])");
+  (dlgs[dlgs.length - 1] || document.body).append(ta);
   let ok = false;
-  try { ta.focus({ preventScroll: true }); ta.select(); ta.setSelectionRange(0, text.length); ok = document.execCommand("copy"); } catch {}
+  try { ta.focus({ preventScroll: true }); ta.select(); ta.setSelectionRange(0, val.length); ok = document.execCommand("copy"); } catch {}
   ta.remove();
+  if (prev && prev !== ta && prev.isConnected && typeof prev.focus === "function") {
+    try { prev.focus({ preventScroll: true }); } catch {}
+  }
   return ok;
 }
 
@@ -38177,7 +38808,7 @@ async function openShell({ command } = {}) {
     if (ev.type !== "keydown") return true;
     const k = ev.key.toLowerCase();
     if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && !ev.altKey && k === "c" && t.hasSelection()) {
-      copyText(t.getSelection());
+      copyText(t.getSelection()).then(ok => { if (!ok) toast(TX("chat.att.copy_failed"), true); });
       return false;
     }
     if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && k === "k") {
@@ -39152,7 +39783,7 @@ function paneDragItem(t) {
 }
 function paneDragSource(ev) {
   const t = ev.target;
-  if (ev.button !== 0 || PD || narrowChat() || !(t instanceof Element)) return null;
+  if (ev.button !== 0 || PD || paneNarrow() || !(t instanceof Element)) return null;
   const hd = t.closest(".pane-hd, #cv-head, .pmv-head"), pane = hd && !t.closest("button, a, input, textarea, select, [contenteditable]") && hd.closest(".pane");
   if (pane && PNV.el && PNV.el.contains(pane)) return { pane: pane.dataset.id, label: paneName(paneFind(pane.dataset.id)), el: hd };
   const it = paneDragItem(t);
@@ -39290,7 +39921,7 @@ function paneDrop(src, { id, side }) {
 const PANE_KEY_SIDE = { Backslash: "right" };
 // The rows the screen tour lists (42-intro.js introKeys); none below 1100px, where nothing splits.
 const paneTourKeys = () => {
-  if (narrowChat()) return [];
+  if (paneNarrow()) return [];
   const m = isMac ? "⌥⌘" : "Ctrl+Alt+";
   return [[isMac ? "⌥⌘\\" : "Ctrl+Shift+\\", TX("misc.pk.split")], [`${m}1 · ${m}2`, TX("misc.pk.move")], [`${m}W`, TX("misc.pk.close")]];
 };
@@ -39310,7 +39941,7 @@ function paneKeySplit(side) {
 document.addEventListener("keydown", ev => {
   const mod = isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
   const shiftSplit = ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === "Backslash";
-  if (ev.isComposing || (!shiftSplit && (!ev.altKey || ev.shiftKey || !mod)) || narrowChat() || document.querySelector("dialog[open]:not([data-leaving])")) return;
+  if (ev.isComposing || (!shiftSplit && (!ev.altKey || ev.shiftKey || !mod)) || paneNarrow() || document.querySelector("dialog[open]:not([data-leaving])")) return;
   const side = shiftSplit ? "right" : PANE_KEY_SIDE[ev.code], n = /^Digit([12])$/.exec(ev.code || "")?.[1];
   if ((!side && !n && ev.code !== "KeyW") || !paneTabOk()) return;
   ev.preventDefault();
@@ -39366,7 +39997,7 @@ function paneLayoutAsk() {
 }
 // Rows for the command palette; v is the lower-cased query.
 function paneLayoutItems(v) {
-  if (narrowChat()) return [];
+  if (paneNarrow()) return [];
   const names = Object.keys(paneLayouts()), has = s => !v || s.toLowerCase().includes(v), row = (label, act) => ({ kind: "act", ic: "lanes", label, act });
   return [
     ...(paneCount() > 1 && has(TX("misc.pl.save")) ? [row(TX("misc.pl.save"), paneLayoutAsk)] : []),
