@@ -142,4 +142,38 @@ describe("이 컴퓨터만 로그인 페이지 (headless)", () => {
 		expect(await v.evaluate("document.cookie")).not.toContain("dotz_local");
 		expect(await v.evaluate("fetch('/api/state').then(r => r.status)")).toBe(403);
 	});
+
+	test("login preserves the invite fragment and a cross-site visit hops straight into the app with the fragment intact", async () => {
+		localLogin.clear();
+		asked.length = 0;
+		const inviteHash = "#network/connect/dotz-invite%3Av1%3Atestfragment";
+		const v = await views.view({});
+		await v.navigate(`${origin}/${inviteHash}`);
+		await press(v);
+		await asked.until(items => items.length === 1, 10_000, "the dialog opened");
+		const from = seen.length;
+		settleDialog("allow");
+		await seen.until(items => items.slice(from).includes("/api/state 200"), 15_000, "the app loaded after login");
+		await waitFor(v, "location.pathname === '/' && !!document.querySelector('#app')");
+		expect(await v.evaluate("sessionStorage.getItem('dotz_pending_invite') || location.hash")).toContain("testfragment");
+
+		// Now simulate opening an invite link from an external origin (cross-site) with the existing SameSite=Strict dotz_local cookie.
+		const inviteHash2 = "#network/connect/dotz-invite%3Av1%3Acrosssitehop";
+		const ext = Bun.serve({
+			port: 0,
+			hostname: "localhost",
+			fetch: () => new Response(`<!doctype html><button id="open" onclick="location.replace(${JSON.stringify(`${origin}/${inviteHash2}`).replace(/"/g, "&quot;")})">open</button>`, { headers: { "Content-Type": "text/html; charset=utf-8" } }),
+		});
+		try {
+			await v.navigate(`http://localhost:${ext.port}/invite`);
+			const from2 = seen.length;
+			await v.evaluate("setTimeout(() => document.getElementById('open').click(), 0)");
+			await seen.until(items => items.slice(from2).includes("/local-login/hop 200") && items.slice(from2).includes("/api/state 200"), 15_000, "cross-site hop landed on / and opened API");
+			await waitFor(v, `location.origin === ${JSON.stringify(origin)} && !!document.querySelector('#app')`, 15_000);
+			expect(await v.evaluate("sessionStorage.getItem('dotz_pending_invite') || location.hash")).toContain("crosssitehop");
+			expect(await v.evaluate("fetch('/api/state').then(r => r.status)")).toBe(200);
+		} finally {
+			ext.stop(true);
+		}
+	}, 25_000);
 });

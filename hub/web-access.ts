@@ -46,11 +46,18 @@ const FORWARDED = ["forwarded", "x-real-ip", "true-client-ip", "via", "cf-connec
  * request must not come from another site's page in the same browser (Origin, when sent, is this same origin; Sec-Fetch-Site, when sent,
  * is same-origin or none) so a web page cannot drive the API through the owner's browser.
  */
-export function localBrowser(req: Request, peerIp: string | undefined): boolean {
+/** Genuine loopback socket, loopback Host, and no proxy/tunnel headers (regardless of Sec-Fetch-Site). */
+export function loopbackSocket(req: Request, peerIp: string | undefined): boolean {
 	if (!peerIp || !isLoopbackIp(peerIp)) return false;
 	const url = new URL(req.url);
 	if (!LOOPBACK_HOSTS.has(url.hostname)) return false;
 	for (const k of req.headers.keys()) if (FORWARDED.includes(k) || k.startsWith("x-forwarded-") || k.startsWith("tailscale-")) return false;
+	return true;
+}
+
+export function localBrowser(req: Request, peerIp: string | undefined): boolean {
+	if (!loopbackSocket(req, peerIp)) return false;
+	const url = new URL(req.url);
 	const origin = req.headers.get("origin");
 	if (origin !== null && origin !== url.origin) return false;
 	const site = req.headers.get("sec-fetch-site");

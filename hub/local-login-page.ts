@@ -71,7 +71,7 @@ async function poll(id) {
 			state = r.ok ? (await r.json()).state : "unavailable";
 		} catch { continue; }
 		if (state === "pending") continue;
-		if (state === "allowed") return location.replace("/");
+		if (state === "allowed") return link ? location.replace("/" + location.hash) : location.reload();
 		return show(state);
 	}
 }
@@ -114,6 +114,65 @@ export function loginPage(name: string, link?: LinkStart): string {
 </main>
 <script>${script(link ? LINK_TEXT : BUTTON_TEXT)}</script>
 </body>
+</html>
+`;
+}
+
+const HOP_CSP = "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+export const HOP_HEADERS: Record<string, string> = {
+	"Content-Type": "text/html; charset=utf-8",
+	"Content-Security-Policy": HOP_CSP,
+	"Cache-Control": "no-store",
+	"Referrer-Policy": "no-referrer",
+	"X-Content-Type-Options": "nosniff",
+	"X-Frame-Options": "DENY",
+};
+
+/** Cross-site first navigation to loopback `/` carries no SameSite=Strict `dotz_local` cookie; this fixed page holds no data and hops through `/local-login/hop` (a distinct path so browsers never treat a hashed URL as a same-document no-op) while keeping query + fragment (`#network/connect/...`). */
+export const LOCAL_HOP_HTML = `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>dotz</title>
+<script>location.replace("/local-login/hop" + location.search + location.hash);</script>
+</head>
+<body></body>
+</html>
+`;
+
+/** Final same-origin step of `/local-login/hop`: lands back on `/` with query + fragment intact so the `SameSite=Strict` cookie travels. */
+export const LOCAL_LAND_HTML = `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>dotz</title>
+<script>location.replace("/" + location.search + location.hash);</script>
+</head>
+<body></body>
+</html>
+`;
+
+/** Redirects a loopback document navigation to the gateway's own remote web origin (Tailscale / Cloudflare) while preserving query + fragment (`#network/connect/...`). */
+export function remoteRedirectPage(targetOrigin: string): string {
+	const parsed = new URL(targetOrigin);
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("invalid redirect origin");
+	return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>dotz</title>
+<script>location.replace(${JSON.stringify(`${parsed.origin}/`)} + location.search + location.hash);</script>
+</head>
+<body></body>
 </html>
 `;
 }

@@ -3,11 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
-import { HUB_TOKEN, PORT } from "./config.ts";
+import { cfg, HUB_TOKEN, PORT } from "./config.ts";
 import { type DialogAnswer, dialogAnswer, dialogCommand, dialogFinder, MAC_SCRIPT } from "./local-login-dialog.ts";
-import { loginPage } from "./local-login-page.ts";
+import { LOCAL_HOP_HTML, LOCAL_LAND_HTML, loginPage } from "./local-login-page.ts";
 import { createLocalLogin } from "./local-login.ts";
 import { ALLOW, localLogin, makeRoute, setLoginConfirm, webAccess } from "./routes.ts";
+import { setWebBase, webBase } from "./weblink.ts";
 
 // 이 컴퓨터만 로그인 링크 on the real route: a link minted with the hub token opens the page of an on-screen confirmation and becomes a cookie only after the
 // (fake) dialog allowed it; every check of localBrowser() still applies to both the redeeming and the cookie. Unit cases (expiry, caps, an unreadable file) use createLocalLogin with an injected clock.
@@ -698,5 +699,121 @@ describe("로컬 진입 (모든 모드)", () => {
 		older.keepMode("tailscale");
 		expect(createLocalLogin({ dir, now: () => clock }).verify(browser, "local")).toBe(false);
 		rmSync(dir, { recursive: true, force: true });
+	});
+});
+
+describe("루프백 초대 크로스사이트 홉 및 자동 연결", () => {
+	const FAKE = join(DATA, "fake-cloudflared-hop.sh");
+	const HOST = "dotz.example.com";
+	const previousBin = process.env.DOTZ_CLOUDFLARED_BIN;
+	const crossNav = { accept: "text/html", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+	const sameNav = { accept: "text/html", "sec-fetch-site": "same-origin", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+
+	afterAll(async () => {
+		setWebBase(undefined);
+		ALLOW.delete(OWNER);
+		await webAccess.change({ mode: "local", hostname: "", token: "" });
+		if (previousBin === undefined) delete process.env.DOTZ_CLOUDFLARED_BIN;
+		else process.env.DOTZ_CLOUDFLARED_BIN = previousBin;
+	});
+
+	test("cross-site root navigation to loopback serves a data-free same-site hop in every mode, never leaking remote hosts", async () => {
+		writeFileSync(FAKE, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+		process.env.DOTZ_CLOUDFLARED_BIN = FAKE;
+
+		for (const mode of ["local", "tailscale", "cloudflare"] as const) {
+			if (mode === "cloudflare") await webAccess.change({ mode, hostname: HOST, token: "tunnel-token-for-the-test-0123456789" });
+			else await setMode(mode);
+			if (mode === "tailscale") setWebBase(`https://${TS}:8443`);
+			const r = await hit("/", { headers: crossNav });
+			const html = await r.text();
+			expect([mode, r.status, r.headers.get("content-type"), r.headers.get("x-frame-options")]).toEqual([mode, 200, "text/html; charset=utf-8", "DENY"]);
+			expect(html).toBe(LOCAL_HOP_HTML);
+			expect(html).not.toContain(TS);
+			expect(html).not.toContain(HOST);
+		}
+		// Fallback when Sec-Fetch-Site is absent but cross-origin Referer is sent
+		await setMode("local");
+		const refHop = await hit("/", { headers: { accept: "text/html", referer: "https://dotz-1fv.pages.dev/i/abc12345" } });
+		expect([refHop.status, await refHop.text()]).toEqual([200, LOCAL_HOP_HTML]);
+	});
+
+	test("same-origin loopback root navigation in tailscale mode redirects automatically to the Tailscale origin preserving search and hash", async () => {
+		await setMode("tailscale");
+		localLogin.clear();
+		const prevBase = webBase();
+		const prevPort = cfg.web.tailscale_https_port;
+		try {
+			// 1. From webBase()
+			setWebBase(`https://${TS}:8443`);
+			const r1 = await hit("/", { headers: sameNav });
+			expect([r1.status, r1.headers.get("content-type"), r1.headers.get("x-frame-options")]).toEqual([200, "text/html; charset=utf-8", "DENY"]);
+			const html1 = await r1.text();
+			expect(html1).toContain(`location.replace("https://${TS}:8443/" + location.search + location.hash)`);
+
+			// 2. Fallback from tailnetName() + tailscale_https_port when webBase() is not yet populated
+			setWebBase(undefined);
+			ALLOW.add(OWNER);
+			cfg.web.tailscale_https_port = 8443;
+			const r2 = await hit("/", { headers: sameNav });
+			expect(r2.status).toBe(200);
+			expect(await r2.text()).toContain(`location.replace("https://${TS}:8443/" + location.search + location.hash)`);
+
+			// 3. When a valid dotz_local cookie is present on same-origin loopback, it enters directly without redirecting
+			const cookie = await session();
+			const r3 = await hit("/", { headers: { ...sameNav, cookie } });
+			expect(r3.status).toBe(200);
+			expect(await r3.text()).not.toContain(`https://${TS}:8443/`);
+		} finally {
+			cfg.web.tailscale_https_port = prevPort;
+			setWebBase(prevBase);
+			ALLOW.delete(OWNER);
+		}
+	});
+
+	test("same-origin loopback root navigation in cloudflare mode redirects to the Cloudflare origin when no dotz_local cookie, or enters directly with dotz_local", async () => {
+		writeFileSync(FAKE, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+		process.env.DOTZ_CLOUDFLARED_BIN = FAKE;
+		await webAccess.change({ mode: "cloudflare", hostname: HOST, token: "tunnel-token-for-the-test-0123456789" });
+		localLogin.clear();
+
+		const r1 = await hit("/", { headers: sameNav });
+		expect(r1.status).toBe(200);
+		expect(await r1.text()).toContain(`location.replace("https://${HOST}/" + location.search + location.hash)`);
+
+		const cookie = await session();
+		const r2 = await hit("/", { headers: { ...sameNav, cookie } });
+		expect(r2.status).toBe(200);
+		expect(await r2.text()).not.toContain(`https://${HOST}/`);
+	});
+
+	test("non-navigation fetch, iframe, non-root paths, and proxied requests never get the hop or remote redirect", async () => {
+		await setMode("tailscale");
+		setWebBase(`https://${TS}:8443`);
+		const cases: [string, Hit][] = [
+			["/", { headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" } }],
+			["/", { headers: { ...crossNav, "sec-fetch-dest": "iframe" } }],
+			["/", { headers: { ...sameNav, "sec-fetch-dest": "iframe" } }],
+			["/api/state", { headers: crossNav }],
+			["/api/state", { headers: sameNav }],
+			["/", { headers: { ...crossNav, "x-forwarded-for": "203.0.113.9" } }],
+			["/", { headers: { ...sameNav, "x-forwarded-for": "203.0.113.9" } }],
+			["/", { headers: crossNav, ip: "192.168.0.7" }],
+			["/", { headers: sameNav, ip: "192.168.0.7" }],
+		];
+		for (const [path, o] of cases) {
+			const r = await hit(path, o);
+			expect([path, o, r.status, await r.text()]).toEqual([path, o, 403, "forbidden"]);
+		}
+		// /local-login/hop on same-origin loopback routes to remote origin when unauthenticated, or lands on / when authenticated
+		await setMode("tailscale");
+		setWebBase(`https://${TS}:8443`);
+		const hopRemote = await hit("/local-login/hop", { headers: sameNav });
+		expect([hopRemote.status, await hopRemote.text()]).toEqual([200, expect.stringContaining(`https://${TS}:8443/`)]);
+		const hopCookie = await session();
+		const hopAuthed = await hit("/local-login/hop", { headers: { ...sameNav, cookie: hopCookie } });
+		expect([hopAuthed.status, await hopAuthed.text()]).toEqual([200, LOCAL_LAND_HTML]);
+		expect((await hit("/local-login/hop", { headers: crossNav })).status).toBe(403);
+		setWebBase(undefined);
 	});
 });

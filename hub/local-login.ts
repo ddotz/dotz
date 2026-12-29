@@ -1,11 +1,12 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomBytes, randomInt } from "node:crypto";
-import { log, NAME } from "./config.ts";
+import { cfg, log, NAME } from "./config.ts";
 import { type Confirm, nativeConfirm } from "./local-login-dialog.ts";
-import { LOGIN_PAGE_CSP, loginPage } from "./local-login-page.ts";
+import { HOP_HEADERS, LOCAL_HOP_HTML, LOCAL_LAND_HTML, LOGIN_PAGE_CSP, loginPage, remoteRedirectPage } from "./local-login-page.ts";
 import { json } from "./routes-util.ts";
-import { localBrowser, type WebMode } from "./web-access.ts";
+import { localBrowser, loopbackSocket, type WebMode } from "./web-access.ts";
+import { cfBase, webBase } from "./weblink.ts";
 
 // A browser on this computer logs in here, ending in a 30-day `dotz_local` cookie that only counts while localBrowser() (hub/web-access.ts) also holds and
 // the gateway is in the mode it was issued in. The remote modes keep their own gates and cookies (tailscale identity, `dotz_dev`); nothing here serves them.
@@ -43,6 +44,41 @@ type Session = { hash: string; expires_at: number; mode?: WebMode };
 // `link`: started by opening a one-time link, so its status may be read in any mode; `mode` is the mode the cookie is issued for.
 type Ask = { hash: string; expires_at: number; state: "pending" | "allowed" | "denied" | "unavailable"; mode: WebMode; link: boolean };
 export type LinkContext = { port: number; tokenOk: boolean; local: boolean };
+export type LoopbackNavContext = { mode: WebMode; peerIp: string | undefined; cfHostname: string; allowCount: number; tailnetName: () => Promise<string | undefined> };
+
+const isRootDocumentNav = (req: Request, url: URL): boolean => {
+	if ((req.method !== "GET" && req.method !== "HEAD") || url.pathname !== "/") return false;
+	const dest = req.headers.get("sec-fetch-dest");
+	if (dest !== null && dest !== "document") return false;
+	const mode = req.headers.get("sec-fetch-mode");
+	return mode !== null ? mode === "navigate" : (req.headers.get("accept") ?? "").includes("text/html");
+};
+
+const isCrossOriginReferer = (req: Request, url: URL): boolean => {
+	const ref = req.headers.get("referer");
+	if (!ref) return false;
+	try {
+		return new URL(ref).origin !== url.origin;
+	} catch {
+		return false;
+	}
+};
+
+async function loopbackRemoteOrigin(ctx: LoopbackNavContext): Promise<string | undefined> {
+	if (ctx.mode === "cloudflare") return cfBase(ctx.cfHostname);
+	if (ctx.mode !== "tailscale") return undefined;
+	const known = webBase();
+	if (known) {
+		try {
+			const u = new URL(known);
+			if (u.protocol === "http:" || u.protocol === "https:") return u.origin;
+		} catch { /* ignore invalid base */ }
+	}
+	const port = cfg.web?.tailscale_https_port;
+	if (!port || ctx.allowCount === 0) return undefined;
+	const dns = (await ctx.tailnetName())?.replace(/\.$/, "");
+	return dns ? `https://${dns}${port === 443 ? "" : `:${port}`}` : undefined;
+}
 
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const secret = (): string => randomBytes(32).toString("base64url");
@@ -203,6 +239,34 @@ export function createLocalLogin(deps: { dir: string; now?: () => number; confir
 			const started = start(mode, true);
 			const link = typeof started === "string" ? { state: started, button: mode === "local" } : { ...started, button: mode === "local" };
 			return new Response(loginPage(NAME, link), { status: 200, headers: { ...HTML, "Referrer-Policy": "no-referrer" } });
+		},
+		/** Routes /local-login, /local-login/hop, /local-login/request, and /local-login/status before the owner check. */
+		route(req: Request, url: URL, ctx: LoopbackNavContext): Response | Promise<Response> | undefined {
+			if (req.method === "GET" && url.pathname === "/local-login") return this.page(req, url, ctx.mode, ctx.peerIp);
+			if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/local-login/hop") return this.hop(req, url, ctx);
+			if (req.method === "POST" && url.pathname === "/local-login/request") return this.request(req, url, ctx.mode, ctx.peerIp);
+			if (req.method === "GET" && url.pathname === "/local-login/status") return this.status(req, url, ctx.mode, ctx.peerIp);
+			return undefined;
+		},
+		/** GET|HEAD /local-login/hop: same-origin step after a cross-site navigation to loopback `/`. */
+		async hop(req: Request, url: URL, ctx: LoopbackNavContext): Promise<Response> {
+			if (!localBrowser(req, ctx.peerIp)) return new Response("forbidden", { status: 403 });
+			if (!verify(req, ctx.mode)) {
+				const remote = await loopbackRemoteOrigin(ctx);
+				if (remote && remote !== url.origin) return new Response(req.method === "HEAD" ? null : remoteRedirectPage(remote), { headers: HOP_HEADERS });
+			}
+			return new Response(req.method === "HEAD" ? null : LOCAL_LAND_HTML, { headers: HOP_HEADERS });
+		},
+		/** Handles unauthenticated loopback root document navigations: cross-site same-origin hop or automatic redirect to the remote web origin. */
+		async deniedNav(req: Request, url: URL, ctx: LoopbackNavContext): Promise<Response | undefined> {
+			if (!isRootDocumentNav(req, url)) return undefined;
+			const site = req.headers.get("sec-fetch-site");
+			if ((site === "cross-site" || (site === null && isCrossOriginReferer(req, url))) && loopbackSocket(req, ctx.peerIp)) {
+				return new Response(req.method === "HEAD" ? null : LOCAL_HOP_HTML, { headers: HOP_HEADERS });
+			}
+			if (!localBrowser(req, ctx.peerIp)) return undefined;
+			const remote = await loopbackRemoteOrigin(ctx);
+			return remote && remote !== url.origin ? new Response(req.method === "HEAD" ? null : remoteRedirectPage(remote), { headers: HOP_HEADERS }) : undefined;
 		},
 		/** POST /api/web-access/login-link: only the hub token, on this computer, mints (a browser session cookie must not); the code is never logged. */
 		loginLink(req: Request, url: URL, ctx: LinkContext): Response | undefined {

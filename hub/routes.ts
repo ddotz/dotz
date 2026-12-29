@@ -431,10 +431,11 @@ function maybeSyncCardFiles(req: Request, url: URL): void {
 	}
 }
 
-async function peerDenied(req: Request, url: URL, srv: Server<unknown> | undefined, tailnet: boolean, cfAccess: ReturnType<typeof webAccess.cfAccess>, devices: ReturnType<typeof webAccess.devices>): Promise<Response | undefined> {
+async function peerDenied(req: Request, url: URL, srv: Server<unknown> | undefined, tailnet: boolean, cfAccess: ReturnType<typeof webAccess.cfAccess>, devices: ReturnType<typeof webAccess.devices>, tailnetName: () => Promise<string | undefined>): Promise<Response | undefined> {
+	const peerIp = srv?.requestIP(req)?.address;
 	const [cfOk, devOk] = await Promise.all([cfAccess ? cfAccess.verifyRequest(req) : false, devices ? devices.verifySession(req) : false]);
-	if (authorized(req, cfOk, devOk, srv?.requestIP(req)?.address, tailnet)) return undefined;
-	return devices ? devices.denied(req, url) : webAccess.mode() === "local" ? localLogin.hint(req, srv?.requestIP(req)?.address) : new Response("forbidden", { status: 403 });
+	if (authorized(req, cfOk, devOk, peerIp, tailnet)) return undefined;
+	return (await localLogin.deniedNav(req, url, { mode: webAccess.mode(), peerIp, cfHostname: webAccess.hostname(), allowCount: ALLOW.size, tailnetName })) ?? (devices ? devices.denied(req, url) : webAccess.mode() === "local" ? localLogin.hint(req, peerIp) : new Response("forbidden", { status: 403 }));
 }
 
 function publicPreambleRoute(req: Request, url: URL, tailnet: boolean): Response | Promise<Response> | undefined {
@@ -569,11 +570,9 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (pairing) return pairing;
 		const peer = checkPeer(req, undefined, tailnet);
 		if (peer === "denied") return new Response("forbidden", { status: 403 });
-		if (peer === "none" && req.method === "GET" && url.pathname === "/local-login") return localLogin.page(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
-		if (peer === "none" && req.method === "POST" && url.pathname === "/local-login/request") return localLogin.request(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
-		if (peer === "none" && req.method === "GET" && url.pathname === "/local-login/status") return localLogin.status(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
+		if (peer === "none") { const r = await localLogin.route(req, url, { mode: webAccess.mode(), peerIp: srv?.requestIP(req)?.address, cfHostname: webAccess.hostname(), allowCount: ALLOW.size, tailnetName }); if (r) return r; }
 		if (peer === "none") { const r = await setupGate.route(req, url, srv?.requestIP(req)?.address); if (r) return r; }
-		if (peer === "none") { const r = await peerDenied(req, url, srv, tailnet, cfAccess, devices); if (r) return r; }
+		if (peer === "none") { const r = await peerDenied(req, url, srv, tailnet, cfAccess, devices, tailnetName); if (r) return r; }
 		if (peer === "none") { const r = ambientWrite(req, url.pathname); if (r) return r; }
 		const deviceApi = peer === "none" ? await devices?.apiRoute(req, url) : undefined;
 		if (deviceApi) return deviceApi;
