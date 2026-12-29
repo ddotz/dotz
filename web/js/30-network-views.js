@@ -61,21 +61,9 @@ function netRelayAdvNode(opts) {
     netAuthHintNode(authHint, onLogin));
 }
 
-async function netCopyInviteLink(url, label) {
-  const safeUrl = String(url || "");
-  const safeLabel = String(label || TX("network.invite.pill_fallback"));
+async function netCopyInviteLink(url) {
+  const safeUrl = String(url || "").trim();
   if (!safeUrl) { toast(TX("network.invite.copy_failed"), true); return; }
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof ClipboardItem === "function" && window.isSecureContext) {
-      const html = `<a href="${esc(safeUrl)}">${esc(safeLabel)}</a>`;
-      await navigator.clipboard.write([new ClipboardItem({
-        "text/html": new Blob([html], { type: "text/html" }),
-        "text/plain": new Blob([safeUrl], { type: "text/plain" }),
-      })]);
-      toast(TX("network.invite.copied"));
-      return;
-    }
-  } catch (err) { void err; }
   await netCopy(safeUrl);
 }
 
@@ -117,7 +105,7 @@ function netInviteResultNode(r) {
     note ? el("div", { class: "net-inv-note", text: note }) : null,
     qrEl ? el("div", { class: "net-qr-wrap" }, qrEl, el("span", { class: "sup", text: TX("network.invite.qr_hint") })) : null,
     el("div", { class: "row net-inv-meta" },
-      el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-link", text: TX("network.invite.copy_link"), onclick: () => netCopyInviteLink(inviteUrl || shareText, title) }),
+      el("button", { type: "button", class: "btn pri sm", "data-net-act": "copy-invite-link", text: TX("network.invite.copy_link"), onclick: () => netCopyInviteLink(inviteUrl || shareText) }),
       el("button", { type: "button", class: "btn tonal sm", "data-net-act": "copy-invite-msg", text: TX("network.invite.copy_msg"), onclick: () => netCopy(shareText) }),
       canShare ? el("button", { type: "button", class: "btn tonal sm", "data-net-act": "share-invite", text: TX("network.invite.share_native"), onclick: () => navigator.share(inviteUrl ? { title, text: nativeText, url: inviteUrl } : { title, text: shareText }).catch(err => { void err; }) }) : null),
     rawDetails);
@@ -385,7 +373,6 @@ function netIssuedInviteRow(inv) {
     : TX("network.invites.status_expired");
   const expText = inv.expiresAt ? TX("network.invite.expires", { at: kstStamp(inv.expiresAt) }) : TX("network.invite.ttl_never");
   const metaParts = [sp && inv.note ? inv.note : "", inv.createdAt ? kstStamp(inv.createdAt) : "", expText].filter(Boolean).join(" · ");
-  const copyLabel = sp ? TX("network.invite.space_card_summary", { title: sp.title }) : TX("network.invite.card_summary", { name: (NET.me && NET.me.displayName) || "dotz" });
   return el("div", { class: "li net-crow net-inv-row", "data-invite-nonce": inv.nonce, "data-invite-status": inv.status, ...(sp ? { "data-invite-space": sp.id } : {}) },
     el("div", { class: "tx" },
       el("div", { class: "heads" },
@@ -394,7 +381,7 @@ function netIssuedInviteRow(inv) {
         el("span", { class: tagCls, text: tagText })),
       el("div", { class: "sup net-crow-sub", text: metaParts })),
     liEnd(
-      isActive && (inv.inviteUrl || inv.code) ? el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "copy-issued-link", text: TX("network.invites.copy_link"), onclick: () => netCopyInviteLink(inv.inviteUrl || inv.code, copyLabel) }) : null,
+      isActive && (inv.inviteUrl || inv.code) ? el("button", { type: "button", class: "btn tonal inrow", "data-net-act": "copy-issued-link", text: TX("network.invites.copy_link"), onclick: () => netCopyInviteLink(inv.inviteUrl || inv.code) }) : null,
       isActive && inv.code ? el("button", { type: "button", class: "btn text inrow", "data-net-act": "show-issued-qr", text: TX("network.invites.show_qr"), onclick: () => netInviteDetailDialog(inv) }) : null,
       el("button", { type: "button", class: "btn text inrow err-t", "data-net-act": isActive ? "revoke-invite" : "delete-invite", text: isActive ? TX("network.invites.revoke") : TX("network.invites.delete"), onclick: ev => netRevokeInvite(inv, ev.currentTarget, !isActive) })));
 }
