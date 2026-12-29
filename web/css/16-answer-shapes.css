@@ -39,16 +39,18 @@
 .ans-files .fitem + .fitem { border-top: 1px solid var(--line); }
 .ans-files .fbox { width: 100%; }
 .ans-files .fbox > .fatt { flex: 1; min-width: 0; height: auto; min-height: var(--row-h); max-width: none; gap: var(--sp-3); padding: var(--sp-1) var(--sp-10) var(--sp-1) 0; border-radius: 0; background: none; }
+.ans-files .fbox.has-sp > .fatt { padding-right: calc(var(--sp-12) + var(--sp-8)); }
 @media (hover: hover) { .ans-files .fbox > .fatt:hover { background: none; } }
 .ans-files .fi-ic { border-radius: var(--r-ctl); background: var(--card); }
 .ans-files .fi-t { flex: 1; flex-direction: row; align-items: center; gap: var(--sp-2); }
 .ans-files .fi-n { flex: 1; min-width: 0; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 400; }
 .ans-files .fi-m { flex: none; }
-.ans-files .fbox > .fatt + .fdl { top: 50%; right: 0; transform: translateY(-50%); }
+.ans-files .fbox > .fatt ~ .fdl { top: 50%; right: 0; transform: translateY(-50%); }
+.ans-files .fbox > .fspace { top: 50%; right: var(--sp-10); transform: translateY(-50%); }
 /* --bg 캔버스 위에 직접 놓이는 답변/파일 카드는 --card + 1px 테두리로 띄우고, 그 안의 아이콘/단계 타일은 --layer로 대비를 줘요 */
 :is(.sheet, #mon-tl) .ans-card { background: var(--card); }
 :is(.sheet, #mon-tl) .ans-files .fi-ic, :is(.sheet, #mon-tl) .ans-steps .rc-k { background: var(--layer); }
-@media (hover: hover) { :is(.sheet, #mon-tl) .ans-files .fbox > .fatt + .fdl:hover { background: var(--hover); } }
+@media (hover: hover) { :is(.sheet, #mon-tl) .ans-files .fbox > .fatt ~ .fdl:hover { background: var(--hover); } }
 :is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
 :is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
 :is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }

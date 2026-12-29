@@ -10,13 +10,13 @@ two separate paths under their own chips and a long one ends in an ellipsis. */
 .fbox > .fatt { padding-right: var(--sp-12); max-width: min(260px, 90cqw); }
 .fdl { position: absolute; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 16px; color: var(--fg-2); text-decoration: none; }
 .fdl svg { width: 16px; height: 16px; }
-.fbox > .fatt + .fdl { top: 12px; right: 8px; }
-@media (hover: hover) { .fbox > .fatt + .fdl:hover { background: var(--card); color: var(--fg); } }
+.fbox > .fatt ~ .fdl { top: 12px; right: 8px; }
+@media (hover: hover) { .fbox > .fatt ~ .fdl:hover { background: var(--card); color: var(--fg); } }
 .fbox > .thumb + .fdl { top: 6px; right: 6px; background: rgb(0 0 0 / .55); color: #fff; }
 @media (hover: hover) { .fbox > .thumb + .fdl:hover { background: rgb(0 0 0 / .72); } }
 .mfiles .fatt.off { cursor: default; opacity: .55; padding-right: var(--sp-3); }
 @media (hover: hover) { .mfiles .fatt.off:hover { background: var(--layer); } }
-@media (pointer: coarse) { .fdl { width: 36px; height: 36px; border-radius: 18px; } .fbox > .fatt + .fdl { top: 10px; } }
+@media (pointer: coarse) { .fdl { width: 36px; height: 36px; border-radius: 18px; } .fbox > .fatt ~ .fdl { top: 10px; } }
 .bm .md code.path.fp { cursor: pointer; }
 .bm .md code.path.fp:hover { text-decoration: underline; text-underline-offset: 3px; }
 dialog.lbox { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; background: rgb(0 0 0); color: #fff; }
@@ -266,7 +266,7 @@ details.work.live .wdot { display: block; }
 }
 /* slash menu: a floating card above the composer (Discord-style) */
 .composer { position: relative; }
-.hintrow { position: absolute; z-index: 30; left: 0; right: 0; display: flex; flex-direction: column; max-height: min(360px, 50vh); padding: var(--sp-15); border-radius: 16px; background: var(--pop); box-shadow: 0 0 0 1px rgb(0 0 0 / .05), 0 2px 6px rgb(0 0 0 / .06), 0 12px 32px -6px rgb(0 0 0 / .16); }
+.hintrow { position: absolute; z-index: 30; left: 0; right: 0; display: flex; flex-direction: column; max-height: min(360px, calc(var(--vvh, 100dvh) * .45)); padding: var(--sp-15); border-radius: 16px; background: var(--pop); box-shadow: 0 0 0 1px rgb(0 0 0 / .05), 0 2px 6px rgb(0 0 0 / .06), 0 12px 32px -6px rgb(0 0 0 / .16); }
 :root[data-theme="dark"] .hintrow { background: #2a2a30; box-shadow: inset 0 1px 0 rgb(255 255 255 / .06), 0 0 0 1px rgb(255 255 255 / .06), 0 12px 32px -6px rgb(0 0 0 / .6); }
 .sl-hd { flex: none; display: flex; align-items: center; gap: var(--sp-15); padding: var(--sp-15) var(--sp-2) var(--sp-1); color: var(--fg-3); font: 600 11.5px/16px var(--font); }
 .sl-hd .logo { width: 16px; height: 16px; }
@@ -278,9 +278,9 @@ details.work.live .wdot { display: block; }
 .sl-a.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .sl-list { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-05); }
 /* every row is one fixed-height line: bold /command, its args, then the gray description right after them (Discord) */
-.sl-i { flex: none; display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 40px; padding: 0 var(--sp-3); border: 0; border-radius: 10px; background: transparent; color: var(--fg); text-align: left; font: 400 13px/20px var(--font); white-space: nowrap; }
+.sl-i { flex: none; display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-width: 0; height: 40px; padding: 0 var(--sp-3); border: 0; border-radius: 10px; background: transparent; color: var(--fg); text-align: left; font: 400 13px/20px var(--font); white-space: nowrap; overflow: hidden; }
 .sl-i.on { background: var(--row-sel); }
-.sl-i .c { flex: none; font-weight: 700; font-size: 14px; }
+.sl-i .c { flex: 0 1 auto; min-width: 0; max-width: 68%; overflow: hidden; text-overflow: ellipsis; font-weight: 700; font-size: 14px; }
 .sl-i .ar { flex: none; display: flex; gap: var(--sp-1); }
 .sl-i .d { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-left: var(--sp-1); color: var(--fg-3); font-size: 12.5px; }
 @media (max-width: 639px) { .sl-i { height: 44px; } .sl-i .ar { display: none; } }

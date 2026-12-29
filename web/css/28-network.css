@@ -90,7 +90,7 @@
 .net-inv-card { gap: var(--sp-3); }
 .net-inv-head { align-items: center; gap: var(--sp-3); }
 .net-inv-head-tx { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: var(--sp-05); }
-.net-inv-title { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 700; color: var(--fg); }
+.net-inv-title { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 700; color: var(--fg); }
 .net-inv-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: var(--card); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); }
 .net-inv-meta { flex-wrap: wrap; gap: var(--sp-2); }
 .net-inv-space-row { flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
@@ -98,6 +98,9 @@
 .net-inv-raw-field { gap: var(--sp-1); }
 .net-link-card { gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
 .net-link-head { align-items: center; gap: var(--sp-3); }
+.net-link-head > .tx { flex: 1; min-width: 0; }
+:is(.net-crow, .net-pol-sp-row, .net-inv-head-tx, .net-link-head) .heads { flex-wrap: wrap; row-gap: var(--sp-05); }
+:is(.net-crow, .net-pol-sp-row) .heads > .hd, .net-link-name { min-width: 0; overflow-wrap: anywhere; }
 .net-link-name { font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 600; color: var(--fg); }
 .net-link-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-seg); background: var(--card); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); }
 .net-pol-spaces { gap: var(--sp-2); }
@@ -115,6 +118,7 @@
 .net-code-sm { flex: 1; min-width: 0; font-family: var(--mono); font-size: var(--fs-meta); line-height: var(--lh-meta); padding: var(--sp-15) var(--sp-2); border-radius: var(--r-ctl); background: var(--layer); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .net-id-row { align-items: center; }
 .net-safety-box { display: flex; flex-direction: column; gap: var(--sp-15); padding: var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); }
+.net-safety-box > .row { flex-wrap: wrap; }
 .net-safety-row { align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .net-safety-num { font-family: var(--mono); font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 600; letter-spacing: .06em; color: var(--fg); }
 .net-verify-row { margin-top: var(--sp-1); }

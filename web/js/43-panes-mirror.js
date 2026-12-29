@@ -55,7 +55,7 @@ function paneComposerEl(m) {
     run: id("runline"), runTx: id("runline-tx"), subs: id("runline-subs"), send: id("send-btn"), ta: id("text") };
   id("c-pc").hidden = true;   // the computer pick belongs to the open composer only
   id("c-attach").dataset.c = "c-attach"; m.k.send.dataset.c = "send-btn";
-  for (const x of c.querySelectorAll("#qline, #dcard, #hints, #runstate, #pausenote, #relaynote, #atray, input[type=file], .ta-hl, .ta-tok")) x.remove();
+  for (const x of c.querySelectorAll(":scope > :not(#runline):not(#send):not(#cbar), #atray, input[type=file], .ta-hl, .ta-tok")) x.remove();
   id("send").className = "sendrow"; id("send").removeAttribute("style");
   c.classList.remove("rs-on", "dropping");
   m.k.ta.removeAttribute("style"); m.k.ta.value = String(ts(m.p.t).draft || ""); m.k.ta.readOnly = true;

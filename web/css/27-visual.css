@@ -149,9 +149,9 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
   .lbp-curtain, .lbp-curtain-base, .lbp-curtain-over img { max-height: 100%; }
   .lbox.lb-pro .lb-nav.prev { left: max(var(--sp-2), env(safe-area-inset-left, 0px)); }
   .lbox.lb-pro .lb-nav.next { right: max(var(--sp-2), env(safe-area-inset-right, 0px)); }
-  .dk-hd, .rv-hd { column-gap: var(--sp-1); row-gap: var(--sp-15); min-height: 0; padding: var(--sp-1) 0 var(--sp-2); }
+  .cvs-pane > .apps-hd.dk-hd, .cvs-pane > .apps-hd.rv-hd { column-gap: var(--sp-1); row-gap: var(--sp-15); min-height: 0; padding: var(--sp-1) 0 var(--sp-2); }
   .dk-hd > .cv-av, .rv-hd > .cv-av { display: none; }
-  .dk-hd > .apps-hb { flex: 1 1 calc(100% - 48px); min-width: 0; }
+  .cvs-pane > .apps-hd.dk-hd > .apps-hb { flex: 1 1 calc(100% - 48px); min-width: 0; }
   .rv-hd > .apps-hb { flex: 1 1 140px; min-width: 0; }
   .dk-hd > .ib, .rv-hd > .ib { flex: none; width: 32px; height: 32px; }
   .dk-hd > .btn.sm, .rv-hd > .btn.sm { flex: none; height: 32px; min-height: 32px; padding: 0 var(--sp-2); font-size: var(--fs-meta); white-space: nowrap; }
