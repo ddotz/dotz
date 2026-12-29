@@ -419,7 +419,6 @@ function spBuildHeader(meta, state) {
       { class: "sp-hd-meta" },
       roTag,
       sub ? el("span", { class: "sp-hd-sub", text: sub }) : null,
-      narrow || access.untrusted ? null : pkHint(),
     ),
     el(
       "div",

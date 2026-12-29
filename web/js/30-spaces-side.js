@@ -469,7 +469,7 @@ function spSideHeader(meta, state, detail) {
       "div",
       { class: "apps-hb" },
       el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag),
-      sub || !access.untrusted ? el("div", { class: "sp-side-meta" }, sub ? el("span", { class: "apps-p", text: sub }) : null, access.untrusted ? null : pkHint()) : null,
+      sub ? el("div", { class: "sp-side-meta" }, el("span", { class: "apps-p", text: sub })) : null,
     ),
     el(
       "div",
