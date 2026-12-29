@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "0bc1794f35d0";
+const WEB_BUILD = "a162fc220562";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -33309,7 +33309,7 @@ function spSideHeader(meta, state, detail) {
       "div",
       { class: "apps-hb" },
       el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag),
-      sub || !access.untrusted ? el("div", { class: "sp-side-meta" }, sub ? el("span", { class: "apps-p", text: sub }) : null, access.untrusted ? null : pkHint()) : null,
+      sub ? el("div", { class: "sp-side-meta" }, el("span", { class: "apps-p", text: sub })) : null,
     ),
     el(
       "div",
@@ -33956,7 +33956,6 @@ function spBuildHeader(meta, state) {
       { class: "sp-hd-meta" },
       roTag,
       sub ? el("span", { class: "sp-hd-sub", text: sub }) : null,
-      narrow || access.untrusted ? null : pkHint(),
     ),
     el(
       "div",
