@@ -13,9 +13,13 @@ export const MAX_SNAPSHOT_CHARS = 3500;
 /** The one word a project row shows (hub/custom.ts projectState): a session asks, one is working, they rest, it has none, it is paused. */
 export const PROJECT_STATES = ["ask", "run", "idle", "none", "paused"] as const;
 export type ProjectState = (typeof PROJECT_STATES)[number];
+/** Why a project is in the list (hub/custom.ts projectFrom): pinned by hand, made from a work channel, found from a session's working folder, or left there
+ *  when its pin was taken off. */
+export const PROJECT_FROM = ["pin", "ch", "dir", "unpin"] as const;
+export type ProjectFrom = (typeof PROJECT_FROM)[number];
 /** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). `tag`: the project's own
- *  tag (projectTag), which its project screen is asked by (an older sender leaves it out). `state`: its row's word. */
-export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string; tag?: string; state?: ProjectState };
+ *  tag (projectTag), which its project screen is asked by (an older sender leaves it out). `state`: its row's word. `from`: why it is in the list. */
+export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string; tag?: string; state?: ProjectState; from?: ProjectFrom };
 /** `chat`: the session's conversation tag (chatTag of `lane:<name>`), present for a live session the sender reads a line addressed to. */
 export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string; chat?: string };
 export type SnapMonitor = { name: string; kind: "watch" | "schedule"; result?: "ok" | "changed" | "fail"; paused?: boolean; conn?: "connected" | "disconnected"; last?: string; next?: string; summary?: string };
@@ -31,6 +35,8 @@ export type Snapshot = {
 	notices: SnapNotice[];
 	/** Something was left out to stay under MAX_SNAPSHOT_CHARS. */
 	cut?: true;
+	/** How many projects were left out of `projects` (an older sender only says `cut`). */
+	more?: number;
 	/** The sender answers a request for one project's detail (hub/relay-project.ts); an older one does not, and its project opens its chat instead. */
 	detail?: true;
 	/** The sender also makes, hides and deletes its projects on request (hub/relay-project.ts create, delete, set hidden); an older one does not. */
@@ -64,7 +70,8 @@ export function replyTag(target: string, chats: Iterable<string>, parentOf: (thr
 /** `text` addressed to the conversation with `tag` (none: as it is). */
 export const withChatTag = (tag: string | undefined, text: string): string => (tag ? `#${tag} ${text}` : text);
 
-const LIMITS = { projects: 20, sessions: 15, monitors: 20, todos: 5, notices: 5 } as const;
+const LIMITS = { projects: 30, sessions: 15, monitors: 20, todos: 5, notices: 5 } as const;
+const KEEP = 3;
 const TEXT_MAX = 120;
 
 // Personal paths (a home folder, a Windows user folder) and e-mail addresses never leave the computer; tokens and known secret values go through scrub.
@@ -87,13 +94,14 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 	const o = raw as Record<string, unknown> | null;
 	if (!o || typeof o !== "object" || o.v !== 1 || typeof o.at !== "number" || !Number.isFinite(o.at)) return undefined;
 	const t = (o.todos ?? {}) as Record<string, unknown>;
+	const projects = arr(o.projects)
+		.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("tag", isChatTag(p.tag) ? p.tag : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)), ...opt("from", oneOf(p.from, PROJECT_FROM)) }))
+		.filter(p => p.key && p.name);
+	const more = (typeof o.more === "number" && o.more > 0 ? Math.floor(o.more) : 0) + Math.max(0, projects.length - LIMITS.projects);
 	const snap: Snapshot = {
 		v: 1,
 		at: o.at,
-		projects: arr(o.projects)
-			.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("tag", isChatTag(p.tag) ? p.tag : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)) }))
-			.filter(p => p.key && p.name)
-			.slice(0, LIMITS.projects),
+		projects: projects.slice(0, LIMITS.projects),
 		sessions: arr(o.sessions)
 			.map(s => ({ name: str(s.name, 60) ?? "", ...opt("title", str(s.title, 80)), status: str(s.status, 30) ?? "", live: s.live === true, ...opt("waiting", s.waiting === true ? true : undefined), ...opt("at", str(s.at, 40)), ...opt("chat", isChatTag(s.chat) ? s.chat : undefined) }))
 			.filter(s => s.name)
@@ -118,6 +126,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 			.slice(0, LIMITS.notices),
 	};
 	if (o.cut === true) snap.cut = true;
+	if (more) snap.more = more;
 	if (o.detail === true) snap.detail = true;
 	if (o.manage === true) snap.manage = true;
 	return snap;
@@ -126,7 +135,8 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 const bodyOf = (prefix: string, s: Snapshot) => `${prefix ? `${prefix} ` : ""}${SNAPSHOT_MARK} ${JSON.stringify(s)}`;
 
 /** The message to post: cleaned, then cut until it fits MAX_SNAPSHOT_CHARS: the line under a name goes first (a project's note, a monitor's last output, the
- * last rows' first), and only then do the longest lists lose their last items, so a reader still finds every project by name. Undefined for a non-snapshot. */
+ * last rows' first), then the longest of the other lists lose their last items down to KEEP each, and only then do projects go: a project left out cannot be
+ * opened or edited by the reader at all, a session or a monitor left out is only not listed. Undefined for a non-snapshot. */
 export function encodeSnapshot(prefix: string, raw: unknown): string | undefined {
 	const s = normalizeSnapshot(raw);
 	if (!s) return undefined;
@@ -141,10 +151,11 @@ export function encodeSnapshot(prefix: string, raw: unknown): string | undefined
 		out = bodyOf(prefix, s);
 	}
 	while (out.length > MAX_SNAPSHOT_CHARS) {
-		const lists = [s.monitors, s.sessions, s.projects, s.notices, s.todos.items] as unknown[][];
+		const lists = [s.monitors, s.sessions, s.notices, s.todos.items] as unknown[][];
 		const longest = lists.reduce((a, b) => (b.length > a.length ? b : a));
-		if (!longest.length) return undefined;
-		longest.pop();
+		if (longest.length > KEEP || (longest.length && !s.projects.length)) longest.pop();
+		else if (s.projects.pop()) s.more = (s.more ?? 0) + 1;
+		else return undefined;
 		s.cut = true;
 		out = bodyOf(prefix, s);
 	}
@@ -170,6 +181,7 @@ export function decodeSnapshot(text: string): Snapshot | undefined {
 const stable = (s: Snapshot) =>
 	JSON.stringify({
 		projects: s.projects,
+		more: s.more,
 		sessions: s.sessions.map(({ at: _at, ...rest }) => rest),
 		monitors: s.monitors.map(({ last: _l, next: _n, summary: _s, ...rest }) => rest),
 		todos: s.todos,

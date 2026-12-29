@@ -16,7 +16,7 @@ import { type Link, nextAt, type Pins, readPins, type Routine, syncRoutineSchedu
 import { loadFeatureDirs } from "./featuredirs.ts";
 import { loadProjectInfo, type ProjectInfo } from "./projectinfo.ts";
 import { loadProjects, type ProjectRecord } from "./projects.ts";
-import type { ProjectState } from "./relay-snapshot.ts";
+import type { ProjectFrom, ProjectState } from "./relay-snapshot.ts";
 import { listSchedules, type Schedule } from "./schedule.ts";
 import { type GitState, gitState, type ReceiptIn, readReceipts, readReport } from "./custom-detail-data.ts";
 import { newestRules, reportHead, ruleTexts, ruleTitle } from "./custom-text.ts";
@@ -125,7 +125,7 @@ export function projectsView(input: { lanes: Array<Record<string, unknown>>; cha
 		if (!record) continue;
 		p.record = record;
 		// The record's last save counts as activity, as the web list's prjLastAt reads it: a project made with no session yet (dotz_channel create)
-		// sorts by when it was made instead of last, where the status snapshot's 20 rows (hub/relay-snapshot.ts) and peers' 30 cut it off.
+		// sorts by when it was made instead of last, where the status snapshot's 30 rows (hub/relay-snapshot.ts) and peers' 30 cut it off.
 		p.newest = Math.max(p.newest, Date.parse(record.updated) || 0);
 		if (record.hidden === true && !p.channel) {
 			if (p.pinned) { p.pinned = false; const idx = pinned.indexOf(p); if (idx >= 0) pinned.splice(idx, 1); }
@@ -358,7 +358,7 @@ async function listAll(deps: CustomDeps) {
 		const s = sched.find(x => x.text.startsWith(`[routine:${r.id}:`));
 		return { ...r, ...(s ? { next: s.at } : {}) };
 	});
-	return { dir: customDirLabel(), cards, projects: [builtinProject(), ...projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins, records: loadProjects(), ...(deps.machine ? { computer: deps.machine() } : {}) }).map(withPurpose)], routines, links: pins.links, errors };
+	return { dir: customDirLabel(), cards, projects: [builtinProject(), ...projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins, records: loadProjects(), ...(deps.machine ? { computer: deps.machine() } : {}) }).map(p => ({ ...withPurpose(p), from: projectFrom(p) }))], routines, links: pins.links, errors };
 }
 
 // What a peer reads (GET /api/peer/projects) and this computer's status snapshot (hub/relay-snapshot-source.ts): its own projects, by key, name, purpose, live sessions.
@@ -367,6 +367,9 @@ export function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">
 	const list = projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins: readPins({ sync: false }).pins, records: loadProjects(), computer: name }).map(withPurpose);
 	return { name, rows: list.filter(p => p.computer === name).slice(0, 30) };
 }
+/** Why a project is in the list, as its row says it (web/js/18-lanes.js prjSub): pinned by hand (pins.json or the project screen), else made from a work
+ *  channel, else found from a session's working folder; a folder with no session is only there because it was pinned before. */
+export const projectFrom = (p: Project): ProjectFrom => (p.pinned ? "pin" : p.key.startsWith("ch:") ? "ch" : p.lanes.length ? "dir" : "unpin");
 /** The word a project row shows (web/js/18-lanes.js prjState, in short): paused, a session asks, one is working, they rest, or it has none. */
 export const projectState = (p: Project): ProjectState =>
 	p.record?.paused ? "paused" : p.lanes.some(l => l.waiting) ? "ask" : p.lanes.some(l => l.live && l.status === "working") ? "run" : p.lanes.length ? "idle" : "none";
@@ -377,7 +380,7 @@ export function projectChat(p: Project): string | undefined {
 	const lane = p.lanes.find(l => l.live) ?? p.lanes[0];
 	return lane ? `lane:${lane.name}` : undefined;
 }
-const peerRow = (p: ReturnType<typeof ownRows>["rows"][number]): RemoteProject & { live?: number } => ({ key: p.key, name: p.name, ...(p.purpose || p.note ? { note: String(p.purpose || p.note).slice(0, 200) } : {}), ...(p.lanes.some(l => l.live) ? { live: p.lanes.filter(l => l.live).length } : {}), state: projectState(p) });
+const peerRow = (p: ReturnType<typeof ownRows>["rows"][number]): RemoteProject & { live?: number } => ({ key: p.key, name: p.name, ...(p.purpose || p.note ? { note: String(p.purpose || p.note).slice(0, 200) } : {}), ...(p.lanes.some(l => l.live) ? { live: p.lanes.filter(l => l.live).length } : {}), state: projectState(p), from: projectFrom(p) });
 export function ownProjects(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): { name: string; projects: Array<RemoteProject & { live?: number }> } {
 	const { name, rows } = ownRows(deps);
 	return { name, projects: rows.map(peerRow) };

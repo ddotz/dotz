@@ -46,13 +46,14 @@ let detail: Record<string, unknown> | null;
 let asks: unknown[] = [];
 let made: unknown[] = [];
 let askedAt = 0;
+let waiting = false;   // the hub's word that the last request has no newer answer yet
 const hub = fakeHub({
 	api: async (req, url) => {
 		const p = url.pathname;
 		if (p === `${RELAY}/project` && req.method === "POST") { made.push(await req.json()); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project` && req.method === "POST") { asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
 		if (p === `${PTAG_API}/project` && req.method === "POST") { asks.push({ tag: PTAG, ...(await req.json()) }); askedAt = Date.now(); return json({ sent: true }); }
-		if (p === `${PROJ_API}/project` || p === `${PTAG_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
+		if (p === `${PROJ_API}/project` || p === `${PTAG_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), ...(waiting ? { waiting } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
 		if (p === `${SESS_API}/messages`) return json([{ id: 2, at: Date.now() - 60_000, me: false, text: "[done] 빌드가 끝났어요" }]);
 		if (p.endsWith("/send") && req.method === "POST") { sent.push({ path: p, text: ((await req.json()) as { text: string }).text }); return json({ ok: true }); }
@@ -75,6 +76,7 @@ beforeEach(() => {
 	asks = [];
 	made = [];
 	askedAt = 0;
+	waiting = false;
 	sent = [];
 	groups = [{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] }];
 });
@@ -284,6 +286,33 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(asks).toContainEqual({ op: "set", field: "next", value: ["배너 교체", "문구 고치기"] });
 	});
 
+	test("a write not answered yet says it was sent, and says so plainly when no answer comes", async () => {
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		waiting = true;
+		await run(`document.querySelector("#v-project .pmv-title").click()`);
+		await waitFor(`document.querySelector("#v-project .pmv-ed input")`);
+		await run(`(() => { document.querySelector("#v-project .pmv-ed input").value = "새 사이트"; [...document.querySelectorAll("#v-project .pmv-acts .btn")].at(-1).click(); })()`);
+		await waitFor(`document.querySelector("#v-project").textContent.includes(TX("relay.write_sent", { pc: "work" }))`);
+		askedAt = 1;   // long ago on the page's clock too
+		await run("pmLoad()");
+		await waitFor(`document.querySelector("#v-project").textContent.includes(TX("relay.write_silent", { pc: "work" }))`);
+	});
+
+	test("a project without a work channel there does not offer next steps it cannot take", async () => {
+		snap = { ...snapshot(), manage: true };
+		detail = { ...projectDetail(), channel: true };
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		expect(await ev("pmCanNext()")).toBe(true);
+		detail = projectDetail();
+		await run("pmLoad()");
+		await waitFor("!PM.D.relay.channel");
+		expect(await ev("pmCanNext()")).toBe(false);
+	});
+
 	test("a write that computer refused shows its reason", async () => {
 		detail = { ...projectDetail(), error: "이름은 40자까지 쓸 수 있어요" };
 		await relayOpen();
@@ -408,6 +437,22 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(asks).toContainEqual({ tag: PTAG, op: "set", field: "title", value: "새 사이트" });
 		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
 		await waitFor(inProjectChat);
+	});
+
+	test("each row says why it is in the list, a pin kept here for that computer's project is one row with it, and the projects left out are counted", async () => {
+		groups = [
+			{ name: "맥미니", self: true, online: true, keys: [], remote: [] },
+			{ name: "work", self: false, online: true, relay: "relay:jandi:work", status_at: Date.now() - 60_000, more: 4, keys: ["dir:~/Code/own"], remote: [
+				{ key: "dir:[path]", name: OWN, note: "설명", tag: PTAG, from: "pin" }, { key: "ch:1", name: "채널 것", from: "ch" }, { key: "dir:~/Code/f", name: "폴더 것", from: "dir" }, { key: "dir:~/Code/old", name: "예전 것" }] },
+		];
+		await open();
+		await waitFor(`typeof S !== "undefined" && S`);
+		await run(`go("projects")`);
+		await waitFor(`document.querySelectorAll("#pl-list .pl-row").length >= 4`);
+		const rows = await ev<string[][]>(`[...document.querySelectorAll("#pl-list .pl-row")].map(r => [r.querySelector(".pl-n").textContent, r.querySelector(".pl-s")?.textContent || ""])`);
+		const word = (k: string) => ev<string>(`TX("project.from.${k}")`);
+		expect(rows).toEqual([[OWN, `${await word("pin")} · 설명`], ["채널 것", await word("ch")], ["폴더 것", await word("dir")], ["예전 것", ""]]);
+		expect(await ev(`document.querySelector("#pl-list").textContent.includes(TX("relay.more_projects", { n: 4 }))`)).toBe(true);
 	});
 
 	test("a relay computer's project row shows the state word its computer sent, the way this computer's own row does; an older sender's row keeps its arrow", async () => {

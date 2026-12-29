@@ -69,7 +69,7 @@ flowchart LR
     o_core_float["float (2)"]
     o_core_overlay["overlay (1)"]
     o_core_palette["palette (1)"]
-    o_core_toast["toast (10)"]
+    o_core_toast["toast (11)"]
   end
   subgraph a_custom["custom"]
     c_custom(["custom code"])
@@ -116,9 +116,10 @@ flowchart LR
   end
   subgraph a_network["network"]
     c_network(["network code"])
-    o_network_ask["ask (1)"]
-    o_network_dialog["dialog (5)"]
-    o_network_toast["toast (20)"]
+    o_network_ask["ask (2)"]
+    o_network_dialog["dialog (7)"]
+    o_network_select["select (3)"]
+    o_network_toast["toast (26)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
@@ -138,7 +139,7 @@ flowchart LR
     o_peers_float["float (2)"]
     o_peers_menu["menu (3)"]
     o_peers_overlay["overlay (2)"]
-    o_peers_toast["toast (10)"]
+    o_peers_toast["toast (11)"]
   end
   subgraph a_projects["projects"]
     c_projects(["projects code"])
@@ -196,6 +197,7 @@ flowchart LR
   c_core -->|"go (2)"| s_chat
   c_core -->|"go (1)"| s_home
   c_core -->|"go (1)"| s_monitoring
+  c_core -->|"go (1)"| s_space
   c_custom -->|"go (2)"| s_cardform
   c_custom -->|"go (3)"| s_home
   c_harness -->|"go (1)"| s_harness
@@ -217,6 +219,7 @@ flowchart LR
   c_monitoring -->|"go (2)"| s_accounts
   c_monitoring -->|"go (2)"| s_chat
   c_monitoring -->|"go (15)"| s_monitoring
+  c_network -->|"go (2)"| s_space
   c_notices -->|"go (1)"| s_any
   c_notices -->|"go (1)"| s_accounts
   c_notices -->|"go (1)"| s_chat

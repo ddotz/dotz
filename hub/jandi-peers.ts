@@ -132,7 +132,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 	let reading: Promise<Rec[]> | undefined;
 	let kept: Record<string, Kept> | undefined;   // the last snapshot per peer keyword, as saved
 	const details = new Map<string, KeptDetail>();   // the last answer per project key (`<keyword>@<chat>`)
-	const askedAt = new Map<string, number>();   // when the owner last asked about it
+	// When the owner last asked about it, and the line id of the answer known then: a newer answer ends the wait, whatever the two clocks say.
+	const askedAt = new Map<string, { at: number; seen: number }>();
 
 	const keptFile = deps.dataDir ? join(deps.dataDir, "messengers", STATUS_FILE) : undefined;
 	const loadKept = (): Record<string, Kept> => {
@@ -162,6 +163,13 @@ export function createPeerChats(deps: PeerChatDeps) {
 			say(`jandi peer ${peer.keyword}: could not save the snapshot (${e instanceof Error ? e.message : e})`);
 		}
 		return found;
+	}
+
+	/** The newest answer about one project: the one among `recs`, else the kept one. */
+	function answerOf(key: string, peer: SelfChatPeer, chat: string, recs: Rec[] | undefined): KeptDetail | undefined {
+		const found = recs && detailOf(recs, peer, chat);
+		if (found && found.id > (details.get(key)?.id ?? 0)) details.set(key, found);
+		return details.get(key);
 	}
 
 	/** The configured peers, only while the room is fully configured and polling is on. */
@@ -291,10 +299,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 			} catch (e) {
 				if (!details.has(key)) return fail(peer, e);
 			}
-			const found = recs && detailOf(recs, peer, chat);
-			if (found && found.id > (details.get(key)?.id ?? 0)) details.set(key, found);
-			const k = details.get(key), asked = askedAt.get(key);
-			return { detail: k?.detail ?? null, ...(k?.received_at ? { received_at: k.received_at } : {}), ...(asked ? { asked_at: asked } : {}), supported: statusOf(peer, c.peers!, recs)?.snapshot.detail === true };
+			const k = answerOf(key, peer, chat, recs), asked = askedAt.get(key);
+			return { detail: k?.detail ?? null, ...(k?.received_at ? { received_at: k.received_at } : {}), ...(asked ? { asked_at: asked.at } : {}), ...(asked && (k?.id ?? 0) <= asked.seen ? { waiting: true as const } : {}), supported: statusOf(peer, c.peers!, recs)?.snapshot.detail === true };
 		},
 
 		/** Posts `<keyword> #<chat> #dotz-project.v1 <json>` as the owner: a get at most once a minute per project, a write every time; a new project goes
@@ -304,7 +310,7 @@ export function createPeerChats(deps: PeerChatDeps) {
 			const { c, peer, chat } = await lookup(key);
 			if (!chat !== (ask.op === "create")) throw new RelayError(msg().relay.gone, 404);
 			const t = now();
-			if (ask.op === "get" && t - (askedAt.get(key) ?? -Infinity) < ASK_GAP_MS) return { sent: false };
+			if (ask.op === "get" && t - (askedAt.get(key)?.at ?? -Infinity) < ASK_GAP_MS) return { sent: false };
 			let recs: Rec[];
 			try {
 				recs = await records(c);
@@ -313,11 +319,13 @@ export function createPeerChats(deps: PeerChatDeps) {
 			}
 			const snap = statusOf(peer, c.peers!, recs)?.snapshot;
 			const manages = ask.op === "create" || ask.op === "delete" || (ask.op === "set" && ask.field === "hidden");
-			if (snap?.detail !== true || (manages && snap.manage !== true) || (chat && !snap.projects.some(p => p.tag === chat || p.chat === chat))) throw new RelayError(msg().relay.project_old, 409);
+			if (snap?.detail !== true || (manages && snap.manage !== true)) throw new RelayError(msg().relay.project_old, 409);
+			if (chat && !snap.projects.some(p => p.tag === chat || p.chat === chat)) throw new RelayError(msg().relay.project_unlisted, 409);
+			const seen = chat ? (answerOf(key, peer, chat, recs)?.id ?? 0) : 0;
 			try {
 				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${projectAskText(chat, ask)}`));
 				cache = undefined;
-				askedAt.set(key, t);
+				askedAt.set(key, { at: t, seen });
 				say(`jandi peer ${peer.keyword}: asked about one project (${ask.op})`);
 				return { sent: true };
 			} catch (e) {

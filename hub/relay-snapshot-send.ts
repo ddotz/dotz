@@ -6,7 +6,7 @@ import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
-import { chatTag, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
+import { chatTag, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
 // its status room (`status_room_id`, a private topic only the owner is in, out of the chat the owner reads; without one, the self chat as before) when it changed (at most every 30 minutes, and once in 6 hours even when it did not), so the computer that reads the room can show it.
@@ -24,7 +24,7 @@ export const WATCH_MS = 10 * 60_000;
 /** What the builder reads, already collected (the caller owns where it comes from). Only the fields named in buildSnapshot are ever copied. */
 export type SnapshotSources = {
 	/** `target`: the project's own conversation (`ch:<id>` or `lane:<name>`, hub/custom.ts projectChat); only its tag is copied. */
-	projects: Array<{ key: string; name: string; note?: string; live?: number; target?: string; state?: ProjectState }>;
+	projects: Array<{ key: string; name: string; note?: string; live?: number; target?: string; state?: ProjectState; from?: ProjectFrom }>;
 	/** laneSummary() rows (hub/laneviews.ts) with `lastReportAt` added. */
 	sessions: Array<Record<string, unknown>>;
 	monitors: Monitor[];
@@ -57,7 +57,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 	return {
 		v: 1,
 		at: now,
-		projects: src.projects.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), tag: projectTag(p.key), ...(p.state ? { state: p.state } : {}) })),
+		projects: src.projects.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), tag: projectTag(p.key), ...(p.state ? { state: p.state } : {}), ...(p.from ? { from: p.from } : {}) })),
 		sessions: sessions.map(s => ({
 			name: String(s.name ?? ""),
 			...(text(s.title) ? { title: plain(s.title) } : {}),
@@ -157,7 +157,7 @@ export type SnapshotSenderDeps = {
 export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	const log = deps.log ?? (() => {});
 	let busy = false;
-	// A project was made, hidden or deleted on request: the next tick posts the changed list without waiting out MIN_GAP_MS.
+	// A project was made, renamed, described, pinned, hidden or deleted on request: the next tick posts the changed list without waiting out MIN_GAP_MS.
 	let listChanged = false;
 	let first: ReturnType<typeof setTimeout> | undefined;
 	let every: ReturnType<typeof setInterval> | undefined;
@@ -238,7 +238,11 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			if (gone) {
 				watched.delete(tag);
 				await listNow();
-			} else await postDetail(c, tag, error);
+				return;
+			}
+			await postDetail(c, tag, error);
+			// The next steps are not in the list; a name, purpose or pin is.
+			if (!error && ask.op === "set" && ask.field !== "next") await listNow();
 		} catch (e) {
 			log(`jandi: project detail not sent (${(e as Error)?.message || "error"})`);
 		}

@@ -119,7 +119,7 @@ function prjPcLoad() {
   if (prjPcFlight || Date.now() - prjPcAt < 55000) return;
   prjPcFlight = api("/api/custom/computers").then(d => { PRJ_PC = Array.isArray(d) ? d : null; prjPcAt = Date.now(); }, () => {}).then(() => {
     prjPcFlight = null;
-    if (current === "projects" || (current === "project" && ppWide())) pjPaintRows();
+    if (current === "projects" || (current === "project" && ppWide())) renderProjects();
   });
 }
 // The work channel a session was started in (ch:<id>): the hub's lane list carries it as `home` (hub/laneviews.ts withHomes); the gateway's channel map is the fallback.
@@ -228,11 +228,14 @@ function pjFiltered() {
   const q = PJ.q.trim().toLowerCase(), all = projRows((PRJ && PRJ.projects) || []), rows = [...all.filter(r => r.p.pinned), ...all.filter(r => !r.p.pinned)];
   return rows.filter(r => (PJ.view === "all" || (PJ.view === "run" ? pjRuns(r) : r.st.k === PJ.view)) && (!q || `${prjTitle(r.p)} ${prjPurpose(r.p)}`.toLowerCase().includes(q)));
 }
+// Why a project is in the list (hub/custom.ts projectFrom), then its line: the quiet second line of every project row. An older computer sends no reason.
+const PRJ_FROM = { pin: TX("project.from.pin"), ch: TX("project.from.ch"), dir: TX("project.from.dir"), unpin: TX("project.from.unpin") };
+const prjSub = (from, line) => [PRJ_FROM[from], line].filter(Boolean).join(" · ");
 // One row, the prototype's list row (s-work.js 프로젝트): a folder tile, the name with one quiet line under it, then the state tag at the right.
 function prjRow(r) {
   const { p, st } = r;
   const chat = prjChat(p), unread = chat ? ts(chat).unread : 0, at = prjLastAt(p), sel = current === "project" && ppCur === p.key;
-  const line = prjBlurb(prjPurpose(p)) || (st.lane ? (st.lane.title || st.lane.name) : ""), full = [line, prjAgo(at)].filter(Boolean).join(" · ");
+  const line = prjSub(p.from, prjBlurb(prjPurpose(p)) || (st.lane ? (st.lane.title || st.lane.name) : "")), full = [line, prjAgo(at)].filter(Boolean).join(" · ");
   const tone = st.tone === "att" ? "warn" : st.tone;
   return el("button", { class: `pl-row${sel ? " on" : ""}${unread ? " unread" : ""}`, type: "button", "data-key": p.key, "aria-label": [prjTitle(p), full, TX("project.open")].join(" · "), onclick: () => go("project", p.key) },
     el("span", { class: "ico" }, icon("projects")),
@@ -272,19 +275,23 @@ function prjStateTag(k) {
   return w ? el("span", { class: `tag ${w[1]}`.trim(), text: w[0] }) : null;
 }
 function pcRow(g, x) {
-  const line = prjBlurb(x.note || ""), tag = prjStateTag(x.state);
-  return el("button", { class: "pl-row", type: "button", "data-key": x.key, "aria-label": [g.name, x.name, tag ? tag.textContent : "", TX("project.open")].filter(Boolean).join(" · "), onclick: () => pcOpen(g, x) },
+  const line = prjSub(x.from, prjBlurb(x.note || "")), tag = prjStateTag(x.state), sel = current === "project" && !!g.relay && !!x.tag && ppCur === `${g.relay}@${x.tag}`;
+  return el("button", { class: `pl-row${sel ? " on" : ""}`, type: "button", "data-key": x.key, "aria-label": [g.name, x.name, tag ? tag.textContent : "", TX("project.open")].filter(Boolean).join(" · "), onclick: () => pcOpen(g, x) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: x.name })), el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: line }))),
     el("span", { class: "li-end" }, tag || icon("chev", "chev")));
 }
+// How many of a messenger-only computer's projects did not fit in its last status (hub/relay-snapshot.ts more).
+const prjMore = n => el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "sup", text: TX("relay.more_projects", { n }) })));
 // The rows of one page split by computer: [group, its local rows, its other-computer rows]. A filtered view hides groups with nothing in them.
 function pcSplit(pcs, page) {
   const q = PJ.q.trim().toLowerCase(), owner = {};
   for (const g of pcs) for (const k of g.keys || []) owner[k] = g.name;
   const me = pcs.find(g => g.self) || pcs[0], filtered = !!q || PJ.view !== "all";
   return pcs.map(g => {
-    const mine = page.filter(r => (owner[r.p.key] || me.name) === g.name);
+    // A pin kept here for a project that computer lists itself is that project's own row: this one would open an empty screen of this computer.
+    const twin = r => !g.self && !(r.p.lanes || []).length && (g.remote || []).some(x => x.key === r.p.key || x.name === prjTitle(r.p));
+    const mine = page.filter(r => (owner[r.p.key] || me.name) === g.name && !twin(r));
     const remote = PJ.view === "all" ? (g.remote || []).filter(x => !q || `${x.name} ${x.note || ""}`.toLowerCase().includes(q)) : [];
     return [g, [...mine.filter(r => r.p.pinned), ...mine.filter(r => !r.p.pinned)], remote];
   }).filter(([, mine, remote]) => !filtered || mine.length || remote.length);
@@ -329,7 +336,7 @@ function pjPaintRows() {
     for (const [g, mine, remote] of pcSplit(pcs, page)) {
       nodes.push(pcHead(g, mine.length + remote.length));
       if (PJ_FOLD.has(g.name) || !(mine.length + remote.length)) continue;
-      const box = el("div", { class: "pl-list" }, ...mine.map(prjRow), ...remote.map(x => pcRow(g, x)));
+      const box = el("div", { class: "pl-list" }, ...mine.map(prjRow), ...remote.map(x => pcRow(g, x)), ...(g.more ? [prjMore(g.more)] : []));
       nodes.push(box);
       if (mine.length) card = box;
     }
@@ -362,7 +369,7 @@ function renderProjects() {
   const box = $("#v-projects");
   if (!PRJ) { delete box.dataset.sig; clear(box).append(emptyNode(PRJ_FAIL ? TX("project.load_failed") : TX("common.loading"), PRJ_FAIL ? () => prjLoad() : null)); return; }
   const list = (PRJ.projects || []).filter(p => !p.builtin);
-  if (!list.length) {
+  if (!list.length && !(PRJ_PC && PRJ_PC.length > 1)) {
     delete box.dataset.sig;
     const none = emptyNode(TX("project.empty.first"));
     none.append(el("div", { class: "pl-empty-a" }, el("button", { class: "btn tonal sm", type: "button", "data-k": "chat", onclick: () => openTarget(MAIN, lastChatView()) }, TX("project.chat_open"))));

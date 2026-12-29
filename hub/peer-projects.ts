@@ -9,7 +9,7 @@ import { peerHeaders, peerTokenFor } from "./peer-auth.ts";
 import { createPairer } from "./peer-pair.ts";
 import type { PeerProjects, RemoteProject } from "./custom-computers.ts";
 import { relayRows } from "./relay-route.ts";
-import { PROJECT_STATES, type ProjectState } from "./relay-snapshot.ts";
+import { PROJECT_FROM, PROJECT_STATES, type ProjectFrom, type ProjectState } from "./relay-snapshot.ts";
 import { peerFetch } from "./tailnet-fetch.ts";
 
 const GET_MS = 4000;
@@ -23,9 +23,9 @@ export function remoteList(body: unknown): RemoteProject[] | undefined {
 	const list = (body as { projects?: unknown } | null)?.projects;
 	if (!Array.isArray(list)) return undefined;
 	return list
-		.filter((x): x is { key: string; name: string; note?: unknown; state?: unknown } => !!x && typeof x.key === "string" && !!x.key && typeof x.name === "string" && !!x.name)
+		.filter((x): x is { key: string; name: string; note?: unknown; state?: unknown; from?: unknown } => !!x && typeof x.key === "string" && !!x.key && typeof x.name === "string" && !!x.name)
 		.slice(0, MAX_REMOTE)
-		.map(x => ({ key: x.key.slice(0, 300), name: x.name.slice(0, 80), ...(typeof x.note === "string" && x.note ? { note: x.note.slice(0, 200) } : {}), ...(PROJECT_STATES.includes(x.state as ProjectState) ? { state: x.state as ProjectState } : {}) }));
+		.map(x => ({ key: x.key.slice(0, 300), name: x.name.slice(0, 80), ...(typeof x.note === "string" && x.note ? { note: x.note.slice(0, 200) } : {}), ...(PROJECT_STATES.includes(x.state as ProjectState) ? { state: x.state as ProjectState } : {}), ...(PROJECT_FROM.includes(x.from as ProjectFrom) ? { from: x.from as ProjectFrom } : {}) }));
 }
 
 export function createPeerProjects(deps: PeerProjectsDeps = {}): () => Promise<PeerProjects[]> {
@@ -51,9 +51,9 @@ export function createPeerProjects(deps: PeerProjectsDeps = {}): () => Promise<P
 	// A computer reached through a messenger: the projects of its last status snapshot (none yet, or JANDI out of reach: listed without them).
 	async function viaRelay(r: RelayRow): Promise<PeerProjects> {
 		const s = await relayStatus(r.via ?? "", r.key).catch(() => undefined);
-		const projects = s?.snapshot?.projects.slice(0, MAX_REMOTE).map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: p.note } : {}), ...(p.state ? { state: p.state } : {}) }));
+		const projects = s?.snapshot?.projects.slice(0, MAX_REMOTE).map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: p.note } : {}), ...(p.state ? { state: p.state } : {}), ...(p.from ? { from: p.from } : {}), ...(p.tag ? { tag: p.tag } : {}) }));
 		const at = s?.received_at ?? r.status_at;
-		return { name: r.name, url: r.url, online: r.online, relay: `relay:${r.via}:${r.key}`, ...(projects ? { projects } : {}), ...(at ? { status_at: at } : {}) };
+		return { name: r.name, url: r.url, online: r.online, relay: `relay:${r.via}:${r.key}`, ...(projects ? { projects } : {}), ...(at ? { status_at: at } : {}), ...(s?.snapshot?.more ? { more: s.snapshot.more } : {}) };
 	}
 	return async () => {
 		const list = (await peers()).filter(p => !p.self && !p.via && !p.public);

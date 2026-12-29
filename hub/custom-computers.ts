@@ -1,16 +1,17 @@
 // The 프로젝트 list's computer groups (docs/customization.md, Projects by computer): pure shapes and grouping, no network.
 import type { Project } from "./custom.ts";
-import type { ProjectState } from "./relay-snapshot.ts";
+import type { ProjectFrom, ProjectState } from "./relay-snapshot.ts";
 
-/** `state`: the word the project's row shows (hub/custom.ts projectState), absent from an older computer. */
-export type RemoteProject = { key: string; name: string; note?: string; repo?: string; state?: ProjectState };
+/** `state`: the word the project's row shows (hub/custom.ts projectState), `from`: why it is listed (projectFrom), both absent from an older computer.
+ *  `tag`: what a computer reached through a messenger knows it by (hub/relay-snapshot.ts projectTag); its key can be masked. */
+export type RemoteProject = { key: string; name: string; note?: string; repo?: string; state?: ProjectState; from?: ProjectFrom; tag?: string };
 // One other computer as GET /api/custom/computers sees it: offline, online with its projects, or online without them (an older gateway, no token).
-// A computer reached through a messenger carries `relay` (the web target `relay:<via>:<key>`) and, when its last status snapshot is known, `status_at` (ms).
-export type PeerProjects = { name: string; url: string; online: boolean; projects?: RemoteProject[]; relay?: string; status_at?: number };
+// A computer reached through a messenger carries `relay` (the web target `relay:<via>:<key>`) and, when its last status snapshot is known, `status_at` (ms); `more`: how many of its projects did not fit in it.
+export type PeerProjects = { name: string; url: string; online: boolean; projects?: RemoteProject[]; relay?: string; status_at?: number; more?: number };
 
 // The sidebar's computer groups (GET /api/custom/computers): this computer first, then the others by name. A pin that names another
 // computer joins that computer's group; a peer adds its own projects (`remote`). One group means no headers in the sidebar.
-export type ComputerGroup = { name: string; self: boolean; url?: string; online?: boolean; keys: string[]; remote: RemoteProject[]; relay?: string; status_at?: number };
+export type ComputerGroup = { name: string; self: boolean; url?: string; online?: boolean; keys: string[]; remote: RemoteProject[]; relay?: string; status_at?: number; more?: number };
 export function computerGroups(self: string, projects: Project[], peers: PeerProjects[]): ComputerGroup[] {
 	const me: ComputerGroup = { name: self, self: true, online: true, keys: [], remote: [] };
 	const others = new Map<string, ComputerGroup>();
@@ -24,6 +25,7 @@ export function computerGroups(self: string, projects: Project[], peers: PeerPro
 		g.remote = peer.online || peer.relay ? (peer.projects ?? []) : [];
 		if (peer.relay) g.relay = peer.relay;
 		if (peer.status_at) g.status_at = peer.status_at;
+		if (peer.more) g.more = peer.more;
 	}
 	return [me, ...[...others.values()].sort((a, b) => a.name.localeCompare(b.name, "ko", { numeric: true }))];
 }
