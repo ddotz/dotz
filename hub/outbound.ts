@@ -64,13 +64,11 @@ import { cardDraft, cardPointer, cardRef, cardTitle, CARDS_LEAD, closedCardText,
 import { mailItemKey } from "./draft-handled.ts";
 import { draftHeads, unlessUnreadable } from "../features/reply-drafts/lib/store.ts";
 import { recheckAnswered } from "./watch-recheck.ts";
-import { route } from "./notify-route.ts";
+import { route } from "./notify-route.ts"; import { fanoutSpaceAlert } from "./messenger.ts"; import { recordSpaceAlertNotice } from "./notices-signals.ts"; import type { SpaceAlertEvent } from "./spaces-sync-alert.ts";
 import { isWebLane } from "./discord-post.ts";
 import { repeatAlert } from "./alert-gate.ts";
-import { pendingWaits } from "./auth.ts";
-import { leadWith } from "./stuck.ts";
-import { withDoneLive } from "./done-live-wire.ts";
-import { attachDraftPreviews } from "./draft-preview.ts";
+import { pendingWaits } from "./auth.ts"; import { leadWith } from "./stuck.ts";
+import { withDoneLive } from "./done-live-wire.ts"; import { attachDraftPreviews } from "./draft-preview.ts";
 import { postprocessMediaLines } from "./media-postprocess.ts";
 import { checkProjectPostVerify } from "./project-verify.ts";
 
@@ -666,6 +664,10 @@ export function alert(text: string, kind: "alert" | "watch" = "alert"): void {
 	const repeat = kind === "alert" && repeatAlert(safe);
 	emit("outbox", { ts: now(), kind: "out", source: "gateway", target: "alert", text: safe, nk: kind, ...(repeat ? { repeat: true } : {}) });
 	if (route({ target: "alert", text: safe }).messengers.discord && !repeat) void send("alert", safe).catch(e => log(`alert send failed: ${e}`));
+}
+export function deliverSpaceAlert(a: SpaceAlertEvent): void {
+	recordSpaceAlertNotice(a); const safe = scrubOutbound("alert", `[${a.title}] ${a.body}`.slice(0, 1900)), extra = { source: "gateway", nk: "space-alert", news: true };
+	if (route({ target: "alert", text: safe, extra }).messengers.discord) void send("alert", safe).catch(e => log(`space alert discord send failed: ${e}`)); fanoutSpaceAlert(a.spaceId, safe, extra);
 }
 
 // Said once per conversation per pause (a pause is known by when it began being announced): the owner's 2nd and 3rd message

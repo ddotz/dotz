@@ -34,7 +34,7 @@ const nscLoginCard = n => !!n.decision && (String(n.decision.to || "").startsWit
 const nscTone = n => ntNeeds(n) || n.waits === "login" || nscLoginCard(n) || nscOrderNeeds(n) || n.tone === "warn" || n.tone === "wait" ? "warn" : n.tone === "fail" ? "err" : n.tone === "done" || n.cls === "result" ? "ok" : "";
 // The tag word of the prototype's D.notices, from the notice's own kind, tone and app: the app is the integration key (mail, kakao, instagram/youtube/site = 댓글)
 // or the prefix of the conversation it lives in. A word the data does not give is not made up: the rest is 감시 / 경고 / the app's name / 새 소식.
-const NSC_APP_TAG = { mail: TX("common.mail"), kakao: TX("decision.app.kakao"), instagram: TX("misc.nsc.comments"), youtube: TX("misc.nsc.comments"), site: TX("misc.nsc.comments") };
+const NSC_APP_TAG = { mail: TX("common.mail"), kakao: TX("decision.app.kakao"), instagram: TX("misc.nsc.comments"), youtube: TX("misc.nsc.comments"), site: TX("misc.nsc.comments"), space: TX("common.space") };
 const nscApp = n => String(n.app || (n.item && n.item.app) || n.src || n.open || "").split(/[-:]/)[0];
 const ntIsSched = n => n.nk === "schedule" || String(n.key || "").startsWith("schedule:") || (n.kind === "watch" && n.title === "예약");
 const ntIsRemind = n => !n.decision && !n.nk && String(n.key || "").startsWith("schedule:");
@@ -88,7 +88,7 @@ function nscSummary(n, text = n.text) {
   if (n.kind === "watch" && n.item) return (n.item.card && n.item.card.subject) || ntPlain(hcLine(n));   // a mail report says the mail
   const title = ntPlain(hcLine(n)), src = n.src || n.open;
   // the feed's own summary: the name is not said twice, nor the title when the summary opens with it
-  if (n.kind === "watch") { const s = monSummary({ ...n, text }, []); return typeof s === "string" && title && nscOwnsTitle(s, title) ? s.slice(title.length).replace(/^[.\s·]+/, "") || s : s; }
+  if (n.kind === "watch" && nscApp(n) !== "space") { const s = monSummary({ ...n, text }, []); return typeof s === "string" && title && nscOwnsTitle(s, title) ? s.slice(title.length).replace(/^[.\s·]+/, "") || s : s; }
   return String(text || "").split("\n").map(ntPlain).find(l => l && l !== title) || ntLaneNote(n) || (src ? pcTargetName(src, n.pc) : TX("misc.nsc.one"));
 }
 // The time at the row's end stays short: 방금, the hour today, 어제, then the date.

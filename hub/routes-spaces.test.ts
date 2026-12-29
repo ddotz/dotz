@@ -1099,3 +1099,78 @@ test("DELETE /api/spaces/:id reports best-effort sync for owner shared spaces an
 	});
 	expect(editorDelData.sync).toBeUndefined();
 });
+
+test("POST /api/spaces/:id/notify validates permissions, rejects empty body, no-ops unshared, and broadcasts shared alerts", async () => {
+	const missing = await hit("/api/spaces/no-such-space/notify", {
+		method: "POST",
+		body: JSON.stringify({ body: "알림" }),
+	});
+	expect(missing.status).toBe(404);
+
+	expect((await hit("/api/spaces", {
+		method: "POST",
+		body: JSON.stringify({ id: "notify-local", title: "로컬 스페이스", archetype: "tracker", state: { items: [] } }),
+	})).status).toBe(201);
+
+	const emptyRes = await hit("/api/spaces/notify-local/notify", {
+		method: "POST",
+		body: JSON.stringify({ body: "   " }),
+	});
+	expect(emptyRes.status).toBe(400);
+
+	const unsharedRes = await hit("/api/spaces/notify-local/notify", {
+		method: "POST",
+		body: JSON.stringify({ body: "변동 감지" }),
+	});
+	expect(unsharedRes.status).toBe(200);
+	expect(await unsharedRes.json()).toEqual({ ok: true, sent: 0 });
+
+	const me = loadOrCreateIdentity(dir);
+	writeSpaceSharing(dir, {
+		spaceId: "notify-local",
+		sharedId: "sh_notify_viewer",
+		ownerId: "dotz:other-owner",
+		role: "viewer",
+		keyVersion: 1,
+		spaceKey: "k".repeat(32),
+		lamport: 1,
+		members: [
+			{ userId: "dotz:other-owner", displayName: "Other", role: "owner", joinedAt: "2026-12-28T00:00:00.000Z" },
+			{ userId: me.userId, displayName: "Viewer", role: "viewer", joinedAt: "2026-12-28T00:00:00.000Z" },
+		],
+		keyClocks: {},
+		itemClocks: {},
+		seenOps: [],
+		activity: [],
+	});
+	const viewerRes = await hit("/api/spaces/notify-local/notify", {
+		method: "POST",
+		body: JSON.stringify({ body: "뷰어 알림 시도" }),
+	});
+	expect(viewerRes.status).toBe(403);
+
+	writeSpaceSharing(dir, {
+		spaceId: "notify-local",
+		sharedId: "sh_notify_owner",
+		ownerId: me.userId,
+		role: "owner",
+		keyVersion: 1,
+		spaceKey: "k".repeat(32),
+		lamport: 1,
+		members: [
+			{ userId: me.userId, displayName: "Owner", role: "owner", joinedAt: "2026-12-28T00:00:00.000Z" },
+			{ userId: "dotz:peer-offline", displayName: "Peer", role: "editor", joinedAt: "2026-12-28T00:00:00.000Z" },
+		],
+		keyClocks: {},
+		itemClocks: {},
+		seenOps: [],
+		activity: [],
+	});
+	const ownerRes = await hit("/api/spaces/notify-local/notify", {
+		method: "POST",
+		body: JSON.stringify({ title: "커스텀 제목", body: "새 업데이트", key: "watch:demo" }),
+	});
+	expect(ownerRes.status).toBe(200);
+	const ownerData = await ownerRes.json();
+	expect(ownerData).toMatchObject({ ok: true, sent: 0, opId: expect.any(String) });
+});

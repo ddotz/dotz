@@ -36,7 +36,7 @@ import { body, BodyError, json } from "./routes-util.ts";
 import { loadSpaces, SpaceError } from "./spaces.ts";
 import { readSpaceSharing } from "./spaces-sync-core.ts";
 import { enqueueAmbientConversation, type AmbientLedgerAdder, type AmbientLedgerReader } from "./ambient-intake.ts";
-import { handleInboundSpaceEnvelope } from "./spaces-sync.ts";
+import { handleInboundSpaceEnvelope, type SpaceAlertEvent } from "./spaces-sync.ts";
 
 export type NetworkRouteDeps = {
 	dataDir: string;
@@ -51,6 +51,7 @@ export type NetworkRouteDeps = {
 	readTimeoutMs?: number;
 	localPort?: number;
 	onRelayChanged?: () => void;
+	onSpaceAlert?: (alert: SpaceAlertEvent) => void | Promise<void>;
 	onConvergeAlert?: (text: string) => void; convergeModel?: NetModelCaller; ledgerItems?: AmbientLedgerReader; addLedgerItem?: AmbientLedgerAdder;
 	autoConnector?: (opts: { dataDir: string; localPort: number; entryCheckDisabled?: boolean }) => Promise<AutoConnectResult>;
 	inviteShortener?: InviteShortener;
@@ -291,7 +292,7 @@ async function ingestEnvelope(
 		}
 		if (envelope.kind.startsWith("space_")) {
 			if (replay.has(envelope.envelopeId)) return { ok: true, duplicate: true };
-			await handleInboundSpaceEnvelope({ dataDir: deps.dataDir, contact, envelope, payload, broadcast: deps.broadcast });
+			await handleInboundSpaceEnvelope({ dataDir: deps.dataDir, contact, envelope, payload, broadcast: deps.broadcast, onSpaceAlert: deps.onSpaceAlert });
 			replay.record(envelope.envelopeId);
 			return { ok: true };
 		}

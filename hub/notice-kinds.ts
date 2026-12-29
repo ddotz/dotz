@@ -4,7 +4,7 @@ import type { NoticeClass } from "./notice-class.ts";
 import { type View, webText } from "./web-i18n.ts";
 
 /** One notice as its kind sees it: `name` leads the title (an item title, a session's or the gateway's name), `conv` is the conversation it lives in. */
-export type KindItem = { name: string; conv: string; text?: string; id?: string; at?: string; key?: string; watch?: string; folded?: boolean };
+export type KindItem = { name: string; conv: string; text?: string; id?: string; at?: string; key?: string; watch?: string; ref?: string; folded?: boolean };
 /** Whether the kind reaches each channel at all; the owner's switches for its class (hub/notify-route.ts route) still apply on top. */
 export type KindChannels = { bell: boolean; push: boolean; discord: boolean; messenger: boolean };
 /**
@@ -37,6 +37,7 @@ export const NOTICE_KINDS = {
 	"answer-done": { cls: "result", channels: ALL, title: "notice.push.done", lead: "item", tag: i => answerTag(i.conv), open: inConv, renotify: false },
 	mail: { cls: "news", channels: ALL, title: "notice.push.mail", lead: "item", tag: i => `watch:${i.conv}`, open: inConv, renotify: true },
 	watch: { cls: "news", channels: ALL, title: "notice.push.news", lead: "item", tag: watchTag, open: inConv, renotify: true },
+	"space-alert": { cls: "news", channels: ALL, title: "notice.push.news", lead: "item", tag: i => (i.ref ? `space-alert:${i.ref}` : `space-alert:${i.key ?? i.id}:${i.at ?? ""}`), open: inConv, renotify: true },
 	"self-update": { cls: "news", channels: ALL, title: "notice.push.update", lead: "gateway", tag: () => "update", open: inConv, renotify: false },
 	answer: { cls: "conv", channels: ALL, title: "notice.push.message", lead: "item", tag: i => answerTag(i.conv), open: inConv, renotify: false },
 	"send-fail": { cls: "alert", channels: ALL, title: "notice.push.fail", lead: "gateway", tag: i => `send:${i.id}`, open: inConv, renotify: false },

@@ -110,7 +110,7 @@ export function upsert(i: Input): Notice {
 	const at = i.at ?? now();
 	const old = i.key ? items.find(n => n.key === i.key) : i.fold ? foldTarget(i, at) : undefined;
 	const folded = !i.key && i.fold === true && old !== undefined;
-	const wasUnread = old ? !old.read && !old.dismissed : false, prevAt = old?.at;
+	const wasUnread = old ? !old.read && !old.dismissed : false, prevAt = old?.at, prevRef = old?.ref;
 	const quiet = appBlocked({ kind: i.kind, app: i.kind === "watch" ? appOf(i as unknown as Notice) : undefined, ...(i.watch ? { watch: i.watch } : {}), src: i.src ?? i.open, open: i.open });
 	if (quiet && old) return old;
 	let item: Notice;
@@ -172,7 +172,7 @@ export function upsert(i: Input): Notice {
 		save();
 		broadcast({ ts: at, kind: "notice", source: "gateway", item, unread: unreadCount() });
 		// A folded report is a new matter for the phone even when its row was already unread (hub/push.ts tags it by report time).
-		const again = wasUnread && item.kind === "message" && !!item.key && Date.parse(at) - (answerPushed.get(item.key) ?? Date.parse(prevAt ?? at)) >= ANSWER_REPUSH_MS;
+		const again = wasUnread && ((item.nk === "space-alert" && (item.ref !== prevRef || at !== prevAt)) || (item.kind === "message" && !!item.key && Date.parse(at) - (answerPushed.get(item.key) ?? Date.parse(prevAt ?? at)) >= ANSWER_REPUSH_MS));
 		if ((!wasUnread || folded || again) && !item.read && !item.dismissed) {
 			if (item.kind === "message" && item.key) answerPushed.set(item.key, Date.parse(at));
 			for (const fn of unreadHooks) fn(item);

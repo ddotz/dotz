@@ -222,6 +222,30 @@ const shaped = (a: Adapter, msg: OutMsg): OutMsg => {
 	return { ...rest, text: `${msg.text}\n\n웹에서 보기: ${link}` };
 };
 
+function fanoutExternal(msg: OutMsg, extra: Record<string, unknown>): void {
+	const live = [...registry.values()].filter(a => !a.native && (a.status.state === "ok" || deliveryFailed.has(a.id)) && a.enabled());
+	if (!live.length) return;
+	const wants = route({ target: msg.target, text: msg.text, extra, messengers: live.map(a => a.id) }).messengers;
+	for (const a of live) {
+		if (!wants[a.id]) continue;
+		try {
+			void a
+				.deliver(shaped(a, msg))
+				.then(r => {
+					if (r.delivered && deliveryFailed.delete(a.id)) a.status = { state: "ok" };
+				})
+				.catch(err => fail(a, err));
+		} catch (err) {
+			fail(a, err);
+		}
+	}
+}
+
+export function fanoutSpaceAlert(spaceId: string, text: string, extra: Record<string, unknown>): void {
+	const link = webLink(`/#space/${encodeURIComponent(spaceId)}`);
+	fanoutExternal({ target: "alert", kind: "alert", text, ...(link ? { link } : {}) }, extra);
+}
+
 let fanout = false;
 /** One outbox subscription: every "out" event goes to each enabled, non-native adapter that is up and whose switch for the post's class is on. A failing adapter never reaches emit. */
 export function installFanout(): void {
@@ -231,21 +255,7 @@ export function installFanout(): void {
 		if (e.kind !== "out") return;
 		const msg = outMsg(e);
 		if (!msg) return;
-		const live = [...registry.values()].filter(a => !a.native && (a.status.state === "ok" || deliveryFailed.has(a.id)) && a.enabled());
-		const wants = route({ target: msg.target, text: msg.text, extra: e, messengers: live.map(a => a.id) }).messengers;
-		for (const a of live) {
-			if (!wants[a.id]) continue;
-			try {
-				void a
-					.deliver(shaped(a, msg))
-					.then(r => {
-						if (r.delivered && deliveryFailed.delete(a.id)) a.status = { state: "ok" };
-					})
-					.catch(err => fail(a, err));
-			} catch (err) {
-				fail(a, err);
-			}
-		}
+		fanoutExternal(msg, e);
 	});
 }
 

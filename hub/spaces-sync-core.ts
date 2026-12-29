@@ -25,7 +25,7 @@ export type SpaceActivityEntry = {
 	authorId: string;
 	authorName: string;
 	authorKind: "human" | "agent";
-	kind: "share" | "state" | "ui" | "member";
+	kind: "share" | "state" | "ui" | "member" | "alert";
 	summary: string;
 };
 
@@ -76,6 +76,18 @@ export type IncomingStateOp = {
 
 export const MAX_SEEN_OPS = 500;
 const MAX_ACTIVITY = 200;
+export const SPACE_ALERT_TITLE_MAX = 120;
+export const SPACE_ALERT_BODY_MAX = 1500;
+export const SPACE_ALERT_KEY_MAX = 120;
+
+export function truncateAlertText(raw: string, max: number): string {
+	const trimmed = raw.trim();
+	if (trimmed.length <= max) return trimmed;
+	let end = max;
+	const code = trimmed.charCodeAt(end - 1);
+	if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+	return trimmed.slice(0, end);
+}
 const VALID_ROLES = new Set<SpaceRole>(["owner", "editor", "viewer"]);
 const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 export const INTERNAL_SPACE_KEYS = new Set(["_pendingConverge", "_convergedKeys", "_convergeLog"]);
@@ -425,6 +437,29 @@ export function macFieldsForSnapshot(op: {
 		op.htmlHash,
 		String(op.uiRev),
 		sha256Hex(canonicalJson({ state: op.state, members: op.members })),
+	];
+}
+
+export function macFieldsForAlert(op: {
+	sharedId: string;
+	keyVersion: number;
+	opId: string;
+	authorId: string;
+	title: string;
+	body: string;
+	at: string;
+	alertKey?: string;
+}): string[] {
+	return [
+		"space_alert",
+		op.sharedId,
+		String(op.keyVersion),
+		op.opId,
+		op.authorId,
+		op.title,
+		op.body,
+		op.at,
+		op.alertKey ?? "",
 	];
 }
 

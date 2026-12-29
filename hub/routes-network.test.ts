@@ -7,7 +7,13 @@ import { cfg } from "./config.ts";
 import { setQuickTunnelForTest, stopQuickTunnel } from "./net-auto-tunnel.ts";
 import { loadNetSettings, resolveEffectiveNetSettings, saveNetSettings } from "./net-contacts.ts";
 import { createSpace, loadSpaces, removeSpace } from "./spaces.ts";
-import { readSpaceSharing, writeSpaceSharing } from "./spaces-sync-core.ts";
+import { renderArchetypeSpace } from "./spaces-archetypes.ts";
+import { broadcastSpaceAlert, type SpaceAlertEvent } from "./spaces-sync.ts";
+import { macFieldsForAlert, macForSpaceOp, readSpaceSharing, writeSpaceSharing } from "./spaces-sync-core.ts";
+import { dismissNotice, onNoticeUnread, type Notice } from "./notices.ts";
+import { recordSpaceAlertNotice } from "./notices-signals.ts";
+import { deliverSpaceAlert } from "./outbound.ts";
+import { register, unregister, type Adapter, type OutMsg } from "./messenger.ts";
 import { makeRoute } from "./routes.ts";
 import { loadOrCreateIdentity, sealEnvelope } from "./net-crypto.ts";
 import {
@@ -1722,6 +1728,143 @@ test("space invite link E2E: validation, name-free shareText, auto-share on appr
 		alice.cleanup();
 		bob.cleanup();
 		carol.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("space_alert via direct inbox and relay handler invokes onSpaceAlert, bell notice, unread push hook, and external messenger fanout", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const receivedAlerts: SpaceAlertEvent[] = [];
+	const unreadEvents: Notice[] = [];
+	const messengerDelivered: OutMsg[] = [];
+	let collecting = true;
+	onNoticeUnread(n => {
+		if (collecting && n.nk === "space-alert") unreadEvents.push(n);
+	});
+	const testAdapter: Adapter = {
+		id: "test-space-alert-msg",
+		label: "Test Messenger",
+		enabled: () => true,
+		status: { state: "ok" },
+		start: () => {},
+		stop: () => {},
+		deliver: async msg => {
+			messengerDelivered.push(msg);
+			return { delivered: true };
+		},
+		canEdit: false,
+		canButtons: false,
+	};
+	register(testAdapter);
+
+	const alice = startNode("AlertNetAlice");
+	const bob = startNode("AlertNetBob", {
+		onSpaceAlert: alert => {
+			receivedAlerts.push(alert);
+			deliverSpaceAlert(alert);
+		},
+	});
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+	const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+	let createdNoticeId = "";
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl, relayUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl, relayUrl }) });
+		const aliceId = (await alice.ownerCall("/api/network/me")).data.identity.userId as string;
+		const bobId = (await bob.ownerCall("/api/network/me")).data.identity.userId as string;
+
+		const inv = await alice.ownerCall("/api/network/invites", {
+			method: "POST",
+			body: JSON.stringify({ note: "alert-net", directUrl: alice.baseUrl, relayUrl }),
+		});
+		expect(inv.status).toBe(201);
+		expect((await bob.ownerCall("/api/network/invites/accept", { method: "POST", body: JSON.stringify({ code: inv.data.code }) })).status).toBe(201);
+		expect((await alice.ownerCall(`/api/network/contacts/${encodeURIComponent(bobId)}/approve`, { method: "POST", body: JSON.stringify({ policy: { preset: "family" } }) })).status).toBe(200);
+		expect((await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/policy`, { method: "PATCH", body: JSON.stringify({ preset: "family", sharedSpaces: true }) })).status).toBe(200);
+
+		const rendered = renderArchetypeSpace("tracker", { title: "릴레이 테스트 스페이스", data: { items: [] } });
+		createSpace(alice.dataDir, { id: "relay-alert-sp", title: "릴레이 테스트 스페이스", html: rendered.html, state: rendered.state, actor: "Alice" });
+		const { shareSpaceWithContact } = await import("./spaces-sync.ts");
+		await shareSpaceWithContact(alice.dataDir, { spaceId: "relay-alert-sp", contactId: bobId, role: "editor" });
+
+		const bobSpaces = loadSpaces(bob.dataDir).spaces;
+		const bobSpaceId = bobSpaces[0]!.id;
+		const first = await broadcastSpaceAlert(alice.dataDir, {
+			spaceId: "relay-alert-sp",
+			title: "릴레이 테스트 스페이스",
+			body: "직접 경로 알림",
+			alertKey: "watch:relay-demo",
+			authorKind: "agent",
+		});
+		expect(first.sent).toBe(1);
+		expect(receivedAlerts).toHaveLength(1);
+		expect(receivedAlerts[0]).toMatchObject({ spaceId: bobSpaceId, opId: first.opId, alertKey: "watch:relay-demo" });
+		const matchingUnread1 = unreadEvents.filter(n => n.open === `space:${bobSpaceId}`);
+		expect(matchingUnread1).toHaveLength(1);
+		createdNoticeId = matchingUnread1[0]!.id;
+		expect(messengerDelivered.filter(m => m.text.includes("직접 경로 알림"))).toHaveLength(1);
+
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir);
+		const bobIdent = loadOrCreateIdentity(bob.dataDir);
+		const aliceSharing = readSpaceSharing(alice.dataDir, "relay-alert-sp")!;
+		const relayOpId = "op-relay-second";
+		const relayAt = new Date(Date.now() + 1000).toISOString();
+		const relayPayload = {
+			opId: relayOpId,
+			sharedId: aliceSharing.sharedId,
+			keyVersion: aliceSharing.keyVersion,
+			authorId: aliceId,
+			authorName: aliceIdent.displayName,
+			authorKind: "agent",
+			title: "릴레이 테스트 스페이스",
+			body: "릴레이 경로 알림",
+			at: relayAt,
+			alertKey: "watch:relay-demo",
+			mac: macForSpaceOp(
+				aliceSharing.spaceKey,
+				macFieldsForAlert({
+					sharedId: aliceSharing.sharedId,
+					keyVersion: aliceSharing.keyVersion,
+					opId: relayOpId,
+					authorId: aliceId,
+					title: "릴레이 테스트 스페이스",
+					body: "릴레이 경로 알림",
+					at: relayAt,
+					alertKey: "watch:relay-demo",
+				}),
+			),
+		};
+		const relayEnv = sealEnvelope({
+			sender: aliceIdent,
+			recipientUserId: bobIdent.userId,
+			recipientKxPub: bobIdent.kxPub,
+			kind: "space_alert",
+			payload: relayPayload,
+		});
+		const relayHandler = createRelayEnvelopeHandler({
+			dataDir: bob.dataDir,
+			broadcast: ev => bob.events.push(ev),
+			defaultName: "AlertNetBob",
+			onSpaceAlert: alert => {
+				receivedAlerts.push(alert);
+				recordSpaceAlertNotice(alert);
+			},
+		});
+		await relayHandler(relayEnv);
+
+		expect(receivedAlerts).toHaveLength(2);
+		expect(receivedAlerts[1]).toMatchObject({ spaceId: bobSpaceId, opId: relayOpId, body: "릴레이 경로 알림" });
+		const matchingUnread2 = unreadEvents.filter(n => n.open === `space:${bobSpaceId}`);
+		expect(matchingUnread2).toHaveLength(2);
+	} finally {
+		collecting = false;
+		if (createdNoticeId) dismissNotice(createdNoticeId);
+		unregister(testAdapter.id);
+		alice.cleanup();
+		bob.cleanup();
+		relayServer.stop(true);
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}

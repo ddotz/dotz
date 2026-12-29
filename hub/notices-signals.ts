@@ -8,6 +8,7 @@ import { clean, originOf } from "./notices-rules.ts";
 import { laneTitle } from "./notices-lanes.ts";
 import { summary } from "./notices-read.ts";
 import { items, markNoticesRead, resolveAsks, save, unreadCount, upsert } from "./notices-store.ts";
+import type { Notice } from "./notices-types.ts";
 
 // A session's work was checked by the orchestrator: its result item turns unread "done" and, once, a compact card goes into
 // the main chat (a [done] that is only reported, not yet verified, stays in the bell).
@@ -112,5 +113,34 @@ export function upsertOrderNotice(order: PublicWebOrder): void {
 		order,
 		read: !needsOwner,
 		unread: needsOwner,
+	});
+}
+
+export function recordSpaceAlertNotice(alert: {
+	spaceId: string;
+	sharedId: string;
+	opId: string;
+	title: string;
+	body: string;
+	at: string;
+	authorId: string;
+	authorName: string;
+	alertKey?: string;
+}): Notice {
+	const key = alert.alertKey ? `space-alert:${alert.spaceId}:${alert.alertKey}` : `space-alert:${alert.spaceId}:${alert.opId}`;
+	const existing = items.find(n => n.key === key);
+	return upsert({
+		kind: "watch",
+		tone: "",
+		title: alert.title || alert.spaceId,
+		text: alert.body,
+		open: `space:${alert.spaceId}`,
+		key,
+		by: alert.authorName || alert.authorId,
+		ref: alert.opId,
+		at: alert.at,
+		nk: "space-alert",
+		unread: true,
+		...(existing ? { repeat: true } : {}),
 	});
 }

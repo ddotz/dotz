@@ -80,7 +80,7 @@ import { createWatchSummarizer } from "./watchsummary.ts";
 import { clearTrackedTimers, runShutdown, stopWorkBusy, trackTimer } from "./shutdown.ts";
 import { addWatch, allWatches, approveWatch, isWatchIssue, setHealedHandler, setHealHandler, setWatchGate, startWatches, stopWatches, type Watch, wakeTarget } from "./watch.ts";
 import { watchIssuePost } from "./watch-ask.ts";
-import { notifySpacesForWatch } from "./spaces-refresh.ts";
+import { notifySpacesForWatch } from "./spaces-refresh.ts"; import { broadcastWatchSpaceAlerts } from "./spaces-sync-alert.ts";
 import { watchOwner } from "./app-features.ts";
 import { blockedByOff, newsMuted, watchOff } from "./app-off.ts";
 import { loadPlugins, pluginClaim, pluginMailThread, pluginThread, startPlugins } from "./plugins.ts";
@@ -106,7 +106,7 @@ import { telemetryOff } from "./runtime/omo.ts";
 import { installDotzCommand } from "./dotz-command.ts";
 import { ensureCodingHarness } from "./dotz-core-install.ts";
 import { compressResponse } from "./compress.ts";
-import { sends, send, queue, deliver, deliverNow, lastOwner, receiptNote, laneFailed, out, alert, fileRoots, replayPending, replayOpen, installDelivery, clearLeftWebProgress, replies, bgWork, workRows, approvals, convOfTarget, setRefHandled } from "./outbound.ts";
+import { sends, send, queue, deliver, deliverNow, lastOwner, receiptNote, laneFailed, out, alert, deliverSpaceAlert, fileRoots, replayPending, replayOpen, installDelivery, clearLeftWebProgress, replies, bgWork, workRows, approvals, convOfTarget, setRefHandled } from "./outbound.ts";
 import { reconcileMailCards } from "./mail-card-reconcile.ts";
 import { laneBusyLines, sessionBusyLines } from "./busy-lines.ts";
 import { convs } from "./convsessions.ts";
@@ -599,7 +599,7 @@ startRunWatch(target => {
 }, scheduleChannel);
 syncRoutineSchedules();
 const stopReflection = startReflection(process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createOrchestrator, () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock, alert, text => out("worklog", msg().scheduleCheckLine(text.replace(/\s+/g, " ").slice(0, 300)), undefined, { source: "gateway", wk: "check" }));
-netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, getRelayUrl: () => resolveEffectiveNetSettings(DATA_DIR).effectiveRelayUrl, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply, onConvergeAlert: text => alert(text, "watch"), convergeModel: spaceModelCall }), onError: err => log(`network sync: ${err}`) });
+netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, getRelayUrl: () => resolveEffectiveNetSettings(DATA_DIR).effectiveRelayUrl, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply, onSpaceAlert: deliverSpaceAlert, onConvergeAlert: text => alert(text, "watch"), convergeModel: spaceModelCall }), onError: err => log(`network sync: ${err}`) });
 installNetworkAutoHeal({ dataDir: DATA_DIR, defaultName: NAME, localPort: server.port ?? PORT, webAccessMode: webAccess.mode(), broadcast, log });
 startDayNote();
 for (const l of telemetryOff()) log(l);
@@ -648,7 +648,7 @@ const watchRoute = (w: Watch) => {
 	return typeof own === "boolean" ? { discord_route: own } : {};
 };
 startWatches((w, reason, output, prev, info, down) => {
-	notifySpacesForWatch(DATA_DIR, w.name, broadcast);
+	const refreshedSpaces = notifySpacesForWatch(DATA_DIR, w.name, broadcast); if (!isWatchIssue(reason) && output.trim()) broadcastWatchSpaceAlerts(DATA_DIR, refreshedSpaces, w.name, output.trim(), log);
 	if (w.to === "orchestrator") {
 		const event = watchWakeEvent(w, reason, output, prev);
 		const quiet = wakeOnly(w, reason, orchestratorAvailable());

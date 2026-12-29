@@ -13,27 +13,34 @@ import { renderArchetypeSpace } from "./spaces-archetypes.ts";
 import {
 	broadcastLocalStateChange,
 	broadcastLocalUiChange,
+	broadcastSpaceAlert,
 	handleInboundSpaceEnvelope,
 	macForSpaceOp,
 	mergeSharedStateData,
+	prepareLocalSpaceAlert,
 	prepareLocalStateChange,
 	prepareSpaceDeleteSync,
 	readSpaceSharing,
 	requestSpaceSync,
 	sha256Hex,
 	type KeyClock,
+	type SpaceAlertEvent,
 } from "./spaces-sync.ts";
-import { canonicalJson, macFieldsForMembersUpdate, macFieldsForStateOp, macFieldsForUiUpdate } from "./spaces-sync-core.ts";
+import { canonicalJson, macFieldsForAlert, macFieldsForMembersUpdate, macFieldsForStateOp, macFieldsForUiUpdate, SPACE_ALERT_BODY_MAX, SPACE_ALERT_TITLE_MAX } from "./spaces-sync-core.ts";
 
 const OWNER_TOKEN = "test-owner-secret";
 
 function startNode(name: string) {
 	const dataDir = mkdtempSync(join(tmpdir(), `dotz-sp-node-${name}-`));
 	const events: any[] = [];
+	const alerts: SpaceAlertEvent[] = [];
 	const netDeps: NetworkRouteDeps = {
 		dataDir,
 		broadcast: ev => events.push(ev),
 		defaultName: name,
+		onSpaceAlert: alert => {
+			alerts.push(alert);
+		},
 	};
 	const spaceDeps: SpaceRouteDeps = {
 		dataDir,
@@ -74,6 +81,7 @@ function startNode(name: string) {
 	return {
 		dataDir,
 		events,
+		alerts,
 		server,
 		baseUrl,
 		ownerCall,
@@ -1064,6 +1072,231 @@ test("non-owner local DELETE does not delete owner space and forged space_delete
 	} finally {
 		alice.cleanup();
 		bob.cleanup();
+		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
+		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
+	}
+});
+
+test("space_alert: broadcast, receive, truncation, MAC, duplicate opId, viewer/revoked/sharedSpaces guards, and keyVersion mismatch need_sync", async () => {
+	const prevLoopback = process.env.DOTZ_NET_ALLOW_LOOPBACK;
+	process.env.DOTZ_NET_ALLOW_LOOPBACK = "1";
+	const alice = startNode("AlertAlice");
+	const bob = startNode("AlertBob");
+	const carol = startNode("AlertCarol");
+	const relayServer = Bun.serve({ port: 0, fetch: createRelayHandler() });
+	const relayUrl = `http://127.0.0.1:${relayServer.port}`;
+	try {
+		await alice.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: alice.baseUrl, relayUrl }) });
+		await bob.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: bob.baseUrl, relayUrl }) });
+		await carol.ownerCall("/api/network/me", { method: "PATCH", body: JSON.stringify({ directUrl: carol.baseUrl, relayUrl }) });
+		const { inviterId: aliceId, joinerId: bobId } = await connectPair(alice, bob, relayUrl, true);
+		const { joinerId: carolId } = await connectPair(alice, carol, relayUrl, true);
+
+		const space = renderArchetypeSpace("tracker", { title: "공유 알림 보드", data: { items: [{ id: "i1", text: "항목", done: false }] } });
+		await alice.ownerCall("/api/spaces", {
+			method: "POST",
+			body: JSON.stringify({ id: "alert-sp", title: "공유 알림 보드", html: space.html, state: space.state }),
+		});
+
+		expect(await broadcastSpaceAlert(alice.dataDir, { spaceId: "alert-sp", body: "미공유 스페이스" })).toEqual({ sent: 0 });
+		await expect(broadcastSpaceAlert(alice.dataDir, { spaceId: "alert-sp", body: "   " })).rejects.toThrow(/비어/);
+
+		expect((await alice.ownerCall("/api/spaces/alert-sp/share", { method: "POST", body: JSON.stringify({ contactId: bobId, role: "editor" }) })).status).toBe(200);
+		expect((await alice.ownerCall("/api/spaces/alert-sp/share", { method: "POST", body: JSON.stringify({ contactId: carolId, role: "viewer" }) })).status).toBe(200);
+
+		const bobSpaceId = (await bob.ownerCall("/api/spaces")).data.items[0].id as string;
+		const carolSpaceId = (await carol.ownerCall("/api/spaces")).data.items[0].id as string;
+
+		const longTitle = `${"가".repeat(SPACE_ALERT_TITLE_MAX - 1)}😀끝`;
+		const longBody = `${"나".repeat(SPACE_ALERT_BODY_MAX - 1)}🚀끝`;
+		const sentRes = await broadcastSpaceAlert(alice.dataDir, {
+			spaceId: "alert-sp",
+			title: longTitle,
+			body: longBody,
+			alertKey: "watch:feed",
+			authorKind: "agent",
+		});
+		expect(sentRes.sent).toBe(2);
+		expect(sentRes.opId).toBeTruthy();
+
+		expect(bob.alerts).toHaveLength(1);
+		expect(bob.alerts[0]).toMatchObject({
+			spaceId: bobSpaceId,
+			opId: sentRes.opId,
+			authorId: aliceId,
+			alertKey: "watch:feed",
+		});
+		expect(bob.alerts[0]!.title.length).toBeLessThanOrEqual(SPACE_ALERT_TITLE_MAX);
+		expect(bob.alerts[0]!.body.length).toBeLessThanOrEqual(SPACE_ALERT_BODY_MAX);
+		expect(bob.alerts[0]!.title.charCodeAt(bob.alerts[0]!.title.length - 1)).not.toBeGreaterThanOrEqual(0xd800);
+		expect(bob.alerts[0]!.body.charCodeAt(bob.alerts[0]!.body.length - 1)).not.toBeGreaterThanOrEqual(0xd800);
+		expect(carol.alerts).toHaveLength(1);
+		expect(carol.alerts[0]!.spaceId).toBe(carolSpaceId);
+
+		const bobSharing = readSpaceSharing(bob.dataDir, bobSpaceId)!;
+		expect(bobSharing.seenOps).toContain(sentRes.opId!);
+		expect(bobSharing.activity.some(a => a.kind === "alert" && a.id === sentRes.opId)).toBe(true);
+		expect(bob.events.some(e => e.kind === "space_changed" && e.id === bobSpaceId && e.op === "updated")).toBe(true);
+
+		const aliceContactOnBob = getContact(bob.dataDir, aliceId)!;
+		const aliceIdent = loadOrCreateIdentity(alice.dataDir);
+		const bobIdent = loadOrCreateIdentity(bob.dataDir);
+		const carolIdent = loadOrCreateIdentity(carol.dataDir);
+		const aliceSharing = readSpaceSharing(alice.dataDir, "alert-sp")!;
+
+		const dupAt = new Date().toISOString();
+		const dupPayload = {
+			opId: sentRes.opId!,
+			sharedId: aliceSharing.sharedId,
+			keyVersion: aliceSharing.keyVersion,
+			authorId: aliceId,
+			authorName: aliceIdent.displayName,
+			authorKind: "agent",
+			title: "중복 테스트",
+			body: "중복 본문",
+			at: dupAt,
+			alertKey: "watch:feed",
+			mac: macForSpaceOp(
+				aliceSharing.spaceKey,
+				macFieldsForAlert({
+					sharedId: aliceSharing.sharedId,
+					keyVersion: aliceSharing.keyVersion,
+					opId: sentRes.opId!,
+					authorId: aliceId,
+					title: "중복 테스트",
+					body: "중복 본문",
+					at: dupAt,
+					alertKey: "watch:feed",
+				}),
+			),
+		};
+		const dupEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: bobIdent.userId, recipientKxPub: bobIdent.kxPub, kind: "space_alert", payload: dupPayload });
+		let dupAlertCalls = 0;
+		const dupResult = await handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: aliceContactOnBob,
+			envelope: dupEnv,
+			payload: dupPayload,
+			broadcast: ev => bob.events.push(ev),
+			onSpaceAlert: () => {
+				dupAlertCalls++;
+			},
+		});
+		expect(dupResult).toMatchObject({ ok: true, kind: "space_alert", spaceId: bobSpaceId, opId: sentRes.opId, duplicate: true });
+		expect(dupAlertCalls).toBe(0);
+
+		const badMacPayload = { ...dupPayload, opId: "op-bad-mac", mac: "invalid-mac" };
+		const badMacEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: bobIdent.userId, recipientKxPub: bobIdent.kxPub, kind: "space_alert", payload: badMacPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: aliceContactOnBob,
+			envelope: badMacEnv,
+			payload: badMacPayload,
+			broadcast: () => {},
+		})).rejects.toThrow(/MAC/);
+
+		const forgedAuthorPayload = { ...dupPayload, opId: "op-forged-author", authorId: bobId };
+		const forgedAuthorEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: bobIdent.userId, recipientKxPub: bobIdent.kxPub, kind: "space_alert", payload: forgedAuthorPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: aliceContactOnBob,
+			envelope: forgedAuthorEnv,
+			payload: forgedAuthorPayload,
+			broadcast: () => {},
+		})).rejects.toThrow(/작성자/);
+
+		expect(prepareLocalSpaceAlert(carol.dataDir, { spaceId: carolSpaceId, body: "뷰어 로컬 시도" })).toBeUndefined();
+		expect(await broadcastSpaceAlert(carol.dataDir, { spaceId: carolSpaceId, body: "뷰어 전송 시도" })).toEqual({ sent: 0 });
+		const carolContactOnAlice = getContact(alice.dataDir, carolId)!;
+		const viewerAt = new Date().toISOString();
+		const viewerPayload = {
+			opId: "op-viewer-forged",
+			sharedId: aliceSharing.sharedId,
+			keyVersion: aliceSharing.keyVersion,
+			authorId: carolId,
+			title: "뷰어 위조",
+			body: "뷰어 알림",
+			at: viewerAt,
+			mac: macForSpaceOp(
+				aliceSharing.spaceKey,
+				macFieldsForAlert({
+					sharedId: aliceSharing.sharedId,
+					keyVersion: aliceSharing.keyVersion,
+					opId: "op-viewer-forged",
+					authorId: carolId,
+					title: "뷰어 위조",
+					body: "뷰어 알림",
+					at: viewerAt,
+				}),
+			),
+		};
+		const viewerEnv = sealEnvelope({ sender: carolIdent, recipientUserId: aliceIdent.userId, recipientKxPub: aliceIdent.kxPub, kind: "space_alert", payload: viewerPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: alice.dataDir,
+			contact: carolContactOnAlice,
+			envelope: viewerEnv,
+			payload: viewerPayload,
+			broadcast: () => {},
+		})).rejects.toThrow(/보기 전용/);
+
+		const highKvPayload = { ...dupPayload, opId: "op-high-kv", keyVersion: aliceSharing.keyVersion + 2 };
+		const highKvEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: bobIdent.userId, recipientKxPub: bobIdent.kxPub, kind: "space_alert", payload: highKvPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: aliceContactOnBob,
+			envelope: highKvEnv,
+			payload: highKvPayload,
+			broadcast: () => {},
+		})).rejects.toMatchObject({ status: 409 });
+
+		expect((await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/policy`, {
+			method: "PATCH",
+			body: JSON.stringify({ sharedSpaces: false }),
+		})).status).toBe(200);
+		const disabledContact = getContact(bob.dataDir, aliceId)!;
+		const policyBlockedPayload = { ...dupPayload, opId: "op-policy-off" };
+		const policyBlockedEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: bobIdent.userId, recipientKxPub: bobIdent.kxPub, kind: "space_alert", payload: policyBlockedPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: disabledContact,
+			envelope: policyBlockedEnv,
+			payload: policyBlockedPayload,
+			broadcast: () => {},
+		})).rejects.toMatchObject({ status: 403 });
+
+		expect((await bob.ownerCall(`/api/network/contacts/${encodeURIComponent(aliceId)}/policy`, {
+			method: "PATCH",
+			body: JSON.stringify({ sharedSpaces: true }),
+		})).status).toBe(200);
+		expect((await alice.ownerCall(`/api/spaces/alert-sp/share/${encodeURIComponent(carolId)}`, { method: "DELETE" })).status).toBe(200);
+		expect(readSpaceSharing(carol.dataDir, carolSpaceId)?.revoked).toBe(true);
+		const aliceContactOnCarol = getContact(carol.dataDir, aliceId)!;
+		const revokedPayload = { ...dupPayload, opId: "op-revoked-carol", keyVersion: readSpaceSharing(alice.dataDir, "alert-sp")!.keyVersion };
+		const revokedEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: carolIdent.userId, recipientKxPub: carolIdent.kxPub, kind: "space_alert", payload: revokedPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: carol.dataDir,
+			contact: aliceContactOnCarol,
+			envelope: revokedEnv,
+			payload: revokedPayload,
+			broadcast: () => {},
+		})).rejects.toMatchObject({ status: 403 });
+
+		const bobAfterRotate = readSpaceSharing(bob.dataDir, bobSpaceId)!;
+		expect(bobAfterRotate.keyVersion).toBe(2);
+		const lowKvPayload = { ...dupPayload, opId: "op-low-kv", keyVersion: 1 };
+		const lowKvEnv = sealEnvelope({ sender: aliceIdent, recipientUserId: bobIdent.userId, recipientKxPub: bobIdent.kxPub, kind: "space_alert", payload: lowKvPayload });
+		await expect(handleInboundSpaceEnvelope({
+			dataDir: bob.dataDir,
+			contact: getContact(bob.dataDir, aliceId)!,
+			envelope: lowKvEnv,
+			payload: lowKvPayload,
+			broadcast: () => {},
+		})).rejects.toMatchObject({ status: 403 });
+	} finally {
+		alice.cleanup();
+		bob.cleanup();
+		carol.cleanup();
+		relayServer.stop(true);
 		if (prevLoopback === undefined) delete process.env.DOTZ_NET_ALLOW_LOOPBACK;
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 	}

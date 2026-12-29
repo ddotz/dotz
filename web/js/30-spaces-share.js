@@ -299,6 +299,7 @@ async function spActivityDialog(meta) {
                   class: it.authorKind === "agent" ? "tag pri" : "tag",
                   text: it.authorKind === "agent" ? TX("spaces.activity.author.agent") : TX("spaces.activity.author.human"),
                 }),
+                it.kind === "alert" ? el("span", { class: "tag warn", text: TX("notice.row.plain") }) : null,
               ),
               el("div", { class: "sup", text: it.summary || "" }),
             ),

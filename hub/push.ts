@@ -161,6 +161,14 @@ function classifyEvent(e: HubEvent, sinceOwner?: number): Classified | undefined
 
 // The conversation a notification opens (`/#chat/<conv>`), for the "already on screen" check; undefined for any other page.
 export function convOfUrl(url: string): string | undefined {
+	const sp = /#space\/([^?#]+)$/.exec(url);
+	if (sp) {
+		try {
+			return `space:${decodeURIComponent(sp[1]!)}`;
+		} catch {
+			return undefined;
+		}
+	}
 	const m = /#chat\/([^?#]+)$/.exec(url);
 	if (!m) return undefined;
 	try {
@@ -169,9 +177,17 @@ export function convOfUrl(url: string): string | undefined {
 		return undefined;
 	}
 }
-const hashOf = (conv: string) => (!conv ? "" : conv === "settings" || conv === "home" ? `#${conv}` : conv.startsWith("lane:") ? `#chat/lane:${encodeURIComponent(conv.slice(5))}` : `#chat/${conv}`);
+const hashOf = (conv: string) => (!conv ? "" : conv === "settings" || conv === "home" ? `#${conv}` : conv.startsWith("space:") ? `#space/${encodeURIComponent(conv.slice(6))}` : conv.startsWith("lane:") ? `#chat/lane:${encodeURIComponent(conv.slice(5))}` : `#chat/${conv}`);
 const convOfHash = (hash: string): string => {
 	if (hash === "#settings" || hash === "#home") return hash.slice(1);
+	const sp = /^#space\/(.+)$/.exec(hash);
+	if (sp) {
+		try {
+			return `space:${decodeURIComponent(sp[1]!)}`;
+		} catch {
+			return "";
+		}
+	}
 	const m = /^#chat\/(.+)$/.exec(hash);
 	try {
 		return m ? decodeURIComponent(m[1]!) : "";

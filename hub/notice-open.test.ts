@@ -44,6 +44,7 @@ describe("notice kind -> action", () => {
 		["plain alert", { kind: "alert", tone: "", src: "alert" }, "message"],
 		["plain message", { kind: "message", tone: "", src: "main" }, "message"],
 		["new mail", { kind: "watch", tone: "", src: "mail:abc" }, "message"],
+		["space alert", { kind: "watch", tone: "", nk: "space-alert", src: "space:shared-1", open: "space:shared-1" }, "space"],
 	])("%s", (_name, n, want) => {
 		expect(actionOf(n as N, mons)).toBe(want as string);
 	});
@@ -113,9 +114,9 @@ describe("noticeOpen dispatch", () => {
 	const run = (n: N | null, ask = true, here = false) => {
 		const calls: unknown[][] = [];
 		const rec = (name: string) => (...a: unknown[]) => { calls.push([name, ...a]); return undefined; };
-		const fn = new Function("noticeKindAction", "ntTapDec", "ntRead", "noticeSheetOpen", "ntAskSheet", "ntJump", "ntDetailOpen", "ntUnder", "monOpen",
+		const fn = new Function("noticeKindAction", "ntTapDec", "ntRead", "noticeSheetOpen", "ntAskSheet", "ntJump", "ntDetailOpen", "ntUnder", "monOpen", "go",
 			`${between(notices, "async function noticeOpen(", "async function noticeOpenId(")}; return noticeOpen;`)(
-			(x: N) => x.act, () => null, rec("read"), rec("sheet"), (x: N) => { calls.push(["ask", x.id]); return Promise.resolve(ask); }, rec("jump"), rec("detail"), rec("under"), rec("monitor"));
+			(x: N) => x.act, () => null, rec("read"), rec("sheet"), (x: N) => { calls.push(["ask", x.id]); return Promise.resolve(ask); }, rec("jump"), rec("detail"), rec("under"), rec("monitor"), rec("go"));
 		return fn(n, here).then(() => calls);
 	};
 	test("each action reaches its own opener", async () => {
@@ -124,6 +125,10 @@ describe("noticeOpen dispatch", () => {
 		expect(await run({ act: "detail", id: "8" })).toEqual([["read", { act: "detail", id: "8" }], ["under", { act: "detail", id: "8" }], ["detail", { act: "detail", id: "8" }]]);
 		expect((await run({ act: "session", id: "9" }))[1]![0]).toBe("jump");
 		expect(await run({ act: "monitor", title: "디스크 감시" })).toEqual([["read", { act: "monitor", title: "디스크 감시" }], ["monitor", { act: "monitor", title: "디스크 감시" }]]);
+		expect(await run({ act: "space", src: "space:shared-1", open: "space:shared-1" })).toEqual([
+			["read", { act: "space", src: "space:shared-1", open: "space:shared-1" }],
+			["go", "space", "shared-1"],
+		]);
 		expect(await run({ act: "schedule", id: "4" })).toEqual([["read", { act: "schedule", id: "4" }], ["jump", { act: "schedule", id: "4" }]]);
 		expect(await run({ act: "worklog", id: "1" })).toEqual([["jump", { act: "worklog", id: "1" }]]);
 		expect(await run({ act: "message", id: "2" })).toEqual([["jump", { act: "message", id: "2" }]]);

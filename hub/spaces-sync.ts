@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { getContact, resolveEffectiveNetSettings, type NetContact } from "./net-contacts.ts";
-import { loadOrCreateIdentity, sealEnvelope, type NetEnvelope } from "./net-crypto.ts";
-import { deliverEnvelope, type DeliveryResult } from "./net-transport.ts";
+import { getContact, type NetContact } from "./net-contacts.ts";
+import { loadOrCreateIdentity, type NetEnvelope } from "./net-crypto.ts";
+import { type DeliveryResult } from "./net-transport.ts";
 import { createSpace, getSpace, patchSpaceState, removeSpace, SpaceError, updateSpace, withSpaceLock } from "./spaces.ts";
 import { broadcastSpaceChanged, broadcastSpaceState } from "./spaces-refresh.ts";
+import { deliverToMember, deliverToOtherMembers, handleSpaceAlert, type SpaceAlertEvent } from "./spaces-sync-alert.ts";
 import {
 	assertActiveEditor, assertActiveMember, assertHtmlValidAndHashed, buildLocalStateOpClocks,
 	cloneItemClocks, cloneKeyClocks, findSpaceBySharedId, generateSpaceKey, INTERNAL_SPACE_KEYS,
@@ -17,6 +18,7 @@ import {
 
 export { canEditSpace, findSpaceBySharedId, generateSpaceKey, macForSpaceOp, mergeSharedStateData, publicSharingView, readSpaceSharing, sha256Hex, sharedSummaryOf } from "./spaces-sync-core.ts";
 export type { IncomingStateOp, KeyClock, PublicSpaceSharing, SharedMember, SharedSummary, SpaceActivityEntry, SpaceRole, SpaceSharing, StateMergeClocks } from "./spaces-sync-core.ts";
+export { broadcastSpaceAlert, prepareLocalSpaceAlert, type SpaceAlertEvent } from "./spaces-sync-alert.ts";
 
 export type PreparedSpaceOp = {
 	opId?: string;
@@ -28,27 +30,9 @@ export type PreparedSpaceOp = {
 };
 
 type InboundLockedResult =
-	| { kind: "done"; result: Record<string, unknown> }
+	| { kind: "done"; result: Record<string, unknown>; spaceAlert?: SpaceAlertEvent }
 	| { kind: "need_sync"; spaceId: string }
 	| { kind: "deliver_snapshot"; spaceId: string; snapshotPayload: Record<string, unknown> };
-
-async function deliverToMember(dataDir: string, contact: NetContact, kind: string, payload: unknown, now?: number): Promise<DeliveryResult> {
-	const me = loadOrCreateIdentity(dataDir);
-	const settings = resolveEffectiveNetSettings(dataDir);
-	const envelope = sealEnvelope({ sender: me, recipientUserId: contact.userId, recipientKxPub: contact.kxPub, kind, payload, now });
-	return deliverEnvelope({ identity: me, contact, envelope, fallbackRelayUrl: settings.effectiveRelayUrl, dataDir });
-}
-
-async function deliverToOtherMembers(dataDir: string, members: readonly SharedMember[], selfUserId: string, kind: string, payload: unknown, now?: number): Promise<number> {
-	let sent = 0;
-	for (const m of members) {
-		if (m.userId === selfUserId) continue;
-		const contact = getContact(dataDir, m.userId);
-		if (!contact || contact.status !== "active") continue;
-		if ((await deliverToMember(dataDir, contact, kind, payload, now)).ok) sent++;
-	}
-	return sent;
-}
 
 function requireSharedSpace(dataDir: string, sharedId: string): { spaceId: string; sharing: SpaceSharing } {
 	const found = findSpaceBySharedId(dataDir, sharedId);
@@ -747,6 +731,7 @@ export async function handleInboundSpaceEnvelope(opts: {
 	envelope: NetEnvelope;
 	payload: Record<string, unknown>;
 	broadcast: (ev: unknown) => void;
+	onSpaceAlert?: (alert: SpaceAlertEvent) => void | Promise<void>;
 }): Promise<Record<string, unknown>> {
 	const { dataDir, contact, envelope, payload, broadcast } = opts;
 	if (envelope.kind !== "space_revoked" && envelope.kind !== "space_deleted" && !contact.policy.sharedSpaces) {
@@ -766,6 +751,7 @@ export async function handleInboundSpaceEnvelope(opts: {
 		if (envelope.kind === "space_members_update") return handleSpaceMembersUpdate(dataDir, contact, payload, broadcast);
 		if (envelope.kind === "space_sync_request") return handleSpaceSyncRequest(dataDir, contact, payload);
 		if (envelope.kind === "space_snapshot") return { kind: "done", result: handleSpaceSnapshot(dataDir, contact, payload, broadcast) };
+		if (envelope.kind === "space_alert") return handleSpaceAlert(dataDir, contact, payload, broadcast);
 		throw new SpaceError("지원하지 않는 공유 스페이스 메시지 종류예요", 400);
 	};
 
@@ -790,6 +776,13 @@ export async function handleInboundSpaceEnvelope(opts: {
 	if (locked.kind === "deliver_snapshot") {
 		const delivery = await deliverToMember(dataDir, contact, "space_snapshot", locked.snapshotPayload);
 		return { ok: true, kind: "space_sync_request", spaceId: locked.spaceId, sent: delivery.ok };
+	}
+	if (locked.spaceAlert && opts.onSpaceAlert) {
+		try {
+			await opts.onSpaceAlert(locked.spaceAlert);
+		} catch (err) {
+			console.warn("space alert callback failed:", err instanceof Error ? err.message : String(err));
+		}
 	}
 	return locked.result;
 }

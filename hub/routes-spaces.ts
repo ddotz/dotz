@@ -26,7 +26,7 @@ import { serveSpace } from "./spaces-serve.ts";
 import { countSeededDataItems, deepMergeSpaceData, extractSmartSeed, inferSpaceArchetype, repairSpaceHtml } from "./spaces-smart.ts";
 import { enrichSmartBriefWithModel, mergeEnrichedSpaceData, type SmartModelCaller } from "./spaces-smart-llm.ts";
 import {
-	canEditSpace, deliverPreparedSpaceOp, prepareLocalStateChange, prepareLocalUiChange, prepareSpaceDeleteSync,
+	broadcastSpaceAlert, canEditSpace, deliverPreparedSpaceOp, prepareLocalStateChange, prepareLocalUiChange, prepareSpaceDeleteSync,
 	publicSharingView, readSpaceSharing, removeSharedMember, sharedSummaryOf, shareSpaceWithContact, type PreparedSpaceOp,
 } from "./spaces-sync.ts";
 import { verifySpaceHtml, type SpaceVerifyResult } from "./spaces-verify.ts";
@@ -432,7 +432,7 @@ async function handleSpaceSubRoute(
 		return json(res);
 	}
 
-	const subMatch = /^\/api\/spaces\/([^/]+)(?:\/(state|history|rollback|undo|sharing|share|activity|assets|verify|action|fetch))?$/.exec(p);
+	const subMatch = /^\/api\/spaces\/([^/]+)(?:\/(state|history|rollback|undo|sharing|share|activity|assets|verify|action|fetch|notify))?$/.exec(p);
 	if (!subMatch) return undefined;
 	const id = decodeId(subMatch[1]!), sub = subMatch[2], authorKind = serverAuthorKind(deps);
 
@@ -600,6 +600,14 @@ async function handleSpaceSubRoute(
 		return json({ items: raw ? [...raw.activity].reverse() : [] });
 	}
 
+	if (sub === "notify" && method === "POST") {
+		const space = getSpace(deps.dataDir, id);
+		if (!space) return json({ error: "스페이스를 찾지 못했어요" }, 404);
+		if (!canEditSpace(deps.dataDir, id)) return json({ error: "보기 전용 공유 스페이스예요" }, 403);
+		const b = await body(req);
+		const res = await broadcastSpaceAlert(deps.dataDir, { spaceId: id, title: typeof b.title === "string" && b.title.trim() ? b.title : space.meta.title, body: typeof b.body === "string" ? b.body : "", alertKey: typeof b.key === "string" ? b.key : undefined, authorKind });
+		return json({ ok: true, sent: res.sent, ...(res.opId ? { opId: res.opId } : {}) });
+	}
 	if (sub === "assets" && method === "POST") return await handleAssetUpload(req, id, deps);
 	if (sub === "fetch" && method === "POST") {
 		const b = await body(req);

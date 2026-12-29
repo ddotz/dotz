@@ -5,7 +5,7 @@ import { emit, type HubEvent } from "./events.ts";
 import { NOTICE_CLASSES } from "./notice-class.ts";
 import { NOTICE_KIND_NAMES, NOTICE_KINDS, type NoticeKindName, pushTitle } from "./notice-kinds.ts";
 import { allNotices, type Notice, onDecision, onNoticeUnread, updateAvailable } from "./notices.ts";
-import { upsertOrderNotice } from "./notices-signals.ts";
+import { recordSpaceAlertNotice, upsertOrderNotice } from "./notices-signals.ts";
 import { postClass } from "./notify-route.ts";
 import { classify, decisionPush, noticePush } from "./push.ts";
 import { diskReader, HANGUL, resolveView, webText } from "./web-i18n.ts";
@@ -28,6 +28,20 @@ const SAMPLES: Record<NoticeKindName, { event?: HubEvent; run?: () => void; find
 	"answer-done": { event: out(10, { target: `${ch}10`, text: `[done] 다 했어요 ${u}` }), find: n => n.open === `${ch}10` },
 	mail: { event: { ts: at(11), kind: "mail", source: "acme", incoming: true, mail: `km${u}`, from: "Kim <kim@example.com>", subject: `견적 ${u}`, text: "" }, find: n => n.open === `mail:km${u}` },
 	watch: { event: out(12, { source: "gateway", target: `${ch}12`, text: `[감시${u}] 새 글이 올라왔어요` }), find: n => n.open === `${ch}12` },
+	"space-alert": {
+		run: () => recordSpaceAlertNotice({
+			spaceId: `sp-${u}`,
+			sharedId: `sh_${u}`,
+			opId: `op_${u}`,
+			title: `공유 스페이스 ${u}`,
+			body: `새 변동 알림 ${u}`,
+			at: at(12),
+			authorId: "dotz:sender",
+			authorName: "Alice",
+			alertKey: `watch:sp-${u}`,
+		}),
+		find: n => n.open === `space:sp-${u}`,
+	},
 	"self-update": { run: () => updateAvailable(`dotz ${u} 버전이 나왔어요`), find: n => n.key === "self-update" },
 	answer: { event: out(13, { target: `${ch}13`, text: `보고서 정리했어요 ${u}` }), find: n => n.open === `${ch}13` },
 	"send-fail": { event: out(30, { source: "gateway", nk: "send-fail", target: `${ch}30`, text: `[fail] 보내지 못했어요: 답장 (r1${u})` }), find: n => n.text.includes(`(r1${u})`) },

@@ -59,6 +59,7 @@ export type NetEnvelopeKind =
 	| "space_members_update"
 	| "space_snapshot"
 	| "space_sync_request"
+	| "space_alert"
 	| (string & {});
 
 export type NetEnvelope = {

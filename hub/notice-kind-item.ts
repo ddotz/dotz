@@ -9,7 +9,7 @@ export function kindItemOf(n: Notice & { nk?: unknown }): { nk: NoticeKindName; 
 	const conv = n.open || "main";
 	const nk = kindOf(n.nk) ?? guessedKind(n, cls, conv);
 	if (!nk) return undefined;
-	return { nk, cls, item: { name: n.title, conv, text: n.text, id: n.id, at: n.at, ...(n.key ? { key: n.key } : {}), ...(n.watch ? { watch: n.watch } : {}), folded: !!n.repeats?.length } };
+	return { nk, cls, item: { name: n.title, conv, text: n.text, id: n.id, at: n.at, ...(n.key ? { key: n.key } : {}), ...(n.watch ? { watch: n.watch } : {}), ...(n.ref ? { ref: n.ref } : {}), folded: !!n.repeats?.length } };
 }
 
 export const noticeTags = (ids: unknown[]): string[] =>

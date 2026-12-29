@@ -6,9 +6,10 @@ import { cardBlock } from "./choices.ts";
 import { CONFIG_FILE, NAME, paths } from "./config.ts";
 import { DOCTOR_LOOK_EN, DOCTOR_LOOK_KO, doctorEn, doctorKo } from "./doctor-text.ts";
 import { emit, lastEventId, recentEvents, replayAfter } from "./events.ts";
-import { allNotices, dismissNotice, laterNotice, type Notice, onDecision, setWatchLabelResolver, sweepQuestions } from "./notices.ts";
+import { allNotices, dismissNotice, laterNotice, type Notice, onDecision, onNoticeUnread, setWatchLabelResolver, sweepQuestions } from "./notices.ts";
+import { recordSpaceAlertNotice } from "./notices-signals.ts";
 import { type RouteInput, route } from "./notify-route.ts";
-import { answersReach, classify, decisionPush, LONG_TURN_MS, notify, noticePush, pushRoute, resetPushDedupeForTest, setRelayPeers, startPush, withdraw } from "./push.ts";
+import { addrOf, answersReach, classify, convOfUrl, decisionPush, LONG_TURN_MS, notify, noticePush, pushRoute, relayedMessage, resetPushDedupeForTest, setRelayPeers, shouldNotify, startPush, withdraw } from "./push.ts";
 import { flush } from "./runtime/test-clock.ts";
 import { b64u } from "./webpush.ts";
 
@@ -358,4 +359,68 @@ test("a card of a grouped message that comes back after 나중에 pushes alone, 
 	expect(woke).toHaveLength(1);
 	expect(woke[0]).toMatchObject({ title: "답변이 필요해요", body: "1번 규칙 줄을 제안대로 고칠까요?", tag: `decision:${card!.id}` });
 	settle("u7-later");
+});
+
+test("space:<id> URL/hash mapping and space-alert noticePush fire on every new opId/at even for the same alertKey", () => {
+	resetPushDedupeForTest();
+	const spaceId = "shared-alert-space";
+	const addr = addrOf({ conv: `space:${spaceId}`, at: "2026-12-29T10:00:00.000Z", nid: "n1" });
+	expect(addr.url).toBe("/?m=2026-12-29T10%3A00%3A00.000Z&i=n1#space/shared-alert-space");
+	expect(convOfUrl(addr.url)).toBe(`space:${spaceId}`);
+	const encoded = addrOf({ conv: "space:team/daily" });
+	expect(encoded.url).toBe("/#space/team%2Fdaily");
+	expect(convOfUrl(encoded.url)).toBe("space:team/daily");
+
+	const relayed = relayedMessage(
+		{ name: "Peer", url: "https://peer.example.net" },
+		{ kind: "news", title: "공유 스페이스 · 새 소식", body: "새 업데이트", url: addr.url, tag: "space-alert:op-1", ts: "2026-12-29T10:00:00.000Z", nid: "n1" },
+	);
+	expect(relayed?.url).toContain("#space/shared-alert-space");
+
+	const pushed: Notice[] = [];
+	let active = true;
+	onNoticeUnread(n => {
+		if (active && n.nk === "space-alert" && n.open === `space:${spaceId}`) pushed.push(n);
+	});
+	try {
+		const t1 = new Date(Date.now() - 2000).toISOString();
+		const t2 = new Date(Date.now() - 1000).toISOString();
+		const n1 = recordSpaceAlertNotice({
+			spaceId,
+			sharedId: "sh_push_1",
+			opId: "op-push-1",
+			title: "주간 리포트",
+			body: "첫 번째 변동 감지",
+			at: t1,
+			authorId: "dotz:sender",
+			authorName: "Alice",
+			alertKey: "watch:weekly",
+		});
+		const n2 = recordSpaceAlertNotice({
+			spaceId,
+			sharedId: "sh_push_1",
+			opId: "op-push-2",
+			title: "주간 리포트",
+			body: "두 번째 변동 감지",
+			at: t2,
+			authorId: "dotz:sender",
+			authorName: "Alice",
+			alertKey: "watch:weekly",
+		});
+		expect(pushed).toHaveLength(2);
+		const m1 = noticePush({ ...n1, ref: "op-push-1", text: "첫 번째 변동 감지", at: t1 });
+		const m2 = noticePush(n2);
+		expect(m1).toMatchObject({ kind: "news", title: "주간 리포트 · 새 소식", body: "첫 번째 변동 감지" });
+		expect(m2).toMatchObject({ kind: "news", title: "주간 리포트 · 새 소식", body: "두 번째 변동 감지" });
+		expect(m1?.url).toContain(`#space/${spaceId}`);
+		expect(m2?.url).toContain(`#space/${spaceId}`);
+		expect(m1?.tag).not.toBe(m2?.tag);
+		resetPushDedupeForTest();
+		const nowMs = Date.now();
+		expect(shouldNotify(m1!, nowMs, () => false, () => true)).toBe(true);
+		expect(shouldNotify(m2!, nowMs + 1000, () => false, () => true)).toBe(true);
+		dismissNotice(n2.id);
+	} finally {
+		active = false;
+	}
 });

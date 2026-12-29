@@ -138,7 +138,7 @@ async function ntMarkRead(body) {
 // A tapped push: open its notice, or its conversation at the message it is about (loaded first when the stream missed it).
 async function pushOpen(hash, at, nid) {
   const p = parseHash(hash), t = p.t || MAIN;
-  if (p.view === "settings" && nid) {
+  if ((p.view === "settings" || p.view === "space") && nid) {
     if (!ntById(nid)) await loadNotices();
     const u = ntById(nid);
     if (u) return noticeOpen(u);
@@ -151,27 +151,18 @@ async function pushOpen(hash, at, nid) {
   return noticeOpen(nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n || { kind: "message", tone: "", src: t, open: t, at });
 }
 
-/* ---- one handler for every notice entry point ---- */
-// The corner toast, a tapped push, a row of 답변 필요, a row of the 홈 notice cards and a message tapped in the 알림 / 작업내역 conversations all end in
-// noticeOpen: the item opens by the kind of thing it links to, never by where it was tapped.
-//   sheet    a decision notice (hub/notices.ts kind "decision")           -> its conversation at the asking message, the decision sheet over it
-//   ask      an [ask] message whose question still waits                    -> the same, with the sheet while the question waits
-//   detail   a failure alert                                                -> the 알림 message, a detail sheet over it
-//   session  a session's report                                             -> that session, on the report
-//   worklog  a 작업내역 post                                                 -> 작업내역, on that item
-//   monitor  a 모니터링 notice (a watch or schedule report)              -> 모니터링, on that report's row in its monitor, app or 감시 소식
-//   message  anything else (plain message, result, a mail)                 -> the conversation, on that message
-// `here`: tapped on the message itself (the 알림 / 작업내역 timeline), so the sheet opens without moving the list under it.
-function noticeKindAction(n, mons = NM.items) {
+function noticeKindAction(n) {
   if (ntIsDec(n) || ntTapDec(n)) return "sheet";
   if (n.tone === "ask") return "ask";
   if (n.nk === "ledger" || (typeof ledgerHasItems === "function" && ledgerHasItems(n.ledger)) || n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order))) return "detail";
   if (n.kind === "alert" && (n.tone === "fail" || ntLoginOf(n))) return "detail";
   if (ntIsSched(n)) return "schedule";
-  if (String(n.src || n.open || "").startsWith("mail:")) return "message";   // a new mail is a watch-kind notice, but it has its own conversation
-  if (n.kind === "result" || String(n.src || n.open || "").startsWith("lane:")) return "session";
-  if (String(n.src || n.open || "").startsWith("settings:")) return "app";   // a monitor's or app's settings conversation: it lives in 모니터링, not in 채팅
-  if ((n.src || n.open) === "settings") return "settings";   // an account / update alert: 설정
+  const s = String(n.src || n.open || "");
+  if (s.startsWith("space:")) return "space";
+  if (s.startsWith("mail:")) return "message";
+  if (n.kind === "result" || s.startsWith("lane:")) return "session";
+  if (s.startsWith("settings:")) return "app";
+  if (s === "settings") return "settings";
   if (n.kind === "worklog") return "worklog";
   if (n.kind === "watch") return "monitor";
   return "message";
@@ -179,25 +170,21 @@ function noticeKindAction(n, mons = NM.items) {
 async function noticeOpen(n, here = false) {
   if (!n) return;
   const a = noticeKindAction(n);
-  if (a === "detail" || a === "session" || a === "schedule" || a === "monitor" || a === "settings" || a === "app") ntRead(n);   // no chat view follows these, so nothing else would mark them seen
+  if (!["sheet", "ask", "worklog", "message"].includes(a)) ntRead(n);
   switch (a) {
     case "sheet": {
       const d = ntTapDec(n) || n;
       if (!here) ntUnder(d);
-      return noticeSheetOpen(n.pc ? n : d.id);   // a peer's question is not in NT: the notice itself
+      return noticeSheetOpen(n.pc ? n : d.id);
     }
     case "ask":
       if (!here) ntUnder(n);
       if ((await ntAskSheet(n)) || !here) return;
-      return ntJump(n);   // answered or gone: the conversation
-    case "detail":
-      if (!here) ntUnder(n);
-      return ntDetailOpen(n);
-    case "session": return ntJump(n);
-    case "schedule": return ntJump(n);
+      return ntJump(n);
+    case "detail": if (!here) ntUnder(n); return ntDetailOpen(n);
     case "monitor": return monOpen(n);
-    case "app": return ntJump(n);   // a monitor's or app's settings conversation opens inside 모니터링 (go)
-    case "settings": return void go("update");
+    case "space": return go("space", (n.src || n.open).slice(6));
+    case "settings": return go("update");
     default: return ntJump(n);
   }
 }
