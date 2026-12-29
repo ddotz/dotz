@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "d6491d924a43";
+const WEB_BUILD = "2bd4dfa9e175";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -39451,7 +39451,7 @@ function paneComposerEl(m) {
     run: id("runline"), runTx: id("runline-tx"), subs: id("runline-subs"), send: id("send-btn"), ta: id("text") };
   id("c-pc").hidden = true;   // the computer pick belongs to the open composer only
   id("c-attach").dataset.c = "c-attach"; m.k.send.dataset.c = "send-btn";
-  for (const x of c.querySelectorAll("#qline, #dcard, #hints, #runstate, #pausenote, #relaynote, #atray, input[type=file], .ta-hl, .ta-tok")) x.remove();
+  for (const x of c.querySelectorAll(":scope > :not(#runline):not(#send):not(#cbar), #atray, input[type=file], .ta-hl, .ta-tok")) x.remove();
   id("send").className = "sendrow"; id("send").removeAttribute("style");
   c.classList.remove("rs-on", "dropping");
   m.k.ta.removeAttribute("style"); m.k.ta.value = String(ts(m.p.t).draft || ""); m.k.ta.readOnly = true;
