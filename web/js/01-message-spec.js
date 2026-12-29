@@ -3,6 +3,8 @@ const { validateSpec, specChildren, elementPlain, deriveSpec, deriveBasicSpec, C
 const SPEC_LIMITS = { bytes: 64 * 1024, elements: 200, depth: 2, string: 20000, rows: 200, cells: 12 };
 const str = (v) => typeof v === "string" && v.length <= SPEC_LIMITS.string;
 const nonEmpty = (v) => str(v) && !!v.trim();
+const singleLine = (v) => nonEmpty(v) && !v.includes(`
+`);
 const bool = (v) => typeof v === "boolean";
 const obj = (need, may = {}) => (v) => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -19,6 +21,15 @@ const lines = (prefix, rows) => rows.map((r) => `${prefix}${r}`).join(`
 const headed = (head, body) => head ? `**${head}**
 ${body}` : body;
 const factValue = (r) => r.value ?? `${r.from} → ${r.to}`;
+const factRow = (may) => {
+  const base = obj({ key: nonEmpty }, may);
+  return (v) => {
+    if (!base(v))
+      return false;
+    const r = v;
+    return r.value !== undefined && r.from === undefined && r.to === undefined || r.value === undefined && r.from !== undefined && r.to !== undefined;
+  };
+};
 const CATALOG = {
   Message: { props: obj({}), plain: () => "" },
   Status: { props: obj({ tone: (v) => typeof v === "string" && ["done", "run", "wait", "ask", "fail"].includes(v) }), plain: (p) => `[${p.tone}]` },
@@ -32,15 +43,15 @@ const CATALOG = {
   Steps: { props: obj({ items: list(nonEmpty) }, { head: nonEmpty }), plain: (p) => headed(p.head, p.items.map((x, i) => `${i + 1}. ${x}`).join(`
 `)) },
   Schedule: {
-    props: obj({ rows: list(obj({ time: (v) => typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v), text: nonEmpty })) }, { head: nonEmpty }),
+    props: obj({ rows: list(obj({ time: (v) => typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v), text: singleLine })) }, { head: nonEmpty }),
     plain: (p) => headed(p.head, lines("- ", p.rows.map((r) => `${r.time} ${r.text}`)))
   },
   Facts: {
-    props: obj({ rows: list(obj({ key: nonEmpty }, { value: str, from: str, to: str })) }, { head: nonEmpty }),
+    props: obj({ rows: list(factRow({ value: str, from: str, to: str })) }, { head: nonEmpty }),
     plain: (p) => headed(p.head, lines("- ", p.rows.map((r) => `${r.key}: ${factValue(r)}`)))
   },
   Section: {
-    props: obj({ title: nonEmpty, rows: list(obj({ key: nonEmpty }, { value: str, from: str, to: str, count: str })) }),
+    props: obj({ title: nonEmpty, rows: list(factRow({ value: str, from: str, to: str, count: str })) }),
     plain: (p) => headed(p.title, lines("- ", p.rows.map((r) => `**${r.key}${r.count ? ` (${r.count})` : ""}:** ${factValue(r)}`)))
   },
   Table: {
@@ -126,7 +137,8 @@ function validateSpec(x) {
       issues.push(`${id}: bad props for ${e.type}`);
     if (e.children !== undefined && (!Array.isArray(e.children) || e.type !== "Message"))
       issues.push(`${id}: only the Message holds children`);
-    if (strings(e.props).some((t) => BAD_LINK.test(t)))
+    const linkProps = e.type === "Code" ? e.props && typeof e.props === "object" ? { lang: e.props.lang } : {} : e.props;
+    if (strings(linkProps).some((t) => BAD_LINK.test(t)))
       issues.push(`${id}: link scheme`);
   }
   const kids = s.elements[s.root]?.children ?? [];
@@ -257,13 +269,20 @@ const D_OPT = /^\s*(?:\*\*)?\s*(\d+)\)\s*(.+?)\s*(?:\*\*)?\s*$/;
 const DRAFT_REF = /\(\s*[A-Za-z0-9][A-Za-z0-9_.:-]{1,63}\)\s*$/;
 const HEAD_MARK = /^\[[^\]\n]{1,10}\]/;
 function isDraft(text) {
-  let fence = false, head = false, quoted = false;
+  let fence = 0, head = false, quoted = false;
   for (const line of text.split(`
 `)) {
-    if (/^\s*```/.test(line))
-      fence = !fence;
-    if (fence)
+    if (fence) {
+      const c = FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence)
+        fence = 0;
       continue;
+    }
+    const o = FENCE_OPEN.exec(line);
+    if (o) {
+      fence = o[1].length;
+      continue;
+    }
     const h = DECISION_HEAD.exec(line);
     if (h) {
       if (DRAFT_REF.test(h[1]))
@@ -304,6 +323,46 @@ function choiceOf(p) {
     options.push({ n: Number(o[1]), label: o[2], ...desc !== undefined ? { desc } : {} });
   }
   return options.length >= 2 ? mk("Choice", { question: h[1], ...evidence.length ? { evidence } : {}, options }) : null;
+}
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|"))
+    s = s.slice(1);
+  if (s.endsWith("|") && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(s))
+    s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  for (let i = 0;i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "`") {
+      let end = i;
+      while (s[end] === "`")
+        end++;
+      const ticks = s.slice(i, end);
+      const close = s.indexOf(ticks, end);
+      if (close >= 0) {
+        cur += s.slice(i, close + ticks.length).replace(/\\\|/g, "|");
+        i = close + ticks.length - 1;
+        continue;
+      }
+      cur += ticks;
+      i = end - 1;
+      continue;
+    }
+    if (ch === "\\" && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 function blocks(text, last, shape, meta) {
   const items = [], src = unquoteChoices(text.split(`
@@ -367,7 +426,11 @@ function blocks(text, last, shape, meta) {
     if (!table)
       return;
     const [head, ...rest] = table.head ? table.rows : [null, ...table.rows];
-    add(mk("Table", { rows: rest, ...head ? { head } : {} }));
+    if (rest.length)
+      add(mk("Table", { rows: rest, ...head ? { head } : {} }));
+    else
+      add(mk("Text", { text: table.raw.join(`
+`) }));
     table = null;
   };
   const choiceBullet = (at) => {
@@ -406,16 +469,17 @@ function blocks(text, last, shape, meta) {
       flushP();
       flushL();
       if (!table)
-        table = { rows: [], head: false };
-      if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) {
+        table = { rows: [], head: false, raw: [] };
+      table.raw.push(line);
+      if (/^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line)) {
         if (table.rows.length === 1)
           table.head = true;
       } else
-        table.rows.push(line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+        table.rows.push(splitTableRow(line));
       continue;
     }
     flushT();
-    if (meta.test(line) || /^\s*-#\s/.test(line)) {
+    if (meta.test(line) && !(list && /^\s*-\s+/.test(line)) || /^\s*-#\s/.test(line)) {
       flushP();
       flushL();
       const ev = shape && last ? ANS_EVIDENCE.exec(line.trim()) : null;
@@ -436,12 +500,8 @@ function blocks(text, last, shape, meta) {
       list.items.push({ text: m[3], sub });
     } else if (m = line.match(/^\s*>\s?(.*)/)) {
       flushL();
-      if (para.length) {
-        const q = quote;
-        quote = [];
+      if (para.length)
         flushP();
-        quote = q;
-      }
       quote.push(m[1]);
     } else if (m = line.match(/^#{1,6}\s+(.*)/)) {
       flushP();
@@ -455,6 +515,7 @@ function blocks(text, last, shape, meta) {
       flushP();
       flushL();
     } else {
+      flushQ();
       flushL();
       para.push(line);
     }
@@ -505,23 +566,73 @@ function chartOf(code) {
   const title = json.card?.title;
   return [mk("Chart", { spec, ...typeof title === "string" && title.trim() ? { title } : {} })];
 }
-const FENCE_SPLIT = /(?:^|\n)[ \t]{0,3}```([^\n`]*)\n?([\s\S]*?)(?:```[ \t]*(?=\n|$)|$)/;
+const FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
+const FENCE_TRAIL = /(?<!`)```[ \t]*\r?$/;
+function splitFences(source) {
+  const lines = source.split(`
+`), segs = [];
+  let buf = [], fence = 0, lang = "";
+  const flushText = () => {
+    if (buf.length)
+      segs.push({ kind: "text", text: buf.join(`
+`) });
+    buf = [];
+  };
+  for (const line of lines) {
+    if (fence) {
+      const c = FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence) {
+        segs.push({ kind: "fence", lang, code: buf.join(`
+`) });
+        buf = [];
+        fence = 0;
+        lang = "";
+      } else if (fence === 3 && FENCE_TRAIL.test(line)) {
+        buf.push(line.replace(FENCE_TRAIL, ""));
+        segs.push({ kind: "fence", lang, code: buf.join(`
+`) });
+        buf = [];
+        fence = 0;
+        lang = "";
+      } else
+        buf.push(line);
+      continue;
+    }
+    const o = FENCE_OPEN.exec(line);
+    if (o) {
+      flushText();
+      fence = o[1].length;
+      lang = o[2];
+      continue;
+    }
+    buf.push(line);
+  }
+  if (fence)
+    segs.push({ kind: "fence", lang, code: buf.join(`
+`) });
+  else
+    flushText();
+  return segs;
+}
 function parse(source, shape, relayed, bot) {
   const text = source.replace(REC_MARK, "$1");
   if (shape && isDraft(text))
     return null;
-  const parts = text.split(FENCE_SPLIT), out = [], meta = metaLine(bot);
-  for (let i = 0;i < parts.length; i += 3) {
-    out.push(...blocks(parts[i], i === parts.length - 1, shape, meta));
-    if (i + 2 >= parts.length)
-      break;
-    const lang = parts[i + 1], code = parts[i + 2];
+  const segs = splitFences(text), out = [], meta = metaLine(bot);
+  for (let i = 0;i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.kind === "text") {
+      out.push(...blocks(seg.text, i === segs.length - 1, shape, meta));
+      continue;
+    }
+    const { lang, code } = seg;
     if (!relayed && lang.trim() === "목록")
       out.push(rowsOf(code));
     else if (!relayed && lang.trim() === "chart" && code.trim())
       out.push(...chartOf(code));
     else
-      out.push(mk("Code", { code: code.replace(/\n$/, ""), ...!relayed && lang ? { lang } : {} }));
+      out.push(mk("Code", { code, ...!relayed && lang ? { lang } : {} }));
   }
   return out;
 }

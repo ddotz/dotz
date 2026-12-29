@@ -1,8 +1,12 @@
 const LBP = { dlg: null, blobs: [], metaCache: new Map() };
 
-function lbpCleanupBlobs() {
-  for (const u of LBP.blobs) URL.revokeObjectURL(u);
+function lbpCleanupBlobs(deferMs = 0) {
+  const old = LBP.blobs;
   LBP.blobs = [];
+  if (!old.length) return;
+  const revoke = () => { for (const u of old) URL.revokeObjectURL(u); };
+  if (deferMs > 0) setTimeout(revoke, deferMs);
+  else revoke();
 }
 
 function lbpSrcOf(item) {
@@ -29,6 +33,19 @@ function lbpThumbOf(item) {
   return item.path ? thumbUrl(item.path, item.pc) : "";
 }
 
+async function lbpBlobToPng(blob) {
+  if (!blob || blob.type === "image/png") return blob;
+  if (typeof createImageBitmap !== "function") return blob;
+  const bmp = await createImageBitmap(blob);
+  try {
+    const c = el("canvas", { width: String(bmp.width), height: String(bmp.height) });
+    c.getContext("2d").drawImage(bmp, 0, 0);
+    return await new Promise(res => c.toBlob(res, "image/png"));
+  } finally {
+    if (typeof bmp.close === "function") bmp.close();
+  }
+}
+
 async function lbpCopyImage(imgEl, item) {
   try {
     if (!navigator.clipboard || typeof ClipboardItem === "undefined") throw new Error("no-clip");
@@ -42,7 +59,9 @@ async function lbpCopyImage(imgEl, item) {
       blob = await api(fileUrl(item.path, false, item.pc), "GET", undefined, 0, false, { raw: "blob" });
     }
     if (!blob) throw new Error("no-blob");
-    await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })]);
+    const pngBlob = await lbpBlobToPng(blob);
+    if (!pngBlob) throw new Error("no-blob");
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
     toast(TX("visual.lb.copied"));
   } catch {
     toast(TX("visual.lb.copy_failed"), true);
@@ -192,7 +211,7 @@ function lightboxProOpen(items, start = 0, opts = null) {
   let infoOpen = false, z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
   const pts = new Map();
   const h = dialog({ title: items[i].name || "", body: el("div"), onclose: () => {
-    stopVid(); lbpCleanupBlobs(); img.removeAttribute("src");
+    stopVid(); lbpCleanupBlobs(5000); img.removeAttribute("src");
     if (LBP.dlg === d) LBP.dlg = null;
   } });
   const d = h.node;
@@ -208,8 +227,12 @@ function lightboxProOpen(items, start = 0, opts = null) {
   const vid = el("video", { class: "lb-vid", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", hidden: true });
   const drawer = el("aside", { class: "lbp-drawer", hidden: true });
   const strip = el("div", { class: "lbp-strip", hidden: items.length < 2 });
-  const tab = el("a", { target: "_blank", rel: "noopener" }, TX("chat.att.new_tab"));
-  const dl = el("a", {}, TX("chat.att.download"));
+  const tab = el("a", { class: "lbp-act", target: "_blank", rel: "noopener", onclick: () => {
+    const u = tab.getAttribute("href") || "";
+    const k = LBP.blobs.indexOf(u);
+    if (k >= 0) { LBP.blobs.splice(k, 1); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+  } }, TX("chat.att.new_tab"));
+  const dl = el("a", { class: "lbp-act" }, TX("chat.att.download"));
 
   const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
   const zoom = (nz, nx = 0, ny = 0) => {
@@ -223,7 +246,7 @@ function lightboxProOpen(items, start = 0, opts = null) {
   const infoBtn = el("button", { class: "lbp-act", type: "button", title: TX("visual.lb.info_hint"), "aria-label": TX("visual.lb.info"), onclick: () => { infoOpen = !infoOpen; drawer.hidden = !infoOpen; infoBtn.classList.toggle("on", infoOpen); if (infoOpen) lbpLoadMeta(items[i], img, drawer); } }, icon("info"));
   const copyBtn = el("button", { class: "lbp-act", type: "button", title: TX("visual.lb.copy_img"), "aria-label": TX("visual.lb.copy_img"), onclick: () => lbpCopyImage(img, items[i]) }, icon("copy"));
   const reviseBtn = el("button", { class: "lbp-act pri", type: "button", onclick: () => lbpRevise(items[i], () => d.close()) }, icon("pick"), el("span", { text: TX("visual.lb.revise") }));
-  const editBtn = el("button", { class: "lb-edit", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path) openFlowDirector(cur.path, cur.name, cur.pc); } });
+  const editBtn = el("button", { class: "lb-edit lbp-act", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path) openFlowDirector(cur.path, cur.name, cur.pc); } });
   const zoomOutBtn = el("button", { class: "lbp-act lbp-ic", type: "button", "aria-label": TX("visual.lb.zoom_out"), onclick: () => zoom(z - 0.5, x, y) }, icon("zoomOut"));
   const zoomInBtn = el("button", { class: "lbp-act lbp-ic", type: "button", "aria-label": TX("visual.lb.zoom_in"), onclick: () => zoom(z + 0.5, x, y) }, icon("zoomIn"));
   const zoomResetBtn = el("button", { class: "lbp-act lbp-zbtn", type: "button", title: TX("visual.lb.zoom_reset"), onclick: () => zoom(1) }, zoomLab);
@@ -258,7 +281,13 @@ function lightboxProOpen(items, start = 0, opts = null) {
     zoomOutBtn.hidden = zoomInBtn.hidden = zoomResetBtn.hidden = isVid || mode !== "single";
     tab.hidden = !src || mode !== "single";
     dl.hidden = !src || mode !== "single";
-    if (src) { tab.href = src; dl.href = f.path ? fileUrl(f.path, true, f.pc) : src; dl.download = f.name || "image"; }
+    if (src) {
+      tab.href = src;
+      dl.href = f.path ? fileUrl(f.path, true, f.pc) : src;
+      dl.download = f.chartSvg
+        ? (f.name ? (/\.svg$/i.test(f.name) ? f.name : `${f.name}.svg`) : "chart.svg")
+        : (f.name || (f.path ? f.path.split("/").pop() : "") || "image");
+    }
     if (mode !== "single" && canCompare) {
       clear(stageHost).append(lbpCompareStage(items, cmpA, cmpB, mode, splitPct, p => { splitPct = p; }, k => { cmpA = k; paint(); }, k => { cmpB = k; paint(); }));
     } else {

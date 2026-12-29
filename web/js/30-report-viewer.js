@@ -1,7 +1,8 @@
-const RPV = { path: "", name: "", pc: "", kind: "", text: "", tocOpen: false, pdfMode: "", scrollEl: null, activeSec: "" };
+const RPV = { path: "", name: "", pc: "", kind: "", text: "", tocOpen: false, pdfMode: "", scrollEl: null, activeSec: "", narrow: null, resizeHandler: null };
 
 function reportViewerReset() {
-  RPV.path = ""; RPV.name = ""; RPV.pc = ""; RPV.kind = ""; RPV.text = ""; RPV.tocOpen = false; RPV.pdfMode = ""; RPV.scrollEl = null; RPV.activeSec = "";
+  if (RPV.resizeHandler) { removeEventListener("resize", RPV.resizeHandler); RPV.resizeHandler = null; }
+  RPV.path = ""; RPV.name = ""; RPV.pc = ""; RPV.kind = ""; RPV.text = ""; RPV.tocOpen = false; RPV.pdfMode = ""; RPV.scrollEl = null; RPV.activeSec = ""; RPV.narrow = null;
 }
 
 function rvSaveSpace(btn) {
@@ -15,10 +16,35 @@ function rvSaveSpace(btn) {
 }
 
 function rvPrint() {
+  if (RPV.kind === "pdf") {
+    const frame = document.querySelector("#canvas .rv-pdf-frame");
+    if (frame && frame.contentWindow) {
+      try {
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+        return;
+      } catch (err) {
+        void err;
+      }
+    }
+    if (RPV.pdfMode === "native") {
+      window.open(fileUrl(RPV.path, false, RPV.pc), "_blank", "noopener");
+      return;
+    }
+  }
   document.body.classList.add("rv-printing");
-  const done = () => document.body.classList.remove("rv-printing");
+  let cleaned = false;
+  const mq = typeof matchMedia === "function" ? matchMedia("print") : null;
+  const onMq = ev => { if (!ev.matches) done(); };
+  const done = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove("rv-printing");
+    removeEventListener("afterprint", done);
+    if (mq && mq.removeEventListener) mq.removeEventListener("change", onMq);
+  };
   addEventListener("afterprint", done, { once: true });
-  setTimeout(done, 4000);
+  if (mq && mq.addEventListener) mq.addEventListener("change", onMq);
   window.print();
 }
 
@@ -45,6 +71,7 @@ function rvPickSection(heading, excerpt) {
 
 function rvBuildHead(pane, hasToc, onToggleToc, extraBtns = []) {
   const narrow = narrowChat();
+  RPV.narrow = narrow;
   const tocBtn = hasToc ? el("button", {
     class: `ib rv-toc-tog${RPV.tocOpen ? " on" : ""}`,
     type: "button",
@@ -113,7 +140,11 @@ function rvEnhanceMd(article, tocList) {
       im.classList.add("rv-img");
       im.addEventListener("click", () => {
         if (typeof lightboxProOpen === "function") {
-          const list = items.map(x => ({ name: x.name, path: x.src.startsWith("/api/file?path=") ? decodeURIComponent(x.src.slice(15).split("&")[0]) : "", pc: RPV.pc }));
+          const list = items.map(x => {
+            const p = x.src.startsWith("/api/file?path=") ? decodeURIComponent(x.src.slice(15).split("&")[0]) : "";
+            const base = p ? p.split("/").pop() : "";
+            return { name: base || x.name, path: p, pc: RPV.pc };
+          });
           if (list[k].path) lightboxProOpen(list, k);
         }
       });
@@ -217,11 +248,22 @@ async function reportViewerOpen(path, name, pc = "", opts = {}) {
         rvRenderPdfPages(body, path, RPV.name, pc);
       }
     };
+    const syncPdfHead = () => {
+      const old = pane.querySelector(".rv-hd");
+      const next = rvBuildHead(pane, false, null, [switchBtn].filter(Boolean));
+      if (old) old.replaceWith(next); else pane.prepend(next);
+    };
     pane.append(rvBuildHead(pane, false, null, [switchBtn].filter(Boolean)), body);
+    RPV.resizeHandler = () => {
+      if (RPV.path !== path || !pane.isConnected || pane.hidden) return;
+      if (RPV.narrow !== narrowChat()) syncPdfHead();
+    };
+    addEventListener("resize", RPV.resizeHandler);
     paintPdf();
     return;
   }
 
+  let hasEntries = true;
   const toc = el("nav", { class: "rv-toc", "aria-label": TX("visual.rv.toc") });
   const scroller = el("div", { class: "rv-scroll" }, el("div", { class: "rv-status", text: TX("common.loading") }));
   const wrap = el("div", { class: `rv-wrap${RPV.tocOpen ? " toc-on" : ""}` }, toc, scroller);
@@ -231,8 +273,18 @@ async function reportViewerOpen(path, name, pc = "", opts = {}) {
     const btn = pane.querySelector(".rv-toc-tog");
     if (btn) btn.classList.toggle("on", RPV.tocOpen);
   };
+  const syncMdHead = () => {
+    const old = pane.querySelector(".rv-hd");
+    const next = rvBuildHead(pane, hasEntries, toggleToc);
+    if (old) old.replaceWith(next); else pane.prepend(next);
+  };
   pane.append(rvBuildHead(pane, true, toggleToc), wrap);
   RPV.scrollEl = scroller;
+  RPV.resizeHandler = () => {
+    if (RPV.path !== path || !pane.isConnected || pane.hidden) return;
+    if (RPV.narrow !== narrowChat()) syncMdHead();
+  };
+  addEventListener("resize", RPV.resizeHandler);
 
   try {
     let text = typeof opts.text === "string" ? opts.text : await api(fileUrl(path, false, pc), "GET", undefined, 0, false, { raw: "text" });
@@ -246,6 +298,7 @@ async function reportViewerOpen(path, name, pc = "", opts = {}) {
     clear(scroller).append(article);
     const entries = rvEnhanceMd(article, toc);
     if (!entries.length) {
+      hasEntries = false;
       toc.hidden = true;
       wrap.classList.remove("toc-on");
       const btn = pane.querySelector(".rv-toc-tog");

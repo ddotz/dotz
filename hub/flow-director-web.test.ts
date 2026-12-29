@@ -341,7 +341,7 @@ describe("Media Director WebView", () => {
 		const v = new Bun.WebView({ width: 1280, height: 860 });
 		views.push(v);
 		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
-		await waitOn(v, `typeof flowDirectorOpen === "function" && !!document.querySelector("#timeline video.vthumb") && !!document.querySelector("#timeline .fedit")`);
+		await waitOn(v, `typeof openFlowDirector === "function" && !!document.querySelector("#timeline video.vthumb") && !!document.querySelector("#timeline .fedit")`);
 
 		const inlineState = await get<{ hasVideo: boolean; videoSrc: string; editCount: number; overflow: boolean }>(v, `
 			const vid = document.querySelector("#timeline video.vthumb");
@@ -472,7 +472,7 @@ describe("Media Director WebView", () => {
 		const v = new Bun.WebView({ width: 390, height: 844 });
 		views.push(v);
 		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
-		await waitOn(v, `typeof flowDirectorOpen === "function" && !!document.querySelector("#timeline video.vthumb")`);
+		await waitOn(v, `typeof openFlowDirector === "function" && !!document.querySelector("#timeline video.vthumb")`);
 
 		const beforeOpen = await get<{ overflow: boolean; hasVideo: boolean }>(v, `
 			return {
@@ -501,9 +501,9 @@ describe("Media Director WebView", () => {
 		const v = new Bun.WebView({ width: 1280, height: 860 });
 		views.push(v);
 		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
-		await waitOn(v, `typeof flowDirectorOpen === "function"`);
+		await waitOn(v, `typeof openFlowDirector === "function"`);
 
-		await v.evaluate(`(flowDirectorOpen(${JSON.stringify(OBJ_IMG)}, "scene-objects.png"), 0)`);
+		await v.evaluate(`(openFlowDirector(${JSON.stringify(OBJ_IMG)}, "scene-objects.png"), 0)`);
 		await waitOn(v, `!document.querySelector("#canvas").hidden && document.querySelectorAll("#canvas .fd-obj").length === 3 && document.querySelector('#canvas .fd-mode[data-mode="object"].on') && document.querySelector("#canvas .fd-svg").getBoundingClientRect().width > 50`);
 
 		const initial = await get<{ modes: string[]; activeMode: string; objs: string[]; hitTop: string; obarInStage: boolean; obarInBar: boolean; barH: number; overflow: boolean }>(v, `
@@ -679,8 +679,8 @@ describe("Media Director WebView", () => {
 		const vm = new Bun.WebView({ width: 390, height: 844 });
 		views.push(vm);
 		await vm.navigate(`http://127.0.0.1:${server.port}/#chat`);
-		await waitOn(vm, `typeof flowDirectorOpen === "function"`);
-		await vm.evaluate(`(flowDirectorOpen(${JSON.stringify(OBJ_IMG)}, "scene-objects.png"), 0)`);
+		await waitOn(vm, `typeof openFlowDirector === "function"`);
+		await vm.evaluate(`(openFlowDirector(${JSON.stringify(OBJ_IMG)}, "scene-objects.png"), 0)`);
 		await waitOn(vm, `!document.querySelector("#canvas").hidden && document.querySelectorAll("#canvas .fd-obj").length === 3`);
 		await vm.evaluate(`(() => {
 			const obj = document.querySelector('#canvas .fd-obj[data-obj="Teapot"]');
@@ -705,9 +705,9 @@ describe("Media Director WebView", () => {
 		const v = new Bun.WebView({ width: 1280, height: 860 });
 		views.push(v);
 		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
-		await waitOn(v, `typeof flowDirectorOpen === "function"`);
+		await waitOn(v, `typeof openFlowDirector === "function"`);
 
-		await v.evaluate(`(flowDirectorOpen(${JSON.stringify(DELIV_CLEAN_IMG)}, "flow-watermark-cleaner-v1-image.png"), 0)`);
+		await v.evaluate(`(openFlowDirector(${JSON.stringify(DELIV_CLEAN_IMG)}, "flow-watermark-cleaner-v1-image.png"), 0)`);
 		await waitOn(v, `!document.querySelector("#canvas").hidden && document.querySelectorAll("#canvas .fd-obj").length === 2 && !!document.querySelector('#canvas .fd-mode[data-mode="object"].on') && !!document.querySelector('#canvas .fd-ver[data-asset="asset-deliv-v1"].on')`);
 
 		const state = await get<{ modes: string[]; activeMode: string; objs: string[]; activeVer: string; imgSrc: string }>(v, `
@@ -733,9 +733,9 @@ describe("Media Director WebView", () => {
 		const v = new Bun.WebView({ width: 1280, height: 860 });
 		views.push(v);
 		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
-		await waitOn(v, `typeof flowDirectorOpen === "function"`);
+		await waitOn(v, `typeof openFlowDirector === "function"`);
 
-		await v.evaluate(`(flowDirectorOpen(${JSON.stringify(DUP_IMG)}, "comic-4panel.png"), 0)`);
+		await v.evaluate(`(openFlowDirector(${JSON.stringify(DUP_IMG)}, "comic-4panel.png"), 0)`);
 		await waitOn(v, `!document.querySelector("#canvas").hidden && document.querySelectorAll("#canvas .fd-obj").length === 5 && !!document.querySelector('#canvas .fd-mode[data-mode="object"].on') && document.querySelector("#canvas .fd-svg").getBoundingClientRect().width > 50`);
 
 		const dog1Id = "2:80,80,380,420";
@@ -905,9 +905,9 @@ describe("Media Director WebView", () => {
 			const v = new Bun.WebView({ width: vp.width, height: vp.height });
 			views.push(v);
 			await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
-			await waitOn(v, `typeof flowDirectorOpen === "function"`);
+			await waitOn(v, `typeof openFlowDirector === "function"`);
 			for (const c of cases) {
-				await v.evaluate(`(pkClear(), flowDirectorOpen(${JSON.stringify(c.path)}, ${JSON.stringify(`${c.label}.png`)}), 0)`);
+				await v.evaluate(`(pkClear(), openFlowDirector(${JSON.stringify(c.path)}, ${JSON.stringify(`${c.label}.png`)}), 0)`);
 				await waitOn(v, `(() => { const img = document.querySelector("#canvas .fd-img"); const svg = document.querySelector("#canvas .fd-svg"); return !!img && img.complete && img.naturalWidth === ${c.w} && !!svg && svg.getBoundingClientRect().width > 50; })()`);
 
 				const res = await get<{
@@ -1009,7 +1009,7 @@ describe("Media Director WebView", () => {
 				expect(Math.abs(res.lassoBbox[2]! - 750)).toBeLessThanOrEqual(3);
 				expect(Math.abs(res.lassoBbox[3]! - 750)).toBeLessThanOrEqual(3);
 			}
-			await v.evaluate(`(pkClear(), flowDirectorOpen(${JSON.stringify(A4_IMG)}, "a4-resize.png"), 0)`);
+			await v.evaluate(`(pkClear(), openFlowDirector(${JSON.stringify(A4_IMG)}, "a4-resize.png"), 0)`);
 			await waitOn(v, `(() => { const img = document.querySelector("#canvas .fd-img"); return !!img && img.complete && img.naturalWidth === 1240; })()`);
 			await v.evaluate(`(() => { const s = document.querySelector("#canvas .fd-stage"); s.style.flex = "none"; s.style.height = "320px"; return 1; })()`);
 			await waitOn(v, `(() => { const m = document.querySelector("#canvas .fd-media"); const r = m && m.getBoundingClientRect(); return !!r && r.height > 100 && r.height <= 306 && Math.abs(r.width / r.height - 1240 / 1754) < 0.01; })()`);

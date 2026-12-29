@@ -312,7 +312,11 @@ export function snapshotResults(files: string[]): void {
 
 // Shown in the browser (images, pdf, text); every other type is offered as a download.
 const INLINE = /\.(png|jpe?g|gif|webp|avif|heic|svg|mp4|webm|mov|m4v|pdf|md|markdown|txt|log|json|jsonl|ya?ml|toml|csv|tsv|ts|tsx|js|jsx|mjs|py|rs|go|sh|css|html?|xml|diff|patch)$/i;
-const TEXTISH = /\.(md|txt|log|json|jsonl|ya?ml|toml|csv|tsv|ts|tsx|js|jsx|mjs|py|rs|go|sh|css|html?|xml|svg|diff|patch)$/i;
+const TEXTISH = /\.(md|markdown|txt|log|json|jsonl|ya?ml|toml|csv|tsv|ts|tsx|js|jsx|mjs|py|rs|go|sh|css|html?|xml|svg|diff|patch)$/i;
+
+function encodeRfc5987(s: string): string {
+	return encodeURIComponent(s).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
 
 // GET /api/file?path=...&download=1 (or dl=1). Inline for preview unless asked to download; Range for media and big files. The CSP sandbox keeps an
 // HTML or SVG file opened directly from running script on the gateway's origin.
@@ -324,7 +328,7 @@ export function serveFile(path: string, req: Request, dl = false): Response {
 	const name = basename(path);
 	const headers: Record<string, string> = {
 		"Content-Type": type,
-		"Content-Disposition": `${dl || !INLINE.test(path) ? "attachment" : "inline"}; filename="${name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+		"Content-Disposition": `${dl || !INLINE.test(path) ? "attachment" : "inline"}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeRfc5987(name)}`,
 		"Accept-Ranges": "bytes",
 		"X-Content-Type-Options": "nosniff",
 		"Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",

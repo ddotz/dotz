@@ -59,4 +59,19 @@ describe("inlineTokens", () => {
 		expect(replaceFileLinks(sample, t => `\`${t}\``)).toBe("체크리스트는 `analysis_report.md`와 `file(수정).xlsx`, `hub.ts:18-30`에 있어요.");
 		expect(replaceFileLinks("`[x](file:///a)` keeps literal", t => `\`${t}\``)).toBe("`[x](file:///a)` keeps literal");
 	});
+	test("balanced parentheses stay intact inside markdown links and bare autolinks", () => {
+		expect(inlineTokens("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))")).toEqual([
+			{ t: "link", text: "Foo", href: "https://en.wikipedia.org/wiki/Foo_(bar)" },
+		]);
+		expect(inlineTokens("see https://en.wikipedia.org/wiki/Foo_(bar).")).toEqual([
+			{ t: "text", text: "see " },
+			{ t: "link", text: "https://en.wikipedia.org/wiki/Foo_(bar)", href: "https://en.wikipedia.org/wiki/Foo_(bar)" },
+			{ t: "text", text: "." },
+		]);
+		expect(inlineTokens("(https://en.wikipedia.org/wiki/Foo_(bar))")).toEqual([
+			{ t: "text", text: "(" },
+			{ t: "link", text: "https://en.wikipedia.org/wiki/Foo_(bar)", href: "https://en.wikipedia.org/wiki/Foo_(bar)" },
+			{ t: "text", text: ")" },
+		]);
+	});
 });

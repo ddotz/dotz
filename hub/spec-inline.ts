@@ -28,7 +28,7 @@ const INLINE = new RegExp(
 	[
 		"`(?<code>[^`\\n]+)`",
 		FILE_LINK,
-		"\\[(?<label>[^\\]\\n]+)\\]\\((?<href>https?://[^\\s)<>]+)\\)",
+		"\\[(?<label>[^\\]\\n]+)\\]\\((?<href>https?://(?:[^\\s()<>]|\\([^\\s()<>]*\\))+)\\)",
 		"\\*\\*(?=\\S)(?<b>.+?)(?<=\\S)\\*\\*",
 		STRIKE,
 		"\\*(?=[^\\s*])(?<i>.+?)(?<=[^\\s*])\\*",
@@ -36,7 +36,26 @@ const INLINE = new RegExp(
 	].join("|"),
 	"gi",
 );
-const TRAIL = /[.,;:!?)\]'"]+$/;
+
+function trimUrl(url: string): string {
+	let s = url;
+	while (s.length) {
+		const last = s.at(-1)!;
+		if (/[.,;:!?'"]/.test(last)) {
+			s = s.slice(0, -1);
+		} else if (last === ")" || last === "]") {
+			const open = last === ")" ? "(" : "[";
+			let bal = 0;
+			for (const ch of s) {
+				if (ch === open) bal++;
+				else if (ch === last) bal--;
+			}
+			if (bal < 0) s = s.slice(0, -1);
+			else break;
+		} else break;
+	}
+	return s;
+}
 
 /** The string as tokens, in order, adjacent text joined. A link needs a parseable http(s) url; a bare url loses the punctuation that closes a sentence. */
 export function inlineTokens(s: string): Inline[] {
@@ -58,7 +77,7 @@ export function inlineTokens(s: string): Inline[] {
 		else if (g.s !== undefined) token = { t: "s", text: g.s };
 		else if (g.i !== undefined) token = { t: "i", text: g.i };
 		else if (g.url !== undefined) {
-			const href = g.url.replace(TRAIL, "");
+			const href = trimUrl(g.url);
 			if (URL.canParse(href)) {
 				raw = href;
 				token = { t: "link", text: href, href };

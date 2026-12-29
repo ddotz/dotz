@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
 import type { MessageSpec } from "./message-spec.ts";
 import { specOf } from "./message-spec-of.ts";
-import { telegramParts } from "./spec-telegram.ts";
-import { parseTone, TONE_EMOJI, toneText } from "./tone.ts";
-import { type Adapter, type AdapterStatus, type DeliverResult, type MessengerCtx, type OutMsg, type Settings, type SettingsPut, SettingsError, type TestResult } from "./messenger.ts";
+import { type TelegramPart, telegramParts, telegramTextParts } from "./spec-telegram.ts";
+import { parkedTone, parseTone, TONE_EMOJI } from "./tone.ts";
+import { type Adapter, type AdapterStatus, cleanMessengerText, type DeliverResult, isFinalMsg, type MessengerCtx, type OutMsg, type Settings, type SettingsPut, SettingsError, type TestResult } from "./messenger.ts";
 
 // Telegram as a built-in messenger, over the Bot API: long polling with getUpdates (a 5 s timer, offset kept in the config) for the owner's
 // messages, sendMessage for ours. The bot token lives in <DATA_DIR>/messengers/telegram.json (0600); it is part of the API URL, so every error
@@ -77,6 +77,13 @@ const scrub = (e: unknown, token = ""): string => {
 };
 
 const targetOf = (c: TelegramChat): string | undefined => (c.kind === "main" ? "main" : c.kind === "project" ? c.project : c.kind);
+
+const TELEGRAM_MAX_MSG_ID = 0x7fffffff;
+const telegramReplyId = (replyTo?: string): number | undefined => {
+	if (!replyTo || !/^\d+$/.test(replyTo)) return undefined;
+	const n = Number(replyTo);
+	return Number.isSafeInteger(n) && n >= 1 && n <= TELEGRAM_MAX_MSG_ID ? n : undefined;
+};
 
 type Reply = { ok: boolean; status: number; error?: string; result?: any };
 
@@ -154,12 +161,22 @@ export function createTelegramAdapter(dataDir: string = DATA_DIR, opts: { fetch?
 	}
 
 	/** A spec answer as HTML messages, the keyboard on the last and the reply on the first. A 400 means Telegram could not parse the markup: that part goes again as plain text, once. */
-	async function sendParts(token: string, chatId: string, parts: { html: string; plain: string }[], msg: OutMsg): Promise<string[]> {
+	async function sendParts(token: string, chatId: string, parts: (TelegramPart & { parseHtml: boolean })[], msg: OutMsg): Promise<string[]> {
 		const ids: string[] = [];
 		for (const [i, part] of parts.entries()) {
-			const extra = { ...(i === parts.length - 1 && msg.link ? { reply_markup: { inline_keyboard: [[{ text: "웹에서 보기", url: msg.link }]] } } : {}), ...(i === 0 && msg.replyTo ? { reply_to_message_id: Number(msg.replyTo) || undefined } : {}) };
-			let r = await call(token, "sendMessage", { chat_id: chatId, text: part.html, parse_mode: "HTML", ...extra });
-			if (!r.ok && r.status === 400) r = await call(token, "sendMessage", { chat_id: chatId, text: part.plain, ...extra });
+			const markup = i === parts.length - 1 && msg.link ? { reply_markup: { inline_keyboard: [[{ text: "웹에서 보기", url: msg.link }]] } } : {};
+			const replyId = i === 0 ? telegramReplyId(msg.replyTo) : undefined;
+			const reply = replyId !== undefined ? { reply_to_message_id: replyId } : {};
+			let r = await call(token, "sendMessage", {
+				chat_id: chatId,
+				text: part.parseHtml ? part.html : part.plain,
+				...(part.parseHtml ? { parse_mode: "HTML" } : {}),
+				...markup,
+				...reply,
+			});
+			if (!r.ok && r.status === 400 && (part.parseHtml || replyId !== undefined)) {
+				r = await call(token, "sendMessage", { chat_id: chatId, text: part.plain, ...markup });
+			}
 			if (!r.ok) throw new Error(`${chatId}: ${replyError(r)}`);
 			if (r.result?.message_id !== undefined) ids.push(String(r.result.message_id));
 		}
@@ -167,28 +184,29 @@ export function createTelegramAdapter(dataDir: string = DATA_DIR, opts: { fetch?
 	}
 
 	async function deliver(msg: OutMsg): Promise<DeliverResult> {
+		if (msg.updateKey && !isFinalMsg(msg)) return { delivered: false, reason: "edit" };
+		if (msg.gatewayNote) return { delivered: false, reason: "internal" };
 		const s = cfg();
 		if (!s.token) return { delivered: false, reason: "no token" };
 		let dests = s.chats.filter(c => c.kind === msg.kind && (msg.kind !== "project" || c.project === msg.target));
 		// A project with no chat of its own talks in the main chat.
 		if (!dests.length && msg.kind === "project") dests = s.chats.filter(c => c.kind === "main");
 		if (!dests.length) return { delivered: false, reason: "no chat" };
-		const text = toneText(msg.text);
+		const cleaned = cleanMessengerText(msg.text);
+		if (!cleaned) return { delivered: false, reason: "internal" };
+		const { tone, text: body } = parseTone(cleaned);
+		if (parkedTone(tone) && !msg.options?.length) return { delivered: false, reason: "internal" };
+		const trimmed = body.trim();
+		const text = tone ? `${TONE_EMOJI[tone]} ${trimmed}`.trimEnd() : trimmed;
 		if (!text) return { delivered: false, reason: "internal" };
-		const { tone, text: body } = parseTone(msg.text);
-		const spec = (opts.spec ?? specOf)(body.trim());
-		const parts = spec ? telegramParts(spec, tone ? { emoji: TONE_EMOJI[tone] } : {}) : [];
+		const spec = (opts.spec ?? specOf)(trimmed);
+		const parts = spec ? telegramParts(spec, tone ? { emoji: TONE_EMOJI[tone] } : {}).map(p => ({ ...p, parseHtml: true })) : telegramTextParts(text);
+		if (!parts.length) return { delivered: false, reason: "internal" };
 		const ids: string[] = [];
 		let failed: unknown;
 		for (const chat of dests) {
 			try {
-				if (parts.length) {
-					ids.push(...(await sendParts(s.token, chat.id, parts, msg)));
-					continue;
-				}
-				const r = await call(s.token, "sendMessage", { chat_id: chat.id, text, ...(msg.link ? { reply_markup: { inline_keyboard: [[{ text: "웹에서 보기", url: msg.link }]] } } : {}), ...(msg.replyTo ? { reply_to_message_id: Number(msg.replyTo) || undefined } : {}) });
-				if (!r.ok) throw new Error(`${chat.id}: ${replyError(r)}`);
-				if (r.result?.message_id !== undefined) ids.push(String(r.result.message_id));
+				ids.push(...(await sendParts(s.token, chat.id, parts, msg)));
 			} catch (e) {
 				failed ??= e;
 			}
@@ -220,13 +238,13 @@ export function createTelegramAdapter(dataDir: string = DATA_DIR, opts: { fetch?
 		const s = cfg();
 		const next: TelegramConfig = { enabled: s.enabled, token: s.token, chats: s.chats.map(c => ({ ...c })), allow: [...s.allow], ...(s.cursor ? { cursor: s.cursor } : {}) };
 		if (body.enabled !== undefined) {
-			if (typeof body.enabled !== "boolean") throw new SettingsError("enabled must be true or false");
+			if (typeof body.enabled !== "boolean") throw new SettingsError("사용 여부는 참 또는 거짓이어야 해요");
 			next.enabled = body.enabled;
 		}
 		const v = body.values ?? {};
 		const unknown = Object.keys(v).find(k => !(VALUE_KEYS as readonly string[]).includes(k));
-		if (unknown) throw new SettingsError(`unknown value ${unknown}`);
-		for (const k of VALUE_KEYS) if (v[k] !== undefined && typeof v[k] !== "string") throw new SettingsError(`${k} must be a string`);
+		if (unknown) throw new SettingsError(`알 수 없는 항목이에요: ${unknown}`);
+		for (const k of VALUE_KEYS) if (v[k] !== undefined && typeof v[k] !== "string") throw new SettingsError(`${k} 값은 문자열이어야 해요`);
 		if (typeof v.token === "string") {
 			const token = v.token.trim();
 			if (token && !/^\d{5,}:[A-Za-z0-9_-]{10,}$/.test(token)) throw new SettingsError("봇 토큰은 123456:ABC… 처럼 생겼어요");
@@ -245,7 +263,7 @@ export function createTelegramAdapter(dataDir: string = DATA_DIR, opts: { fetch?
 		setChat("alert", v.alert);
 		setChat("worklog", v.worklog);
 		if (body.allow !== undefined) {
-			if (!Array.isArray(body.allow) || body.allow.some(x => typeof x !== "string")) throw new SettingsError("allow must be a list of strings");
+			if (!Array.isArray(body.allow) || body.allow.some(x => typeof x !== "string")) throw new SettingsError("허용 목록은 문자열 배열이어야 해요");
 			next.allow = [...new Set(strings(body.allow))];
 		}
 		saveTelegramConfig(next, dataDir);

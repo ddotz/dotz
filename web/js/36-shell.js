@@ -250,7 +250,7 @@ async function openShell({ command } = {}) {
     if (ev.type !== "keydown") return true;
     const k = ev.key.toLowerCase();
     if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && !ev.altKey && k === "c" && t.hasSelection()) {
-      copyText(t.getSelection());
+      copyText(t.getSelection()).then(ok => { if (!ok) toast(TX("chat.att.copy_failed"), true); });
       return false;
     }
     if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && k === "k") {

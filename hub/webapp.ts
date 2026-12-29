@@ -32,6 +32,7 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	spaces: { js: ["30-spaces.js", "30-spaces-side.js", "30-spaces-share.js"], css: ["27-spaces.css"] },
 	network: { js: ["30-network.js", "30-network-views.js"], css: ["28-network.css"] },
 	visual: { js: ["30-lightbox-pro.js", "30-report-viewer.js", "30-deck-viewer.js"], css: ["27-visual.css"] },
+	"flow-director": { js: ["30-flow-director-obj.js", "30-flow-director.js"], css: ["20-flow-director.css"] },
 	orders: { js: ["30-order-card.js"], css: ["27-order-card.css"] },
 	models: { js: ["22-settings.js"], css: [] },
 };

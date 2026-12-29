@@ -15,7 +15,7 @@ export function openChoices(target: string, max = 3): ListedChoice[] {
 		.filter(i => isOpenDecision(i) && hasChoice(i) && !i.decision!.draft && i.decision!.to === target && !laterOn(i.decision))
 		.sort((a, b) => b.updated.localeCompare(a.updated))
 		.slice(0, max)
-		.map(i => ({ id: i.id, title: i.title.slice(0, TITLE_MAX), updated: i.updated }));
+		.map(i => ({ id: i.id, title: i.title.slice(0, TITLE_MAX).replace(/[\uD800-\uDBFF]$/, ""), updated: i.updated }));
 }
 /** Of `listed`, the questions still open and untouched since: nothing answered, resolved, ignored or asked them again. */
 export const untouchedChoices = (listed: readonly ListedChoice[]): ListedChoice[] => listed.filter(q => items.some(i => i.id === q.id && i.updated === q.updated && isOpenDecision(i)));

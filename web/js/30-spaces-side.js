@@ -24,9 +24,91 @@ function spPrintHref(id) {
   return `/spaces/${enc(id)}/?theme=light&print=1`;
 }
 
+let spPrintCleanup = null;
+
 function spOpenPrint(id) {
   if (!id) return;
-  window.open(spPrintHref(id), "_blank", "noopener");
+  if (spPrintCleanup) { spPrintCleanup(); spPrintCleanup = null; }
+  const detailPromise = api(`/api/spaces/${enc(id)}`).then(
+    detail => ({ detail, error: null }),
+    err => ({ detail: null, error: err }),
+  );
+  const frame = el("iframe", {
+    class: "sp-print-frame",
+    sandbox: "allow-scripts allow-forms allow-modals",
+    referrerpolicy: "no-referrer",
+    src: spPrintHref(id),
+    title: id,
+    "aria-hidden": "true",
+    style: "position:fixed;left:-9999px;top:0;width:1024px;height:768px;border:0;pointer-events:none",
+  });
+  let closed = false;
+  let timer = 0;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearTimeout(timer);
+    removeEventListener("message", onMsg);
+    frame.remove();
+    if (spPrintCleanup === cleanup) spPrintCleanup = null;
+  };
+  const onMsg = ev => {
+    if (closed || !frame.isConnected || ev.source !== frame.contentWindow) return;
+    const d = ev.data;
+    if (!d || typeof d !== "object" || d.source !== "dotz-space" || d.id !== id) return;
+    if (d.kind === "ready") {
+      spPostFrame(frame, { source: "dotz-space", id, kind: "theme", theme: "light" });
+      detailPromise.then(({ detail }) => {
+        if (closed) return;
+        if (detail && detail.state) spPushState(detail.state, frame, id);
+      });
+      return;
+    }
+    if (d.kind === "get-state") {
+      detailPromise.then(({ detail }) => {
+        if (closed) return;
+        if (detail && detail.state) {
+          spReplyFrame(id, d.reqId, { ok: true, state: detail.state }, frame);
+          return;
+        }
+        api(`/api/spaces/${enc(id)}/state`)
+          .then(r => { if (!closed) spReplyFrame(id, d.reqId, { ok: true, state: r.state }, frame); })
+          .catch(e => { if (!closed) spReplyFrame(id, d.reqId, { ok: false, error: (e && e.message) || "" }, frame); });
+      });
+      return;
+    }
+    if (d.kind === "render-chart") {
+      spHandleRenderChart(id, d.reqId, d, frame);
+      return;
+    }
+    if (d.kind === "load-image") {
+      detailPromise.then(({ detail }) => {
+        if (closed) return;
+        const access = spSpaceAccess(detail);
+        if (access.remoteAuthored) {
+          const url = spResolveImageUrl(id, d || {});
+          const assetPrefix = `/api/spaces/${enc(id)}/assets/`;
+          if (!url || !url.startsWith(assetPrefix)) {
+            spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame);
+            return;
+          }
+        }
+        spHandleLoadImage(id, d.reqId, d, frame);
+      });
+      return;
+    }
+    if (d.kind === "print-done") {
+      setTimeout(cleanup, 300);
+      return;
+    }
+    if (d.reqId) {
+      spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame);
+    }
+  };
+  addEventListener("message", onMsg);
+  timer = setTimeout(cleanup, 60000);
+  spPrintCleanup = cleanup;
+  document.body.append(frame);
 }
 
 function spFrameSrc(meta, nonce, opts) {
@@ -413,13 +495,33 @@ function spBridgeMessage(ev, ctx) {
     if (d.reqId) spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
     return;
   }
-  if (d.kind === "load-image" || d.kind === "fetch-data" || d.kind === "open-url" || d.kind === "render-chart" || d.kind === "print" || d.kind === "download-file") {
+  if (d.kind === "print") {
+    spOpenPrint(id);
+    if (d.reqId) spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame);
+    return;
+  }
+  if (d.kind === "copy-text") {
+    const text = String(d.text || "").slice(0, 8192);
+    if (!text) {
+      if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("chat.att.copy_failed") }, frame);
+      return;
+    }
+    Promise.resolve(typeof copyText === "function" ? copyText(text) : false).then(
+      ok => {
+        if (d.reqId) spReplyFrame(id, d.reqId, ok ? { ok: true, result: { ok: true } } : { ok: false, error: TX("chat.att.copy_failed") }, frame);
+      },
+      err => {
+        if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: (err && err.message) || TX("chat.att.copy_failed") }, frame);
+      },
+    );
+    return;
+  }
+  if (d.kind === "load-image" || d.kind === "fetch-data" || d.kind === "open-url" || d.kind === "render-chart" || d.kind === "download-file") {
     if (access.untrusted) { if (d.reqId) spReplyFrame(id, d.reqId, { ok: false, error: TX("spaces.readonly_error") }, frame); return; }
     if (d.kind === "load-image") return spHandleLoadImage(id, d.reqId, d, frame);
     if (d.kind === "fetch-data") return void api(`/api/spaces/${enc(id)}/fetch`, "POST", { url: String(d.url || ""), accept: d.accept, timeoutMs: d.timeoutMs }).then(r => spReplyFrame(id, d.reqId, { ok: true, result: r }, frame), e => spReplyFrame(id, d.reqId, { ok: false, error: (e && e.message) || TX("spaces.sync_failed") }, frame));
     if (d.kind === "open-url") { const u = String(d.url || "").trim(); if (/^https?:\/\//i.test(u)) window.open(u, "_blank", "noopener,noreferrer"); return spReplyFrame(id, d.reqId, { ok: /^https?:\/\//i.test(u) }, frame); }
     if (d.kind === "render-chart") return spHandleRenderChart(id, d.reqId, d, frame);
-    if (d.kind === "print") { spOpenPrint(id); return spReplyFrame(id, d.reqId, { ok: true, result: { ok: true } }, frame); }
     const ok = spTriggerDownload(d.path);
     if (d.reqId) spReplyFrame(id, d.reqId, ok ? { ok: true, result: { ok: true } } : { ok: false, error: TX("chat.att.cant_open") }, frame);
   }
@@ -474,7 +576,7 @@ function spSideHeader(meta, state, detail) {
     el(
       "div",
       { class: "sp-side-acts" },
-      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("download")),
+      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("print")),
       el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.fullscreen"), title: TX("spaces.side.fullscreen"), onclick: () => { const curId = meta.id; spaceSideClose(); go("space", curId); } }, icon("open")),
       narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.close"), title: TX("common.close"), onclick: spaceSideClose }, icon("close")),
     ),

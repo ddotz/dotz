@@ -402,7 +402,7 @@ function hubHeadNode(tone, badgeText, entry, nav) {
   return el("div", { class: "hub-head" },
     el("div", { class: "hub-head-tx" },
       el("div", { class: "hub-head-top" },
-        el("span", { class: `hub-badge ${tone}` }, el("span", { class: `hub-dot ${tone}`, "aria-hidden": "true" }), badgeText),
+        el("span", { class: tone ? `hub-badge ${tone}` : "hub-badge" }, el("span", { class: tone ? `hub-dot ${tone}` : "hub-dot", "aria-hidden": "true" }), badgeText),
         el("span", { class: "hub-head-end" }, mobNav, el("span", { class: "hub-head-time", text: hubTimeText(entry.at) }))),
       el("h2", { class: "hub-title", text: entry.title }),
       entry.meta ? el("div", { class: "hub-meta", text: entry.meta }) : null),
@@ -706,7 +706,7 @@ function hubDetailQuestion(entry, idx, total, nav) {
 }
 
 function hubDetailAlert(entry, idx, total, nav) {
-  const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri", busy = HUB.busyId === entry.id;
+  const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "", busy = HUB.busyId === entry.id;
   const hasLedger = !!(entry.notice && typeof ledgerHasItems === "function" && ledgerHasItems(entry.notice.ledger)), hasOrder = !!(entry.notice && typeof orderHasCard === "function" && orderHasCard(entry.notice.order)), bodyNodes = hasLedger || hasOrder ? [] : hubBodyNodes(entry.body, entry.notice, entry.id);
   const markRead = () => (ntNeeds(entry.notice) ? hubRunBusy(entry.id, async () => { if (await ntIgnore(entry.notice)) hubAdvance(entry.id, TX("home.hub.toast_read")); }) : (ntRead(entry.notice), hubAdvance(entry.id, TX("home.hub.toast_read"))));
   const cardEl = hasLedger ? ledgerCardNode(entry.notice.ledger, { notice: entry.notice, inHub: true, onAllDone: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("notice.ledger.all_done")); } }) : hasOrder ? orderCardNode(entry.notice.order, { notice: entry.notice, inHub: true }) : null;

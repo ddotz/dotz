@@ -115,7 +115,11 @@ button.cchip.mr-draft .ic { width: 14px; height: 14px; stroke-width: 2; }
 .chips::-webkit-scrollbar { display: none; }
 /* chips are small boxes; a filter row is a segmented track (16-result-card.css), a screen tab an underline (20-mailboxes.css) */
 .chip { display: inline-flex; align-items: center; gap: var(--sp-15); flex: none; height: var(--chip-h); padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: 13px; font-weight: 500; max-width: 100%; }
-@media (hover: hover) { .chip:hover { background: var(--hover); color: var(--fg); } }
+:where(dialog.dlg, .list) .chip { background: var(--layer); }
+@media (hover: hover) {
+  .chip:hover { background: var(--hover); color: var(--fg); }
+  :where([data-theme="dark"] dialog.dlg, [data-theme="dark"] .list) .chip:not(.on):hover { background: var(--active); }
+}
 .chip.on { background: var(--fg); color: var(--bg); }
 /* 두 값 설정 (rowToggle): the current value in one segment-shaped cell on the row's card; the small mark says a tap swaps it */
 .chip.tgl { border-radius: var(--r-seg); background: var(--layer); color: var(--fg); font-weight: 500; }

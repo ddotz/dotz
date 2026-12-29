@@ -65,8 +65,10 @@ const WPH_COPY = [".sup", ".note", ".empty", ".hc-none", ".bell-none", ".dr-none
 // ellipsize their text (an inline-block there would hide whole phrases instead of trimming the last line)
 const WPH_SKIP = ["pre", "code", "kbd", "samp", "textarea", "input", "select", "svg", "a", "[contenteditable]", ".btn", ".chip", ".tag", ".mb", ".mb-txt", ".tv-body",
   ".clamp", "[class*='clamp']", ".ntf .bd2", ".ml-snip", ".qt", ".lg-q", ".lb", ".pj-sc .tx", ".hm-n .s", ".hm-sh .s", ".wh", ".rq-orig", ".md", ".ds-t", ".dc-q", ".dc-ds",
+  ".ds-ds", ".ds-lb", ".dc-lb", ".rq-body", ".net-msg-body", ".hub-draft-body", ".hub-linked-body", ".hub-orig-body", ".crv-body", ".crv-m-body", ".crv-note",
+  ".ord-body", ".ord-step-body", ".ord-owner-note", ".dk-body", ".dk-ol-body", ".ms-body", ".tq-body",
   ".mr-sum", ".dr-ob", ".kk-lp-t", ".kk-lp-d", ".fr-sum", ".rc-title", ".mt-head .sup", ".ended .sup", ".sh-t .sup", ".rq-text", ".dc-dr-b", ".dr-body", ".tq-tx", ".ra-other-tx",
-  ".dr-sub", ".dc-dr-v", ".wph", "#tl", "style", "script", ".xterm", ".sh-term"].join(", ");
+  ".dr-sub", ".dc-dr-v", ".wph", ".timeline", ".pane-chat", "#mon-tl", ".composer", "style", "script", ".xterm", ".sh-term"].join(", ");
 
 function phraseFrag(tree) {
   const box = (into, text) => { const b = document.createElement("span"); b.className = "wph"; if (text) b.append(text); into.append(b); return b; };
@@ -104,7 +106,7 @@ function phraseText(t) {
 }
 
 const WPH_PRUNE = new Set(["PRE", "CODE", "TEXTAREA", "INPUT", "SELECT", "SCRIPT", "STYLE", "svg", "A"]);
-const WPH_SKIP_EL = n => n.id === "composer" || n.id === "hints" || n.classList.contains("ta-hl") || n.classList.contains("ta-tok");
+const WPH_SKIP_EL = n => n.id === "composer" || n.id === "hints" || n.id === "mon-tl" || n.classList.contains("composer") || n.classList.contains("timeline") || n.classList.contains("pane-chat") || n.classList.contains("ta-hl") || n.classList.contains("ta-tok");
 function phraseIn(n) {
   if (n.nodeType === 3) { if (n.isConnected) phraseText(n); return; }
   if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || WPH_SKIP_EL(n) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
@@ -118,7 +120,7 @@ function phraseIn(n) {
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
   new MutationObserver(muts => {
     for (const m of muts) {
-      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, .composer, #hints, .timeline, .pane-chat, #mon-tl")) continue;
       for (const n of m.addedNodes) phraseIn(n);
     }
   }).observe(document.body, { childList: true, subtree: true });

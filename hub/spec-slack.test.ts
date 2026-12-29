@@ -51,4 +51,29 @@ describe("slackBlocks", () => {
 		const texts = Array.from({ length: 60 }, (_, i): SpecElement => ({ type: "Facts", props: { rows: [{ key: `k${i}`, value: "v" }, ...Array.from({ length: 10 }, (_, j) => ({ key: `x${j}`, value: "y" }))] } }));
 		expect(slackBlocks(spec(...texts))!.length).toBeLessThanOrEqual(SLACK_LIMITS.blocks);
 	});
+	test("rows/sources keep balanced-paren URLs, link labels escape |, italics guard underscores, and sections balance code fences", () => {
+		expect(mrkdwn("[a|b](https://x.example)")).toBe("<https://x.example|a¦b>");
+		const blocks = slackBlocks(
+			spec(
+				{ type: "Rows", props: { rows: [{ title: "자료 [1]", url: "https://en.wikipedia.org/wiki/Foo_(bar)" }] } },
+				{ type: "Sources", props: { items: [{ title: "A|B", href: "https://en.wikipedia.org/wiki/Foo_(bar)" }] } },
+				{ type: "Meta", props: { text: "my_file_name.ts" } },
+				{ type: "Evidence", props: { items: ["check_1.log"] } },
+			),
+		)!;
+		expect((blocks[0] as any).text.text).toBe("*<https://en.wikipedia.org/wiki/Foo_(bar)|자료 [1]>*");
+		expect((blocks[1] as any).text.text).toBe("<https://en.wikipedia.org/wiki/Foo_(bar)|A¦B>");
+		expect((blocks[2] as any).elements[0].text).toBe("my_file_name.ts");
+		expect((blocks[3] as any).elements[0].text).toBe("근거: check_1.log");
+
+		const fenced = `\`\`\`\n${Array.from({ length: 100 }, (_, i) => `line ${i} ${"a".repeat(40)}`).join("\n")}\n\`\`\``;
+		const fencedBlocks = slackBlocks(spec({ type: "Text", props: { text: fenced } }))!;
+		expect(fencedBlocks.length).toBeGreaterThan(1);
+		for (const b of fencedBlocks) {
+			const t = (b as any).text.text as string;
+			expect(t.length).toBeLessThanOrEqual(SLACK_LIMITS.text);
+			expect(t.startsWith("```\n")).toBe(true);
+			expect(t.endsWith("\n```")).toBe(true);
+		}
+	});
 });

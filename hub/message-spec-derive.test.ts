@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseDecisions } from "./choices.ts";
 import { type HubEvent, emit, onEmit } from "./events.ts";
-import { deriveSpec } from "./message-spec-derive.ts";
+import { deriveBasicSpec, deriveSpec } from "./message-spec-derive.ts";
 import { resolveSpecFence } from "./message-spec-of.ts";
 import { specOf } from "./message-spec-of.ts";
 import { type SpecElement, specChildren, specOfElements, specPlain, validateSpec, webUrl } from "./message-spec.ts";
@@ -247,4 +247,41 @@ test("a Choice block with bullet evidence stays a single Choice element and roun
 
 	const noOptions = "결정: 참고 사항\n- 항목 A\n- 항목 B";
 	expect(specChildren(deriveSpec(noOptions) ?? specOfElements([])).some(e => e.type === "Choice")).toBe(false);
+});
+
+test("validators reject newline in Schedule text and partial/empty Facts or Section rows, and exempt Code.code from BAD_LINK", () => {
+	expect(validateSpec(specOfElements([el("Schedule", { rows: [{ time: "10:00", text: "회의\n추가" }] })])).ok).toBe(false);
+	expect(validateSpec(specOfElements([el("Schedule", { rows: [{ time: "10:00", text: "회의" }] })])).ok).toBe(true);
+	expect(validateSpec(specOfElements([el("Facts", { rows: [{ key: "상태" }] })])).ok).toBe(false);
+	expect(validateSpec(specOfElements([el("Facts", { rows: [{ key: "속도", from: "10ms" }] })])).ok).toBe(false);
+	expect(validateSpec(specOfElements([el("Facts", { rows: [{ key: "속도", value: "10ms", from: "20ms", to: "10ms" }] })])).ok).toBe(false);
+	expect(validateSpec(specOfElements([el("Facts", { rows: [{ key: "속도", from: "20ms", to: "10ms" }] })])).ok).toBe(true);
+	expect(validateSpec(specOfElements([el("Section", { title: "요약", rows: [{ key: "항목" }] })])).ok).toBe(false);
+	expect(validateSpec(specOfElements([el("Section", { title: "요약", rows: [{ key: "항목", to: "3" }] })])).ok).toBe(false);
+	const codeWithAngles = deriveSpec("정리했어요.\n\n1. 빌드\n2. 확인\n\n```cpp\nstd::vector<std::string> v;\n// <mailto:test@example.com>\n```");
+	expect(codeWithAngles).not.toBeNull();
+	expect(specChildren(codeWithAngles!).map(e => e.type)).toEqual(["Text", "Steps", "Code"]);
+});
+
+test("block parser preserves quote order across paragraphs, parses 4-backtick and mid-line fences, handles table pipes/backticks/header-only, and keeps bullet lists intact", () => {
+	const quotes = specChildren(deriveBasicSpec("> q1\nmid\n> q2"));
+	expect(quotes).toEqual([el("Quote", { lines: ["q1"] }), el("Text", { text: "mid" }), el("Quote", { lines: ["q2"] })]);
+
+	const fences = specChildren(deriveBasicSpec('````md\n```ts\nconst s = "```";\n```\n````\n\n```js\nconst a = "```";\n```'));
+	expect(fences).toEqual([
+		el("Code", { lang: "md", code: '```ts\nconst s = "```";\n```' }),
+		el("Code", { lang: "js", code: 'const a = "```";' }),
+	]);
+
+	const tbl = specChildren(deriveSpec("표예요.\n\n| 식 | 설명 |\n| - | - |\n| `a | b` | x \\| y |")!);
+	expect(tbl).toEqual([el("Text", { text: "표예요." }), el("Table", { head: ["식", "설명"], rows: [["`a | b`", "x | y"]] })]);
+
+	const headerOnly = specChildren(deriveBasicSpec("| A | B |\n| - | - |"));
+	expect(headerOnly).toEqual([el("Text", { text: "| A | B |\n| - | - |" })]);
+
+	const listWithMeta = specChildren(deriveSpec("정리했어요.\n\n- 항목: A\n- 출처: 내부 로그\n- 근거: 실측")!);
+	expect(listWithMeta).toEqual([
+		el("Text", { text: "정리했어요." }),
+		el("Facts", { rows: [{ key: "항목", value: "A" }, { key: "출처", value: "내부 로그" }, { key: "근거", value: "실측" }] }),
+	]);
 });

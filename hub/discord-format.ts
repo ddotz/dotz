@@ -16,17 +16,88 @@ export const noEmoji = (s: string) => s.replace(/ ?[\p{Extended_Pictographic}\u{
 // The body keeps the one emoji that carries a meaning of the gateway's own: the failure stripMarkers leaves behind.
 const noModelEmoji = (s: string) => s.split(TONE_EMOJI.fail).map(noEmoji).join(TONE_EMOJI.fail);
 
-function split(text: string, limit = LIMIT): string[] {
-	const out: string[] = [];
-	let rest_ = text;
-	while (rest_.length > limit) {
-		const nl = rest_.lastIndexOf("\n", limit);
-		const cut = nl > 200 ? nl : limit;
-		out.push(rest_.slice(0, cut));
-		rest_ = rest_.slice(cut);
+export function safeCut(s: string, max: number): number {
+	if (max >= s.length) return s.length;
+	if (max <= 0) return 0;
+	const c = s.charCodeAt(max - 1);
+	return c >= 0xd800 && c <= 0xdbff ? max - 1 : max;
+}
+
+type FenceState = { open: string; close: string } | null;
+
+function fenceStateOf(s: string): FenceState {
+	let state: FenceState = null;
+	for (const line of s.split("\n")) {
+		const m = /^[ \t]*(`{3,})([^\n]*)$/.exec(line);
+		if (!m) continue;
+		if (!state) state = { open: `${m[1]!}${m[2]!.trim()}`, close: m[1]! };
+		else if (!m[2]!.trim() && m[1]!.length >= state.close.length) state = null;
 	}
-	out.push(rest_);
-	return out.filter(s => s.trim());
+	return state;
+}
+
+export function truncateSafe(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	let cut = safeCut(text, limit);
+	const head = text.slice(0, cut);
+	const open = fenceStateOf(head);
+	if (!open) return head;
+	const suffix = `\n${open.close}`;
+	if (limit <= suffix.length) return head;
+	cut = safeCut(text, limit - suffix.length);
+	const trimmed = text.slice(0, cut);
+	const stillOpen = fenceStateOf(trimmed);
+	return stillOpen ? `${trimmed}\n${stillOpen.close}` : trimmed;
+}
+
+export function splitFenced(text: string, limit: number, minNl = Math.floor(limit / 2)): string[] {
+	const out: string[] = [];
+	let rest = text;
+	while (rest.length > limit) {
+		const leadFence = /^[ \t]*`{3,}[^\n]*\n/.exec(rest)?.[0].length ?? 0;
+		const minCut = Math.max(minNl, leadFence + 1);
+		const pickCut = (cap: number): number => {
+			const nl = rest.lastIndexOf("\n", cap);
+			if (nl >= minCut && nl > 0) return nl;
+			const c = safeCut(rest, cap);
+			if (c > 0) return c;
+			const first = rest.charCodeAt(0);
+			return first >= 0xd800 && first <= 0xdbff && rest.length >= 2 ? 2 : 1;
+		};
+		let cut = pickCut(limit);
+		let open = fenceStateOf(rest.slice(0, cut));
+		if (open) {
+			const suffix = `\n${open.close}`;
+			const innerCap = limit - suffix.length;
+			if (innerCap > open.open.length + 1) {
+				cut = pickCut(innerCap);
+				open = fenceStateOf(rest.slice(0, cut));
+			} else {
+				open = null;
+			}
+		}
+		if (open) {
+			const headRaw = rest.slice(0, cut);
+			const lastNl = headRaw.lastIndexOf("\n");
+			const lastLine = lastNl < 0 ? headRaw : headRaw.slice(lastNl + 1);
+			if (/^[ \t]*`{3,}[^\n]*$/.test(lastLine) && lastNl > 0) {
+				out.push(headRaw.slice(0, lastNl));
+				rest = rest.slice(lastNl + 1);
+				continue;
+			}
+			out.push(`${headRaw}\n${open.close}`);
+			rest = `${open.open}\n${rest.slice(cut).replace(/^\n/, "")}`;
+		} else {
+			out.push(rest.slice(0, cut));
+			rest = rest.slice(cut).replace(/^\n/, "");
+		}
+	}
+	out.push(rest);
+	return out;
+}
+
+function split(text: string, limit = LIMIT): string[] {
+	return splitFenced(text, limit, Math.min(200, Math.floor(limit / 2))).filter(s => s.trim());
 }
 
 // One answer is one message. Text within LIMIT goes out whole; longer text is cut only at paragraph boundaries (a blank
@@ -154,5 +225,5 @@ export function buildPayloads(text: string, replyTo?: string, limit = LIMIT, pin
 // One message that is edited in place or posted as a progress note: never split, too long text is cut to fit.
 export function buildSingle(text: string): Body {
 	const { emoji, body } = plainParts(text);
-	return { content: (emoji && body ? `${emoji} ${body}` : emoji || body).slice(0, LIMIT) };
+	return { content: truncateSafe(emoji && body ? `${emoji} ${body}` : emoji || body, LIMIT) };
 }

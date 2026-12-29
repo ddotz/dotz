@@ -49,6 +49,7 @@ test("words typed in the sheet to a session that is gone are refused the same wa
 });
 
 test("메인에 넘기기 hands the question and the owner's answer to the main conversation and closes the card", async () => {
+	emit("inbox", { ts: new Date(Date.now() - 120_000).toISOString(), kind: "lane_start", lane: LANE, title: "메일 정리" } as never);
 	const card = ask();
 	expect((await webAnswer(card.id, { n: 1 }, "me", deliver())).status).toBe(409);
 	const r = await webAnswer(card.id, { n: 1, handoff: "main" }, "me", deliver());
@@ -58,7 +59,9 @@ test("메인에 넘기기 hands the question and the owner's answer to the main 
 	expect(closed.answer).toContain("1) 회사 메일로 받기");
 	flush("web");
 	expect(held).toHaveLength(1);
-	for (const part of [LANE, QUESTION, "1) 회사 메일로 받기"]) expect(held[0]).toContain(part);
+	for (const part of ["세션 메일 정리는 이미 끝나서", QUESTION, "1) 회사 메일로 받기"]) expect(held[0]).toContain(part);
+	expect(held[0]).not.toContain(LANE);
+	expect(held[0]).not.toContain("은(는)");
 	expect(seen.some(e => e.kind === "message" && e.channel === "web" && String(e.text).includes(QUESTION))).toBe(true);
 	expect(ownerReads()).not.toMatch(RAW);
 });

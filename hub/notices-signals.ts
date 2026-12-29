@@ -11,11 +11,40 @@ import { items, markNoticesRead, resolveAsks, save, unreadCount, upsert } from "
 
 // A session's work was checked by the orchestrator: its result item turns unread "done" and, once, a compact card goes into
 // the main chat (a [done] that is only reported, not yet verified, stays in the bell).
+const safeSlice = (s: string, n: number): string => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+
+const ORDER_STATUS_KO: Record<string, string> = {
+	preparing: "준비 중",
+	running: "진행 중",
+	awaiting_approval: "승인 대기",
+	approved: "승인됨",
+	handoff: "직접 완료 필요",
+	blocked: "확인 필요",
+	completed: "완료",
+	rejected: "취소됨",
+	failed: "실패",
+	expired: "만료됨",
+};
+
+function formatOrderAmount(amount: number | undefined, currency: string | undefined): string {
+	if (typeof amount !== "number" || !Number.isFinite(amount)) return "";
+	const cur = (currency || "KRW").toUpperCase();
+	if (/^[A-Z]{3}$/.test(cur)) {
+		try {
+			const maximumFractionDigits = cur === "KRW" || cur === "JPY" ? 0 : 2;
+			return new Intl.NumberFormat("ko-KR", { style: "currency", currency: cur, maximumFractionDigits }).format(amount);
+		} catch (err) {
+			log(`order currency format failed (${cur}): ${err}`);
+		}
+	}
+	return `${amount.toLocaleString("ko-KR")} ${cur}`;
+}
+
 export function laneVerified(name: string, fallbackText: string): void {
 	const key = `lane:${name}`;
 	const title = laneTitle(name);
 	const prior = items.find(n => n.key === key);
-	const text = ((prior?.tone === "done" ? prior.text : clean(fallbackText).text) || "확인을 마쳤어요").slice(0, 600);
+	const text = safeSlice((prior?.tone === "done" ? prior.text : clean(fallbackText).text) || "확인을 마쳤어요", 600);
 	// The notice points at the compact card in the main chat, which carries the same ts.
 	const at = now();
 	resolveAsks(i => originOf(i) === key, at);
@@ -65,10 +94,11 @@ export function upsertOrderNotice(order: PublicWebOrder): void {
 	const needsOwner = order.status === "awaiting_approval" || order.status === "handoff" || order.status === "blocked";
 	if (!needsOwner && !existing) return;
 	const kindLabel = order.kind === "booking" ? "예약" : order.kind === "order" ? "주문" : "문의";
-	const title = `${order.merchant.name} · ${order.title}`.slice(0, 60);
-	const amount = typeof order.totalAmount === "number" ? ` · ${order.totalAmount.toLocaleString("ko-KR")} ${order.currency}` : "";
-	const tail = order.status === "blocked" && order.blockReason ? order.blockReason : order.cancelPolicy;
-	const text = `${kindLabel} (${order.status})${amount} · ${tail}`;
+	const title = safeSlice(`${order.merchant.name} · ${order.title}`, 60);
+	const statusLabel = ORDER_STATUS_KO[order.status] ?? "진행 중";
+	const amount = formatOrderAmount(order.totalAmount, order.currency);
+	const tail = ((order.status === "blocked" && order.blockReason ? order.blockReason : order.cancelPolicy) ?? "").trim();
+	const text = [`${kindLabel} (${statusLabel})`, amount, tail].filter(Boolean).join(" · ");
 	const tone = order.status === "failed" ? "fail" : order.status === "completed" ? "done" : needsOwner ? "wait" : "";
 	upsert({
 		kind: "alert",

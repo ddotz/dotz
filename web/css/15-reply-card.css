@@ -2,7 +2,7 @@
 /* 머리: 한 줄 (받는 사람 + 출처), 상태는 오른쪽 (owner 2026-11-03: 머리줄은 한 줄, 초안이 주인공) */
 .rq-hd { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; min-height: 20px; color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 /* who the card answers is the line; where it came from and the computer follow only when they fit whole (a part that does not fit wraps under and is clipped, never cut to "· 노…") */
-.rq-meta { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; min-width: 0; max-height: 18px; overflow: hidden; white-space: nowrap; color: var(--fg-2); font-weight: 400; line-height: 18px; }
+.rq-meta { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; min-width: 0; max-height: 1.4em; overflow: hidden; white-space: nowrap; color: var(--fg-2); font-weight: 400; line-height: 18px; }
 .rq-meta .rq-wt { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-size: 13px; line-height: 18px; font-weight: 600; }
 .rq-meta .rq-src { flex: none; color: var(--fg-3); font-weight: 400; white-space: pre; }
 .rq-meta .mon-pc { flex: none; white-space: pre; }

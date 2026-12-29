@@ -1,13 +1,33 @@
 // The words the owner reads for a watch event or a schedule fire; mirrors hub/watchtext.ts (the hub composes the same text for the bell, Discord and
 // the 알림 conversation; this one words the events the web gets raw: inbox "watch" and "schedule"). Raw output never goes in the prose: a one-line
 // summary where it is generic, the raw text folded under a "원문" fence (02-basic-markdown.js renders it collapsed).
+function wtErrorKo(raw, withNotice, fallback = false) {
+  const m = String(raw || "").trim();
+  if (!m) return "";
+  const colon = /^(.{1,60}?):\s+([^\n]+)$/.exec(m);
+  if (colon && WT_HANGUL.test(colon[1]) && !WT_HANGUL.test(colon[2])) return colon[1];
+  if (WT_HANGUL.test(m)) return withNotice && typeof noticeKo === "function" ? noticeKo(m, { ...(typeof NK !== "undefined" ? NK : {}), error: true }) : m;
+  const code = Number((/^HTTP (\d{3})/.exec(m) || [])[1] || 0);
+  if (code) {
+    if (code === 401) return TX("notice.err.signin");
+    if (code === 403) return TX("notice.err.denied");
+    if (code === 404) return TX("notice.err.notfound");
+    if (code === 408 || code === 504) return TX("notice.err.slow");
+    if (code === 429) return TX("notice.err.toomany");
+    return code >= 500 ? TX("notice.err.server") : TX("notice.err.request");
+  }
+  if (/failed to fetch|network ?error|load failed|econn|enotfound|network/i.test(m)) return TX("notice.err.network");
+  if (/time(?:d)? ?out|etimedout/i.test(m)) return TX("notice.err.slow");
+  if (/unauthori[sz]ed|forbidden/i.test(m)) return TX("notice.err.denied");
+  if (/not found|enoent/i.test(m)) return TX("notice.err.notfound");
+  return fallback && /[A-Za-z]{2,}/.test(m) ? TX("home.watch.err_generic") : m;
+}
 function watchReasonKo(reason) {
   const r = String(reason || "").trim();
   if (r === "output changed" || r === "change") return TX("home.watch.changed");
   if (r === "match" || r.startsWith("matched /")) return TX("home.watch.matched");
   if (r === "fail") return TX("home.watch.check_failed");
   if (r === "recovered") return TX("home.watch.recovered");
-  // hub/release-exit.ts SLOT_SKIPPED_EXIT: the release-slot watch fails every minute of a skipped slot; that is one skipped slot, not that many failed checks.
   if (/^failed \d+ times in a row.*\(exit 3\)$/.test(r)) return TX("home.watch.slot_skipped");
   const fails = (r.match(/^failed (\d+) times in a row/) || [])[1];
   if (fails) return TX("home.watch.fails", { n: Number(fails) });
@@ -15,12 +35,35 @@ function watchReasonKo(reason) {
   if (r.startsWith("stopped after")) return TX("home.watch.stopped");
   if (r.startsWith("needs the owner's approval for a second factor")) return TX("home.watch.second_factor");
   if (r.startsWith("needs the owner")) return TX("home.watch.needs_approval");
-  return r;
+  return r ? (WT_HANGUL.test(r) ? r : wtErrorKo(r, false)) : "";
 }
+const WT_APPS = {
+  kakao: TX("home.watch.w_kakao"), kakaotalk: TX("home.watch.w_kakao"), instagram: TX("home.watch.w_instagram"), ig: TX("home.watch.w_instagram"),
+  youtube: TX("home.watch.w_youtube"), yt: TX("home.watch.w_youtube"), gmail: TX("home.watch.w_gmail"), naver: TX("home.watch.w_naver"),
+  daum: TX("home.watch.w_daum"), discord: TX("home.watch.w_discord"), telegram: TX("home.watch.w_telegram"), slack: TX("home.watch.w_slack"),
+  github: TX("home.watch.w_github"), notion: TX("home.watch.w_notion"),
+};
+const WT_WORDS = {
+  ...WT_APPS, sns: "SNS", webmail: TX("home.watch.w_mail"), comment: TX("home.watch.w_comment"), comments: TX("home.watch.w_comment"),
+  dm: "DM", inbox: TX("home.watch.w_inbox"), due: TX("home.watch.w_due"), tokens: TX("home.watch.w_tokens"), metadata: TX("home.watch.w_metadata"),
+  login: TX("home.watch.w_login"), logout: TX("home.watch.w_logout"), new: TX("home.watch.w_new"), stock: TX("home.watch.w_stock"),
+  build: TX("home.watch.w_build"), update: TX("home.watch.w_update"), updates: TX("home.watch.w_update"), upgrade: TX("home.watch.w_upgrade"),
+  security: TX("home.watch.w_security"), check: TX("home.watch.w_check"), price: TX("home.watch.w_price"), mail: TX("home.watch.w_mail"),
+  patch: TX("home.watch.w_patch"), version: TX("home.watch.w_version"), release: TX("home.watch.w_release"), status: TX("home.watch.w_status"),
+  deploy: TX("home.watch.w_deploy"), error: TX("home.watch.w_error"), session: TX("home.watch.w_session"), keepalive: TX("home.watch.w_keepalive"),
+};
+const WT_APP_KEY = new RegExp(`(?<![\\w.-])(?:${Object.keys(WT_APPS).join("|")})(?![\\w.-])`, "g");
 function humanLabel(label, fallback = TX("common.monitoring")) {
   const s = String(label || "").trim();
   if (!s) return fallback;
-  return /^[a-z0-9][a-z0-9_-]*$/.test(s) ? s.replace(/[-_]+/g, " ") : s;
+  if (/^[a-z0-9][a-z0-9_-]*$/.test(s)) {
+    const parts = s.replace(/^ch[-_ ](?:ch|\d+)[-_ ]\d+$/i, "").split(/[-_\s]+/).filter(Boolean);
+    if (parts[0] && parts[0].toLowerCase() === "sns" && WT_APPS[(parts[1] || "").toLowerCase()]) parts.shift();
+    const words = parts.map(p => WT_WORDS[p.toLowerCase()] || p);
+    if (parts[0] && parts[0].toLowerCase() === "webmail" && words.length > 1) [words[0], words[1]] = [words[1], words[0]];
+    return words.join(" ") || s.replace(/[-_]+/g, " ");
+  }
+  return s.replace(WT_APP_KEY, k => WT_APPS[k]);
 }
 const WT_ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})/, WT_HANGUL = /[가-힣]/, WT_PAIR = /(?:^|\s)[A-Za-z_][\w.-]*=\S+/g;
 function isMachineOutput(text) {
@@ -42,10 +85,11 @@ function watchSummary(output, now, tz) {
   const lines = o.split("\n").filter(l => l.trim()).length, log = !count && lines > 2, at = (log ? (o.match(WT_ISO_ALL) || []).at(-1) : undefined) || (o.match(WT_ISO) || [])[0];
   return [count > 0 ? TX("home.watch.news", { n: count }) : "", log ? TX("home.watch.log_lines", { n: lines }) : "", at ? (log ? TX("home.watch.last", { time: clockKo(at, now, tz) }) : clockKo(at, now, tz)) : ""].filter(Boolean).join(" · ");
 }
+const wtSlice = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
 function rawFence(raw) {
   const lines = String(raw || "").trim().split("\n").filter(l => l.trim());
-  let body = lines.slice(0, 5).map(l => (l.length > 160 ? `${l.slice(0, 159)}…` : l)).join("\n");
-  if (body.length > 600) body = `${body.slice(0, 599)}…`;
+  let body = lines.slice(0, 5).map(l => (l.length > 160 ? `${wtSlice(l, 159)}…` : l)).join("\n");
+  if (body.length > 600) body = `${wtSlice(body, 599)}…`;
   else if (lines.length > 5) body += "\n…";
   return `\`\`\`원문\n${body.replace(/```/g, "'''")}\n\`\`\``;
 }
@@ -69,7 +113,7 @@ const wtPlain = l => {
   const letters = (l.match(/[가-힣A-Za-z0-9]/g) || []).length;
   return /[가-힣A-Za-z]{2,}/.test(l) && letters >= l.length * 0.6;
 };
-const wtCut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const wtCut = (s, n) => (s.length > n ? wtSlice(s, n - 1) + "…" : s);
 const wtRows = list => [...list.slice(0, 3), ...(list.length > 3 ? [TX("home.watch.more", { n: list.length - 3 })] : [])].map(l => "- " + l);
 // hub/watchtext.ts keepMoved / changeTitle: a removed item still among the added ones changed kind, it did not go; the title counts the change.
 const WT_KIND = /^([^:\n]{1,20}?):\s+(\S.*)$/;
@@ -125,13 +169,38 @@ function wtMatchItems(text, title) {
   if (!kind || kind.includes(" · ")) return text;
   return text.replace(/^([ \t]*(?:[-•][ \t]+)?)([^:\n]{1,20}?):[ \t]+(?=\S)/gm, (m, pre, k) => (k === kind ? pre : m));
 }
+const wtHiddenJsonKey = k =>
+  /^(?:id|ids|uuid|token|secret|path|dir|cwd)$/i.test(k) ||
+  /(?:_|-)(?:id|ids|uuid|token|secret|path|dir|key)$/i.test(k) ||
+  /[a-z](?:Id|Ids|Uuid|Token|Secret|Path|Dir|Key)$/.test(k);
+function wtFlatItem(x, now, tz) {
+  if (x === null || x === undefined) return "";
+  if (typeof x !== "object") return wtTidy(String(x), now, tz);
+  if (Array.isArray(x)) return x.map(y => wtFlatItem(y, now, tz)).filter(Boolean).join(", ");
+  const head = ["title", "name", "label", "message", "status", "state"].map(k => x[k]).find(v => typeof v === "string" || typeof v === "number");
+  if (head !== undefined) return wtTidy(String(head), now, tz);
+  const parts = [];
+  for (const [k, val] of Object.entries(x)) {
+    if (wtHiddenJsonKey(k) || val === null || val === undefined || typeof val === "object") continue;
+    const s = wtTidy(String(val), now, tz);
+    if (s) parts.push((WT_JSON_KEY[k.toLowerCase()] || k) + " " + (WT_JSON_VALUE[s.toLowerCase()] || s));
+    if (parts.length >= 2) break;
+  }
+  return parts.join(" · ");
+}
 function wtFlat(v, key, out, now, tz) {
-  if (out.length >= 8) return;
-  if (v && typeof v === "object" && !Array.isArray(v)) {
-    for (const [k, x] of Object.entries(v)) if (!/(?:^|_)(?:id|uuid|token)$/i.test(k)) wtFlat(x, key ? key + "." + k : k, out, now, tz);
+  if (out.length >= 8 || v === null || v === undefined) return;
+  if (typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, x] of Object.entries(v)) if (!wtHiddenJsonKey(k)) wtFlat(x, key ? key + "." + k : k, out, now, tz);
     return;
   }
-  const val = Array.isArray(v) ? v.map(x => (x && typeof x === "object" ? JSON.stringify(x) : String(x))).join(", ") : String(v);
+  let val = "";
+  if (Array.isArray(v)) {
+    const parts = v.map(x => wtFlatItem(x, now, tz)).filter(Boolean);
+    val = parts.length ? parts.join(", ") : v.length ? String(v.length) : "";
+  } else {
+    val = String(v);
+  }
   const shown = wtTidy(val, now, tz);
   if (shown) out.push((key ? key.split(".").map(k => WT_JSON_KEY[k.toLowerCase()] || k).filter((w, i, a) => w !== a[i - 1]).join(" ") : TX("home.watch.value")) + ": " + wtCut(WT_JSON_VALUE[shown.toLowerCase()] || shown, 80));
 }
@@ -146,10 +215,12 @@ function describeOutput(output, opts = {}) {
   const fail = /^DOTZ_FAIL[ =:]([a-z0-9-]{1,20})\b/m.exec(out);
   if (fail) {
     const said = wtLines(out, opts.now, opts.tz).filter(l => !l.startsWith("DOTZ_") && WT_HANGUL.test(l) && !isMachineOutput(l)).slice(0, 2);
-    // The rest of the DOTZ_FAIL line is the check's own reason; a kind without a phrase keeps its word in front of it (hub/watchtext.ts).
     const rest = wtTidy(out.slice(fail.index + fail[0].length).split("\n", 1)[0].replace(/^[\s:=]+/, ""), opts.now, opts.tz);
-    const why = rest && !isMachineOutput(rest) ? wtCut(WT_FAIL[fail[1]] ? rest : fail[1] + " " + rest, 120) : "";
-    return { text: [WT_FAIL[fail[1]] || TX("home.watch.check_failed"), ...(why ? [why] : []), ...said.map(l => wtCut(l, 120))].join("\n"), readable: true };
+    const head = WT_FAIL[fail[1]] || TX("home.watch.check_failed");
+    const rawWhy = rest && !isMachineOutput(rest) ? (WT_FAIL[fail[1]] ? rest : fail[1] + " " + rest) : "";
+    const koWhy = rawWhy ? wtErrorKo(rawWhy, true, true) : "";
+    const why = koWhy && koWhy !== head ? wtCut(koWhy, 120) : "";
+    return { text: [head, ...(why ? [why] : []), ...said.map(l => wtCut(l, 120))].join("\n"), readable: true };
   }
   if (/^[{[]/.test(out)) {
     try {

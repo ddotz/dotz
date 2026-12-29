@@ -12,7 +12,7 @@ import { broadcast } from "./notices-read.ts";
 import { cardKind, expiresAtOf, holds, plainCard, sending } from "./notices-decisions.ts";
 import { finishOnStop } from "./shutdown.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
-import { laneExists } from "./notices-lanes.ts";
+import { laneExists, laneTitle } from "./notices-lanes.ts";
 import { escalations } from "./escalate.ts";
 import { items, orchTurnFrom, putDecision, resolveAsks, save, settleDecision, unreadCount } from "./notices-store.ts";
 import { readSources } from "./notices-sources.ts";
@@ -63,8 +63,19 @@ export class SessionEnded extends Error {
 }
 const NOT_DELIVERED = "전달하지 못했어요. 잠시 뒤에 다시 해 주세요";
 export type DecisionSend = (a: { to: string; text: string; replyTo?: string; notice: string; action?: string; files?: Upload[]; picks?: { q: string; n: number; label: string; note?: string; hash?: string }[] }) => Promise<void>;
+const safeSlice = (s: string, n: number): string => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+const topicOf = (word: string): string => {
+	const t = word.trim();
+	const last = t.charCodeAt(t.length - 1);
+	if (last >= 0xac00 && last <= 0xd7a3) return (last - 0xac00) % 28 > 0 ? "은" : "는";
+	return /[013678lmnr]$/i.test(t) ? "은" : "는";
+};
 const HANDED_OFF = "메인에 넘겼어요";
-const handedOff = (item: Notice, answer: string): string => `세션 ${item.decision!.to.slice(5)}은(는) 이미 끝나서 메인에 대신 전해요.\n질문: ${item.title}\n답: ${answer}`;
+const handedOff = (item: Notice, answer: string): string => {
+	const name = laneTitle(item.decision!.to.slice(5));
+	const lead = name === "세션" ? "이 세션은" : `세션 ${name}${topicOf(name)}`;
+	return `${lead} 이미 끝나서 메인에 대신 전해요.\n질문: ${item.title}\n답: ${answer}`;
+};
 // A button of a decision: `n` is the option's number. The answer goes to the asking chat / session (or the login request) through `send`; only
 // when that worked is the notice answered.
 export async function answerDecision(id: unknown, body: { n?: unknown; note?: unknown; files?: Upload[]; handoff?: unknown; hold?: unknown }, send: DecisionSend): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -80,7 +91,7 @@ export async function answerDecision(id: unknown, body: { n?: unknown; note?: un
 	const handoff = body.handoff === "main";
 	if (body.handoff !== undefined && (!handoff || !d.to.startsWith("lane:") || d.draft)) return { status: 400, body: { error: "unknown option" } };
 	const mayHold = body.hold === true && plainCard(d) && !handoff && !body.files?.length && !(d.to.startsWith("lane:") && !laneExists(d.to.slice(5)));
-	if (body.n === undefined || body.n === null) return answerInWords(item, String(body.note ?? "").trim().slice(0, OWN_WORDS_MAX), send, handoff, mayHold);
+	if (body.n === undefined || body.n === null) return answerInWords(item, safeSlice(String(body.note ?? "").trim(), OWN_WORDS_MAX), send, handoff, mayHold);
 	const o = d.options.find(x => x.n === Number(body.n));
 	if (!o || o.action === "form") return { status: 400, body: { error: "unknown option" } };
 	const hold = mayHold && !o.action && !escalations()?.answers({ to: d.to, label: o.label });
@@ -89,7 +100,7 @@ export async function answerDecision(id: unknown, body: { n?: unknown; note?: un
 	// and with none it is answered by its name alone; a button with its own `say` / `action` (login request, fixed yes / no) never carries one.
 	const draftEdit = !!d.draft && draftNeedsText(o.label);
 	const asksDetail = !d.draft && !o.say && !o.action && detailOf(o);
-	const note = draftEdit || asksDetail ? String(body.note ?? "").replace(/\s+/g, " ").trim().slice(0, draftEdit ? DRAFT_BODY_MAX : 500) : "";
+	const note = draftEdit || asksDetail ? safeSlice(String(body.note ?? "").replace(/\s+/g, " ").trim(), draftEdit ? DRAFT_BODY_MAX : 500) : "";
 	if (draftEdit && !note) return { status: 400, body: { error: draftActionOf(o.label) === "own" ? "어떻게 보낼지 적어 주세요" : "무엇을 고칠지 적어 주세요" } };
 	const text = (o.say ?? (d.group > 1 ? `${item.title}: ${label}` : label)) + (note ? ` - ${note}` : "");
 	const quiet = handoff ? undefined : noTurnLine(item, o);
@@ -200,7 +211,7 @@ async function answerInWords(item: Notice, said: string, send: DecisionSend, han
 // A login request (dotz_auth) waits on the owner: approve / cancel here, the form for typed values stays the page's own.
 export function authRequested(a: { id: string; kind: "secret" | "otp" | "approve" | "form"; title: string; site: string; purpose: string }): void {
 	const first: DecisionOpt = a.kind === "approve" ? { n: 1, label: "승인", desc: "", action: "approve" } : { n: 1, label: "입력하기", desc: "", action: "form" };
-	putDecision({ key: `auth:${a.id}`, title: a.title, detail: `${a.purpose}\n사이트: ${a.site}`.slice(0, TEXT_MAX), to: `auth:${a.id}`, open: "main", options: [first, { n: 2, label: "취소", desc: "", action: "cancel" }], group: 1 }, now());
+	putDecision({ key: `auth:${a.id}`, title: a.title, detail: safeSlice(`${a.purpose}\n사이트: ${a.site}`, TEXT_MAX), to: `auth:${a.id}`, open: "main", options: [first, { n: 2, label: "취소", desc: "", action: "cancel" }], group: 1 }, now());
 }
 const AUTH_DONE_WORDS: Record<string, string> = { approved: "승인했어요", entered: "입력했어요", cancelled: "취소했어요", timeout: "시간이 지나 닫혔어요", failed: "저장하지 못했어요" };
 export function authSettled(id: string, status: string): void {

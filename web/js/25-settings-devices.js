@@ -84,7 +84,7 @@ function dvNew(self) {
       el("ol", { class: "steps" }, ...steps(o).map(s => el("li", { text: s }))),
       el("div", { class: "tf" }, el("label", { text: TX("connect.dev.addr"), for: addr.id }), el("div", { class: "ms-copy" }, addr,
         self ? el("a", { class: "btn tonal", href: o.url, target: "_blank", rel: "noopener", text: TX("connect.dev.open_page") })
-          : el("button", { type: "button", class: "btn tonal", onclick: () => { try { navigator.clipboard.writeText(o.url); } catch {} toast(TX("connect.copied")); }, text: TX("connect.copy") }))));
+          : el("button", { type: "button", class: "btn tonal", onclick: async () => { const ok = await copyText(o.url); toast(ok ? TX("connect.copied") : TX("chat.att.copy_failed"), !ok); }, text: TX("connect.copy") }))));
   });
   const body = el("div", { class: "col" },
     el("div", { class: "sup", text: TX("connect.dev.code_note") }),

@@ -283,7 +283,7 @@ function netInviteCreateDialog() {
   }).catch(err => { void err; });
 
   function buildActions() {
-    if (generated) return [{ label: TX("common.close"), kind: "pri", onclick: c => c() }];
+    if (generated) return [{ label: TX("common.close"), onclick: c => c() }];
     return [
       { label: TX("common.close"), onclick: c => c() },
       {
@@ -329,7 +329,7 @@ function netInviteDetailDialog(inv) {
     code: inv.code, inviteUrl: inv.inviteUrl, shareText: inv.shareText, qrSvg: inv.qrSvg,
     invite: { expiresAt: inv.expiresAt || "", note: inv.note || "", ...(inv.space ? { space: inv.space } : {}) },
   }));
-  dialog({ classic: true, title: TX("network.invites.detail_title"), body, actions: [{ label: TX("common.close"), kind: "pri", onclick: c => c() }] });
+  dialog({ classic: true, title: TX("network.invites.detail_title"), body, actions: [{ label: TX("common.close"), onclick: c => c() }] });
 }
 
 async function netRevokeInvite(inv, btn, skipConfirm) {
@@ -353,7 +353,7 @@ function netInviteLinkDialog(code) {
     const space = r.invite && r.invite.space ? r.invite.space : null;
     const blocked = r.isSelf || r.existingStatus === "blocked" || (!space && r.existingStatus === "active");
     h.setActions(blocked
-      ? [{ label: TX("common.close"), kind: "pri", onclick: c => c() }]
+      ? [{ label: TX("common.close"), onclick: c => c() }]
       : [
           { label: TX("common.cancel"), onclick: c => c() },
           {
@@ -470,7 +470,7 @@ function netProfileDialog(openAdvanced) {
 
   const idRow = el("div", { class: "row net-id-row" },
     el("code", { class: "net-code-sm", text: me.userId || "" }),
-    me.userId ? el("button", { type: "button", class: "btn text sm", text: TX("network.action.copy"), onclick: () => netCopy(me.userId) }) : null);
+    me.userId ? el("button", { type: "button", class: "btn text inrow", text: TX("network.action.copy"), onclick: () => netCopy(me.userId) }) : null);
   const advDetails = el("details", { class: "net-adv", ...(openAdvanced ? { open: true } : {}) },
     el("summary", { class: "sup", text: TX("network.profile.advanced") }),
     el("div", { class: "col" },
@@ -667,9 +667,12 @@ function netStartThreadDialog(preselectedContact) {
   paintContacts();
   const topicIn = el("input", { class: "fi", type: "text", placeholder: TX("network.start.topic_ph"), autocomplete: "off" });
   const textArea = el("textarea", { class: "fi net-ta", rows: "3", placeholder: TX("network.start.text_ph") });
-  const propSlot = el("div", { class: "list" });
+  const propSlot = el("div", { class: "net-toggle-row" });
   function paintProp() {
-    clear(propSlot).append(el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd", text: TX("network.start.proposal") })), liEnd(kkSwitch(isProposal, TX("network.start.proposal"), "net-start:proposal", next => { isProposal = next; paintProp(); }))));
+    clear(propSlot).append(
+      el("span", { class: "net-toggle-lbl", text: TX("network.start.proposal") }),
+      kkSwitch(isProposal, TX("network.start.proposal"), "net-start:proposal", next => { isProposal = next; paintProp(); }),
+    );
   }
   paintProp();
   const body = el("div", { class: "col" },
@@ -686,7 +689,9 @@ function netStartThreadDialog(preselectedContact) {
         label: TX("network.start.submit"), kind: "pri",
         onclick: async (close, btn) => {
           const topic = topicIn.value.trim(), text = textArea.value.trim();
-          if (!contactId || !topic || !text) return;
+          if (!contactId) return;
+          if (!topic) { topicIn.focus(); return; }
+          if (!text) { textArea.focus(); return; }
           await busy(btn, async () => {
             const r = await api("/api/network/threads", "POST", { contactId, topic, text, kind: isProposal ? "proposal" : "message" });
             if (r && r.thread) {

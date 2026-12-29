@@ -106,10 +106,15 @@ const DRAFT_REF = /\(\s*[A-Za-z0-9][A-Za-z0-9_.:-]{1,63}\)\s*$/;
 const HEAD_MARK = /^\[[^\]\n]{1,10}\]/;
 // A draft approval (hub/draft-approval.ts) carries "(<ref>)" in its question, and the draft's own lines quoted above its options. Those messages stay exactly as they are.
 function isDraft(text: string): boolean {
-	let fence = false, head = false, quoted = false;
+	let fence = 0, head = false, quoted = false;
 	for (const line of text.split("\n")) {
-		if (/^\s*```/.test(line)) fence = !fence;
-		if (fence) continue;
+		if (fence) {
+			const c = FENCE_CLOSE.exec(line);
+			if (c && c[1]!.length >= fence) fence = 0;
+			continue;
+		}
+		const o = FENCE_OPEN.exec(line);
+		if (o) { fence = o[1]!.length; continue; }
 		const h = DECISION_HEAD.exec(line);
 		if (h) {
 			if (DRAFT_REF.test(h[1]!)) return true;
@@ -143,13 +148,43 @@ function choiceOf(p: string[]): SpecElement | null {
 	return options.length >= 2 ? mk("Choice", { question: h[1], ...(evidence.length ? { evidence } : {}), options }) : null;
 }
 
+function splitTableRow(line: string): string[] {
+	let s = line.trim();
+	if (s.startsWith("|")) s = s.slice(1);
+	if (s.endsWith("|") && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(s)) s = s.slice(0, -1);
+	const cells: string[] = [];
+	let cur = "";
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i]!;
+		if (ch === "`") {
+			let end = i;
+			while (s[end] === "`") end++;
+			const ticks = s.slice(i, end);
+			const close = s.indexOf(ticks, end);
+			if (close >= 0) {
+				cur += s.slice(i, close + ticks.length).replace(/\\\|/g, "|");
+				i = close + ticks.length - 1;
+				continue;
+			}
+			cur += ticks;
+			i = end - 1;
+			continue;
+		}
+		if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+		if (ch === "|") { cells.push(cur.trim()); cur = ""; continue; }
+		cur += ch;
+	}
+	cells.push(cur.trim());
+	return cells;
+}
+
 // ---- the blocks of one stretch of text ----
 type Item = { el: SpecElement; alt?: SpecElement; n?: number };
 type Pending = { t: "ul" | "ol"; items: { text: string; sub: boolean }[]; head: string };
 // shape: an answer, drawn by its shapes; otherwise basic markdown (a list is a list, a table a table, a `근거:` line a small line).
 function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): SpecElement[] {
 	const items: Item[] = [], src = unquoteChoices(text.split("\n")), sources = sourceRuns(src, last);
-	let list: Pending | null = null, table: { rows: string[][]; head: boolean } | null = null;
+	let list: Pending | null = null, table: { rows: string[][]; head: boolean; raw: string[] } | null = null;
 	let para: string[] = [], quote: string[] = [], files: string[] = [];
 	const add = (e: SpecElement, extra: Partial<Item> = {}) => void items.push({ el: e, ...extra });
 	const flushQ = () => {
@@ -197,7 +232,8 @@ function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): Spec
 	const flushT = () => {
 		if (!table) return;
 		const [head, ...rest] = table.head ? table.rows : [null, ...table.rows];
-		add(mk("Table", { rows: rest, ...(head ? { head } : {}) }));
+		if (rest.length) add(mk("Table", { rows: rest, ...(head ? { head } : {}) }));
+		else add(mk("Text", { text: table.raw.join("\n") }));
 		table = null;
 	};
 	const choiceBullet = (at: number): boolean => {
@@ -224,15 +260,16 @@ function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): Spec
 		}
 		if (/^\s*\|.*\|\s*$/.test(line)) {
 			flushP(); flushL();
-			if (!table) table = { rows: [], head: false };
+			if (!table) table = { rows: [], head: false, raw: [] };
+			table.raw.push(line);
 			// "| a | b |" rows; the "|---|" separator row after the first one makes that row the header.
-			if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) { if (table.rows.length === 1) table.head = true; }
-			else table.rows.push(line.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim()));
+			if (/^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line)) { if (table.rows.length === 1) table.head = true; }
+			else table.rows.push(splitTableRow(line));
 			continue;
 		}
 		flushT();
 		// Discord's "-# " subtext line is a meta line too; the last "근거:" line is the evidence of an answer.
-		if (meta.test(line) || /^\s*-#\s/.test(line)) {
+		if ((meta.test(line) && !(list && /^\s*-\s+/.test(line))) || /^\s*-#\s/.test(line)) {
 			flushP(); flushL();
 			const ev = shape && last ? ANS_EVIDENCE.exec(line.trim()) : null;
 			if (ev && !src.slice(i + 1).some(l => l.trim())) add(mk("Evidence", { items: ev[1]!.split(/\s+·\s+/) }));
@@ -247,11 +284,11 @@ function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): Spec
 			if (!sub && (!list || (list as Pending).t !== t)) { flushL(); list = { t, items: [], head }; }
 			(list as Pending | null)!.items.push({ text: m[3]!, sub });
 		}
-		else if ((m = line.match(/^\s*>\s?(.*)/))) { flushL(); if (para.length) { const q = quote; quote = []; flushP(); quote = q; } quote.push(m[1]!); }
+		else if ((m = line.match(/^\s*>\s?(.*)/))) { flushL(); if (para.length) flushP(); quote.push(m[1]!); }
 		else if ((m = line.match(/^#{1,6}\s+(.*)/))) { flushP(); flushL(); add(mk("Heading", { text: m[1]! })); }
 		else if (RULE_LINE.test(line)) { flushP(); flushL(); add(mk("Rule", {})); }
 		else if (!line.trim()) { flushP(); flushL(); }
-		else { flushL(); para.push(line); }
+		else { flushQ(); flushL(); para.push(line); }
 	}
 	flushP(); flushL(); flushT(); flushF();
 	const out: SpecElement[] = [];
@@ -293,18 +330,61 @@ function chartOf(code: string): SpecElement[] {
 }
 
 // relayed: another computer's text (42-relay-chat.js) keeps `[file]` lines as text and draws every fence as a plain code block.
-const FENCE_SPLIT = /(?:^|\n)[ \t]{0,3}```([^\n`]*)\n?([\s\S]*?)(?:```[ \t]*(?=\n|$)|$)/;
+type FenceSeg = { kind: "text"; text: string } | { kind: "fence"; lang: string; code: string };
+const FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
+const FENCE_TRAIL = /(?<!`)```[ \t]*\r?$/;
+function splitFences(source: string): FenceSeg[] {
+	const lines = source.split("\n"), segs: FenceSeg[] = [];
+	let buf: string[] = [], fence = 0, lang = "";
+	const flushText = () => {
+		if (buf.length) segs.push({ kind: "text", text: buf.join("\n") });
+		buf = [];
+	};
+	for (const line of lines) {
+		if (fence) {
+			const c = FENCE_CLOSE.exec(line);
+			if (c && c[1]!.length >= fence) {
+				segs.push({ kind: "fence", lang, code: buf.join("\n") });
+				buf = [];
+				fence = 0;
+				lang = "";
+			} else if (fence === 3 && FENCE_TRAIL.test(line)) {
+				buf.push(line.replace(FENCE_TRAIL, ""));
+				segs.push({ kind: "fence", lang, code: buf.join("\n") });
+				buf = [];
+				fence = 0;
+				lang = "";
+			} else buf.push(line);
+			continue;
+		}
+		const o = FENCE_OPEN.exec(line);
+		if (o) {
+			flushText();
+			fence = o[1]!.length;
+			lang = o[2]!;
+			continue;
+		}
+		buf.push(line);
+	}
+	if (fence) segs.push({ kind: "fence", lang, code: buf.join("\n") });
+	else flushText();
+	return segs;
+}
 function parse(source: string, shape: boolean, relayed: boolean, bot: string): SpecElement[] | null {
 	const text = source.replace(REC_MARK, "$1");
 	if (shape && isDraft(text)) return null;
-	const parts = text.split(FENCE_SPLIT), out: SpecElement[] = [], meta = metaLine(bot);
-	for (let i = 0; i < parts.length; i += 3) {
-		out.push(...blocks(parts[i]!, i === parts.length - 1, shape, meta));
-		if (i + 2 >= parts.length) break;
-		const lang = parts[i + 1]!, code = parts[i + 2]!;
+	const segs = splitFences(text), out: SpecElement[] = [], meta = metaLine(bot);
+	for (let i = 0; i < segs.length; i++) {
+		const seg = segs[i]!;
+		if (seg.kind === "text") {
+			out.push(...blocks(seg.text, i === segs.length - 1, shape, meta));
+			continue;
+		}
+		const lang = seg.lang, code = seg.code;
 		if (!relayed && lang.trim() === "목록") out.push(rowsOf(code));
 		else if (!relayed && lang.trim() === "chart" && code.trim()) out.push(...chartOf(code));
-		else out.push(mk("Code", { code: code.replace(/\n$/, ""), ...(!relayed && lang ? { lang } : {}) }));
+		else out.push(mk("Code", { code, ...(!relayed && lang ? { lang } : {}) }));
 	}
 	return out;
 }

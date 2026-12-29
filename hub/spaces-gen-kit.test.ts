@@ -34,6 +34,8 @@ test("SPACE_STUDIO_CSS provides studio primitives and complies with output-desig
 	expect(SPACE_STUDIO_CSS).toContain("prefers-reduced-motion");
 	expect(SPACE_STUDIO_CSS).toContain("min-height:44px");
 	expect(SPACE_STUDIO_CSS).toContain("min-height:46px");
+	expect(SPACE_STUDIO_CSS).toContain(".st-kpi-item:last-child,.st-kpi-item:nth-last-child(2):nth-child(odd){border-bottom:0}");
+	expect(SPACE_STUDIO_CSS).toContain("@media print{\n  .st-drawer-backdrop,.st-filter-bar{display:none!important}\n}");
 	expect(SPACE_STUDIO_CSS).not.toContain("transition:all");
 	expect(SPACE_STUDIO_CSS).not.toContain("ease-in");
 	expect(SPACE_STUDIO_CSS).not.toContain("100vh");

@@ -16,7 +16,5 @@
 .lg-t { font: 600 var(--fs-row)/var(--lh-row) var(--font); color: var(--fg); word-break: keep-all; overflow-wrap: break-word; }
 .lg-row.is-done .lg-t { text-decoration: line-through; color: var(--fg-2); font-weight: 400; }
 .lg-m { font: 400 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-2); word-break: keep-all; overflow-wrap: break-word; }
-.lg-acts { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); margin-left: auto; }
-.lg-btn { position: relative; min-height: var(--btn-h-sm); }
-.lg-btn::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
+.lg-acts { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-left: auto; }
 .lg-st { flex: none; margin-left: auto; font: 500 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-3); }

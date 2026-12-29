@@ -56,7 +56,7 @@
 /* the overview's inline sections (세션 · 작업 · 결과): the prototype's .sec + .list inside the detail column */
 .pm-block { display: flex; flex-direction: column; min-width: 0; }
 .pm-o .pm-sec { margin: var(--sp-5) var(--sp-1) var(--sp-2); }
-.pm-o .pm-sec:first-child { margin-top: 0; }
+.pm-o .pm-sec:first-child, .pm-o > .pm-block:first-child > .pm-sec { margin-top: 0; }
 .pm-o .pm-sec .btn { flex: none; }
 .pm-sec-list .li .tx { display: flex; flex-direction: column; gap: var(--sp-05); }
 .pm-sec-list .li .hd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

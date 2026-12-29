@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { buildPayloads } from "./discord-format.ts";
+import { buildPayloads, buildSingle, chunks } from "./discord-format.ts";
+import { withNotes } from "./discord-files.ts";
 import { elementPlain, type SpecElement, specOfElements } from "./message-spec.ts";
 import { plainChoice } from "./tone.ts";
 import { renderDiscord } from "./spec-discord.ts";
@@ -85,5 +86,32 @@ describe("tildes", () => {
 	});
 	test("a spec string draws only the deliberate pair as a strike", () => {
 		expect(render({ type: "Facts", props: { rows: [{ key: "인원", value: "10~~20명, 30~~40명 ~~지운 글~~" }] } })).toBe("**인원** 10\\~\\~20명, 30\\~\\~40명 ~~지운 글~~");
+	});
+});
+
+describe("fence-aware and surrogate-safe splitting", () => {
+	test("chunks closes and reopens code fences across splits without breaking surrogate pairs", () => {
+		const code = `\`\`\`ts\n${Array.from({ length: 120 }, (_, i) => `const v${i} = "😀";`).join("\n")}\n\`\`\``;
+		const parts = chunks(code, 500);
+		expect(parts.length).toBeGreaterThan(2);
+		for (const p of parts) {
+			expect(p.length).toBeLessThanOrEqual(500);
+			expect(p.startsWith("```ts\n")).toBe(true);
+			expect(p.endsWith("\n```")).toBe(true);
+			expect(p.isWellFormed()).toBe(true);
+		}
+		const emojiParts = chunks("😀".repeat(300), 101);
+		expect(emojiParts.every(p => p.length <= 101 && p.isWellFormed())).toBe(true);
+	});
+	test("buildSingle and withNotes close truncated fences and keep surrogate pairs intact", () => {
+		const single = buildSingle(`\`\`\`js\n${"😀".repeat(1200)}\n\`\`\``);
+		expect(single.content.length).toBeLessThanOrEqual(1900);
+		expect(single.content.endsWith("\n```")).toBe(true);
+		expect(single.content.isWellFormed()).toBe(true);
+
+		const noted = withNotes({ content: `\`\`\`\n${"😀".repeat(1000)}` }, ["-# note"]);
+		expect(noted.content.length).toBeLessThanOrEqual(2000);
+		expect(noted.content.endsWith("\n```")).toBe(true);
+		expect(noted.content.isWellFormed()).toBe(true);
 	});
 });

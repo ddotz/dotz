@@ -32,7 +32,8 @@ function dcHoldFailed(n, h) {
   const opt = h.n === undefined ? null : (n.decision.options || []).find(o => o.n === h.n) || null;
   dcForget(n.decision.to, n.id);
   if (h.note) ntGiveBack(n, h);
-  if (!dcGoneFail(n, { data: { code: h.code } }, opt, h.note) || !(NS.node && String(NS.id) === String(n.id))) toast(TX("decision.hold_failed", { title: ntShort(ntPlain(n.title), 24), error: h.error }), true);
+  const errText = typeof errorKo === "function" ? errorKo(String(h.error || "")) : String(h.error || "");
+  if (!dcGoneFail(n, { data: { code: h.code } }, opt, h.note) || !(NS.node && String(NS.id) === String(n.id))) toast(TX("decision.hold_failed", { title: ntShort(ntPlain(n.title), 24), error: errText }), true);
   setTimeout(() => { ntSheetPaint(); paintDecision(); });
 }
 function dcHeldToast(n, held, sheet) {

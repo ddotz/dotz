@@ -45,7 +45,7 @@ function paneLayoutAsk() {
 }
 // Rows for the command palette; v is the lower-cased query.
 function paneLayoutItems(v) {
-  if (narrowChat()) return [];
+  if (paneNarrow()) return [];
   const names = Object.keys(paneLayouts()), has = s => !v || s.toLowerCase().includes(v), row = (label, act) => ({ kind: "act", ic: "lanes", label, act });
   return [
     ...(paneCount() > 1 && has(TX("misc.pl.save")) ? [row(TX("misc.pl.save"), paneLayoutAsk)] : []),

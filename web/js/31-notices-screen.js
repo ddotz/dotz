@@ -25,10 +25,13 @@ const nscUnreadIn = k => {
     return c + 1;
   }, 0);
 };
-const nscGroup = n => (ntLaterTwin(n) ? "past" : ntNeeds(n) || n.waits ? "need" : n.read ? "past" : "news");
+const nscOrderNeeds = n => !!n && (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order)))
+  && !n.dismissed && !n.ignored && !n.handled
+  && (n.order ? (n.order.status === "awaiting_approval" || n.order.status === "handoff" || n.order.status === "blocked") : (!n.read && n.tone === "wait"));
+const nscGroup = n => (ntLaterTwin(n) ? "past" : ntNeeds(n) || n.waits || nscOrderNeeds(n) ? "need" : n.read ? "past" : "news");
 const nscReadable = () => nscIn(NSC.f).filter(n => !n.read && !ntNeeds(n) && !ntLaterTwin(n));
 const nscLoginCard = n => !!n.decision && (String(n.decision.to || "").startsWith("auth:") || (n.decision.options || []).some(o => o.action === "watch-reconnect"));
-const nscTone = n => ntNeeds(n) || n.waits === "login" || nscLoginCard(n) || n.tone === "warn" ? "warn" : n.tone === "fail" ? "err" : n.tone === "done" || n.cls === "result" ? "ok" : "";
+const nscTone = n => ntNeeds(n) || n.waits === "login" || nscLoginCard(n) || nscOrderNeeds(n) || n.tone === "warn" || n.tone === "wait" ? "warn" : n.tone === "fail" ? "err" : n.tone === "done" || n.cls === "result" ? "ok" : "";
 // The tag word of the prototype's D.notices, from the notice's own kind, tone and app: the app is the integration key (mail, kakao, instagram/youtube/site = 댓글)
 // or the prefix of the conversation it lives in. A word the data does not give is not made up: the rest is 감시 / 경고 / the app's name / 새 소식.
 const NSC_APP_TAG = { mail: TX("common.mail"), kakao: TX("decision.app.kakao"), instagram: TX("misc.nsc.comments"), youtube: TX("misc.nsc.comments"), site: TX("misc.nsc.comments") };
@@ -41,6 +44,10 @@ function nscTag(n) {
   if (ntIsDec(n)) return n.decision.draft ? (app === "kakao" ? TX("decision.app.kakao") : TX("misc.nsc.tag_reply")) : TX("common.decision");
   if (n.waits === "fail" || n.tone === "fail") return TX("home.sys.failed");
   if (n.tone === "ask") return TX("misc.nsc.tag_ask");
+  if (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order))) {
+    const k = n.order && n.order.kind;
+    return k === "booking" ? TX("order.kind.booking") : k === "inquiry" ? TX("order.kind.inquiry") : TX("order.kind.order");
+  }
   if (n.nk === "ledger") return TX("notice.ledger.title");
   if (ntIsSched(n)) return TX("misc.nsc.tag_sched");
   if (n.cls === "result") return n.tone === "done" ? TX("misc.nsc.tag_done") : TX("settings.notify.result_label");
@@ -85,10 +92,13 @@ function nscSummary(n, text = n.text) {
   return String(text || "").split("\n").map(ntPlain).find(l => l && l !== title) || ntLaneNote(n) || (src ? pcTargetName(src, n.pc) : TX("misc.nsc.one"));
 }
 // The time at the row's end stays short: 방금, the hour today, 어제, then the date.
+const NSC_MD = new Intl.DateTimeFormat(TX_LOCALE, { ...KST, month: "long", day: "numeric" });
 function nscWhen(t) {
   if (Date.now() - Date.parse(t) < 60000) return TX("home.ago.now");
   if (kstDay(t) === kstDay(Date.now())) return kstHM(t);
-  return kstDay(t) === kstDay(Date.now() - 86400000) ? TX("project.yesterday") : dayLabel(t).replace(/ \(.\)$/, "");
+  if (kstDay(t) === kstDay(Date.now() - 86400000)) return TX("project.yesterday");
+  const d = new Date(t);
+  return isNaN(d) ? "" : NSC_MD.format(d);
 }
 const NSC_ASK_TAIL = / · ([^·]+\?)$/u;
 function nscHead(title) {
@@ -175,7 +185,7 @@ function nscPaint(force, fresh = false) {
     if (el0.dataset.c !== String(c)) { el0.dataset.c = String(c); rollCount(el0, c ? String(c) : ""); }
   }
   nscBox.all.hidden = !(NT.loaded && readable);   // the unread count is the tabs' own
-  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
+  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
   if (!force && sig === NSC.sig) return;
   NSC.sig = sig;
   const first = !nscBox.list.firstChild, arrived = NT.loaded ? freshKeys(NSC.seen, rows.map(n => n.id)) : new Set();

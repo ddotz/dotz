@@ -13,6 +13,10 @@
   .cvs-pane > .apps-hd > .ib { flex: none; }
   .cvs-pane > .apps-hd > .btn.sm { flex: none; height: 32px; min-height: 32px; padding: 0 var(--sp-2); white-space: nowrap; }
 }
+@media (pointer: coarse), (max-width: 760px) {
+  .cvs-pane > .apps-hd > .btn.sm { position: relative; }
+  .cvs-pane > .apps-hd > .btn.sm::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
+}
 /* beside the conversation the canvas is never narrower than --cnv-min, and the conversation keeps the width a split pane keeps (--cnv-conv, 43-panes-view.js paneDrag).
    When the window cannot give both with the list column, the column folds like split panes' (.cnv-fold, 26-panes.css; 43-panes-view.js cnvFoldSync) and the list comes from its 목록 button. */
 @media (min-width: 1100px) {

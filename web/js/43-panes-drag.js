@@ -21,7 +21,7 @@ function paneDragItem(t) {
 }
 function paneDragSource(ev) {
   const t = ev.target;
-  if (ev.button !== 0 || PD || narrowChat() || !(t instanceof Element)) return null;
+  if (ev.button !== 0 || PD || paneNarrow() || !(t instanceof Element)) return null;
   const hd = t.closest(".pane-hd, #cv-head, .pmv-head"), pane = hd && !t.closest("button, a, input, textarea, select, [contenteditable]") && hd.closest(".pane");
   if (pane && PNV.el && PNV.el.contains(pane)) return { pane: pane.dataset.id, label: paneName(paneFind(pane.dataset.id)), el: hd };
   const it = paneDragItem(t);

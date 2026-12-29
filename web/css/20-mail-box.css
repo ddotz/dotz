@@ -165,7 +165,7 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   .mr-filter::-webkit-scrollbar { display: none; }
   .mr-lead { width: 34px; margin-left: calc(var(--sp-2) * -1); }
   .mr-chk, .mbox-all { width: 18px; height: 18px; }
-  #back, #as-bar, #as-more-bar { width: 32px; height: 32px; }
+  #as-bar, #as-more-bar { width: 32px; height: 32px; }
   .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 0 0 calc(var(--sp-2) + var(--sp-05)); }
   .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border: 0; border-radius: 18px; background: none; }
   .mbox-bar.on .mbox-b::after { content: ""; position: absolute; inset: 0 calc(var(--sp-1) * -1); }   /* six or seven icons share a 360px line: each draws 36px wide and is pressed over 44 */

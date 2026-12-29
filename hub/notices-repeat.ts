@@ -4,7 +4,7 @@ import { RUN_DECISION } from "./notices-schedule.ts";
 import type { Decision, DecisionOpt, Notice } from "./notices-types.ts";
 import { sameWatchSubject, watchOptions } from "./watch-ask.ts";
 
-const dayOf = (iso: string): string => new Date(iso).toLocaleDateString("en-CA", { timeZone: TZ, month: "2-digit", day: "2-digit" });
+const dayOf = (iso: string): string => new Date(iso).toLocaleDateString("ko-KR", { timeZone: TZ, month: "long", day: "numeric" });
 
 /** The line a re-asked question carries: how many times it was asked and the day of the first ask. */
 export const askedLine = (asked: NonNullable<Decision["asked"]>): string => `${asked.n}번째 알려요 · 처음 알린 날 ${dayOf(asked.first)}`;
@@ -22,7 +22,7 @@ export function askedAgain(old: Notice | undefined, d: { to: string; draft?: unk
 export function withAskedLine(text: string, asked: Decision["asked"]): string {
 	if (!asked) return text;
 	const line = askedLine(asked);
-	return `${text.slice(0, Math.max(0, TEXT_MAX - line.length - 2))}\n\n${line}`;
+	return `${text.slice(0, Math.max(0, TEXT_MAX - line.length - 2)).replace(/[\uD800-\uDBFF]$/, "")}\n\n${line}`;
 }
 
 /** Two titles that ask about one thing: the same words, or the issue question of one watch (its reason may count more failures each time). */

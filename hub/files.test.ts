@@ -367,3 +367,14 @@ test("unlisted space verify-shots and assets artifacts are served while private 
 		rmSync(join(DATA, "spaces", ".secret-space"), { recursive: true, force: true });
 	}
 });
+
+test("serveFile escapes backslash/quotes, RFC 5987 encodes '()* in Content-Disposition, and treats .markdown as UTF-8 text", () => {
+	const special = join(ROOT, "sub", "a\\b'c(1)*d.markdown");
+	writeFileSync(special, "# 안녕하세요\n");
+	const res = serveFile(special, new Request("http://x"));
+	const disp = res.headers.get("content-disposition") ?? "";
+	expect(disp).toStartWith("inline;");
+	expect(disp).toContain('filename="a_b\'c(1)*d.markdown"');
+	expect(disp).toContain("filename*=UTF-8''a%5Cb%27c%281%29%2Ad.markdown");
+	expect(res.headers.get("content-type")).toContain("charset=utf-8");
+});

@@ -17,7 +17,10 @@
 
 /* Segmented tabs: exact card width on both desktop (320px left column) and mobile (full width) */
 .hub-tabs button { height: 28px; padding: 0 var(--sp-1); font-size: var(--fs-meta); line-height: var(--lh-meta); }
-@media (pointer: coarse) { .hub-tabs button { height: var(--btn-h); } }
+@media (pointer: coarse), (max-width: 639px) {
+  .hub-tabs button { position: relative; height: var(--btn-h); overflow: visible; }
+  .hub-tabs button::after { content: ""; position: absolute; left: 0; top: 50%; width: 100%; height: var(--btn-hit); transform: translateY(-50%); }
+}
 
 .hub-head-end { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); }
 .hub-nav-mob { display: inline-flex; align-items: center; gap: var(--sp-05); padding: var(--sp-05); border-radius: var(--r-ctl); background: var(--layer); }
@@ -159,6 +162,10 @@
 .hub-att-x { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--r-seg-in); background: transparent; color: var(--fg-3); }
 @media (hover: hover) { .hub-att-x:hover { color: var(--fg); background: var(--hover); } }
 .hub-att-x .ic { width: 14px; height: 14px; color: currentColor; }
+@media (pointer: coarse), (max-width: 639px) {
+  .hub-att-x { position: relative; }
+  .hub-att-x::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
+}
 .hub-warn-line { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--warn-ink); }
 
 /* Send failure / unsure status banner & 정할 것 block */
@@ -276,11 +283,11 @@
 .hub-foot-edit .hub-btn-send-edit { order: 3; grid-column: 1 / -1; }
 .hub-foot-edit .hub-btn-revise { order: 4; grid-column: 1 / -1; }
 
-.hub-foot-q { display: flex; align-items: center; gap: var(--sp-2); }
+.hub-foot-q { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
 .hub-foot-q .hub-foot-quiet { display: contents; }
 .hub-foot-q .hub-btn-q-cancel { border-color: var(--line); }
 .hub-foot-q .hub-btn-q-hold { background: var(--layer); color: var(--fg); }
-.hub-foot-q .hub-btn-q-done { flex: 1; }
+.hub-foot-q .hub-btn-q-done { flex: 1 1 auto; min-width: 0; }
 
 .hub-foot-alert { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); }
 
@@ -370,3 +377,4 @@
 
 /* Harmonize existing .hneeds card with Stitch v2 crisp 1px borders */
 .hneeds { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
+.hr.hrx > .btn.inrow { flex: none; margin-right: var(--sp-2); }

@@ -5,7 +5,7 @@
 const PANE_KEY_SIDE = { Backslash: "right" };
 // The rows the screen tour lists (42-intro.js introKeys); none below 1100px, where nothing splits.
 const paneTourKeys = () => {
-  if (narrowChat()) return [];
+  if (paneNarrow()) return [];
   const m = isMac ? "⌥⌘" : "Ctrl+Alt+";
   return [[isMac ? "⌥⌘\\" : "Ctrl+Shift+\\", TX("misc.pk.split")], [`${m}1 · ${m}2`, TX("misc.pk.move")], [`${m}W`, TX("misc.pk.close")]];
 };
@@ -25,7 +25,7 @@ function paneKeySplit(side) {
 document.addEventListener("keydown", ev => {
   const mod = isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
   const shiftSplit = ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === "Backslash";
-  if (ev.isComposing || (!shiftSplit && (!ev.altKey || ev.shiftKey || !mod)) || narrowChat() || document.querySelector("dialog[open]:not([data-leaving])")) return;
+  if (ev.isComposing || (!shiftSplit && (!ev.altKey || ev.shiftKey || !mod)) || paneNarrow() || document.querySelector("dialog[open]:not([data-leaving])")) return;
   const side = shiftSplit ? "right" : PANE_KEY_SIDE[ev.code], n = /^Digit([12])$/.exec(ev.code || "")?.[1];
   if ((!side && !n && ev.code !== "KeyW") || !paneTabOk()) return;
   ev.preventDefault();

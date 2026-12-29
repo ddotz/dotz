@@ -23,7 +23,7 @@ flowchart LR
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (4)"]
     o_chat_select["select (2)"]
-    o_chat_toast["toast (92)"]
+    o_chat_toast["toast (91)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -69,7 +69,7 @@ flowchart LR
     o_core_float["float (2)"]
     o_core_overlay["overlay (1)"]
     o_core_palette["palette (1)"]
-    o_core_toast["toast (10)"]
+    o_core_toast["toast (11)"]
   end
   subgraph a_custom["custom"]
     c_custom(["custom code"])
@@ -116,9 +116,10 @@ flowchart LR
   end
   subgraph a_network["network"]
     c_network(["network code"])
-    o_network_ask["ask (1)"]
-    o_network_dialog["dialog (5)"]
-    o_network_toast["toast (20)"]
+    o_network_ask["ask (2)"]
+    o_network_dialog["dialog (7)"]
+    o_network_select["select (3)"]
+    o_network_toast["toast (26)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
@@ -163,20 +164,20 @@ flowchart LR
     o_settings_fsOpen["fsOpen (1)"]
     o_settings_menu["menu (3)"]
     o_settings_select["select (16)"]
-    o_settings_toast["toast (81)"]
+    o_settings_toast["toast (80)"]
   end
   subgraph a_shell["shell"]
     c_shell(["shell code"])
     o_shell_dialog["dialog (1)"]
     o_shell_float["float (1)"]
     o_shell_menu["menu (1)"]
-    o_shell_toast["toast (12)"]
+    o_shell_toast["toast (13)"]
   end
   subgraph a_spaces["spaces"]
     c_spaces(["spaces code"])
     o_spaces_ask["ask (3)"]
     o_spaces_dialog["dialog (5)"]
-    o_spaces_float["float (1)"]
+    o_spaces_float["float (2)"]
     o_spaces_menu["menu (1)"]
     o_spaces_toast["toast (43)"]
   end
@@ -196,6 +197,7 @@ flowchart LR
   c_core -->|"go (2)"| s_chat
   c_core -->|"go (1)"| s_home
   c_core -->|"go (1)"| s_monitoring
+  c_core -->|"go (1)"| s_space
   c_custom -->|"go (2)"| s_cardform
   c_custom -->|"go (3)"| s_home
   c_harness -->|"go (1)"| s_harness
@@ -217,6 +219,7 @@ flowchart LR
   c_monitoring -->|"go (2)"| s_accounts
   c_monitoring -->|"go (2)"| s_chat
   c_monitoring -->|"go (15)"| s_monitoring
+  c_network -->|"go (2)"| s_space
   c_notices -->|"go (1)"| s_any
   c_notices -->|"go (1)"| s_accounts
   c_notices -->|"go (1)"| s_chat

@@ -16,7 +16,7 @@
   "visual.dk.revise_slide": "이 슬라이드 수정",
   "visual.dk.save_space": "덱 스페이스로 저장",
   "visual.dk.slide_n": "슬라이드 {n}",
-  "visual.dk.slide_picked": "슬라이드 {n}을 수정 대상으로 담았어요",
+  "visual.dk.slide_picked": "슬라이드 {n+을/를} 수정 대상으로 담았어요",
   "visual.dk.slide_pos": "슬라이드 {i} / {n}",
   "visual.dk.slides_n": "{n}장",
   "visual.lb.compare": "비교",

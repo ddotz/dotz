@@ -354,6 +354,7 @@ function dqMark(md, blocks) {
   });
 }
 // `inRow`: drawn inside an unfolded row (11-worklog.js wlFull), which is the message's one fold.
+const cleanHandoff = s => noHandoff(String(s ?? "").replace(/^\s*<project-info>[\s\S]*?(?:<\/project-info>|$)\s*/g, ""));
 function msgNode(e, inRow) {
   const text = String(e.text ?? ""), hm = kstHM(e.ts);
   // Nothing to read: an outbox record with no text and no card is not a bubble (a deferral note must never look like an empty one).
@@ -430,7 +431,7 @@ function msgNode(e, inRow) {
     default: {
       const fromLane = typeof e.source === "string" && e.source.startsWith("lane:");
       // A session's report or answer is a full message; its mid-turn progress line (update_key), new or stored, reads as the live status.
-      const { tone: mark, claim, text: parsed, emoji } = e.kind === "out" || e.kind === "lane_report" ? statedTone(noHandoff(text), true) : { tone: "", text };
+      const { tone: mark, claim, text: parsed, emoji } = e.kind === "out" || e.kind === "lane_report" ? statedTone(cleanHandoff(text), true) : { tone: "", text };
       const isNote = e.kind === "out" && !!e.update_key && !e.live && (fromLane || (typeof e.target === "string" && e.target.startsWith("lane:"))) && !parseChoices(parsed).blocks.length;
       // A stored [run] or [wait] draws no tag of its own: syncLiveTags gives the newest report the state of now.
       const parked = parkedTone(mark) && !e.live && !isNote, tone = parked || (mark === "done" && asProposalPending(parsed)) ? "" : isNote ? mark || "run" : mark;
@@ -469,12 +470,15 @@ function msgNode(e, inRow) {
       const shown = inl ? inlineBody(fl.text) : pc && pc.blocks.length ? choiceBody(fl.text) : fl.text;
       // A spec stored before the hub read an emoji mark holds that mark in its first line: such an answer is drawn from its text, the mark read above.
       const stale = emoji && !Object.values(e.spec?.elements ?? {}).some(x => x?.type === "Status");
-      const md = answer ? answerNode(shown, { shaped: fl.files.length > 0 || spIds.length > 0, spec: (pc && pc.blocks.length) || stale ? null : e.spec }) : mdNode(shown, "md", !!e.relay), files = e.relay ? null : pathFiles(md, host);
-      if (pc && pc.blocks.length > 1 && !inl) dqMark(md, pc.blocks);
       // A briefing-shaped answer (schedule rows, a mail line, counts) is drawn as a card of rows and chips (11-resultcard.js hcBriefNode).
       const brief = e.kind === "out" && !e.relay && !(pc && pc.blocks.length) ? hcBriefNode(fl.text) : null;
-      if (e.kind === "out" && !isRestart(e)) streamIn(brief || md, `${e.ts}|${text.length}`, e.ts);
-      const ev = answer && (fl.files.length || spIds.length) ? md.querySelector(":scope > .ans-ev:last-child") : null;   // the evidence line stays the last thing, under the files
+      const md = brief ? null : (answer ? answerNode(shown, { shaped: fl.files.length > 0 || spIds.length > 0, spec: (pc && pc.blocks.length) || stale ? null : e.spec }) : mdNode(shown, "md", !!e.relay));
+      const root = brief || md;
+      const files = e.relay ? null : pathFiles(root, host);
+      if (md && pc && pc.blocks.length > 1 && !inl) dqMark(md, pc.blocks);
+      if (e.kind === "out" && !isRestart(e)) streamIn(root, `${e.ts}|${text.length}`, e.ts);
+      const ev = answer && (fl.files.length || spIds.length) ? (brief ? brief.querySelector(":scope > .md:last-child > .ans-ev:last-child") : md.querySelector(":scope > .ans-ev:last-child")) : null;   // the evidence line stays the last thing, under the files
+      if (ev && brief && ev.parentElement && ev.parentElement.childNodes.length === 1) { const evBox = ev.parentElement; ev.remove(); evBox.remove(); }
       const spConvert = answer && !spIds.length && !brief && !(pc && pc.blocks.length) && typeof spConvertNode === "function" ? spConvertNode(fl.text, spIds) : null;
       return el("div", { class: `bm${card}`, ...liveAttr, ...(pc && pc.blocks.length > 1 ? { "data-dat": e.ts } : {}) }, head, rpQuote(e), brief ? (tone || parked || claim ? [toneLead(el("div", { class: "md" }), tone, claim), brief] : brief) : toneLead(md, tone, claim), inl ? dcInline(e, parsed, pc) : null, (answer ? ansFiles : filesNode)(host ? fl.files.map(f => ({ ...f, pc: host })) : fl.files), files, spCards, spConvert, ev);
     }
@@ -556,7 +560,7 @@ function chatPush(en, bulk) {
       for (const [k, v] of CS.prog) if (v.target === t) dropProgress(k);
     }
     // Repeated [run]/[wait] reports are one message, as on Discord (hub/lanewire.ts): the newest takes the place of the one before it, until another message stands between.
-    const parked = e.kind === "lane_report" && !e.answering && parkedTone(statedTone(noHandoff(String(e.text ?? ""))).tone);
+    const parked = e.kind === "lane_report" && !e.answering && parkedTone(statedTone(cleanHandoff(String(e.text ?? ""))).tone);
     if (parked && CS.parked) csParkedDrop();
     const g = wake && wake.lead ? newGroup(wake) : null, n = g ? g.node : wake ? null : wlIs(e) ? wlNode(e) : dlMarks(msgNode(e), e);
     if (wake) csWakeSet({ ts: e.ts, from: wake.from, rows: [], day: null, began: false, ended: false, meta: wake });

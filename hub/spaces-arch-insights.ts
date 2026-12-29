@@ -135,7 +135,7 @@ function paintReader(notes,ro){
     +(pinPill||host||pills?'<div class="rs-reader-meta">'+pinPill+host+pills+'</div>':"")
     +(note.summary?'<p class="rs-reader-body">'+S.esc(note.summary)+'</p>':'<p class="dz-sub" style="margin:0">등록된 요약 내용이 없어요.</p>')
     +'<div class="rs-reader-foot">'
-    +'<button type="button" class="dz-btn" data-ask-note="'+S.esc(note.id)+'">'+ic("spark")+'<span>이 노트로 질문하기</span></button>'
+    +'<button type="button" class="dz-btn" data-ask-note="'+S.esc(note.id)+'" data-edit-only>'+ic("spark")+'<span>이 노트로 질문하기</span></button>'
     +(ro?"":'<div class="rs-acts"><button type="button" class="dz-btn dz-btn-ghost" data-pin="'+S.esc(note.id)+'">'+ic("pin")+'<span>'+(note.pinned?"고정 해제":"상단 고정")+'</span></button><button type="button" class="dz-btn dz-btn-ghost" data-del="'+S.esc(note.id)+'">'+ic("trash")+'<span>삭제</span></button></div>')
     +'</div>';
 }
@@ -194,7 +194,7 @@ function handleNoteClick(e){
   var closeR=e.target.closest("[data-reader-close]");if(closeR){readingId="";paint();return;}
   var tagBtn=e.target.closest("[data-tag]");if(tagBtn){activeTag=tagBtn.getAttribute("data-tag")||"";paint();return;}
   var cp=e.target.closest("[data-copy-url]");
-  if(cp){var u=cp.getAttribute("data-copy-url")||"";if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});else S.toast(u);return;}
+  if(cp){var u=cp.getAttribute("data-copy-url")||"";if(typeof S.copyText==="function")S.copyText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});else if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});else S.toast(u);return;}
   var rd=e.target.closest("[data-read]");
   if(rd){var rid=rd.getAttribute("data-read")||"";readingId=readingId===rid?"":rid;paint();if(readingId&&readerEl.scrollIntoView)readerEl.scrollIntoView({behavior:"smooth",block:"nearest"});return;}
   var askN=e.target.closest("[data-ask-note]");
@@ -238,7 +238,7 @@ export function renderResearchSpace(
 		extraCss: RESEARCH_CSS,
 		headerActionsHtml: [
 			`<button type="button" class="dz-btn dz-btn-primary" id="rs-add-btn" aria-expanded="false" aria-controls="rs-form" data-edit-only>${svgIcon("plus")}<span>노트 추가</span></button>`,
-			`<button type="button" class="dz-btn" id="dz-ask">${svgIcon("spark")}<span>핵심 정리</span></button>`,
+			`<button type="button" class="dz-btn" id="dz-ask" data-edit-only>${svgIcon("spark")}<span>핵심 정리</span></button>`,
 		].join(""),
 		bodyHtml: `
   <form class="dz-drawer" id="rs-form" hidden data-edit-only>

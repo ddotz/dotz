@@ -1,7 +1,7 @@
 // In-message charts: a ```chart fence holding a ztd-charts JSON spec (docs/message-spec.md, Chart). ztd-charts checks and draws it, @resvg/resvg-js turns
 // the SVG into a PNG for Discord. Both load on the first chart only (dynamic import), never on the gateway start path (hub/chart.test.ts). Drawings are
 // cached under <data dir>/charts by hash of spec, theme and locale; the folder is kept under CACHE_BYTES, oldest first.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DATA_DIR, log } from "./config.ts";
@@ -58,20 +58,25 @@ const APP_THEME = {
 // (.md .mlist-h: 600 13px in --fg-3) and the chat body size (15px, 600), so the chart never outweighs the message around it.
 const appSized = (svg: string, t: (typeof APP_THEME)[Theme]): string =>
 	svg
-		.replace(/font-size="22" font-weight="800" letter-spacing="-0.5" fill="[^"]*"/, `font-size="13" font-weight="600" fill="${t.muted}"`)
-		.replace(/font-size="17" font-weight="700" fill="([^"]*)"/, `font-size="13" font-weight="600" fill="$1"`)
-		.replace(/font-size="17" font-weight="800" letter-spacing="-0.3"/, `font-size="15" font-weight="600"`);
+		.replace(/font-size="22" font-weight="800" letter-spacing="-0.5" fill="[^"]*"/g, `font-size="13" font-weight="600" fill="${t.muted}"`)
+		.replace(/font-size="17" font-weight="700" fill="([^"]*)"/g, `font-size="13" font-weight="600" fill="$1"`)
+		.replace(/font-size="17" font-weight="800" letter-spacing="-0.3"/g, `font-size="15" font-weight="600"`);
 
 // The style version is part of the key, so drawings cached in an older look are drawn again.
 const key = (text: string, theme: Theme, ext: string) => `${createHash("sha256").update(`${text}\n${theme}\n${locale()}\napp-theme-1`).digest("hex").slice(0, 16)}-${theme}.${ext}`;
 
 // Oldest drawings go first once the folder passes CACHE_BYTES; a file another call removed meanwhile is already gone.
 function prune(): void {
-	const files = readdirSync(CHART_DIR).map(name => {
+	const files: { path: string; size: number; at: number }[] = [];
+	for (const name of readdirSync(CHART_DIR)) {
 		const path = join(CHART_DIR, name);
-		const st = statSync(path);
-		return { path, size: st.size, at: st.mtimeMs };
-	});
+		try {
+			const st = statSync(path);
+			files.push({ path, size: st.size, at: st.mtimeMs });
+		} catch (err) {
+			void err;
+		}
+	}
 	let total = files.reduce((n, f) => n + f.size, 0);
 	for (const f of files.sort((a, b) => a.at - b.at)) {
 		if (total <= CACHE_BYTES) break;
@@ -97,7 +102,7 @@ async function cached(file: string, draw: () => Promise<Uint8Array | string>): P
 		}
 	const out = await draw();
 	mkdirSync(CHART_DIR, { recursive: true });
-	const tmp = `${path}.${process.pid}.tmp`;
+	const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
 	writeFileSync(tmp, out);
 	renameSync(tmp, path);
 	prune();

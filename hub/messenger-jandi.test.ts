@@ -571,4 +571,28 @@ describe("spec answers", () => {
 		await a.deliver({ kind: "main", target: "main", text: "[done] 그냥 글" });
 		expect(sent[0]!.body).toEqual({ body: "✅ 그냥 글" });
 	});
+	test("non-spec plainChoice branch strips worker IDs and file:// URLs, splitText balances fences, and ASK_HINT fits within 4000 chars", async () => {
+		sent.length = 0;
+		await a.deliver({ kind: "main", target: "main", text: "[done] 워커(st_01a1a07f)가 [report.md](file:///tmp/report.md#L3) 처리했어요" });
+		expect(sent[0]!.body.body).toBe("✅ 워커가 report.md:3 처리했어요");
+
+		const fenced = `\`\`\`py\n${Array.from({ length: 120 }, (_, i) => `print(${i}) # ${"a".repeat(40)}`).join("\n")}\n\`\`\``;
+		const parts = splitText(fenced, 1000);
+		expect(parts.length).toBeGreaterThan(2);
+		for (const p of parts) {
+			expect(p.length).toBeLessThanOrEqual(1000);
+			expect(p.startsWith("```py\n")).toBe(true);
+			expect(p.endsWith("\n```")).toBe(true);
+		}
+
+		sent.length = 0;
+		await a.deliver({
+			kind: "main",
+			target: "main",
+			text: `[ask] ${"가".repeat(3985)}`,
+			options: [{ n: 1, label: "예" }, { n: 2, label: "아니오" }],
+		});
+		expect(sent.every(c => c.body.body.length <= 4000)).toBe(true);
+		expect(sent.at(-1)!.body.body.endsWith("번호로 답해 주세요")).toBe(true);
+	});
 });

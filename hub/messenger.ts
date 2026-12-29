@@ -3,11 +3,15 @@ import { log } from "./config.ts";
 import { postKind } from "./discord-post.ts";
 import { type HubEvent, onEmit } from "./events.ts";
 import type { Upload } from "./files.ts";
+import { dropForLine, forLines } from "./forline.ts";
+import { dropIdNote } from "./notice.ts";
 import { postClass, route } from "./notify-route.ts";
 import { allNotices } from "./notices.ts";
 import type { Peer } from "./peers.ts";
 import type { ProjectAsk, ProjectDetail } from "./relay-project.ts";
 import type { Snapshot } from "./relay-snapshot.ts";
+import { replaceFileLinks } from "./spec-inline.ts";
+import { stripHandoff } from "./tone.ts";
 import { convPath, webLink } from "./weblink.ts";
 
 // A generic messenger layer: any chat service (Telegram, JANDI, ...) is an Adapter. Outgoing posts reach the non-native adapters whose
@@ -155,6 +159,27 @@ export async function restart(a: Adapter): Promise<void> {
 		a.status = { state: "error", error: String(e) };
 		log(`messenger ${a.id} failed to start: ${e}`);
 	}
+}
+
+const GATEWAY_LINE = /^\s*\[(?:dotz(?: [^\]\n]*)?|gateway [^\]\n]*|orchestrator-guard|keepalive|handover|system)\]/i;
+
+export const isFinalMsg = (m: OutMsg): boolean => !!m.options?.length || /^\s*\[(ask|done|fail)\]/m.test(m.text);
+
+export function cleanMessengerText(text: string, fileFmt: (label: string) => string = l => `\`${l}\``): string | undefined {
+	const raw = stripHandoff(text);
+	if (GATEWAY_LINE.test(raw)) return undefined;
+	let fence = false;
+	const lines: string[] = [];
+	for (const line of raw.split("\n")) {
+		const isFence = /^\s*```/.test(line);
+		if (isFence) fence = !fence;
+		else if (!fence && GATEWAY_LINE.test(line)) continue;
+		lines.push(fence || isFence ? line : replaceFileLinks(dropIdNote(line), fileFmt));
+	}
+	const kept = lines.join("\n");
+	const shown = dropForLine(kept);
+	if (shown === kept && forLines(kept)) return undefined;
+	return shown;
 }
 
 const FILE_LINE = /^[ \t]*\[file\][ \t]+(.+?)[ \t]*$/gm;

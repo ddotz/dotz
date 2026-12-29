@@ -10,8 +10,8 @@ const NOW = Date.parse("2026-10-22T13:00:00.000Z");
 const TZ = "Asia/Seoul";
 
 test("an internal watch key reads as words; a label written for people stays", () => {
-	expect(humanLabel("kakao-new")).toBe("kakao new");
-	expect(humanLabel("node_security-upgrade")).toBe("node security upgrade");
+	expect(humanLabel("kakao-new")).toBe("카카오톡 새 소식");
+	expect(humanLabel("node_security-upgrade")).toBe("node 보안 업그레이드");
 	expect(humanLabel("재고 감시 1")).toBe("재고 감시 1");
 	expect(humanLabel("  ")).toBe("모니터링");
 });
@@ -36,7 +36,7 @@ test("a machine line is told from plain text, and only generic fields are summar
 test("the kakao-style post is the label, a human line and a folded raw text; the machine line is not in the prose", () => {
 	const text = watchLine("kakao-new", "matched /./", KAKAO, { now: NOW, tz: TZ });
 	const [title, summary, ...fence] = text.split("\n");
-	expect(title).toBe("kakao new: 조건에 맞는 결과가 나왔어요");
+	expect(title).toBe("카카오톡 새 소식: 조건에 맞는 결과가 나왔어요");
 	expect(summary).toBe("새 소식 1건 · 오후 9:26");
 	expect(fence.join("\n")).toBe(`${rawFence(KAKAO)}`);
 	expect(text.replace(/```원문[\s\S]*?```/, "")).not.toMatch(/=|\d{9,}|T\d\d:\d\d/);
@@ -186,21 +186,34 @@ test("a DOTZ_FAIL kind reads as a Korean phrase", () => {
 	expect(watchLine("샘플 감시", "failed 3 times in a row (exit 1)", "DOTZ_FAIL login")).toBe("샘플 감시: 3번 연속 실패했어요\n로그인이 풀렸어요\n" + rawFence("DOTZ_FAIL login"));
 });
 
-test("a DOTZ_FAIL line keeps the check's own reason, on the web too", () => {
+test("a DOTZ_FAIL line localizes English reasons and keeps Korean reasons, on the web too", () => {
 	const out = "DOTZ_FAIL not-local 63: sample/a.mp3";
-	expect(describeOutput(out, { issue: true }).text.split("\n")).toEqual([failKindKo("not-local"), "not-local 63: sample/a.mp3"]);
-	expect(describeOutput("DOTZ_FAIL fetch: timeout after 30s", { issue: true }).text.split("\n")).toEqual([failKindKo("fetch"), "timeout after 30s"]);
-	expect(describeOutput(`DOTZ_FAIL x ${"y".repeat(300)}`, { issue: true }).text.split("\n")[1]!.length).toBe(120);
+	expect(describeOutput(out, { issue: true }).text.split("\n")).toEqual([failKindKo("not-local"), "처리하지 못했어요. 잠시 뒤에 다시 해 주세요"]);
+	expect(describeOutput("DOTZ_FAIL fetch: timeout after 30s", { issue: true }).text.split("\n")).toEqual([failKindKo("fetch"), "시간이 너무 오래 걸렸어요"]);
+	expect(describeOutput(`DOTZ_FAIL fetch: ${"가".repeat(300)}`, { issue: true }).text.split("\n")[1]!.length).toBe(120);
 	const src = readFileSync(join(import.meta.dir, "../web/js/11-watchtext.js"), "utf8");
 	const web = new Function(`${i18nPrelude()}${src}; return { watchLine };`)() as Record<string, (...a: any[]) => string>;
 	const opts = { now: NOW, tz: TZ };
 	expect(web.watchLine!("샘플 감시", "failed 3 times in a row (exit 1)", out, opts)).toBe(watchLine("샘플 감시", "failed 3 times in a row (exit 1)", out, opts));
+	expect(web.watchLine!("샘플 감시", "HTTP 502 Bad Gateway", "", opts)).toBe(watchLine("샘플 감시", "HTTP 502 Bad Gateway", "", opts));
 });
 
-test("JSON output is drawn as key: value lines without ids", () => {
-	const d = describeOutput('{"id":"abc","version":"8.2.36","status":{"state":"ready","at":"2026-10-22T13:18:18Z"},"tags":["a","b"]}');
+test("JSON output is drawn as key: value lines without ids, camelCase secrets/paths, or raw JSON.stringify", () => {
+	const d = describeOutput('{"id":"abc","userId":"u1","accessToken":"tok","filePath":"/tmp/a","version":"8.2.36","status":{"state":"ready","at":"2026-10-22T13:18:18Z"},"tags":["a","b"],"items":[{"name":"사과","price":1000},{"title":"배"}]}');
 	expect(d.readable).toBe(true);
-	expect(d.text.split("\n")).toEqual(["버전: 8.2.36", "상태: ready", "상태 시각: " + clockKo("2026-10-22T13:18:18Z"), "tags: a, b"]);
+	expect(d.text.split("\n")).toEqual(["버전: 8.2.36", "상태: ready", "상태 시각: " + clockKo("2026-10-22T13:18:18Z"), "tags: a, b", "항목: 사과, 배"]);
+	expect(d.text).not.toContain("{");
+	expect(d.text).not.toContain("userId");
+	expect(d.text).not.toContain("accessToken");
+	expect(d.text).not.toContain("filePath");
+});
+
+test("scheduleLabel with emoji never slices inside surrogate pairs or leaves an open bracket", () => {
+	const s = "🚀🔥 알림 점검 보고서를 길게 작성해서 (괄호 안의 아주 긴 설명이 계속 이어져요) 확인해 주세요";
+	const out = scheduleLabel(s);
+	expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+	expect(out).not.toContain("(");
+	expect(out.startsWith("🚀🔥 알림 점검 보고서를 길게 작성해서")).toBe(true);
 });
 
 test("output the rules cannot read stays raw until a cached model sentence is given", () => {

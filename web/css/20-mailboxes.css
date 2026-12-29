@@ -107,11 +107,11 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 }
 /* the list that failed to load: the sentence and its retry stand alone, nothing to filter yet */
 #mon-tl > .mx-fail ~ :is(.mx-tabs, .mr-filter, .mbox-bar, .empty) { display: none; }
-@media (max-width: 1023px) { .mx-teach { bottom: calc(72px + env(safe-area-inset-bottom)); } }
+@media (max-width: 1023px) { .mx-teach { left: 50%; bottom: calc(72px + env(safe-area-inset-bottom)); transform: translateX(-50%); } }
 @media (max-width: 639px) {
   .mx-bh .meta, .mx-setb span { display: none; }
   .mx-setb { width: var(--field-h); padding: 0; }
   .mx-note { align-items: flex-start; }
   .mr .mx-am + .mx-bt { display: none; }
-  .mx-teach { left: var(--sp-3); right: var(--sp-3); width: auto; }
+  .mx-teach { left: var(--sp-3); right: var(--sp-3); width: auto; transform: none; }
 }

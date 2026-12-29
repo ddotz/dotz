@@ -235,3 +235,20 @@ test("a time list is the same card, its title kept above it", async () => {
 	expect(await count("titledTimes", ".hcb-card")).toBe(0);
 	expect(await page<string>(`${msg("titledTimes")}.querySelector("p b").textContent`)).toBe("내일 일정");
 });
+
+test("ansLeadHtml bails when sentence cut falls inside links, italics, or strike; Schedule renders directly without crashing", async () => {
+	const got = await page<{ link: string; em: string; strike: string; okLead: string; sched: string }>(`({
+		link: ansLeadHtml(["[안녕. 세상](https://example.com) 확인"]),
+		em: ansLeadHtml(["*안녕. 세상* 확인"]),
+		strike: ansLeadHtml(["~~안녕. 세상~~ 확인"]),
+		okLead: ansLeadHtml(["[문서](https://example.com)를 봤어요. 이어서 설명할게요."]),
+		sched: SPEC_HTML.Schedule({ rows: [{ time: "09:30", text: "회의 · 1층\\n메모" }] }),
+	})`);
+	expect(got.link).toBe("");
+	expect(got.em).toBe("");
+	expect(got.strike).toBe("");
+	expect(got.okLead).toContain('class="ans-lead"');
+	expect(got.okLead).toContain('href="https://example.com"');
+	expect(got.sched).toContain("09:30");
+	expect(got.sched).toContain("회의");
+});

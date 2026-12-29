@@ -36,15 +36,21 @@ function codeBlockHtml(lang, code) {
 /* ---------- clipboard ---------- */
 // navigator.clipboard needs a secure context (https or localhost) and a user gesture; the hidden-textarea copy covers a plain-http tailnet address and older browsers.
 async function copyText(text) {
+  const val = String(text ?? "");
   try {
-    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(val); return true; }
   } catch {}
+  const prev = document.activeElement;
   const ta = el("textarea", { readonly: "", "aria-hidden": "true", tabindex: "-1", style: "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px" });
-  ta.value = text;
-  (document.querySelector("dialog[open]:not([data-leaving])") || document.body).append(ta);
+  ta.value = val;
+  const dlgs = document.querySelectorAll("dialog[open]:not([data-leaving])");
+  (dlgs[dlgs.length - 1] || document.body).append(ta);
   let ok = false;
-  try { ta.focus({ preventScroll: true }); ta.select(); ta.setSelectionRange(0, text.length); ok = document.execCommand("copy"); } catch {}
+  try { ta.focus({ preventScroll: true }); ta.select(); ta.setSelectionRange(0, val.length); ok = document.execCommand("copy"); } catch {}
   ta.remove();
+  if (prev && prev !== ta && prev.isConnected && typeof prev.focus === "function") {
+    try { prev.focus({ preventScroll: true }); } catch {}
+  }
   return ok;
 }
 

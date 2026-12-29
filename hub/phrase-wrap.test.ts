@@ -38,4 +38,15 @@ describe("phrase chunks", () => {
 		const t = "새 버전을 받아요.\n  테스트가 실패하면,  그대로 두고 (이 컴퓨터에서) 알려요 · 끝";
 		expect(rejoin(phraseTree(t) as Item[])).toBe(t);
 	});
+	test("WPH_SKIP excludes chat timelines, split panes, composers, and agent prose containers", () => {
+		const skip = new Function(`${src.slice(0, src.indexOf("function phraseFrag"))}\nreturn WPH_SKIP;`)() as string;
+		for (const sel of [
+			".timeline", ".pane-chat", "#mon-tl", ".composer",
+			".ds-ds", ".ds-lb", ".dc-lb", ".rq-body", ".net-msg-body", ".hub-draft-body", ".hub-linked-body", ".hub-orig-body",
+			".crv-body", ".crv-m-body", ".crv-note", ".ord-body", ".ord-step-body", ".ord-owner-note", ".dk-body", ".dk-ol-body", ".ms-body", ".tq-body",
+		]) {
+			expect(skip).toContain(sel);
+		}
+		expect(skip).not.toContain("#tl,");
+	});
 });

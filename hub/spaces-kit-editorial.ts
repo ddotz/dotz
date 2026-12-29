@@ -1,4 +1,5 @@
 export const SPACE_EDITORIAL_CSS = `
+@layer dotz-kit{
 :root[data-paper="paper"]{
   --dz-bg:#f5f4ed;
   --dz-surface:#fbfaf5;
@@ -107,6 +108,7 @@ export const SPACE_EDITORIAL_CSS = `
   .ed-wrap .dz-title{font-size:24px}
   .ed-summary{padding:16px 18px}
 }
+}
 @media print{
   @page{size:A4;margin:16mm}
   .ed-layout{display:block}
@@ -118,6 +120,7 @@ export const SPACE_EDITORIAL_CSS = `
 `.trim();
 
 export const SPACE_DECK_CSS = `
+@layer dotz-kit{
 :root[data-deck-theme="paper"]{
   --dz-bg:#f5f4ed;
   --dz-surface:#fbfaf5;
@@ -218,6 +221,7 @@ export const SPACE_DECK_CSS = `
   .dk-bar{padding:8px}
   .dk-thumb{flex:0 0 136px;width:136px;height:90px;min-height:90px;padding:8px 9px}
   .dk-kind-pill{display:none}
+}
 }
 @media print{
   @page{size:13.333in 7.5in;margin:0}

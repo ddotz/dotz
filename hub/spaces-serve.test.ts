@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { createSpace } from "./spaces.ts";
 import { importSpaceAssetFromUrl } from "./spaces-assets.ts";
 import { buildSpaceCsp, injectSpaceBridge, serveSpace, SPACE_CSP, SPACE_FONT_CDN } from "./spaces-serve.ts";
+import { SPACE_DESIGN_CSS } from "./spaces-kit.ts";
+import { SPACE_DECK_CSS, SPACE_EDITORIAL_CSS } from "./spaces-kit-editorial.ts";
 import { verifySpaceHtml } from "./spaces-verify.ts";
 
 let dir = "";
@@ -136,6 +138,8 @@ test("injectSpaceBridge handles Stitch v2 kit, editorial/deck kits, strict data-
 
 	const editorial = injectSpaceBridge('<!doctype html><html data-dotz-kit="editorial"><head></head><body>doc</body></html>', "doc-app");
 	expect(editorial).toContain("<style data-dotz-kit-editorial>");
+	expect(editorial).not.toContain("<style data-dotz-kit-studio>");
+	expect(editorial).not.toContain("<script data-dotz-kit-studio>");
 	expect(editorial).toContain("#f5f4ed");
 
 	const deck = injectSpaceBridge('<!doctype html><html data-dotz-kit="deck"><head></head><body>slides</body></html>', "deck-app");
@@ -212,4 +216,235 @@ test("importSpaceAssetFromUrl blocks private/loopback URLs by default and import
 		else process.env.DOTZ_NET_ALLOW_LOOPBACK = prevLoopback;
 		imgServer.stop(true);
 	}
+});
+
+test("kit CSS layers editorial/deck, resets all print tokens, scopes toast contrast, and hides print overlays", () => {
+	expect(SPACE_EDITORIAL_CSS.startsWith("@layer dotz-kit{")).toBe(true);
+	expect(SPACE_DECK_CSS.startsWith("@layer dotz-kit{")).toBe(true);
+
+	const printIdx = SPACE_DESIGN_CSS.lastIndexOf("@media print{");
+	expect(printIdx).toBeGreaterThan(0);
+	const printBlock = SPACE_DESIGN_CSS.slice(printIdx);
+	expect(printBlock).toContain(':root,:root[data-theme="dark"],:root[data-paper="paper"],:root[data-deck-theme="dark"]');
+	for (const tok of [
+		"--dz-bg",
+		"--dz-surface",
+		"--dz-layer",
+		"--dz-text",
+		"--dz-text-2",
+		"--dz-text-3",
+		"--dz-line",
+		"--dz-accent",
+		"--dz-on-accent",
+		"--dz-ok",
+		"--dz-warn",
+		"--dz-err",
+	]) {
+		expect(printBlock).toContain(`${tok}:`);
+	}
+	for (const sel of [".st-drawer-backdrop", ".st-filter-bar", ".dz-seg", ".dz-tabs", ".cp-toolbar"]) {
+		expect(printBlock).toContain(sel);
+	}
+
+	expect(SPACE_DESIGN_CSS).not.toContain(':root:not([data-theme="dark"]) .dz-toast-act{color:#93c5fd}\n');
+	expect(SPACE_DESIGN_CSS).toContain('@media (prefers-color-scheme:light){:root:not([data-theme="dark"]) .dz-toast-act{color:#93c5fd}}');
+	expect(SPACE_DESIGN_CSS).toContain(':root[data-theme="light"] .dz-toast-act{color:#93c5fd}');
+});
+
+function runInjectedBridge(opts: {
+	id: string;
+	standalone: boolean;
+	readOnly?: boolean;
+	print?: boolean;
+	initialState?: unknown;
+}) {
+	const html = injectSpaceBridge("<!doctype html><html><head></head><body></body></html>", opts.id, {
+		readOnly: opts.readOnly,
+		print: opts.print,
+		initialState: opts.initialState,
+	});
+	const m = /<script>(\(function\(\)\{var ID=[\s\S]*?\}\)\(\);)<\/script>/.exec(html);
+	expect(m).not.toBeNull();
+	const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+	const posted: unknown[] = [];
+	const dispatched: Array<{ type: string; detail: unknown }> = [];
+	let printCount = 0;
+	let now = 0;
+	let nextTimerId = 1;
+	const timers = new Map<number, { at: number; fn: () => void }>();
+	const fakeSetTimeout = (fn: () => void, ms = 0) => {
+		const id = nextTimerId++;
+		timers.set(id, { at: now + ms, fn });
+		return id;
+	};
+	const fakeClearTimeout = (id: number) => {
+		timers.delete(id);
+	};
+	const tick = (ms: number) => {
+		const target = now + ms;
+		while (true) {
+			let earliestId = -1;
+			let earliestAt = Infinity;
+			for (const [tid, t] of timers) {
+				if (t.at <= target && t.at < earliestAt) {
+					earliestAt = t.at;
+					earliestId = tid;
+				}
+			}
+			if (earliestId < 0) break;
+			const entry = timers.get(earliestId)!;
+			timers.delete(earliestId);
+			now = entry.at;
+			entry.fn();
+		}
+		now = target;
+	};
+	const dataset: Record<string, string> = {};
+	const win: Record<string, unknown> = {
+		addEventListener(type: string, fn: (ev: unknown) => void) {
+			(listeners[type] ??= []).push(fn);
+		},
+		dispatchEvent(ev: { type: string; detail: unknown }) {
+			dispatched.push({ type: ev.type, detail: ev.detail });
+			return true;
+		},
+		print() {
+			printCount++;
+		},
+		postMessage(msg: unknown) {
+			posted.push(msg);
+			for (const fn of listeners.message ?? []) fn({ source: win, data: msg });
+		},
+	};
+	const parentObj = opts.standalone
+		? win
+		: {
+				postMessage(msg: unknown) {
+					posted.push(msg);
+				},
+			};
+	win.parent = parentObj;
+	const doc = {
+		documentElement: { dataset },
+		addEventListener() {},
+		querySelectorAll: () => [],
+	};
+	const CustomEventCtor = class {
+		type: string;
+		detail: unknown;
+		constructor(type: string, init?: { detail?: unknown }) {
+			this.type = type;
+			this.detail = init?.detail;
+		}
+	};
+	const runner = new Function(
+		"window",
+		"parent",
+		"document",
+		"addEventListener",
+		"CustomEvent",
+		"navigator",
+		"setTimeout",
+		"clearTimeout",
+		m![1]!,
+	);
+	runner(
+		win,
+		parentObj,
+		doc,
+		win.addEventListener,
+		CustomEventCtor,
+		{},
+		fakeSetTimeout,
+		fakeClearTimeout,
+	);
+	return {
+		api: win.dotzSpace as Record<string, (...args: unknown[]) => unknown>,
+		posted,
+		dispatched,
+		dataset,
+		tick,
+		emitMessage(data: unknown, source: unknown = parentObj) {
+			for (const fn of listeners.message ?? []) fn({ source, data });
+		},
+		emitLoad() {
+			for (const fn of listeners.load ?? []) fn({});
+		},
+		getPrintCount: () => printCount,
+	};
+}
+
+test("space bridge rejects standalone RPCs without self-echo and supports copyText, readonly guards, and theme/readonly events", async () => {
+	const solo = runInjectedBridge({
+		id: "solo-sp",
+		standalone: true,
+		initialState: { rev: 1, data: { ok: 1 } },
+	});
+	expect(solo.posted).toEqual([]);
+	expect(await solo.api.getState()).toEqual({ rev: 1, data: { ok: 1 } });
+	await expect(solo.api.renderChart({ type: "bar" })).rejects.toThrow("standalone mode");
+	await expect(solo.api.loadImage("asset:a.png")).rejects.toThrow("standalone mode");
+	await expect(solo.api.patchState({ replace: {} })).rejects.toThrow("standalone mode");
+	await expect(solo.api.askAgent("hi")).rejects.toThrow("standalone mode");
+	await expect(solo.api.runAction({ kind: "create_ledger", title: "x" })).rejects.toThrow("standalone mode");
+	expect(await solo.api.print()).toEqual({ ok: true });
+	expect(solo.getPrintCount()).toBe(1);
+
+	const emb = runInjectedBridge({
+		id: "emb-sp",
+		standalone: false,
+		readOnly: false,
+		initialState: { rev: 2, data: { items: [] } },
+	});
+	expect(emb.posted[0]).toMatchObject({ source: "dotz-space", id: "emb-sp", kind: "ready" });
+
+	const copyP = emb.api.copyText("https://example.com");
+	const copyMsg = emb.posted.find(m => (m as { kind?: string }).kind === "copy-text") as { reqId: string; text: string };
+	expect(copyMsg.text).toBe("https://example.com");
+	emb.emitMessage({ source: "dotz-space", id: "emb-sp", reqId: copyMsg.reqId, ok: true, result: { ok: true } });
+	expect(await copyP).toEqual({ ok: true });
+
+	const stateNotifs: unknown[] = [];
+	emb.api.onState((st: unknown) => stateNotifs.push(st));
+	emb.emitMessage({ source: "dotz-space", id: "emb-sp", kind: "theme", theme: "dark" });
+	expect(emb.dataset.theme).toBe("dark");
+	expect(emb.dispatched.at(-1)).toEqual({ type: "dotz-space:theme", detail: { theme: "dark" } });
+
+	emb.emitMessage({ source: "dotz-space", id: "emb-sp", kind: "readonly", readOnly: true });
+	expect(emb.api.isReadOnly()).toBe(true);
+	expect(emb.dataset.readonly).toBe("1");
+	expect(emb.dispatched.at(-1)).toEqual({ type: "dotz-space:readonly", detail: { readOnly: true } });
+	expect(stateNotifs.length).toBe(1);
+	await expect(emb.api.patchState({ replace: {} })).rejects.toThrow("read-only");
+	await expect(emb.api.askAgent("edit")).rejects.toThrow("read-only");
+	await expect(emb.api.downloadFile("/tmp/a.pptx")).rejects.toThrow("read-only");
+});
+
+test("embedded print bridge waits for pending chart hydration before triggering window.print", async () => {
+	const pr = runInjectedBridge({
+		id: "print-sp",
+		standalone: false,
+		print: true,
+		initialState: { rev: 1, data: {} },
+	});
+	pr.emitLoad();
+	const chartP = pr.api.renderChart({ type: "bar" });
+	const chartMsg = pr.posted.find(m => (m as { kind?: string }).kind === "render-chart") as { reqId: string };
+	expect(chartMsg).toBeDefined();
+	pr.emitMessage({ source: "dotz-space", id: "print-sp", kind: "state", state: { rev: 1, data: {} } });
+	pr.tick(500);
+	expect(pr.getPrintCount()).toBe(0);
+
+	pr.emitMessage({
+		source: "dotz-space",
+		id: "print-sp",
+		reqId: chartMsg.reqId,
+		ok: true,
+		result: { ok: true, light: "<svg></svg>", dark: "<svg></svg>" },
+	});
+	await chartP;
+	pr.tick(300);
+	expect(pr.getPrintCount()).toBe(1);
+	pr.tick(1500);
+	expect(pr.posted.some(m => (m as { kind?: string }).kind === "print-done")).toBe(true);
 });

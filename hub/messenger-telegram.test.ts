@@ -256,4 +256,74 @@ describe("telegram spec answers", () => {
 		await make(plain, () => null).deliver({ target: "main", kind: "main", text: "[done] 끝" });
 		expect(plain.calls[0]!.body).toEqual({ chat_id: "111", text: "✅ 끝" });
 	});
+	test("foreign replyTo snowflakes are omitted and 400 retries drop reply_to_message_id", async () => {
+		const fake = telegramFetch();
+		await make(fake, () => shaped).deliver({ target: "main", kind: "main", text: "[done] 끝", replyTo: "1500000000001908448" });
+		expect(fake.calls[0]!.body).not.toHaveProperty("reply_to_message_id");
+
+		const calls: Call[] = [];
+		const retryFake: Fake = {
+			calls,
+			fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				calls.push({ method: String(input).split("/").pop() ?? "", body });
+				if (body.reply_to_message_id) return Response.json({ ok: false, description: "Bad Request: message to be replied not found" }, { status: 400 });
+				return Response.json({ ok: true, result: { message_id: 9 } });
+			}) as typeof fetch,
+		};
+		const res = await make(retryFake, () => shaped).deliver({ target: "main", kind: "main", text: "[done] 끝", link: "https://dotz.example.com/a", replyTo: "55" });
+		expect(res).toEqual({ delivered: true, ids: ["9"] });
+		expect(calls).toHaveLength(2);
+		expect(calls[0]!.body.reply_to_message_id).toBe(55);
+		expect(calls[1]!.body).not.toHaveProperty("reply_to_message_id");
+		expect(calls[1]!.body.reply_markup).toEqual(calls[0]!.body.reply_markup);
+	});
+	test("non-spec long markdown splits fence-aware under 4096 chars and converts to HTML with 400 fallback", async () => {
+		const fake = telegramFetch();
+		const code = `\`\`\`ts\n${"const x = 1;\n".repeat(400)}\`\`\``;
+		const res = await make(fake, () => null).deliver({ target: "main", kind: "main", text: code });
+		expect(res.delivered).toBe(true);
+		expect(fake.calls.length).toBeGreaterThan(1);
+		for (const c of fake.calls) {
+			expect(c.body.parse_mode).toBe("HTML");
+			expect(c.body.text.length).toBeLessThanOrEqual(4096);
+			expect(c.body.text).toContain('<pre><code class="language-ts">');
+		}
+
+		const fallbackCalls: Call[] = [];
+		const fallbackFake: Fake = {
+			calls: fallbackCalls,
+			fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				fallbackCalls.push({ method: String(input).split("/").pop() ?? "", body });
+				if (body.parse_mode) return Response.json({ ok: false, description: "Bad Request: can't parse entities" }, { status: 400 });
+				return Response.json({ ok: true, result: { message_id: 11 } });
+			}) as typeof fetch,
+		};
+		const fb = await make(fallbackFake, () => null).deliver({ target: "main", kind: "main", text: "**굵게** 끝" });
+		expect(fb).toEqual({ delivered: true, ids: ["11"] });
+		expect(fallbackCalls[0]!.body).toMatchObject({ parse_mode: "HTML", text: "<b>굵게</b> 끝" });
+		expect(fallbackCalls[1]!.body).toEqual({ chat_id: "111", text: "**굵게** 끝" });
+	});
+	test("skips live progress updates, gateway notes, parked tones, and strips internal lines and file URLs", async () => {
+		const fake = telegramFetch();
+		const a = make(fake, () => null);
+		expect(await a.deliver({ target: "main", kind: "main", text: "작업 중", updateKey: "live" })).toEqual({ delivered: false, reason: "edit" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "재시작", gatewayNote: true })).toEqual({ delivered: false, reason: "internal" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "[run] 돌고 있어요" })).toEqual({ delivered: false, reason: "internal" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "[wait] 기다려요" })).toEqual({ delivered: false, reason: "internal" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "For 땃쥐: 없음" })).toEqual({ delivered: false, reason: "internal" });
+		expect(fake.calls).toHaveLength(0);
+
+		const res = await a.deliver({
+			target: "main",
+			kind: "main",
+			text: "Ask: test\nFor you: ok\nNow: idle\nNext: none\n\n[done] 워커(st_01a1a07f)가 [app.ts](file:///tmp/app.ts#L5) 고쳤어요\nFor 땃쥐: 없음",
+		});
+		expect(res.delivered).toBe(true);
+		expect(fake.calls[0]!.body.text).toBe("✅ 워커가 <code>app.ts:5</code> 고쳤어요");
+		expect(fake.calls[0]!.body.text).not.toContain("file://");
+		expect(fake.calls[0]!.body.text).not.toContain("st_01a1a07f");
+		expect(fake.calls[0]!.body.text).not.toContain("For ");
+	});
 });

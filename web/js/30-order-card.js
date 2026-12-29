@@ -26,7 +26,7 @@ function ordStatusInfo(status) {
   if (status === "awaiting_approval") return { label: TX("order.status.awaiting_approval"), tone: "warn" };
   if (status === "approved") return { label: TX("order.status.approved"), tone: "ok" };
   if (status === "blocked") return { label: TX("order.status.blocked"), tone: "warn" };
-  if (status === "handoff") return { label: TX("order.status.handoff"), tone: "pri" };
+  if (status === "handoff") return { label: TX("order.status.handoff"), tone: "warn" };
   if (status === "completed") return { label: TX("order.status.completed"), tone: "ok" };
   if (status === "rejected") return { label: TX("order.status.rejected"), tone: "muted" };
   if (status === "failed") return { label: TX("order.status.failed"), tone: "err" };
@@ -106,11 +106,26 @@ function ordHeaderNode(order) {
       st.label));
 }
 
+function ordDateText(ymd) {
+  const s = String(ymd || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s;
+  const d = new Date(`${s}T00:00:00+09:00`);
+  if (isNaN(d)) return s;
+  const loc = typeof TX_LOCALE === "string" ? TX_LOCALE : "ko-KR";
+  const nowY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric" }).format(Date.now());
+  const opts = nowY === m[1]
+    ? { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short" }
+    : { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" };
+  return new Intl.DateTimeFormat(loc, opts).format(d);
+}
+
 function ordScheduleNode(schedule) {
   if (!schedule || typeof schedule !== "object") return null;
   const pills = [];
   if (schedule.date) {
-    const dText = schedule.endDate ? `${schedule.date} ~ ${schedule.endDate}` : schedule.date;
+    const start = ordDateText(schedule.date);
+    const dText = schedule.endDate ? `${start} ~ ${ordDateText(schedule.endDate)}` : start;
     pills.push(el("span", { class: "ord-pill", text: dText }));
   }
   if (schedule.time) pills.push(el("span", { class: "ord-pill", text: schedule.time }));
@@ -185,7 +200,7 @@ function ordStepsNode(order) {
   const items = steps.map(s => {
     const tone = s.status === "done" || s.status === "run" || s.status === "warn" || s.status === "fail" ? s.status : "done";
     const shot = ordSafeFile(s.screenshotUrl);
-    const when = s.at && typeof kstTime === "function" ? kstTime(s.at) : "";
+    const when = s.at ? (typeof rcWhen === "function" ? rcWhen(s.at) : typeof kstHM === "function" ? kstHM(s.at) : "") : "";
     return el("div", { class: `ord-step ord-step-${tone}` },
       el("span", { class: "ord-step-dot" }),
       el("div", { class: "ord-step-body" },
@@ -383,7 +398,7 @@ function ordActionsNode(host, order, st) {
 
   return el("div", { class: "ord-act-wrap" },
     el("div", { class: "ord-acts" },
-      el("button", { class: "btn sm ord-act-pri", type: "button", disabled: st.busy, text: approveLabel, onclick: () => sendDecision("approve") }),
+      el("button", { class: st.revising ? "btn tonal sm ord-act-pri" : "btn sm ord-act-pri", type: "button", disabled: st.busy, text: approveLabel, onclick: () => sendDecision("approve") }),
       el("button", { class: "btn tonal sm", type: "button", disabled: st.busy, text: TX("order.act.revise"), onclick: () => {
         st.revising = !st.revising;
         orderRenderCard(host, order, st.opts);

@@ -222,12 +222,12 @@ describe("network UI E2E in headless WebView", () => {
 		await v.evaluate(`(document.querySelector('dialog[open] [data-k="net-scope:preferences"]').click(), 0)`);
 		await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
 		await waitOn(v, `!document.querySelector('dialog[open]') && NET.contacts[0].policy.preferences === true && !!document.querySelector('[data-net-mesh-pull="1"]')`);
-		const desktopPill = await get<{ ready: string; method: string; hasPriDot: boolean; text: string }>(
+		const desktopPill = await get<{ ready: string; method: string; hasOkDot: boolean; text: string }>(
 			v,
 			`const p = document.querySelector('[data-net-act="transport-pill"]');
-			return { ready: p.dataset.netReady, method: p.dataset.netMethod, hasPriDot: !!p.querySelector('.dot.pri'), text: p.textContent.trim() };`,
+			return { ready: p.dataset.netReady, method: p.dataset.netMethod, hasOkDot: !!p.querySelector('.dot.ok'), text: p.textContent.trim() };`,
 		);
-		expect(desktopPill).toEqual({ ready: "1", method: "direct", hasPriDot: true, text: "온라인 연결됨" });
+		expect(desktopPill).toEqual({ ready: "1", method: "direct", hasOkDot: true, text: "연결됨" });
 
 		const meshBtnDesktop = await get<{ text: string; docOverflow: boolean; viewOverflow: boolean; fits: boolean }>(
 			v,
@@ -240,7 +240,7 @@ describe("network UI E2E in headless WebView", () => {
 				fits: b.getBoundingClientRect().right <= window.innerWidth + 1,
 			};`,
 		);
-		expect(meshBtnDesktop).toEqual({ text: "메시 동기화", docOverflow: false, viewOverflow: false, fits: true });
+		expect(meshBtnDesktop).toEqual({ text: "새 메시지 확인", docOverflow: false, viewOverflow: false, fits: true });
 		await v.evaluate(`(document.querySelector('[data-net-mesh-pull="1"]').click(), 0)`);
 		await waitOn(v, `document.querySelector('.snack')?.textContent?.includes("새 메시지가 없어요")`);
 
@@ -327,7 +327,7 @@ describe("network UI E2E in headless WebView", () => {
 				openAttr: split.dataset.open,
 				listVisible: getComputedStyle(document.querySelector('.net-tlist-pane')).display !== "none",
 				detailVisible: getComputedStyle(document.querySelector('.net-detail-pane')).display !== "none",
-				meshBtn: !!btn && btn.textContent.trim() === "메시 동기화",
+				meshBtn: !!btn && btn.textContent.trim() === "새 메시지 확인",
 				docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
 				viewOverflow: view.scrollWidth > view.clientWidth,
 				meshFits: !!btn && btn.getBoundingClientRect().right <= window.innerWidth + 1,
@@ -625,23 +625,23 @@ describe("network UI E2E in headless WebView", () => {
 			expect(invOut.hasCodeCopy).toBe(true);
 			expect(invOut.neverText).toBe(true);
 
-			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn').click(), 0)`);
 			await waitOn(v, `!document.querySelector('dialog[open]')`);
-			const readyState = await get<{ pillReady: string; pillMethod: string; hasPriDot: boolean; pillText: string }>(
+			const readyState = await get<{ pillReady: string; pillMethod: string; hasOkDot: boolean; pillText: string }>(
 				v,
 				`const p = document.querySelector('[data-net-act="transport-pill"]');
 				return {
 					pillReady: p.dataset.netReady,
 					pillMethod: p.dataset.netMethod,
-					hasPriDot: !!p.querySelector('.dot.pri'),
+					hasOkDot: !!p.querySelector('.dot.ok'),
 					pillText: p.textContent.trim(),
 				};`,
 			);
 			expect(readyState).toEqual({
 				pillReady: "1",
 				pillMethod: "quick_tunnel",
-				hasPriDot: true,
-				pillText: "온라인 연결됨",
+				hasOkDot: true,
+				pillText: "연결됨",
 			});
 
 			await v.evaluate(`(document.querySelector('[data-net-act="transport-pill"]').click(), 0)`);
@@ -905,7 +905,7 @@ describe("network UI E2E in headless WebView", () => {
 			expect(invCardSurface.rawOpen).toBe(false);
 			expect(invCardSurface.visibleText).not.toContain("dotz-1fv.pages.dev");
 			expect(invCardSurface.visibleText).not.toContain("dotz-invite:v1:");
-			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn.pri').click(), 0)`);
+			await v.evaluate(`(document.querySelector('dialog[open] .dact .btn').click(), 0)`);
 			await waitOn(v, `!document.querySelector('dialog[open]')`);
 
 			await v.evaluate(`(document.querySelector('.net-list-invites [data-net-act="revoke-invite"]').click(), 0)`);
@@ -1032,11 +1032,13 @@ describe("network UI E2E in headless WebView", () => {
 			const sv = new Bun.WebView({ width: 420, height: 800 });
 			views.push(sv);
 			await sv.navigate(`${daveBase}/invite/#${bobV1}`);
-			await waitOn(sv, `!!window.__dotzInvite && !!document.querySelector('[data-act="open-local"]')`);
+			await waitOn(sv, `!!window.__dotzInvite && !!document.querySelector('[data-act="save-open"]')`);
 			const siteCheck = await get<{
 				heading: string;
 				note: string;
-				protoHref: string;
+				hasLocalBtn: boolean;
+				hasProtoBtn: boolean;
+				hasCopyBtn: boolean;
 				hashAfter: string;
 				pathnameAfter: string;
 				sessionCode: string;
@@ -1049,6 +1051,8 @@ describe("network UI E2E in headless WebView", () => {
 				badFile: string;
 				badCred: string;
 				goodLocal: string;
+				goodBareLocal: string;
+				goodBareTs: string;
 				goodHttps: string;
 				overflow: boolean;
 			}>(
@@ -1057,7 +1061,9 @@ describe("network UI E2E in headless WebView", () => {
 				return {
 					heading: document.querySelector('h1')?.textContent ?? "",
 					note: document.querySelector('.note')?.textContent ?? "",
-					protoHref: document.querySelector('[data-act="open-proto"]')?.getAttribute('href') ?? "",
+					hasLocalBtn: !!document.querySelector('[data-act="open-local"]'),
+					hasProtoBtn: !!document.querySelector('[data-act="open-proto"]'),
+					hasCopyBtn: !!document.querySelector('[data-act="copy-code"]'),
 					hashAfter: location.hash,
 					pathnameAfter: location.pathname,
 					sessionCode: sessionStorage.getItem("dotz_invite_code") ?? "",
@@ -1070,13 +1076,17 @@ describe("network UI E2E in headless WebView", () => {
 					badFile: api.normalizeAppUrl("file:///etc/passwd"),
 					badCred: api.normalizeAppUrl("https://user:pass@example.com"),
 					goodLocal: api.normalizeAppUrl("http://127.0.0.1:7420/"),
+					goodBareLocal: api.normalizeAppUrl("127.0.0.1:7420"),
+					goodBareTs: api.normalizeAppUrl("my-mac.tail1234.ts.net/"),
 					goodHttps: api.normalizeAppUrl("https://dotz.example.com/app/"),
 					overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
 				};`,
 			);
 			expect(siteCheck.heading).toContain("Bob");
 			expect(siteCheck.note).toBe("원클릭 초대 테스트");
-			expect(siteCheck.protoHref).toStartWith("web+dotz://connect/");
+			expect(siteCheck.hasLocalBtn).toBe(false);
+			expect(siteCheck.hasProtoBtn).toBe(false);
+			expect(siteCheck.hasCopyBtn).toBe(true);
 			expect(siteCheck.hashAfter).toBe("");
 			expect(siteCheck.pathnameAfter).toBe("/invite/");
 			expect(siteCheck.sessionCode).toBe(bobCode);
@@ -1089,11 +1099,13 @@ describe("network UI E2E in headless WebView", () => {
 			expect(siteCheck.badFile).toBe("");
 			expect(siteCheck.badCred).toBe("");
 			expect(siteCheck.goodLocal).toBe("http://127.0.0.1:7420");
+			expect(siteCheck.goodBareLocal).toBe("http://127.0.0.1:7420");
+			expect(siteCheck.goodBareTs).toBe("https://my-mac.tail1234.ts.net");
 			expect(siteCheck.goodHttps).toBe("https://dotz.example.com/app");
 			expect(siteCheck.overflow).toBe(false);
 
 			await sv.navigate(`${daveBase}/invite/`);
-			await waitOn(sv, `!!document.querySelector('[data-act="open-local"]') && (document.querySelector('h1')?.textContent ?? "").includes("Bob")`);
+			await waitOn(sv, `!!document.querySelector('[data-act="save-open"]') && (document.querySelector('h1')?.textContent ?? "").includes("Bob")`);
 			const reloadCheck = await get<{ heading: string; note: string }>(
 				sv,
 				`return { heading: document.querySelector('h1')?.textContent ?? "", note: document.querySelector('.note')?.textContent ?? "" };`,
@@ -1114,7 +1126,7 @@ describe("network UI E2E in headless WebView", () => {
 
 			await sv.evaluate(`(localStorage.removeItem("dotz_app_url"), sessionStorage.clear(), 0)`);
 			await sv.navigate(`${daveBase}/i/Valid123`);
-			await waitOn(sv, `!!document.querySelector('[data-act="open-local"]') && (document.querySelector('h1')?.textContent ?? "").includes("Bob")`);
+			await waitOn(sv, `!!document.querySelector('[data-act="save-open"]') && (document.querySelector('h1')?.textContent ?? "").includes("Bob")`);
 			const shortPageCheck = await get<{ pathname: string; heading: string; note: string }>(
 				sv,
 				`return { pathname: location.pathname, heading: document.querySelector('h1')?.textContent ?? "", note: document.querySelector('.note')?.textContent ?? "" };`,
@@ -1122,7 +1134,7 @@ describe("network UI E2E in headless WebView", () => {
 			expect(shortPageCheck).toEqual({ pathname: "/i/Valid123", heading: "Bob님의 초대", note: "원클릭 초대 테스트" });
 
 			await sv.navigate(`${daveBase}/i/Gone1234`);
-			await waitOn(sv, `!document.querySelector('[data-act="open-local"]') && !!(document.querySelector('h1')?.textContent ?? "")`);
+			await waitOn(sv, `!document.querySelector('[data-act="save-open"]') && !!(document.querySelector('h1')?.textContent ?? "")`);
 			const expiredPageCheck = await get<{ heading: string; hasGoHome: boolean }>(
 				sv,
 				`return { heading: document.querySelector('h1')?.textContent ?? "", hasGoHome: document.querySelector('a.btn-pri')?.getAttribute('href') === "/" };`,
@@ -1433,8 +1445,8 @@ describe("network UI E2E in headless WebView", () => {
 				expect(snap.topFits).toBe(true);
 				expect(snap.netOnboard).not.toBeNull();
 				expect(snap.netTop).not.toBeNull();
-				expectClose(snap.netOnboard!.x, snap.netTop!.x);
-				expectClose(snap.netOnboard!.w, snap.netTop!.w);
+				expectClose(snap.netOnboard!.w, Math.min(snap.netTop!.w, 760));
+				expectClose(snap.netOnboard!.x + snap.netOnboard!.w / 2, snap.netTop!.x + snap.netTop!.w / 2);
 				emptySnaps.set(`${w}x${h}`, snap);
 			}
 
@@ -1468,9 +1480,9 @@ describe("network UI E2E in headless WebView", () => {
 				expectSameRect(snap.netPill, prev.netPill);
 				expectSameRect(snap.netOnboard, prev.netOnboard);
 				expect(snap.netListInvites).not.toBeNull();
-				expectClose(snap.netOnboard!.x, snap.netListInvites!.x);
-				expectClose(snap.netOnboard!.w, snap.netListInvites!.w);
-				expectClose(snap.netOnboard!.right, snap.netListInvites!.right);
+				expectClose(snap.netListInvites!.x, snap.netTop!.x);
+				expectClose(snap.netListInvites!.w, snap.netTop!.w);
+				expectClose(snap.netListInvites!.right, snap.netTop!.right);
 				expect(snap.invSecTop).not.toBeNull();
 				expectClose(snap.invSecTop! - snap.netOnboard!.bottom, 24);
 			}

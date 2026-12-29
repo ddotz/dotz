@@ -99,7 +99,7 @@ button.st-calc-card,[role="button"].st-calc-card{cursor:pointer;touch-action:man
   .st-kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
   .st-kpi-item{border-right:0;border-bottom:1px solid var(--dz-line)}
   .st-kpi-item:nth-child(odd){border-right:1px solid var(--dz-line)}
-  .st-kpi-item:nth-last-child(-n+2){border-bottom:0}
+  .st-kpi-item:last-child,.st-kpi-item:nth-last-child(2):nth-child(odd){border-bottom:0}
 }
 @media (pointer:coarse),(max-width:640px){
   .st-range,.st-slider-row input[type="range"]{min-height:44px;height:44px}
@@ -110,6 +110,9 @@ button.st-calc-card,[role="button"].st-calc-card{cursor:pointer;touch-action:man
 @media (prefers-reduced-motion:reduce){
   .st-calc-card{transition:none!important}
 }
+}
+@media print{
+  .st-drawer-backdrop,.st-filter-bar{display:none!important}
 }
 `.trim();
 

@@ -30,7 +30,7 @@ export const hasExpired = (d: Decision | undefined, nowIso = now()): boolean => 
 /** A card the owner put off (Decision.later_until) and whose time has not come: read, off the model's open questions, never pushed. */
 export const laterOn = (d: Decision | undefined, nowIso = now()): boolean => !!d?.later_until && d.later_until > nowIso;
 /** The owner's message as a card's `words` / `judging` text: one line, trimmed, at most 80 characters. */
-export const wordsOf = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, 80);
+export const wordsOf = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, "");
 /** A card the bot named as settled (resolveAsks `named`) after an owner message: the message it was listed with (`judging`), else `said` when it came after the card. */
 export function wordsClose(i: Notice, said?: OwnerSaid): Closing | undefined {
 	const text = i.decision?.judging?.text ?? (said && said.ts > (i.at ?? i.ts) ? said.text : undefined);
@@ -84,7 +84,7 @@ export const shownBy = (i: Notice, conv: string, at: string): boolean =>
 
 export const clean = (raw: unknown) => {
 	const p = parseTone(stripHandoff(String(raw ?? "")));
-	return { tone: (p.tone ?? "") as NoticeTone, text: dropClaim(p.text.trim()).slice(0, TEXT_MAX) };
+	return { tone: (p.tone ?? "") as NoticeTone, text: dropClaim(p.text.trim()).slice(0, TEXT_MAX).replace(/[\uD800-\uDBFF]$/, "") };
 };
 
 // Gateway jobs that post on their own get their own title; everything else is a plain worklog / alert entry.

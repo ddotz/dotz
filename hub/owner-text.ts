@@ -35,19 +35,48 @@ export function brokenHeads(text: string): string[] {
 	return broken;
 }
 
+const FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
+const stepFence = (fence: number, line: string): number => {
+	if (fence) {
+		const c = FENCE_CLOSE.exec(line);
+		return c && c[1]!.length >= fence ? 0 : fence;
+	}
+	const o = FENCE_OPEN.exec(line);
+	return o ? o[1]!.length : 0;
+};
+
 // A question that cannot be a card reads as a question; a statement keeps its words. Either way the owner reads it and can answer in the chat.
-const plainHead = (text: string, heads: string[]): string =>
-	text.split("\n").map(line => (heads.includes(line.trim()) && QUESTION.test(line) ? line.replace(DECISION_HEAD, "$1") : line)).join("\n");
+function plainHead(text: string, heads: string[]): string {
+	let fence = 0;
+	return text.split("\n").map(line => {
+		const next = stepFence(fence, line);
+		if (fence || next) { fence = next; return line; }
+		return heads.includes(line.trim()) && QUESTION.test(line) ? line.replace(DECISION_HEAD, "$1") : line;
+	}).join("\n");
+}
 
 // The model's card markers (hub/reply-chat.ts cardMarkers: [send <ref>], [drop <ref>], [revise <ref>] <change>, [handled <ref>] <why>) are for code: a line that no open
 // card took (a closed card, a ref the model made up) is dropped. A marker inside a sentence is no marker and stays.
-const MARKER_LINE = /^[ \t]*\[(?:send|drop|revise|handled)\s[^\n]*(?:\n|$)/gm;
-export const stripMarkerLines = (text: string): string => (/\[(?:send|drop|revise|handled)\s/.test(text) ? text.replace(MARKER_LINE, "").replace(/\s+$/, "") : text);
+const MARKER_LINE = /^[ \t]*\[(?:send|drop|revise|handled)\s/;
+function filterMarkerLines(text: string): { text: string; hit: string[] } {
+	if (!/\[(?:send|drop|revise|handled)\s/.test(text)) return { text, hit: [] };
+	let fence = 0;
+	const hit: string[] = [], out: string[] = [];
+	for (const line of text.split("\n")) {
+		const next = stepFence(fence, line);
+		if (fence || next) { fence = next; out.push(line); continue; }
+		if (MARKER_LINE.test(line)) { hit.push(line); continue; }
+		out.push(line);
+	}
+	return hit.length ? { text: out.join("\n").replace(/\s+$/, ""), hit } : { text, hit };
+}
+export const stripMarkerLines = (text: string): string => filterMarkerLines(text).text;
 function dropMarkerLines(text: string): string {
-	const lines = text.match(MARKER_LINE);
-	if (!lines) return text;
-	log(`card marker not shown: ${lines.map(l => l.trim().slice(0, 120)).join(" | ")}`);
-	return stripMarkerLines(text);
+	const r = filterMarkerLines(text);
+	if (!r.hit.length) return text;
+	log(`card marker not shown: ${r.hit.map(l => l.trim().slice(0, 120)).join(" | ")}`);
+	return r.text;
 }
 
 // Only line 1's status marker is the message's tone; one opening a later line (a card, then "[done] PR을 반영했어요") reaches the owner as its emoji,

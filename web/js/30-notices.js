@@ -645,8 +645,8 @@ function ntShort(line, max = 60) {
   const one = String(line).replace(/\s+/g, " ").trim();
   const base = (/^.*?[.!?。？！](?=\s|$)/.exec(one) || [one])[0].replace(/[.。]+$/, "");
   if (base.length <= max) return base;
-  const cut = base.slice(0, max), sp = cut.lastIndexOf(" ");
-  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+  const cut = base.slice(0, max).replace(/[\uD800-\uDBFF]$/, ""), sp = cut.lastIndexOf(" ");
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…`;
 }
 // A notice sheet's title is one short line and its body the rest. A title that is not the text's own first sentence (a question, a block title)
 // keeps the whole text as the body; a first sentence that had to be cut stays in the body in full.
@@ -676,7 +676,7 @@ async function ntLoginOpen(id) {
 }
 function ntDetailPaint(n) {
   clear(NS.h.box).append(
-    fsHead([typeof ledgerDetailEyebrow === "function" ? ledgerDetailEyebrow(n) : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") })], { close: () => ntSheetClose() }),
+    fsHead([typeof ledgerDetailEyebrow === "function" ? ledgerDetailEyebrow(n) : (n && (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order))) && n.tone !== "fail" && (!n.order || n.order.status !== "failed")) ? el("span", { class: "fs-ey warn", text: TX(n.order && n.order.kind === "booking" ? "order.kind.booking" : n.order && n.order.kind === "inquiry" ? "order.kind.inquiry" : "order.kind.order") }) : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") })], { close: () => ntSheetClose() }),
     el("div", { class: "fs-body" },
       el("h2", { class: "ds-t", id: "ds-t", text: ntPlain(n.title) || TX("misc.nsc.one") }),
       el("div", { class: "ds-m", text: ntWhen(n) }),

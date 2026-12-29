@@ -278,6 +278,12 @@ async function handleShortPage(request, env, url, id) {
     });
     html = injectHeadScript(html, { code: record.code });
   } else {
+    html = applyDynamicMeta(html, {
+      title: "만료된 초대 · dotz",
+      desc: "초대 링크가 만료되었거나 유효하지 않아요",
+      ogUrl: `${url.origin}/i/${id}`,
+      ogImg: `${url.origin}/invite/og.png`,
+    });
     html = injectHeadScript(html, { expired: true });
   }
   return new Response(request.method === "HEAD" ? null : html, {
@@ -303,6 +309,21 @@ export default {
     const pageMatch = /^\/i\/([^/]+)\/?$/.exec(p);
     if ((request.method === "GET" || request.method === "HEAD") && pageMatch) {
       return handleShortPage(request, env, url, pageMatch[1]);
+    }
+    if ((request.method === "GET" || request.method === "HEAD") && (p === "/invite" || p === "/invite/" || p === "/invite/index.html")) {
+      const res = await env.ASSETS.fetch(request);
+      const ct = res.headers.get("content-type") || "";
+      if (!res.ok || !ct.includes("text/html")) return res;
+      let html = await res.text();
+      const ogUrl = escapeHtml(`${url.origin}/invite/`);
+      const ogImg = escapeHtml(`${url.origin}/invite/og.png`);
+      html = html
+        .replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, () => `<meta property="og:url" content="${ogUrl}">`)
+        .replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, () => `<meta property="og:image" content="${ogImg}">`)
+        .replace(/<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i, () => `<meta name="twitter:image" content="${ogImg}">`);
+      const headers = new Headers(res.headers);
+      headers.delete("content-length");
+      return new Response(request.method === "HEAD" ? null : html, { status: res.status, headers });
     }
     return env.ASSETS.fetch(request);
   },

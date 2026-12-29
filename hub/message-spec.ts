@@ -10,6 +10,7 @@ export const SPEC_LIMITS = { bytes: 64 * 1024, elements: 200, depth: 2, string: 
 type Check = (v: unknown) => boolean;
 const str: Check = v => typeof v === "string" && v.length <= SPEC_LIMITS.string;
 const nonEmpty: Check = v => str(v) && !!(v as string).trim();
+const singleLine: Check = v => nonEmpty(v) && !(v as string).includes("\n");
 const bool: Check = v => typeof v === "boolean";
 const obj = (need: Record<string, Check>, may: Record<string, Check> = {}): Check => v => {
 	if (!v || typeof v !== "object" || Array.isArray(v)) return false;
@@ -27,6 +28,14 @@ const lines = (prefix: string, rows: string[]) => rows.map(r => `${prefix}${r}`)
 const headed = (head: unknown, body: string) => (head ? `**${head}**\n${body}` : body);
 type Row = { key: string; value?: string; from?: string; to?: string; count?: string };
 const factValue = (r: Row) => r.value ?? `${r.from} → ${r.to}`;
+const factRow = (may: Record<string, Check>): Check => {
+	const base = obj({ key: nonEmpty }, may);
+	return v => {
+		if (!base(v)) return false;
+		const r = v as Row;
+		return (r.value !== undefined && r.from === undefined && r.to === undefined) || (r.value === undefined && r.from !== undefined && r.to !== undefined);
+	};
+};
 
 /** Every component there is. props: exact keys, an unknown key fails. plain: the component as the text shapes of MODE.md "Message layout", which message-spec-derive.ts reads back. A surface without a renderer for a type uses plain. */
 export const CATALOG: Record<string, { props: Check; plain: (p: any) => string }> = {
@@ -41,17 +50,17 @@ export const CATALOG: Record<string, { props: Check; plain: (p: any) => string }
 	},
 	Steps: { props: obj({ items: list(nonEmpty) }, { head: nonEmpty }), plain: p => headed(p.head, p.items.map((x: string, i: number) => `${i + 1}. ${x}`).join("\n")) },
 	Schedule: {
-		props: obj({ rows: list(obj({ time: v => typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v), text: nonEmpty })) }, { head: nonEmpty }),
+		props: obj({ rows: list(obj({ time: v => typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v), text: singleLine })) }, { head: nonEmpty }),
 		plain: p => headed(p.head, lines("- ", p.rows.map((r: { time: string; text: string }) => `${r.time} ${r.text}`))),
 	},
 	// A number, a label or a change: `value`, or `from` and `to` (drawn old value struck, new value strong).
 	Facts: {
-		props: obj({ rows: list(obj({ key: nonEmpty }, { value: str, from: str, to: str })) }, { head: nonEmpty }),
+		props: obj({ rows: list(factRow({ value: str, from: str, to: str })) }, { head: nonEmpty }),
 		plain: p => headed(p.head, lines("- ", p.rows.map((r: Row) => `${r.key}: ${factValue(r)}`))),
 	},
 	// One part of a bundle report; neighbouring Sections share a card where the surface has cards.
 	Section: {
-		props: obj({ title: nonEmpty, rows: list(obj({ key: nonEmpty }, { value: str, from: str, to: str, count: str })) }),
+		props: obj({ title: nonEmpty, rows: list(factRow({ value: str, from: str, to: str, count: str })) }),
 		plain: p => headed(p.title, lines("- ", p.rows.map((r: Row) => `**${r.key}${r.count ? ` (${r.count})` : ""}:** ${factValue(r)}`))),
 	},
 	Table: {
@@ -116,7 +125,8 @@ export function validateSpec(x: unknown): SpecResult {
 		if (Object.keys(e).some(k => k !== "type" && k !== "props" && k !== "children")) issues.push(`${id}: extra key`);
 		if (!c.props(e.props)) issues.push(`${id}: bad props for ${e.type}`);
 		if (e.children !== undefined && (!Array.isArray(e.children) || e.type !== "Message")) issues.push(`${id}: only the Message holds children`);
-		if (strings(e.props).some(t => BAD_LINK.test(t))) issues.push(`${id}: link scheme`);
+		const linkProps = e.type === "Code" ? (e.props && typeof e.props === "object" ? { lang: (e.props as Record<string, unknown>).lang } : {}) : e.props;
+		if (strings(linkProps).some(t => BAD_LINK.test(t))) issues.push(`${id}: link scheme`);
 	}
 	const kids = s.elements[s.root]?.children ?? [];
 	if (!Array.isArray(kids) || new Set(kids).size !== kids.length) issues.push("children repeat");

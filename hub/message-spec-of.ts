@@ -6,7 +6,8 @@ import { type MessageSpec, specChildren, specPlain, validateSpec } from "./messa
 import { deriveSpec } from "./message-spec-derive.ts";
 
 // ---- a model-written ```dotz-spec fence: the hub resolves it before a text is stored or shown (hub/owner-text.ts), so it stays out of the page's copy of the grammar ----
-const SPEC_FENCE = /(\n|^)([ \t]{0,3})```([^\n`]*)\n?([\s\S]*?)(?:```[ \t]*(?=\n|$)|$)/g;
+const FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
 function readable(v: unknown, out: string[] = []): string[] {
 	if (typeof v === "string") { if (v.trim()) out.push(v); }
 	else if (Array.isArray(v)) for (const x of v) readable(x, out);
@@ -27,11 +28,41 @@ function fenceBody(body: string): string | null {
 export function resolveSpecFence(text: string): string {
 	if (typeof text !== "string" || !text.includes("dotz-spec")) return text;
 	try {
-		return text.replace(SPEC_FENCE, (all, lead: string, _indent: string, lang: string, body: string) => {
-			if (lang.trim() !== "dotz-spec") return all;
-			const plain = fenceBody(body);
-			return plain === null ? all : lead + plain;
-		});
+		const lines = text.split("\n"), out: string[] = [];
+		let fence = 0, isSpec = false, rawLines: string[] = [], bodyLines: string[] = [];
+		for (const line of lines) {
+			if (fence) {
+				rawLines.push(line);
+				const c = FENCE_CLOSE.exec(line);
+				if (c && c[1]!.length >= fence) {
+					if (isSpec) {
+						const plain = fenceBody(bodyLines.join("\n"));
+						out.push(...(plain === null ? rawLines : [plain]));
+					} else out.push(...rawLines);
+					fence = 0;
+					isSpec = false;
+					rawLines = [];
+					bodyLines = [];
+				} else if (isSpec) bodyLines.push(line);
+				continue;
+			}
+			const o = FENCE_OPEN.exec(line);
+			if (o) {
+				fence = o[1]!.length;
+				isSpec = o[2]!.trim() === "dotz-spec";
+				rawLines = [line];
+				bodyLines = [];
+				continue;
+			}
+			out.push(line);
+		}
+		if (fence) {
+			if (isSpec) {
+				const plain = fenceBody(bodyLines.join("\n"));
+				out.push(...(plain === null ? rawLines : [plain]));
+			} else out.push(...rawLines);
+		}
+		return out.join("\n");
 	} catch {
 		return text;
 	}

@@ -76,3 +76,90 @@ test("notice helpers and lane plainKo strip file:// links cleanly without corrup
 	expect(res.laneText).not.toContain("file://");
 	expect(res.laneText).toContain("control.ts");
 });
+
+test("inline stashes links before emphasis, stops bare URLs before entities and Hangul, supports balanced parens and nested emphasis", async () => {
+	const nested = await inline("[https://a.com](https://b.com)");
+	expect((nested.match(/<a /g) || []).length).toBe(1);
+	expect(nested).toContain('href="https://b.com"');
+
+	const withStar = await inline("https://example.com/a*b*c 그리고 https://example.com/~~old~~ 끝");
+	expect(withStar).toContain('href="https://example.com/a*b*c"');
+	expect(withStar).toContain('href="https://example.com/~~old~~"');
+	expect(withStar).not.toContain("<i>");
+	expect(withStar).not.toContain("<s>");
+
+	const angle = await inline("<https://a.com>");
+	expect(angle).toContain('href="https://a.com"');
+	expect(angle).toContain("&lt;<a ");
+	expect(angle).toContain("</a>&gt;");
+
+	const quoted = await inline('"https://a.com"');
+	expect(quoted).toContain('href="https://a.com"');
+	expect(quoted).toContain("&quot;<a ");
+	expect(quoted).toContain("</a>&quot;");
+
+	const hangul = await inline("https://example.com에서 확인해요");
+	expect(hangul).toContain('href="https://example.com"');
+	expect(hangul).toContain("</a>에서 확인해요");
+
+	const wiki = await inline("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))");
+	expect(wiki).toContain('href="https://en.wikipedia.org/wiki/Foo_(bar)"');
+
+	const boldItalic = await inline("**bold *italic* bold**");
+	expect(boldItalic).toBe("<b>bold <i>italic</i> bold</b>");
+
+	const spLead = await ev<string>(view, `(() => {
+		const prev = window.spMentionPool;
+		window.spMentionPool = () => [{ id: "s1", title: "기획" }];
+		try { return inline('"#기획" <#기획>'); } finally { window.spMentionPool = prev; }
+	})()`);
+	expect((spLead.match(/class="sp-mn"/g) || []).length).toBe(2);
+});
+
+test("sourceListHtml guards empty site avatar and invitePillHtml keeps copyable raw URL while mlist-row restores href on blur/pointercancel", async () => {
+	const res = await ev<{ srcHtml: string; pillUrl: string; bodySelect: string; ctaSelect: string; afterCancel: string | null; afterBlur: string | null }>(view, `(() => {
+		const srcHtml = sourceListHtml({ head: "출처", items: [{ href: "https://www./foo" }] });
+		const pillWrap = document.createElement("div");
+		pillWrap.innerHTML = invitePillHtml("dotz-invite:v1:abc", "https://dotz-1fv.pages.dev/i/Ab3xK9mQ");
+		const pillUrl = pillWrap.querySelector(".inv-pill .mlist-url")?.textContent ?? "";
+		const bodyEl = pillWrap.querySelector(".inv-pill-body");
+		const ctaEl = pillWrap.querySelector(".inv-pill-cta");
+		const bodySelect = bodyEl?.style.userSelect || bodyEl?.style.webkitUserSelect || "";
+		const ctaSelect = ctaEl?.style.userSelect || ctaEl?.style.webkitUserSelect || "";
+
+		const listWrap = document.createElement("div");
+		listWrap.innerHTML = sourceListHtml({ head: "출처", items: [{ href: "https://example.com/a" }] });
+		document.body.append(listWrap);
+		const row = listWrap.querySelector("a.mlist-row");
+		row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+		window.dispatchEvent(new Event("pointercancel"));
+		const afterCancel = row.getAttribute("href");
+		row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+		window.dispatchEvent(new Event("blur"));
+		const afterBlur = row.getAttribute("href");
+		listWrap.remove();
+		return { srcHtml, pillUrl, bodySelect, ctaSelect, afterCancel, afterBlur };
+	})()`);
+	expect(res.srcHtml).toContain(">W</span>");
+	expect(res.pillUrl).toBe("https://dotz-1fv.pages.dev/i/Ab3xK9mQ");
+	expect(res.bodySelect).toBe("none");
+	expect(res.ctaSelect).toBe("none");
+	expect(res.afterCancel).toBe("https://example.com/a");
+	expect(res.afterBlur).toBe("https://example.com/a");
+});
+
+test("stripMarkers removes resolves, confidence tags, case-insensitive for-lines, and skips fenced project-info", async () => {
+	const res = await ev<{ a: string; b: string; c: string; d: string }>(view, `(() => ({
+		a: stripMarkers("확인했어요 [High].\\n다음 항목 \`[Medium]\`\\n<resolves>오래된 질문</resolves>"),
+		b: stripMarkers("for " + botName + ": 작업 메모\\n본문"),
+		c: stripMarkers("예시:\\n\`\`\`xml\\n<project-info>\\nkeep\\n</project-info>\\n<resolves>keep</resolves>\\n[Low]\\n\`\`\`\\n<project-info>\\ndrop\\n</project-info>"),
+		d: stripMarkers("확인 [Unknown]"),
+	}))()`);
+	expect(res.a).toBe("확인했어요.\n다음 항목");
+	expect(res.b).toBe("본문");
+	expect(res.c).toContain("<project-info>\nkeep\n</project-info>");
+	expect(res.c).toContain("<resolves>keep</resolves>");
+	expect(res.c).toContain("[Low]");
+	expect(res.c).not.toContain("drop");
+	expect(res.d).toBe("확인");
+});

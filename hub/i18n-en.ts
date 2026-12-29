@@ -299,7 +299,7 @@ export const en = {
 	inboxLaneReports: (n: number) => `[dotz inbox] ${n === 1 ? "session report" : `${n} session reports`} (routine progress stays in report.md and the what-runs-now line):`,
 	laneReportSteer: (body: string) => `${enLeads.laneReportLead}. If it needs you (a result or failure to pass on, a question you can answer), pass it on with dotz_send or answer the session with dotz_lane, then continue the current work; it does not come back later. A session's [ask] already reached the owner: never post it again.\n\n${body}`,
 	draftCardRedo: "Closed: this card differs from its draft. It is being posted again as drafted",
-	laneAskWaiting: (lanes: string) => `Not posted: the question of session ${lanes} already waits as a card in the owner's 답변 필요, and his answer there reaches the session. A second card only repeats it, so do not post it again in any words. A different question of yours goes in a later turn.`,
+	laneAskWaiting: (lanes: string) => `Not posted: the question of session ${lanes} already waits as a card in the owner's Needs reply list, and his answer there reaches the session. A second card only repeats it, so do not post it again in any words. A different question of yours goes in a later turn.`,
 	// Starting a session on another paired computer (hub/fleet-launch.ts): each is a plain refusal the asking session or the owner reads.
 	fleetUnknown: (name: string) => `No paired computer is called "${name}".`,
 	fleetNotPaired: (name: string) => `This computer is not paired with ${name} yet.`,

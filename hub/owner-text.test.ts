@@ -179,4 +179,11 @@ describe("a later status marker and a bold yes/no head", () => {
 		expect(parseDecisions(out).blocks.map(b => b.options.map(o => o.label))).toEqual([["예", "아니요"]]);
 		expect(ownerText(out)).toBe(out);
 	});
+	test("stripMarkerLines and plainHead do not touch lines inside code fences", () => {
+		const fenced = "예시예요.\n```txt\n[send abc123]\n[drop def456]\n결정: 계속할까요?\n```\n[send xyz999]\n결정: 계속할까요?";
+		const out = ownerText(fenced);
+		expect(out).toContain("```txt\n[send abc123]\n[drop def456]\n결정: 계속할까요?\n```");
+		expect(out).not.toContain("[send xyz999]");
+		expect(out.split("\n").at(-1)).toBe("계속할까요?");
+	});
 });

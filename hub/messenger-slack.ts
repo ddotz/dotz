@@ -1,12 +1,11 @@
 import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
-import type { Adapter, AdapterStatus, DeliverResult, OutMsg, Settings, SettingsPut, TestResult } from "./messenger.ts";
-import { SettingsError } from "./messenger.ts";
+import { type Adapter, type AdapterStatus, cleanMessengerText, type DeliverResult, isFinalMsg, type OutMsg, type Settings, type SettingsPut, SettingsError, type TestResult } from "./messenger.ts";
 import type { MessageSpec } from "./message-spec.ts";
 import { specOf } from "./message-spec-of.ts";
-import { slackBlocks } from "./spec-slack.ts";
-import { parseTone, TONE_EMOJI, toneText } from "./tone.ts";
+import { slackBlocks, slackBody } from "./spec-slack.ts";
+import { parkedTone, parseTone, TONE_EMOJI } from "./tone.ts";
 
 // Slack as a built-in messenger, over the Web API only: one bot token sent as a bearer header (never in a URL or a body), and one channel id
 // per message kind. Lean on purpose: no inbound (Slack needs a public request URL for events), no threads, no message edits. The token and the
@@ -91,23 +90,30 @@ export function createSlackAdapter(dataDir: string = DATA_DIR, opts: { fetch?: t
 	const replyError = (r: Reply): string => r.error ?? `HTTP ${r.status}`;
 
 	async function deliver(msg: OutMsg): Promise<DeliverResult> {
+		if (msg.updateKey && !isFinalMsg(msg)) return { delivered: false, reason: "edit" };
+		if (msg.gatewayNote) return { delivered: false, reason: "internal" };
 		const s = cfg();
 		if (!s.token) return { delivered: false, reason: "no token" };
 		let dests = s.channels.filter(ch => ch.kind === msg.kind && (msg.kind !== "project" || ch.project === msg.target));
 		// A project with no channel of its own talks in the main channel.
 		if (!dests.length && msg.kind === "project") dests = s.channels.filter(ch => ch.kind === "main");
 		if (!dests.length) return { delivered: false, reason: "no channel" };
-		const shown = toneText(msg.text);
+		const cleaned = cleanMessengerText(msg.text);
+		if (!cleaned) return { delivered: false, reason: "internal" };
+		const { tone, text: body } = parseTone(cleaned);
+		if (parkedTone(tone) && !msg.options?.length) return { delivered: false, reason: "internal" };
+		const trimmed = body.trim();
+		const shown = tone ? `${TONE_EMOJI[tone]} ${trimmed}`.trimEnd() : trimmed;
 		if (!shown) return { delivered: false, reason: "internal" };
-		const link = msg.link ? `<${msg.link.replace(/[<>|\s]/g, encodeURIComponent)}|웹에서 보기>` : "";
-		const { tone, text: body } = parseTone(msg.text);
-		const spec = (opts.spec ?? specOf)(body.trim());
+		const link = msg.link ? `<${msg.link.replace(/[<>|\s]/g, encodeURIComponent).replace(/&/g, "&amp;")}|웹에서 보기>` : "";
+		const spec = (opts.spec ?? specOf)(trimmed);
 		const blocks = spec && slackBlocks(spec, { ...(tone ? { emoji: TONE_EMOJI[tone] } : {}), ...(link ? { link } : {}) });
+		const fallback = blocks ? shown : (tone ? `${TONE_EMOJI[tone]} ${slackBody(trimmed)}`.trimEnd() : slackBody(trimmed));
 		const ids: string[] = [];
 		let failed: unknown;
 		for (const ch of dests) {
 			try {
-				const r = await call(s.token, "chat.postMessage", { channel: ch.id, text: link ? `${shown}\n\n${link}` : shown, ...(blocks ? { blocks } : {}), unfurl_links: "false" });
+				const r = await call(s.token, "chat.postMessage", { channel: ch.id, text: link ? `${fallback}\n\n${link}` : fallback, ...(blocks ? { blocks } : {}), unfurl_links: "false" });
 				if (!r.reply.ok) throw new Error(`${ch.id}: ${replyError(r.reply)}`);
 				if (typeof r.json?.ts === "string") ids.push(r.json.ts);
 			} catch (e) {
@@ -140,13 +146,13 @@ export function createSlackAdapter(dataDir: string = DATA_DIR, opts: { fetch?: t
 		const s = cfg();
 		const next: SlackConfig = { enabled: s.enabled, token: s.token, channels: s.channels.map(ch => ({ ...ch })) };
 		if (body.enabled !== undefined) {
-			if (typeof body.enabled !== "boolean") throw new SettingsError("enabled must be true or false");
+			if (typeof body.enabled !== "boolean") throw new SettingsError("사용 여부는 참 또는 거짓이어야 해요");
 			next.enabled = body.enabled;
 		}
 		const v = body.values ?? {};
 		const unknown = Object.keys(v).find(k => !(VALUE_KEYS as readonly string[]).includes(k));
-		if (unknown) throw new SettingsError(`unknown value ${unknown}`);
-		for (const k of VALUE_KEYS) if (v[k] !== undefined && typeof v[k] !== "string") throw new SettingsError(`${k} must be a string`);
+		if (unknown) throw new SettingsError(`알 수 없는 항목이에요: ${unknown}`);
+		for (const k of VALUE_KEYS) if (v[k] !== undefined && typeof v[k] !== "string") throw new SettingsError(`${k} 값은 문자열이어야 해요`);
 		if (typeof v.token === "string") {
 			const token = v.token.trim();
 			if (token && !/^xox[baprs]-/.test(token)) throw new SettingsError("Slack 봇 토큰은 xoxb-로 시작해요");
@@ -164,7 +170,7 @@ export function createSlackAdapter(dataDir: string = DATA_DIR, opts: { fetch?: t
 		setChannel("main", v.main);
 		setChannel("alert", v.alert);
 		setChannel("worklog", v.worklog);
-		if (body.allow !== undefined) throw new SettingsError("allow is not a Slack setting");
+		if (body.allow !== undefined) throw new SettingsError("Slack은 허용 목록 설정을 쓰지 않아요");
 		saveSlackConfig(next, dataDir);
 	}
 

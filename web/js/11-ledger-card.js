@@ -9,9 +9,18 @@ function ledgerNoticeSub(n, fallback) {
 }
 
 function ledgerDetailEyebrow(n) {
-  return (n && (n.nk === "ledger" || ledgerHasItems(n.ledger)))
-    ? el("span", { class: "fs-ey", text: TX("notice.ledger.title") })
-    : el("span", { class: "fs-ey err", text: TX("conv.nt.problem") });
+  if (n && (n.nk === "ledger" || ledgerHasItems(n.ledger))) {
+    return el("span", { class: "fs-ey", text: TX("notice.ledger.title") });
+  }
+  if (n && (n.nk === "order" || (typeof orderHasCard === "function" && orderHasCard(n.order)))) {
+    const st = n.order && n.order.status;
+    if (st === "failed" || n.tone === "fail") return el("span", { class: "fs-ey err", text: TX("conv.nt.problem") });
+    const k = n.order && n.order.kind;
+    const label = k === "booking" ? TX("order.kind.booking") : k === "inquiry" ? TX("order.kind.inquiry") : TX("order.kind.order");
+    const tone = st === "completed" || n.tone === "done" ? " done" : (st === "awaiting_approval" || st === "handoff" || st === "blocked" || n.tone === "wait" ? " warn" : "");
+    return el("span", { class: `fs-ey${tone}`, text: label });
+  }
+  return el("span", { class: "fs-ey err", text: TX("conv.nt.problem") });
 }
 
 function ledgerDetailNodes(n, fallback) {
@@ -85,8 +94,22 @@ function ledgerStateLabel(state) {
   return TX("notice.ledger.st_cleared");
 }
 
+function ledgerDueLabel(due) {
+  const s = String(due || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s;
+  const d = new Date(`${s}T00:00:00+09:00`);
+  if (isNaN(d)) return s;
+  const loc = typeof TX_LOCALE === "string" ? TX_LOCALE : "ko-KR";
+  const nowY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric" }).format(Date.now());
+  const opts = nowY === m[1]
+    ? { timeZone: "Asia/Seoul", month: "long", day: "numeric" }
+    : { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric" };
+  return new Intl.DateTimeFormat(loc, opts).format(d);
+}
+
 function ledgerDotTone(it) {
-  if (it.state) return "ok";
+  if (it.state) return it.state === "done" ? "ok" : "";
   if (it.kind === "overdue") return "err";
   if (it.kind === "due" || it.kind === "stalled" || it.kind === "waiting") return "warn";
   return "";
@@ -97,53 +120,55 @@ function ledgerCardNode(data, opts = {}) {
   const host = el("div", { class: flat ? "lg-wrap lg-flat" : "lg-wrap lg-card", "data-lg-date": data.date || "" });
   const busy = new Set();
 
-  async function actLedger(it, action, key) {
+  async function actLedger(it, action, key, btn) {
     if (busy.has(key)) return;
     busy.add(key);
-    const prev = it.state;
+    const undo = typeof pressWait === "function" ? pressWait(btn) : () => {};
     const nextState = action === "done" ? "done" : "cancelled";
-    it.state = nextState;
-    ledgerSyncNoticeItems({ kind: "ledger", id: it.id, state: nextState });
-    paint();
+    let settled = false;
     try {
       await api(`/api/ledger/${enc(it.id)}/${action}`, "POST", {});
-      toast(action === "done" ? TX("notice.ledger.toast_done") : TX("notice.ledger.toast_cancelled"));
-      const act = ledgerActionable(data.items);
-      if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
+      settled = true;
     } catch (err) {
       if (err && err.status === 409) {
-        toast(action === "done" ? TX("notice.ledger.toast_done") : TX("notice.ledger.toast_cancelled"));
+        settled = true;
       } else {
-        it.state = prev;
-        ledgerSyncNoticeItems({ kind: "ledger", id: it.id, state: prev });
+        undo();
         toast((err && err.message) || TX("notice.err.request"), true);
       }
     } finally {
       busy.delete(key);
-      paint();
     }
+    if (!settled) return;
+    it.state = nextState;
+    ledgerSyncNoticeItems({ kind: "ledger", id: it.id, state: nextState });
+    paint();
+    toast(action === "done" ? TX("notice.ledger.toast_done") : TX("notice.ledger.toast_cancelled"));
+    const act = ledgerActionable(data.items);
+    if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
   }
 
-  async function actClearStalled(it, key) {
+  async function actClearStalled(it, key, btn) {
     if (busy.has(key) || !it.key) return;
     busy.add(key);
-    const prev = it.state;
-    it.state = "cleared";
-    ledgerSyncNoticeItems({ kind: "stalled", key: it.key, line: it.line, state: "cleared" });
-    paint();
+    const undo = typeof pressWait === "function" ? pressWait(btn) : () => {};
+    let settled = false;
     try {
       await api("/api/ledger/stalled/clear", "POST", { key: it.key, ...(it.line ? { line: it.line } : {}) });
-      toast(TX("notice.ledger.toast_cleared"));
-      const act = ledgerActionable(data.items);
-      if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
+      settled = true;
     } catch (err) {
-      it.state = prev;
-      ledgerSyncNoticeItems({ kind: "stalled", key: it.key, line: it.line, state: prev });
+      undo();
       toast((err && err.message) || TX("notice.err.request"), true);
     } finally {
       busy.delete(key);
-      paint();
     }
+    if (!settled) return;
+    it.state = "cleared";
+    ledgerSyncNoticeItems({ kind: "stalled", key: it.key, line: it.line, state: "cleared" });
+    paint();
+    toast(TX("notice.ledger.toast_cleared"));
+    const act = ledgerActionable(data.items);
+    if (act.length > 0 && act.every(x => !!x.state) && typeof opts.onAllDone === "function") opts.onAllDone();
   }
 
   function rowNode(it, idx) {
@@ -157,28 +182,30 @@ function ledgerCardNode(data, opts = {}) {
 
     if (it.kind === "due" || it.kind === "overdue" || it.kind === "tomorrow") {
       titleText = it.title || "";
-      metaParts = [ledgerKindLabel(it.kind), it.due ? String(it.due).slice(5) : "", it.next || ""].filter(Boolean);
+      metaParts = [ledgerKindLabel(it.kind), it.due ? ledgerDueLabel(it.due) : "", it.next || ""].filter(Boolean);
       if (!resolved && it.id) {
         actions.push(
-          el("button", { class: "btn tonal sm lg-btn", type: "button", disabled: isBusy, "data-act": "done", text: TX("notice.ledger.done"), onclick: () => actLedger(it, "done", rk) }),
-          el("button", { class: "btn text sm lg-btn", type: "button", disabled: isBusy, "data-act": "cancel", text: TX("notice.ledger.drop"), onclick: () => actLedger(it, "cancel", rk) }),
+          el("button", { class: "btn tonal inrow lg-btn", type: "button", disabled: isBusy, "data-act": "done", text: TX("notice.ledger.done"), onclick: ev => actLedger(it, "done", rk, ev.currentTarget) }),
+          el("button", { class: "btn text inrow lg-btn", type: "button", disabled: isBusy, "data-act": "cancel", text: TX("notice.ledger.drop"), onclick: ev => actLedger(it, "cancel", rk, ev.currentTarget) }),
         );
       }
     } else if (it.kind === "stalled") {
-      titleText = it.project || it.key || ledgerKindLabel("stalled");
+      const resolvedKey = it.key && typeof targetName === "function" ? targetName(it.key) : "";
+      const safeFallback = resolvedKey && !/^(?:lane|ch|th):/.test(resolvedKey) ? resolvedKey : "";
+      titleText = it.project || safeFallback || ledgerKindLabel("stalled");
       metaParts = [it.line || "", it.days > 0 ? TX("notice.ledger.days", { n: it.days }) : ""].filter(Boolean);
       if (!resolved) {
         if (it.key) {
           actions.push(
-            el("button", { class: "btn tonal sm lg-btn", type: "button", disabled: isBusy, "data-act": "open", text: TX("notice.ledger.open_channel"), onclick: () => ledgerOpenChannel(it.key) }),
-            el("button", { class: "btn text sm lg-btn", type: "button", disabled: isBusy, "data-act": "clear", text: TX("notice.ledger.clear"), onclick: () => actClearStalled(it, rk) }),
+            el("button", { class: "btn tonal inrow lg-btn", type: "button", disabled: isBusy, "data-act": "open", text: TX("notice.ledger.open_channel"), onclick: () => ledgerOpenChannel(it.key) }),
+            el("button", { class: "btn text inrow lg-btn", type: "button", disabled: isBusy, "data-act": "clear", text: TX("notice.ledger.clear"), onclick: ev => actClearStalled(it, rk, ev.currentTarget) }),
           );
         }
       }
     } else if (it.kind === "waiting") {
       titleText = TX("notice.ledger.waiting_title", { n: Number(it.count || 0) });
       actions.push(
-        el("button", { class: "btn tonal sm lg-btn", type: "button", "data-act": "approvals", text: TX("notice.ledger.open_approvals"), onclick: ledgerOpenApprovals }),
+        el("button", { class: "btn tonal inrow lg-btn", type: "button", "data-act": "approvals", text: TX("notice.ledger.open_approvals"), onclick: ledgerOpenApprovals }),
       );
     }
 

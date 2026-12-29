@@ -193,6 +193,8 @@ function spShareInviteSection(meta) {
         if (typeof netInviteResultNode !== "function" && typeof loadChunk === "function") await loadChunk("network");
         const r = await api("/api/network/invites", "POST", { spaceId: meta.id, spaceRole: role, ttlHours: 0 });
         outSlot.hidden = false;
+        createBtn.classList.remove("pri");
+        createBtn.classList.add("tonal");
         if (typeof netInviteResultNode === "function") clear(outSlot).append(netInviteResultNode(r));
         if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
       }),
@@ -436,7 +438,7 @@ function spFollowupRow(f) {
       "span",
       { class: "li-end sp-fu-acts" },
       f.actionPrompt
-        ? el("button", { class: "btn pri inrow", type: "button", "data-sp-fu-act": f.key, text: TX("spaces.followups.act"), onclick: ev => spFollowupRun(f, ev.currentTarget) })
+        ? el("button", { class: "btn tonal inrow", type: "button", "data-sp-fu-act": f.key, text: TX("spaces.followups.act"), onclick: ev => spFollowupRun(f, ev.currentTarget) })
         : null,
       el("button", { class: "btn tonal inrow", type: "button", text: TX("spaces.followups.open"), onclick: () => go("space", f.spaceId) }),
       el("button", { class: "btn text inrow", type: "button", text: TX("spaces.followups.later"), onclick: () => spFollowupSnooze(f) }),
@@ -551,8 +553,8 @@ function spConvergeBar(meta, state, opts) {
               "div",
               { class: "sp-conv-pend-acts" },
               ...(cands.length
-                ? cands.map(c => el("button", { type: "button", class: "btn soft inrow sp-conv-apply", "data-sp-converge-apply": it.id, "data-sp-converge-candidate": c, text: c, onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts, c) }))
-                : [el("button", { type: "button", class: "btn soft inrow sp-conv-apply", "data-sp-converge-apply": it.id, text: TX("spaces.converge.apply"), onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts) })]),
+                ? cands.map(c => el("button", { type: "button", class: "btn tonal inrow sp-conv-apply", "data-sp-converge-apply": it.id, "data-sp-converge-candidate": c, text: c, onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts, c) }))
+                : [el("button", { type: "button", class: "btn tonal inrow sp-conv-apply", "data-sp-converge-apply": it.id, text: TX("spaces.converge.apply"), onclick: () => spResolvePending(meta.id, it.id, "apply", row, opts) })]),
               el("button", {
                 type: "button",
                 class: "btn text inrow sp-conv-dismiss",
@@ -577,7 +579,7 @@ function spConvergeBar(meta, state, opts) {
     el(
       "summary",
       { class: "sp-conv-sum" },
-      icon("spark", "sp-conv-ic"),
+      icon("refresh", "sp-conv-ic"),
       el("span", {
         class: "sp-conv-cnt",
         text: pending.length ? TX("spaces.converge.card_pending", { count: pending.length }) : TX("spaces.converge.banner", { count: log.length }),

@@ -8,13 +8,39 @@ function rcLabel(line) {
   return m && RC_LABELS.has(m[1].trim()) ? m[1].trim() : "";
 }
 // The original goes under a "원문" line (a mail) or a ```원문 fence (a watch report); everything before it is what the poster said.
+const RC_FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const RC_FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
 function rcSplit(text) {
-  let t = String(text ?? "").replace(/\r/g, "").trim();
-  const raws = [];
-  t = t.replace(/(?:^|\n)```원문\n([\s\S]*?)\n?```[ \t]*(?=\n|$)/g, (_, r) => { raws.push(r); return "\n"; }).trim();
-  const m = t.match(/(?:^|\n)원문[ \t]*\n([\s\S]*)$/);
-  if (m) { raws.push(m[1]); t = t.slice(0, m.index).trim(); }
-  return { text: t, raw: raws.join("\n\n").trim() };
+  const lines = String(text ?? "").replace(/\r/g, "").trim().split("\n");
+  const keep = [], raws = [];
+  let fence = 0, rawFence = false, rawBuf = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      const close = RC_FENCE_CLOSE.exec(line);
+      if (close && close[1].length >= fence) {
+        if (rawFence) { raws.push(rawBuf.join("\n")); rawBuf = []; rawFence = false; }
+        else keep.push(line);
+        fence = 0;
+      } else if (rawFence) rawBuf.push(line);
+      else keep.push(line);
+      continue;
+    }
+    const open = RC_FENCE_OPEN.exec(line);
+    if (open) {
+      fence = open[1].length;
+      if (open[2].trim() === "원문") { rawFence = true; rawBuf = []; }
+      else keep.push(line);
+      continue;
+    }
+    if (/^원문[ \t]*$/.test(line) && i + 1 < lines.length) {
+      raws.push(lines.slice(i + 1).join("\n"));
+      break;
+    }
+    keep.push(line);
+  }
+  if (rawFence && rawBuf.length) raws.push(rawBuf.join("\n"));
+  return { text: keep.join("\n").trim(), raw: raws.join("\n\n").trim() };
 }
 // [{h: label or "", body}]: text before the first label is its own unlabelled section.
 function rcSections(text) {
@@ -32,16 +58,28 @@ function rcSections(text) {
 // markdown renderer (02-basic-markdown.js) draws a table. Code fences stay as they are.
 function rcRawMd(raw) {
   const out = [];
-  let run = [], fence = false;
-  const cellRow = l => /^\s*\|/.test(l) ? false : (l.match(/\s\|\s/g) || []).length >= 1;
+  let run = [], fence = 0;
+  const cellRow = l => !/^\s*\|/.test(l) && /\s\|\s/.test(l);
+  const splitCells = l => l.split(/\s\|(?=\s)/).map(c => c.trim().replace(/\|/g, "\\|"));
   const flush = () => {
-    if (run.length >= 2) out.push(...run.map((l, i) => `| ${l.split("|").map(c => c.trim()).join(" | ")} |${i === 0 ? `\n|${" --- |".repeat(l.split("|").length)}` : ""}`));
-    else out.push(...run);
+    const hasSep = run.length >= 2 && isSep(run[1]);
+    const body = hasSep ? run.slice(2) : run.slice(1);
+    if (run.length >= 2 && body.length > 0) {
+      const head = splitCells(run[0]);
+      out.push(`| ${head.join(" | ")} |`, `|${" --- |".repeat(head.length)}`, ...body.map(l => `| ${splitCells(l).join(" | ")} |`));
+    } else out.push(...run);
     run = [];
   };
   for (const l of String(raw ?? "").replace(/\r/g, "").split("\n")) {
-    if (/^\s*```/.test(l)) { flush(); fence = !fence; out.push(l); continue; }
-    if (!fence && cellRow(l)) run.push(l); else { flush(); out.push(l); }
+    if (fence) {
+      const c = RC_FENCE_CLOSE.exec(l);
+      if (c && c[1].length >= fence) fence = 0;
+      out.push(l);
+      continue;
+    }
+    const o = RC_FENCE_OPEN.exec(l);
+    if (o) { flush(); fence = o[1].length; out.push(l); continue; }
+    if (cellRow(l)) run.push(l); else { flush(); out.push(l); }
   }
   flush();
   return out.join("\n");
@@ -114,18 +152,24 @@ const HCB_MAIL = /메일\s*\d+통/;
 const HCB_COUNT = /\d+\s*(?:개|통|건|명)/;
 const HCB_BRIEF = /아침\s*브리핑/;
 const HCB_SCHED = /^\s*(?:#{1,6}\s*)?(?:\*\*)?오늘\s*일정(?:\s*[:·(]?\s*\d+\s*[개건]\)?|\s*없음)?(?:\*\*)?\s*$/;
+const HCB_SKIP = /^\s*(?:#{1,6}\s|(?:근거:|출처:|Evidence:|Source:|-#\s))/i;
 const hcbHead = s => String(s).trim().replace(/^#{1,6}\s*/, "").replace(/^\*\*|\*\*$/g, "").trim();
-const hcbNums = s => { const out = []; String(s).split(/(\d+)/).forEach((p, i) => out.push(i % 2 ? el("span", { class: "hcb-n", text: p }) : p)); return out; };
+const hcbInlineHtml = s => inline(s).split(/(<a\b[^>]*>[\s\S]*?<\/a>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>|&#\d+;|&[a-z]+;)/gi).map((p, i) => i % 2 ? p : p.replace(/(\d+)/g, '<span class="hcb-n">$1</span>')).join("");
 function hcBriefParse(text) {
   const lines = String(text ?? "").replace(/\r/g, "").split("\n");
-  if (!/브리핑|아침/.test(text) && !HCB_MAIL.test(text)) return null;
-  let a = -1, b = -1, s1 = -1, sched = -1, mail = -1, brief = false, fence = false;
+  if (!HCB_BRIEF.test(text) && !HCB_MAIL.test(text)) return null;
+  let a = -1, b = -1, s1 = -1, sched = -1, mail = -1, brief = false, fence = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*```/.test(lines[i])) { fence = !fence; continue; }
-    if (fence) continue;
+    if (fence) {
+      const c = RC_FENCE_CLOSE.exec(lines[i]);
+      if (c && c[1].length >= fence) fence = 0;
+      continue;
+    }
+    const o = RC_FENCE_OPEN.exec(lines[i]);
+    if (o) { fence = o[1].length; continue; }
     if (!brief && HCB_BRIEF.test(lines[i])) brief = true;
     if (sched < 0 && HCB_SCHED.test(lines[i])) sched = i;
-    if (mail < 0 && !HCB_ITEM.test(lines[i]) && HCB_MAIL.test(lines[i])) mail = i;
+    if (mail < 0 && !HCB_ITEM.test(lines[i]) && !HCB_SKIP.test(lines[i]) && HCB_MAIL.test(lines[i])) mail = i;
     if (a < 0 && HCB_ROW.test(lines[i])) {
       let j = i;
       while (j + 1 < lines.length && HCB_ROW.test(lines[j + 1])) j++;
@@ -135,12 +179,13 @@ function hcBriefParse(text) {
       i = j;
     }
   }
+  if (!brief && mail < 0) return null;
   if (a >= 0) {
     let h = a - 1;
     while (h >= 0 && !lines[h].trim()) h--;
     const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? hcbHead(lines[h]) : "";
     const pre = lines.slice(0, head ? h : a).join("\n").trim();
-    return { pre, head, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
+    return { pre, head, morning: brief, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
   }
   if (!brief || (mail < 0 && sched < 0)) return null;
   if (sched >= 0) {
@@ -150,6 +195,7 @@ function hcBriefParse(text) {
     return {
       pre: lines.slice(0, sched).join("\n").trim(),
       head: hcbHead(lines[sched]),
+      morning: brief,
       rows: hasOne ? [{ text: lines[r].replace(/^\s*[-*\u2022]\s+/, "").trim() }] : [],
       post: lines.slice(hasOne ? r + 1 : sched + 1),
     };
@@ -161,27 +207,36 @@ function hcBriefParse(text) {
     return {
       pre: lines.slice(0, head ? h : s1).join("\n").trim(),
       head,
+      morning: brief,
       rows: [{ text: lines[s1].replace(/^\s*[-*\u2022]\s+/, "").trim() }],
       post: lines.slice(s1 + 1),
     };
   }
-  return { pre: lines.slice(0, mail).join("\n").trim(), head: "", rows: [], post: lines.slice(mail) };
+  return { pre: lines.slice(0, mail).join("\n").trim(), head: "", morning: brief, rows: [], post: lines.slice(mail) };
 }
 function hcBriefNode(text) {
   const p = hcBriefParse(text);
   if (!p) return null;
   const kids = [];
   if (p.pre) kids.push(answerNode(p.pre));
-  const tag = /브리핑|아침/.test(text) ? el("span", { class: "tag pri", text: TX("home.result.morning") }) : null;
+  const tag = p.morning ? el("span", { class: "tag pri", text: TX("home.result.morning") }) : null;
   const card = el("div", { class: "hcb-card", ...(p.rows.length ? { safeHtml: timeRowsHtml(p.rows) } : {}) });
-  if (tag || p.head) card.prepend(el("div", { class: "hcb-hd" }, tag, p.head ? el("span", { class: "hcb-h" }, ...hcbNums(p.head)) : null));
+  if (tag || p.head) card.prepend(el("div", { class: "hcb-hd" }, tag, p.head ? el("span", { class: "hcb-h", safeHtml: hcbInlineHtml(p.head) }) : null));
   kids.push(card);
-  let plain = [];
+  let plain = [], fence = 0;
   const flush = () => { const s = plain.join("\n").trim(); plain = []; if (s) kids.push(answerNode(s)); };
   for (const l of p.post) {
+    if (fence) {
+      const c = RC_FENCE_CLOSE.exec(l);
+      if (c && c[1].length >= fence) fence = 0;
+      plain.push(l);
+      continue;
+    }
+    const o = RC_FENCE_OPEN.exec(l);
+    if (o) { fence = o[1].length; plain.push(l); continue; }
     if (!l.trim()) { plain.push(l); continue; }
-    if (!HCB_ITEM.test(l) && HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", {}, ...hcbNums(l.trim())))); }
-    else if (!HCB_ITEM.test(l) && HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln" }, ...hcbNums(l.trim()))); }
+    if (!HCB_ITEM.test(l) && !HCB_SKIP.test(l) && HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", { safeHtml: hcbInlineHtml(l.trim()) }))); }
+    else if (!HCB_ITEM.test(l) && !HCB_SKIP.test(l) && HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln", safeHtml: hcbInlineHtml(l.trim()) })); }
     else plain.push(l);
   }
   flush();

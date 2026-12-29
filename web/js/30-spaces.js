@@ -239,7 +239,7 @@ function spEnsureListShell(root) {
       { class: "sp-create-box" },
       el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }),
     ),
-    el("button", { class: "btn fill sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
+    el("button", { class: "btn sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
   );
   const chips = el(
     "div",
@@ -437,7 +437,7 @@ function spBuildHeader(meta, state) {
             icon("chat"),
             el("span", { text: access.readonly ? TX("spaces.side.open_short") : TX("spaces.side.chat_edit") }),
           ),
-      narrow ? null : ib(TX("spaces.print_pdf"), "download", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
+      narrow ? null : ib(TX("spaces.print_pdf"), "print", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
       narrow || access.readonly ? null : ib(TX("spaces.history"), "list", () => spHistoryOpen(meta, { readonly: access.readonly })),
       ib(TX("spaces.menu"), "more", ev => spMenu(ev.currentTarget, meta, { readonly: access.readonly, viewer: access.viewer, narrow }), { "aria-haspopup": "listbox", "aria-expanded": "false" }),
     ),

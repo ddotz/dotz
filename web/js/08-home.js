@@ -764,6 +764,6 @@ function workRow(w) {
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: w.description })), el("span", { class: "ha", text: line })),
     el("span", { class: run || done ? "hs" : `hs ${tone}`, text: end }));
   const row = el("div", { class: "hr hrx", "data-work": w.id }, m,
-    act ? el("button", { class: "btn text", type: "button", style: "flex:none;margin-right:var(--sp-2)", "data-act": "retry", onclick: ev => act[1](ev.currentTarget), text: act[0] }) : null);
+    act ? el("button", { class: "btn text inrow", type: "button", "data-act": "retry", onclick: ev => act[1](ev.currentTarget), text: act[0] }) : null);
   return done ? markerFirst(row, m, resultMarker(`w:${w.id}`, resultChips(w))) : row;
 }

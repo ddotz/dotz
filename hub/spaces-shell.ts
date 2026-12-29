@@ -67,7 +67,7 @@ export function buildShell(opts: SpaceShellOpts): string {
 	const moodAttr = opts.mood ? ` data-mood="${opts.mood}"` : "";
 	const wrapClass = opts.wrapClass ? `dz-wrap ${opts.wrapClass}` : "dz-wrap";
 	const actions = opts.headerActionsHtml ?? (opts.actionLabel
-		? `<button type="button" class="dz-btn" id="dz-ask" data-no-print>${svgIcon("spark")}<span>${escapeHtml(opts.actionLabel)}</span></button>`
+		? `<button type="button" class="dz-btn" id="dz-ask" data-no-print data-edit-only>${svgIcon("spark")}<span>${escapeHtml(opts.actionLabel)}</span></button>`
 		: "");
 	return `<!doctype html>
 <html lang="ko"${kitAttr}${moodAttr}>

@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { D_CLOSE, parseChoices } from "./choices.ts";
 import { DATA_DIR, log, writeAtomic } from "./config.ts";
 import { parseJson as json } from "./json-update.ts";
-import { type Adapter, type AdapterStatus, type DeliverResult, type DesiredRoom, type MessengerCtx, type OutMsg, type TestResult } from "./messenger.ts";
+import { type Adapter, type AdapterStatus, cleanMessengerText, type DeliverResult, type DesiredRoom, type MessengerCtx, type OutMsg, type TestResult } from "./messenger.ts";
 import {
 	type AgentChat, type AgentConfig, type AgentConn, agentConfigPath, type AgentTransport, type ChatKind,
 	type ChatStatus, connStatus, type Emoji, isFinal, loadAgentConfig, mark, type Polled, type RawMsg,
@@ -270,7 +271,9 @@ export function createAgentAdapter(dataDir: string = DATA_DIR, opts: { transport
 		const t = tr();
 		const final = isFinal(msg);
 		if (msg.updateKey && !final && !t.edit) return { delivered: false, reason: "edit" };
-		if (!toneText(msg.text) && !msg.options?.length) return { delivered: false, reason: "internal" };
+		const cleaned = cleanMessengerText(msg.text);
+		const body = cleaned ? toneText(cleaned) : "";
+		if (!body && !msg.options?.length) return { delivered: false, reason: "internal" };
 		const all = loadAgentConfig(dataDir).connections.flatMap(conn => conn.chats.map(chat => ({ conn, chat })));
 		let dests = all.filter(({ chat }) => chat.kind === msg.kind && (msg.kind !== "project" || chat.project === msg.target));
 		if (!dests.length && msg.kind === "project") dests = all.filter(({ chat }) => chat.kind === "main");
@@ -279,7 +282,7 @@ export function createAgentAdapter(dataDir: string = DATA_DIR, opts: { transport
 		let failed: unknown;
 		for (const { conn, chat } of dests) {
 			try {
-				ids.push(...(await sendTo(t, conn, chat, msg, final)));
+				ids.push(...(await sendTo(t, conn, chat, msg, body, final)));
 			} catch (e) {
 				failed = new Error(`${conn.id}:${chat.id}: ${scrub(e, conn)}`);
 				mark(conn.id, chat.id, { last_error: scrub(e, conn) });
@@ -289,9 +292,12 @@ export function createAgentAdapter(dataDir: string = DATA_DIR, opts: { transport
 		return { delivered: true, ids };
 	}
 
-	async function sendTo(t: AgentTransport, conn: AgentConn, chat: AgentChat, msg: OutMsg, final: boolean): Promise<string[]> {
-		let text = toneText(msg.text);
-		if (msg.options?.length) text += `\n\n${msg.options.map(o => `${o.n}) ${o.label}`).join("\n")}\n\n${ASK_HINT}`;
+	async function sendTo(t: AgentTransport, conn: AgentConn, chat: AgentChat, msg: OutMsg, base: string, final: boolean): Promise<string[]> {
+		let text = base;
+		if (msg.options?.length) {
+			if (parseChoices(text).options.length !== msg.options.length) text += `\n\n${msg.options.map(o => `${o.n}) ${o.label}`).join("\n")}`;
+			if (!text.split("\n").some(l => D_CLOSE.test(l))) text += `\n\n${ASK_HINT}`;
+		}
 		const parts = splitText(text, MAX_PART);
 		const key = msg.replyTo ? ledgerKey(conn.id, chat.id, msg.target, msg.replyTo) : undefined;
 		const known = key ? threads().get(key) : undefined;

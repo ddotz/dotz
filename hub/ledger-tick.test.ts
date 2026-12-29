@@ -1,9 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLedger, type Ledger } from "./ledger.ts";
 import { dueNotices, runTick } from "./ledger-tick.ts";
+
+const prevTz = process.env.TZ;
+beforeAll(() => {
+	process.env.TZ = "Asia/Seoul";
+});
+afterAll(() => {
+	if (prevTz === undefined) delete process.env.TZ;
+	else process.env.TZ = prevTz;
+});
 
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute).getTime();
 let dir: string, file: string, clock: number;

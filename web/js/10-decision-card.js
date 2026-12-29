@@ -295,7 +295,7 @@ function draftFilesNode(d, o = {}) {
     });
     const items = DRF.lib[ref] || [];
     const lib = can && DRF.menu[ref] === "lib" ? el("div", { class: "dr-lib", role: "list" }, ...(items.length ? items.map(it => el("button", { class: "dr-li", type: "button", role: "listitem", disabled: busy, title: it.rel, onclick: () => put(() => sg.add.push({ name: it.name || it.rel, size: it.size, library: it.rel }), async () => { await drfWrite(ref, { library: it.rel }); DRF.menu[ref] = ""; }) },
-      el("span", { class: "dr-fn", text: it.rel }), it.match ? el("span", { class: "dr-hit", text: TX("decision.file.match") }) : null, el("span", { class: "dr-fm", text: it.size }))) : [el("div", { class: "dr-none", text: DRF.lib[ref] ? TX("decision.file.folder_empty") : TX("common.loading") })])) : null;
+      el("span", { class: "dr-fn", text: it.name || it.rel }), it.match ? el("span", { class: "dr-hit", text: TX("decision.file.match") }) : null, el("span", { class: "dr-fm", text: it.size }))) : [el("div", { class: "dr-none", text: DRF.lib[ref] ? TX("decision.file.folder_empty") : TX("common.loading") })])) : null;
     const menu = can && DRF.menu[ref] === "menu" ? el("div", { class: "dr-menu" },
       el("button", { class: "btn tonal", type: "button", onclick: () => pickers.click() }, TX("decision.file.from_device")),
       st.library ? el("button", { class: "btn tonal", type: "button", onclick: openLib }, TX("decision.file.from_folder")) : null) : null;
@@ -518,8 +518,8 @@ function renderSheet(box, dc, picks, step) {
     // One compact row under the names every surface uses: the first choice (보내기) filled, 고치기 tonal, the rest as text. This card is not the queue's, so its 고치기 is an
     // instruction to the bot only; the queue's card (30-notices.js ntDraftSheet opens it when the queue holds the draft) also takes the owner's own text.
     const opts = dc.blocks[0].options;
-    if (mail) foot.append(el("div", { class: "dr-act dr-row rq-acts" }, ...opts.map((o, i) => el("button", { class: i === 0 ? "btn sm dr-send" : o.label === DRAFT_EDIT ? "btn tonal sm" : `btn text sm${o.label === "보내지 않기" ? " dr-drop" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, st && picks[0] && picks[0].n === o.n ? dcStText(dc, st) : o.label))));   // the reply card's row
-    else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `dc-act${i === 0 ? " main" : o.label === DRAFT_EDIT ? " alt" : ""}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
+    if (mail) foot.append(el("div", { class: "dr-act dr-row rq-acts" }, ...opts.map((o, i) => el("button", { class: i === 0 ? "btn sm dr-send" : o.label === DRAFT_EDIT ? "btn tonal sm" : `btn text sm${o.label === "보내지 않기" ? " dr-drop" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, st && picks[0] && picks[0].n === o.n ? dcStText(dc, st) : o.label))));
+    else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `btn ${i === 0 ? "sm dc-act main" : o.label === DRAFT_EDIT ? "tonal sm dc-act alt" : "text sm dc-act"}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
   } else if (dc.blocks.length > 1) foot.append(...multiNodes(dc, picks, st));
   else {
     const blk = dc.blocks[step]; if (blk) { if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title })); const ev = dcEvNode(blk); if (ev) foot.append(ev); for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st)); }

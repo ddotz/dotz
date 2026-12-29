@@ -85,11 +85,10 @@ export function createLedger(deps: { file: string; now: () => number }): Ledger 
 export const ledger: Ledger = createLedger({ file: join(DATA_DIR, "ledger.json"), now: Date.now });
 
 const pad = (n: number): string => String(n).padStart(2, "0");
+const KST_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" });
 /** The local date of `ms` (plus `plusDays`) as YYYY-MM-DD, the form a due date is kept in. */
 export function localDate(ms: number, plusDays = 0): string {
-	const d = new Date(ms);
-	d.setDate(d.getDate() + plusDays);
-	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+	return KST_DAY.format(ms + plusDays * 86_400_000);
 }
 
 export type MailDeadlineInput = { subject: string; summary?: string; body?: string; todo?: readonly string[]; refDate?: Date };

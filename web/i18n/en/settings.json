@@ -27,6 +27,7 @@
   "settings.logout.info_acc": "The saved sign-in for {account} will be deleted.",
   "settings.logout.info": "The saved sign-in will be deleted.",
   "settings.logout.all": {
+    "one": "{n} {name} account will be signed out.",
     "other": "All {n} {name} accounts will be signed out."
   },
   "settings.logout.key_title": "Delete {name} key",
@@ -471,7 +472,7 @@
   "settings.skills.notes_title": "{name} · Adaptation notes",
   "settings.skills.delete": "Delete skill pack",
   "settings.skills.del_title": "Delete {name}",
-  "settings.skills.del_body": "Removes this skill pack's files and disables it everywhere. This can't be undone.",
+  "settings.skills.del_body": "Removes {name}'s files and disables it everywhere. This can't be undone.",
   "settings.skills.deleted": "Deleted {name}",
   "settings.skills.list_sec": "Included skills · {n}",
   "settings.skills.no_skills": "No skills in this pack",
@@ -515,7 +516,7 @@
   "settings.plugins.used_flow": "Flow Studio",
   "settings.plugins.imported": "Imported plugin {name}",
   "settings.plugins.del_title": "Delete {name}",
-  "settings.plugins.del_body": "Removes this plugin's files and settings. This can't be undone.",
+  "settings.plugins.del_body": "Removes {name}'s files and settings. This can't be undone.",
   "settings.plugins.deleted": "Deleted {name}",
   "settings.plugins.drop_hint": "Drop archive or folder to import plugin",
   "settings.drop.unsupported": "Drop a .zip, .tar.gz archive, or a folder",

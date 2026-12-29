@@ -24,7 +24,7 @@ export function summary(text: string): string {
 		.map(l => l.trim())
 		.filter(l => l && !/^(?:[-*_=]{3,}|```.*)$/.test(l))
 		.slice(0, 3)
-		.map(l => (l.length > 160 ? `${l.slice(0, 159)}…` : l))
+		.map(l => (l.length > 160 ? `${l.slice(0, 159).replace(/[\uD800-\uDBFF]$/, "")}…` : l))
 		.join("\n");
 }
 

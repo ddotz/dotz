@@ -20,7 +20,7 @@ const FALLBACK_TITLE = "예약";
 export function firstSentence(text: string): string {
 	const line = text.split("\n").map(l => l.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "";
 	const said = (/^.+?[.!?。](?=\s|$)/u.exec(line)?.[0] ?? line).replace(/[.。]$/, "");
-	return said.length > SENTENCE_MAX ? `${said.slice(0, SENTENCE_MAX - 1)}…` : said;
+	return said.length > SENTENCE_MAX ? `${said.slice(0, SENTENCE_MAX - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : said;
 }
 
 /** The row a schedule fire makes: a task's run reads 돌아가는 중, born read (no start notice, no push); a reminder rings under its name. */

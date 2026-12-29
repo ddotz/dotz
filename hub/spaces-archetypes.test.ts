@@ -300,3 +300,24 @@ test("planner preserves cancelled/status/note and excludes cancelled cost; compa
 	expect(parsePrice("만족도 9.5")).toBe(9.5);
 	expect(parsePrice("$1,299 (만족도 1위)")).toBe(1299);
 });
+
+test("archetypes hide ask/pptx controls in readonly, use dotzSpace copyText/downloadFile, and re-render charts on theme change", () => {
+	for (const arch of ["tracker", "planner", "compare", "research", "dashboard", "report", "deck"] as const) {
+		const out = renderArchetypeSpace(arch, { title: "테스트" });
+		expect(out.html).toMatch(/id="dz-ask"[^>]*data-edit-only/);
+	}
+	const rs = renderArchetypeSpace("research", { title: "리서치" });
+	expect(rs.html).toContain('data-ask-note="\'+S.esc(note.id)+\'" data-edit-only');
+	expect(rs.html).toContain("S.copyText(u)");
+
+	const rp = renderArchetypeSpace("report", { title: "리포트" });
+	expect(rp.html).toContain('data-ask-sec="\'+S.esc(sec.id)+\'" data-no-print data-edit-only');
+	expect(rp.html).toContain("S.copyText(u)");
+	expect(rp.html).toContain('window.addEventListener("dotz-space:theme"');
+
+	const dk = renderArchetypeSpace("deck", { title: "덱", data: { sourcePptx: "/tmp/a.pptx" } });
+	expect(dk.html).toContain('id="dk-pptx" data-edit-only hidden');
+	expect(dk.html).toContain("S.downloadFile(latestData.sourcePptx)");
+	expect(dk.html).toContain('window.addEventListener("dotz-space:theme"');
+	expect(dk.html).toContain('prefix!=="pr"&&isDarkDeck()');
+});

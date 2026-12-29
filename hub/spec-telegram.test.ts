@@ -49,6 +49,20 @@ describe("telegramParts", () => {
 		for (const p of parts) expect(p.html.length).toBeLessThanOrEqual(300);
 		expect(parts.map(p => p.plain).join("\n")).toBe(lines.join("\n"));
 	});
+	test("rows/sources build anchors directly for paren URLs and cut does not inject spurious newlines inside a line", () => {
+		const [p] = telegramParts(
+			spec(
+				{ type: "Rows", props: { rows: [{ title: "자료 [1]", url: "https://en.wikipedia.org/wiki/Foo_(bar)" }] } },
+				{ type: "Sources", props: { items: [{ title: "위키", href: "https://en.wikipedia.org/wiki/Foo_(bar)" }] } },
+			),
+		);
+		expect(p!.html).toBe('<b><a href="https://en.wikipedia.org/wiki/Foo_(bar)">자료 [1]</a></b>\n\n<a href="https://en.wikipedia.org/wiki/Foo_(bar)">위키</a>');
+
+		const longLine = "a".repeat(120);
+		const cutParts = telegramParts(spec(text(`${longLine}\n${longLine}\n${longLine}`)), { limit: 260 });
+		expect(cutParts[0]!.plain).toBe(`${longLine}\n${longLine}`);
+		expect(cutParts[1]!.plain).toBe(longLine);
+	});
 });
 
 test("a range is not struck through, a deliberate pair is", () => {

@@ -155,7 +155,7 @@ describe("a computer reached only through JANDI", () => {
 		expect(run({ ...row, online: true })).toEqual(["close", "relay work"]);
 	});
 	test("a Tailscale computer still opens at its own address", () => {
-		expect(run({ name: "맥미니", url: "https://mini:8445", self: false, online: true })).toEqual(["toast 맥미니(으)로 넘어가요", "close", "prGo https://mini:8445/?did=d1"]);
+		expect(run({ name: "맥미니", url: "https://mini:8445", self: false, online: true })).toEqual(["toast 맥미니로 넘어가요", "close", "prGo https://mini:8445/?did=d1"]);
 		expect(run({ name: "맥미니", url: "https://mini:8445", self: false, online: false })).toEqual(["toast 맥미니에 연결할 수 없어요"]);
 	});
 });

@@ -39,7 +39,7 @@ export function renderTrackerSpace(
 		mood: "focus",
 		headerActionsHtml: [
 			`<div class="dz-seg" id="tr-view" role="tablist" aria-label="보기 전환"><button type="button" class="dz-seg-btn" data-view="list" aria-selected="true">${svgIcon("list")}<span>목록</span></button><button type="button" class="dz-seg-btn" data-view="board" aria-selected="false">${svgIcon("columns")}<span>보드</span></button></div>`,
-			`<button type="button" class="dz-btn" id="dz-ask">${svgIcon("spark")}<span>AI 정리</span></button>`,
+			`<button type="button" class="dz-btn" id="dz-ask" data-edit-only>${svgIcon("spark")}<span>AI 정리</span></button>`,
 		].join(""),
 		bodyHtml: `
   <section class="dz-card tr-hero">
@@ -238,7 +238,7 @@ export function renderPlannerSpace(
 		headerActionsHtml: [
 			`<button type="button" class="dz-btn dz-btn-primary" id="pl-add-btn" aria-expanded="false" aria-controls="pl-form" data-edit-only>${svgIcon("plus")}<span>일정 추가</span></button>`,
 			`<button type="button" class="dz-btn" id="pl-remind-btn" data-edit-only>${svgIcon("calendar")}<span>리마인더 등록</span></button>`,
-			`<button type="button" class="dz-btn" id="dz-ask">${svgIcon("spark")}<span>일정 보완</span></button>`,
+			`<button type="button" class="dz-btn" id="dz-ask" data-edit-only>${svgIcon("spark")}<span>일정 보완</span></button>`,
 		].join(""),
 		bodyHtml: `
   <section class="pl-cover" id="pl-kpi"></section>
@@ -414,7 +414,7 @@ export function renderCompareSpace(
 		headerActionsHtml: [
 			`<div class="dz-seg" id="cp-view" role="tablist" aria-label="보기 전환"><button type="button" class="dz-seg-btn" data-view="cards" aria-selected="true">${svgIcon("grid")}<span>스튜디오 카드</span></button><button type="button" class="dz-seg-btn" data-view="table" aria-selected="false">${svgIcon("table")}<span>비교 매트릭스</span></button></div>`,
 			`<button type="button" class="dz-btn dz-btn-primary" id="cp-add-btn" aria-expanded="false" aria-controls="cp-form" data-edit-only>${svgIcon("plus")}<span>후보 추가</span></button>`,
-			`<button type="button" class="dz-btn" id="dz-ask">${svgIcon("spark")}<span>AI 추천</span></button>`,
+			`<button type="button" class="dz-btn" id="dz-ask" data-edit-only>${svgIcon("spark")}<span>AI 추천</span></button>`,
 		].join(""),
 		bodyHtml: `
   <section class="dz-card cp-audit" id="cp-audit" hidden></section>

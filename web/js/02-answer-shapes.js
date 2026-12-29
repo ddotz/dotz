@@ -21,7 +21,15 @@ const ansRow = (key, value) => `<div class="rc-row"><span class="rc-k">${inline(
 // is short; a mark left open across the cut (** or a backtick) keeps the paragraph as written.
 function ansLeadHtml(para) {
   const first = para[0], one = (ANS_SENTENCE.exec(first) || [first.length <= ANS_LEAD_MAX ? first : ""])[0];
-  if (!one || one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
+  if (!one) return "";
+  if (one.length < first.length) {
+    if (one.split("`").length % 2 === 0) return "";
+    const clean = one.replace(/`[^`]*`/g, "");
+    if (clean.split("**").length % 2 === 0 || clean.split("~~").length % 2 === 0) return "";
+    if (clean.replace(/\*\*/g, "").split("*").length % 2 === 0) return "";
+    if ((clean.match(/\[/g) || []).length !== (clean.match(/\]/g) || []).length || /\]\([^)]*$/.test(clean)) return "";
+    if (first[one.length] === "(" && clean.endsWith("]")) return "";
+  } else if (one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
   return `<p><span class="ans-lead">${inline(one)}</span>${[inline(first.slice(one.length)), ...para.slice(1).map(inline)].join("<br>")}</p>`;
 }
 function ansFiles(files) {
@@ -32,7 +40,7 @@ function ansFiles(files) {
 
 /* ---------- the spec as html ---------- */
 // A changed value ("5,308ms → 36ms") is the old one struck and the new one strong; any other value is a line of text.
-const specValue = r => r.from !== undefined ? `<span class="rc-d nw-chg"><s>${inline(r.from)}</s> → <em>${inline(r.to)}</em></span>` : inline(r.value);
+const specValue = r => r.from !== undefined && r.to !== undefined ? `<span class="rc-d nw-chg"><s>${inline(r.from)}</s> → <em>${inline(r.to)}</em></span>` : inline(r.value ?? "");
 const specHead = head => head ? `<p>${inline(`**${head}**`)}</p>` : "";
 const specCard = body => `<div class="ans-card">${body}</div>`;
 const specLines = text => text.split("\n").map(inline).join("<br>");
@@ -64,7 +72,7 @@ const SPEC_HTML = {
   Heading: p => `<p class="h"><b>${inline(p.text)}</b></p>`,
   Bullets: p => { const t = p.ordered ? "ol" : "ul"; return `${specHead(p.head)}<${t}>${p.items.map(i => `<li${i.sub ? ' class="sub"' : ""}>${inline(i.text)}</li>`).join("")}</${t}>`; },
   Steps: p => specHead(p.head) + specCard(`<div class="rc-rows ans-steps">${p.items.map((x, i) => ansRow(String(i + 1), inline(x))).join("")}</div>`),
-  Schedule: p => specHead(p.head) + specCard(timeRowsHtml(p.rows.map(r => ({ text: `${r.time} ${r.text}` })))),
+  Schedule: p => specHead(p.head) + specCard(`<div class="rc-rows">${p.rows.map(r => rcRowHtml(r.time, r.text)).join("")}</div>`),
   Facts: p => specHead(p.head) + specCard(`<div class="rc-rows ans-keys${p.rows.some(r => (r.value ?? `${r.from} → ${r.to}`).length > ANS_WORDY) ? " ans-wordy" : ""}">${p.rows.map(r => ansRow(r.key, specValue(r))).join("")}</div>`),
   Section: p => `<div class="rc-sh"><span>${inline(p.title)}</span></div>${p.rows.map(r => `<div class="rc-row ans-li"><span class="rc-k">${inline(r.key)}</span>${r.count ? `<span class="ans-n">${esc(r.count)}</span>` : ""}<span class="rc-w">${specValue(r)}</span></div>`).join("")}`,
   Table: specTableHtml,

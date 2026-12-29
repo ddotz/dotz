@@ -1,14 +1,18 @@
 const DKV = {
   path: "", name: "", pc: "", kind: "pptx",
-  slides: [], idx: 0, grid: false, notes: false, full: false,
-  keyHandler: null, pane: null,
+  slides: [], idx: 0, grid: false, notes: false, full: false, narrow: null,
+  keyHandler: null, resizeHandler: null, pane: null,
 };
 
 function deckViewerReset() {
-  if (DKV.keyHandler) { removeEventListener("keydown", DKV.keyHandler); DKV.keyHandler = null; }
-  if (DKV.pane) DKV.pane.classList.remove("dk-full");
+  if (DKV.keyHandler) { removeEventListener("keydown", DKV.keyHandler, true); DKV.keyHandler = null; }
+  if (DKV.resizeHandler) { removeEventListener("resize", DKV.resizeHandler); DKV.resizeHandler = null; }
+  if (DKV.pane) {
+    DKV.pane.classList.remove("dk-full");
+    for (const n of DKV.pane.querySelectorAll(".dk-print-all")) n.remove();
+  }
   DKV.path = ""; DKV.name = ""; DKV.pc = ""; DKV.kind = "pptx";
-  DKV.slides = []; DKV.idx = 0; DKV.grid = false; DKV.notes = false; DKV.full = false; DKV.pane = null;
+  DKV.slides = []; DKV.idx = 0; DKV.grid = false; DKV.notes = false; DKV.full = false; DKV.narrow = null; DKV.pane = null;
 }
 
 function dkParseHtmlSlides(html) {
@@ -103,11 +107,44 @@ function dkSaveSpace(btn) {
   });
 }
 
+function dkSlidePrintNode(s) {
+  let content;
+  if (s.htmlDoc) {
+    content = el("iframe", { class: "dk-sframe", title: s.title, sandbox: "", srcdoc: s.htmlDoc });
+  } else if (s.imageUrl) {
+    const img = el("img", { class: "dk-simg", src: s.imageUrl, alt: s.title, draggable: "false" });
+    img.addEventListener("error", () => img.replaceWith(dkOutlineNode(s)), { once: true });
+    content = img;
+  } else {
+    content = dkOutlineNode(s);
+  }
+  return el("section", { class: "dk-print-slide" },
+    el("div", { class: "dk-frame" }, content),
+    DKV.notes && s.notes ? el("p", { class: "dk-print-notes", text: s.notes }) : null);
+}
+
 function dkPrint() {
+  const pane = DKV.pane;
+  let printAll = null;
+  if (pane && DKV.slides.length) {
+    for (const old of pane.querySelectorAll(".dk-print-all")) old.remove();
+    printAll = el("div", { class: "dk-print-all" }, ...DKV.slides.map(dkSlidePrintNode));
+    pane.append(printAll);
+  }
   document.body.classList.add("rv-printing");
-  const done = () => document.body.classList.remove("rv-printing");
+  let cleaned = false;
+  const mq = typeof matchMedia === "function" ? matchMedia("print") : null;
+  const onMq = ev => { if (!ev.matches) done(); };
+  const done = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove("rv-printing");
+    if (printAll) printAll.remove();
+    removeEventListener("afterprint", done);
+    if (mq && mq.removeEventListener) mq.removeEventListener("change", onMq);
+  };
   addEventListener("afterprint", done, { once: true });
-  setTimeout(done, 4000);
+  if (mq && mq.addEventListener) mq.addEventListener("change", onMq);
   window.print();
 }
 
@@ -149,16 +186,29 @@ async function deckViewerOpen(path, name, pc = "", opts = {}) {
   const prBtn = el("button", { class: "ib", type: "button", title: TX("visual.rv.print"), "aria-label": TX("visual.rv.print"), onclick: dkPrint }, icon("print"));
   const dlBtn = el("a", { class: "ib", href: fileUrl(path, true, pc), download: DKV.name, title: TX("chat.att.download"), "aria-label": TX("chat.att.download") }, icon("download"));
 
-  const narrow = narrowChat();
-  const head = el("header", { class: "apps-hd dk-hd" },
-    narrow ? el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("back")) : null,
-    el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon("slides")),
-    el("div", { class: "apps-hb" }, el("h2", { class: "apps-n", text: DKV.name }), el("p", { class: "apps-p", title: path }, countBadge)),
-    reviseBtn, gridBtn, notesBtn, fullBtn, prBtn, spBtn, dlBtn,
-    narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("close")));
+  const buildHead = () => {
+    DKV.narrow = narrowChat();
+    return el("header", { class: "apps-hd dk-hd" },
+      DKV.narrow ? el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("back")) : null,
+      el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon("slides")),
+      el("div", { class: "apps-hb" }, el("h2", { class: "apps-n", text: DKV.name }), el("p", { class: "apps-p", title: path }, countBadge)),
+      reviseBtn, gridBtn, notesBtn, fullBtn, prBtn, spBtn, dlBtn,
+      DKV.narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: canvasClose }, icon("close")));
+  };
+  const syncHead = () => {
+    const old = pane.querySelector(".dk-hd");
+    const next = buildHead();
+    if (old) old.replaceWith(next); else pane.prepend(next);
+  };
 
   const body = el("div", { class: "dk-body" }, stage, gridBox, notesBox, strip);
-  pane.append(head, body);
+  pane.append(buildHead(), body);
+
+  DKV.resizeHandler = () => {
+    if (DKV.path !== path || !pane.isConnected || pane.hidden) return;
+    if (DKV.narrow !== narrowChat()) syncHead();
+  };
+  addEventListener("resize", DKV.resizeHandler);
 
   const step = delta => {
     if (!DKV.slides.length) return;

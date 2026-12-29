@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLedger, extractMailDeadline } from "./ledger.ts";
+import { createLedger, extractMailDeadline, localDate } from "./ledger.ts";
 
 const T0 = Date.parse("2026-11-10T09:00:00Z");
 let dir: string, file: string, clock: number;
@@ -79,5 +79,11 @@ describe("ledger store", () => {
 		expect(extractMailDeadline({ subject: "연말 할인 프로모션 12/31까지", summary: "12월 31일까지 할인 안내. 할 일 없음.", refDate })).toBeUndefined();
 		expect(extractMailDeadline({ subject: "뉴스레터", summary: "할 일 없음\n12/28까지 이벤트 응모", refDate })).toBeUndefined();
 		expect(extractMailDeadline({ subject: "계약서 검토 요청", summary: "12월 28일까지 회신 부탁드립니다.", refDate })).toMatchObject({ due: "2026-12-28" });
+	});
+
+	test("localDate computes YYYY-MM-DD in Asia/Seoul regardless of host timezone", () => {
+		const utcLate = Date.parse("2026-11-10T16:00:00Z");
+		expect(localDate(utcLate)).toBe("2026-11-11");
+		expect(localDate(utcLate, 1)).toBe("2026-11-12");
 	});
 });

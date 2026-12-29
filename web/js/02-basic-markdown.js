@@ -83,7 +83,7 @@ document.addEventListener("click", ev => {
   ev.preventDefault();
   go("space", id);
 });
-const SP_MN_LEAD = "(^|[\\s(\\[{>\\u201c\\u2018\\u300c\\u300e\\uff08\\u3010])";
+const SP_MN_LEAD = "(^|[\\s(\\[{>\"'\\u201c\\u2018\\u300c\\u300e\\uff08\\u3010]|&quot;|&#39;|&lt;|&gt;)";
 const SP_MN_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026])";
 const SP_MN_HTML_TAIL = "(?=$|[\\s.,;:!?)\\]}<\"'\\u201d\\u2019\\u300d\\u300f\\uff09\\u3011\\u2026]|&quot;|&#39;|&lt;|&gt;)";
 function spMentionCatalog(fetchIfNeeded) {
@@ -171,35 +171,50 @@ function inline(s, plainLinks) {
   const plain = plainLinks === true;
   const codes = [];
   const stash = html => { codes.push(html); return `\0${codes.length - 1}\0`; };
+  const fmtInline = t => t
+    .replace(/\*\*(?=\S)((?:(?!\*\*(?!\*))[^\n])+?)(?<=\S)\*\*(?!\*)/g, "<b>$1</b>")
+    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>")
+    .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1<i>$2</i>");
   const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
     else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
     return `\0${codes.length - 1}\0`;
   });
   let out = dropIdNote(esc(held))
-    .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plain ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
-    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, label, url) => {
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s()\0]|\((?:(?!&(?:lt|gt|quot|#39);)[^\s()\0])*\))+)\)/g, (_, label, url) => {
       if (plain) return label;
       const rawUrl = url.replace(/&amp;/g, "&");
       const inv = extractInviteToken(rawUrl) || (isShortInviteUrl(rawUrl) ? rawUrl : "");
-      return `<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${label}</a>`;
+      return stash(`<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${fmtInline(label)}</a>`);
     });
   if (!plain) {
     out = out
-      .replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, (_, lead, url) => {
+      .replace(/(^|[^"'>=\w])(https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s<\0\uAC00-\uD7A3\u3130-\u318F\u4E00-\u9FFF])+)/g, (m, lead, raw) => {
+        let url = raw, trail = "";
+        while (url) {
+          if (lead === "~" && url.endsWith("~~")) { trail = "~~" + trail; url = url.slice(0, -2); continue; }
+          const ch = url.at(-1);
+          if (ch === ")" && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) { trail = ch + trail; url = url.slice(0, -1); continue; }
+          if (/[.,:!?\]'"]/.test(ch) || (lead === "*" && ch === "*") || (ch === ";" && !/&amp;$/.test(url))) { trail = ch + trail; url = url.slice(0, -1); continue; }
+          break;
+        }
+        if (!/^https?:\/\/\S/.test(url)) return m;
         const rawUrl = url.replace(/&amp;/g, "&");
         const inv = extractInviteToken(rawUrl);
-        if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}`;
-        if (isShortInviteUrl(rawUrl)) return `${lead}${stash(invitePillHtml(rawUrl, rawUrl))}`;
-        return `${lead}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+        if (inv) return `${lead}${stash(invitePillHtml(inv, rawUrl))}${trail}`;
+        if (isShortInviteUrl(rawUrl)) return `${lead}${stash(invitePillHtml(rawUrl, rawUrl))}${trail}`;
+        return `${lead}${stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}${trail}`;
       })
       .replace(/(^|[^"'>=\w/:=#?&-])(dotz-invite:v1:[A-Za-z0-9_-]+)/g, (_, lead, code) => `${lead}${stash(invitePillHtml(code, ""))}`);
   }
-  out = out
-    .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>");
+  out = out.replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => {
+    const n = esc(targetName(`ch:${a || b}`));
+    return stash(plain ? n : `<a href="#chat/ch:${a || b}">${n}</a>`);
+  });
+  out = fmtInline(out);
   if (!plain) out = spMentionHtml(out);
-  return out.replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+  for (let pass = 0; pass < 4 && out.includes("\0"); pass++) out = out.replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+  return out;
 }
 const CHOICE_BULLET = /^\s*[-*•]\s+(\S[\s\S]*)$/;
 function choiceInline(s) { return inline(s, true); }
@@ -212,7 +227,7 @@ function choiceDescHtml(s) {
   }).join("\n");
 }
 // A "|---|" separator row of a table.
-const isSep = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+const isSep = line => /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line);
 const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Source lists (a heading line over link lines) are read in hub/message-spec-derive.ts; each becomes a row of the card drawn here from the URL string alone: no fetch, no favicon.
 // The given name over the site and a short path, or the site over the short path. The full URL stays in the row as clipped text, the only selectable part, so copying the message gives the original URLs.
@@ -238,12 +253,14 @@ document.addEventListener("mousedown", ev => {
   sourceRowPressedSelected = sourceRowSelected(row) ? row : null;
   const href = row.getAttribute("href"), done = new AbortController();
   row.removeAttribute("href");
-  for (const end of ["mouseup", "dragend"]) addEventListener(end, () => { row.setAttribute("href", href); done.abort(); }, { capture: true, signal: done.signal });
+  const restore = () => { row.setAttribute("href", href); done.abort(); };
+  for (const end of ["mouseup", "dragend", "pointercancel"]) addEventListener(end, restore, { capture: true, signal: done.signal });
+  addEventListener("blur", restore, { signal: done.signal });
 }, true);
 function sourceListHtml({ head, items }) {
   const rows = items.map(({ title, href }) => {
     const url = new URL(href), site = url.hostname.replace(/^www\./, ""), path = sourcePath(url), sub = title ? [site, path].filter(Boolean).join(" · ") : path;
-    return `<a class="mlist-row" href="${esc(href)}" title="${esc(href)}" target="_blank" rel="noopener noreferrer"><span class="mlist-url" aria-hidden="true">${esc(href)}</span><span class="mlist-av" aria-hidden="true">${esc(site[0].toUpperCase())}</span><div class="mlist-main"><div class="mlist-t">${esc(title || site)}</div>${sub ? `<div class="mlist-s">${esc(sub)}</div>` : ""}</div></a>`;
+    return `<a class="mlist-row" href="${esc(href)}" title="${esc(href)}" target="_blank" rel="noopener noreferrer"><span class="mlist-url" aria-hidden="true">${esc(href)}</span><span class="mlist-av" aria-hidden="true">${esc((site[0] || url.hostname[0] || "·").toUpperCase())}</span><div class="mlist-main"><div class="mlist-t">${esc(title || site)}</div>${sub ? `<div class="mlist-s">${esc(sub)}</div>` : ""}</div></a>`;
   });
   return `<div class="mlist mlist-src">${head ? `<div class="mlist-h">${esc(head)}</div>` : ""}${rows.join("")}</div>`;
 }
@@ -310,21 +327,60 @@ const MK_JOIN = "[ \\t]*[,/·][ \\t]*";
 const MK_NAMES = "(?:\uB9C8\uCEE4|\uD45C\uC2DC|\uD45C\uC2DD|\uBB38\uAD6C|\uC81C\uC5B4\uC5B4|\uB2E8\uC5B4|\uD1A0\uD070|\uAE00\uC790|\uC2E0\uD638|\uCC98\uB9AC|\uB204\uCD9C|\uAC19\uC740|marker|sentinel|token|word)";
 const MK_MENTION = new RegExp(`(?<![\\w가-힣"'\\[\`*/])${MK_TOKEN}(?:${MK_JOIN}${MK_TOKEN}){0,7}(?!${MK_JOIN}(?:\`|\\*\\*)?\\[)(?=[,!?…)]|\\.(?![A-Za-z0-9])|[ \\t]+(?!${MK_NAMES})|[ \\t]*$)|(\`[^\`\\n]+\`)`, "gi");
 const mkPlainWords = line => line.includes("[") ? line.replace(MK_MENTION, (m, span) => span ?? m.replace(/(?:`|\*\*)?\[([^\]]+)\](?:`|\*\*)?/g, (_, word) => MK_WORDS[word.toLowerCase()])) : line;
+const MK_CONFIDENCE = /[ \t]*(?:`\[(High|Medium|Low|Unknown)\]`|\[(High|Medium|Low|Unknown)\])(?=[ \t.,!?;:)\n]|$)/g;
+const mkCleanProse = line => mkPlainWords(line).replace(MK_CONFIDENCE, "");
+const MK_RESOLVES_LINE = /^[ \t]*<resolves>[^<\n]*<\/resolves>[ \t]*\r?$/;
+const MK_FENCE_OPEN = /^[ \t]{0,3}(`{3,})([^\r\n`]*)\r?$/;
+const MK_FENCE_CLOSE = /^[ \t]{0,3}(`{3,})[ \t]*\r?$/;
+function stripProjectInfoOutsideFences(text) {
+  if (!text.includes("<project-info>")) return text;
+  const lines = text.split("\n"), chunks = [];
+  let buf = [], fence = 0;
+  const flush = fenced => { if (buf.length) chunks.push({ fenced, text: buf.join("\n") }); buf = []; };
+  for (const line of lines) {
+    if (fence) {
+      buf.push(line);
+      const c = MK_FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence) { flush(true); fence = 0; }
+      continue;
+    }
+    const o = MK_FENCE_OPEN.exec(line);
+    if (o) { flush(false); fence = o[1].length; buf.push(line); continue; }
+    buf.push(line);
+  }
+  flush(!!fence);
+  const kept = [];
+  for (const c of chunks) {
+    if (c.fenced || !c.text.includes("<project-info>")) { kept.push(c.text); continue; }
+    const cleaned = c.text.replace(/^[ \t]*<project-info>[\s\S]*?(?:<\/project-info>|$)[ \t]*\r?\n?/g, "").replace(/\s*<project-info>[\s\S]*?(?:<\/project-info>|$)/g, "");
+    if (cleaned) kept.push(cleaned);
+  }
+  return kept.join("\n");
+}
 const forRe = () => new RegExp(`^\\s*(?:-#?\\s+)?(?:\\*\\*)?(?:For (?:${escRe(botName)}|땃쥐):|(?:${escRe(botName)}|땃쥐) 몫:)`, "i");
 // keepFiles: a message body keeps its `[file]` lines for the attachment chips (fileLines, 15-attachments.js); mdNode drops them.
 function stripMarkers(text, keepFiles = false, own = true) {
   text = String(text ?? "");
-  if (!/\[|몫:|For |<project-info>|\n[ \t]*-\s*$/.test(text)) return text;
-  text = text.replace(/\s*<project-info>[\s\S]*?(?:<\/project-info>|$)/g, "");
-  let fence = false, opened = false, tail = -1;
+  if (!/\[|몫:|For |<project-info>|<resolves>|\n[ \t]*-\s*$/i.test(text)) return text;
+  text = stripProjectInfoOutsideFences(text);
+  let fence = 0, opened = false, tail = -1;
   const out = [], fors = [], prose = [], forLine = forRe();
   for (const [i, line] of text.split("\n").entries()) {
-    if (/^\s*```/.test(line) || fence) {
-      if (/^\s*```/.test(line)) fence = !fence;
+    if (fence) {
+      const c = MK_FENCE_CLOSE.exec(line);
+      if (c && c[1].length >= fence) fence = 0;
       out.push(line);
       if (line.trim()) tail = -1;
       continue;
     }
+    const fo = MK_FENCE_OPEN.exec(line);
+    if (fo) {
+      fence = fo[1].length;
+      out.push(line);
+      if (line.trim()) tail = -1;
+      continue;
+    }
+    if (MK_RESOLVES_LINE.test(line)) continue;
     if (/^[ \t]*\[file\][ \t]/i.test(line)) { if (keepFiles) out.push(line); continue; }
     if (forLine.test(line)) { fors.push(line); continue; }
     let l = line, mark = "", at = 0;
@@ -363,7 +419,7 @@ function stripMarkers(text, keepFiles = false, own = true) {
     if (out[tail].trim() === "-" && out.slice(0, tail).some(l => l.trim())) out[tail] = "";
     else out[tail] = out[tail].replace(MK_CLOSE, m => MK_FAIL.test(m) ? ` ${TX("base.mark.fail")}` : "");
   }
-  for (const i of prose) out[i] = mkPlainWords(out[i]);
+  for (const i of prose) out[i] = mkCleanProse(out[i]);
   return out.join("\n");
 }
 const MK_FAIL_LEAD = /^\s*(?:\*\*|`)?\[(?:fail|실패|warn|경고)\]/i;

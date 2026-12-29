@@ -77,3 +77,19 @@ test("Discord: a chart fence leaves the text as a PNG attachment; a refused spec
 	expect(bad.files).toEqual([]);
 	expect(bad.text).toContain('```json\n{"type":"nope","data":[]}\n```\n-# ');
 });
+
+test("multi-KPI chart resizes every title/value occurrence and parallel renders do not collide on temp files", async () => {
+	const kpiSpec = JSON.stringify({
+		type: "kpi",
+		data: [{ label: "매출", value: "120만" }, { label: "전환", value: "4.2%" }],
+		card: { title: "핵심 지표", takeaway: "두 지표 모두 올랐어요" },
+	});
+	const results = await Promise.all([post(kpiSpec, 600), post(kpiSpec, 600), post(kpiSpec, 600)]);
+	for (const res of results) {
+		const body = (await res.json()) as { ok: boolean; light: string; dark: string };
+		expect(body.ok).toBe(true);
+		expect(body.light).not.toContain('font-size="22" font-weight="800"');
+		expect(body.light).not.toContain('font-size="17" font-weight="700"');
+		expect(body.light).not.toContain('font-size="17" font-weight="800"');
+	}
+});

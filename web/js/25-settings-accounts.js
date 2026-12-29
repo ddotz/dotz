@@ -34,7 +34,7 @@ const accMut = (btn, call, msg, close, err) => {
   const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
   return err ? usRun(btn, err, run) : busy(btn, run);
 };
-async function accCopy(text) { try { await navigator.clipboard.writeText(text); toast(TX("connect.copied")); } catch { toast(TX("chat.att.copy_failed"), true); } }
+async function accCopy(text) { const ok = await copyText(text); toast(ok ? TX("connect.copied") : TX("chat.att.copy_failed"), !ok); }
 function accTags(a, pin) {
   const t = [];
   // a.current: the account requests really use (OmO skips a blocked one); blocked_tag: "한도 걸림 · 01:00까지"
@@ -294,13 +294,13 @@ function rulesDialog(pid = "anthropic") {
     return el("div", { class: "list", "data-rule": String(i) }, el("div", { class: "li", style: "flex-direction:column;align-items:stretch;gap:var(--sp-3)" },
       el("div", { class: "row", style: "flex-wrap:wrap" }, nm,
         el("div", { class: "row rl-ord" },
-          el("button", { type: "button", class: "btn text", disabled: i === 0, onclick: () => move(i, i - 1) }, TX("settings.fb.up")),
-          el("button", { type: "button", class: "btn text", disabled: i === n - 1, onclick: () => move(i, i + 1) }, TX("settings.fb.down")),
-          el("button", { type: "button", class: "btn danger", onclick: () => { list().splice(i, 1); paint(); } }, TX("common.delete")))),
+          el("button", { type: "button", class: "btn text inrow", disabled: i === 0, onclick: () => move(i, i - 1) }, TX("settings.fb.up")),
+          el("button", { type: "button", class: "btn text inrow", disabled: i === n - 1, onclick: () => move(i, i + 1) }, TX("settings.fb.down")),
+          el("button", { type: "button", class: "btn danger inrow", onclick: () => { list().splice(i, 1); paint(); } }, TX("common.delete")))),
       dayField(...days),
       field(TX("connect.rules.hours"), time("from", TX("connect.rules.from")), el("span", { class: "sup", text: "~" }), time("to", TX("connect.rules.to"))),
       el("div", {}, lbl(TX("connect.rules.if")), el("div", { class: "col", style: "gap:var(--sp-2)" }, ...conds.map(condRow),
-        el("div", {}, el("button", { type: "button", class: "btn text", "data-cond-add": "", onclick: () => { conds.push({ five_hour_left_below: 20 }); paint(); } }, icon("add"), TX("connect.rules.cond_add"))))),
+        el("div", {}, el("button", { type: "button", class: "btn text inrow", "data-cond-add": "", onclick: () => { conds.push({ five_hour_left_below: 20 }); paint(); } }, icon("add"), TX("connect.rules.cond_add"))))),
       el("div", {}, lbl(TX("connect.rules.then")), el("div", { class: "row rl-do", style: "flex-wrap:wrap" }, ...doCtl)),
       say));
   }

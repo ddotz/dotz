@@ -136,3 +136,53 @@ test("a casual morning-briefing mention with a single time line stays a plain li
 	expect(await shape(10)).toMatchObject({ cards: 0, rows: 0, lis: 1 });
 	expect(await page<number>(`${msg(10)}.querySelectorAll(".hcb").length`)).toBe(0);
 });
+
+test("hcBriefParse, hcBriefNode, rcSplit, rcRawMd, and msgNode handle fences, triggers, inline formatting, paths, and handoff cleanly", async () => {
+	const got = await page<{
+		normalSched: boolean;
+		fencedChip: number;
+		inlineChipHtml: string;
+		headingInPost: number;
+		evCount: number;
+		pathWired: boolean;
+		rcSplitRaw: string;
+		rcRawOut: string;
+		handoffText: string;
+	}>(`(() => {
+		const normalSched = !!hcBriefParse("오늘 일정이에요.\\n\\n- 08:30 아침 운동\\n- 10:00 회의");
+		const briefNode = hcBriefNode("아침 브리핑이에요.\\n\\n- 09:00 스탠드업\\n- 11:00 리뷰\\n\\n**새 메일 3통** 왔어요.\\n\\n## 항목 2개\\n\\n\`\`\`txt\\n메일 9통\\n항목 4개\\n\`\`\`\\n\\n근거: 메일 3통 확인");
+		const fencedChip = briefNode ? briefNode.querySelectorAll(".hcb-chip").length : 0;
+		const inlineChipHtml = briefNode?.querySelector(".hcb-chip")?.innerHTML ?? "";
+		const headingInPost = briefNode ? briefNode.querySelectorAll("p.h").length : 0;
+		const msgWithBrief = msgNode({
+			ts: "2026-11-04T09:00:00.000Z",
+			kind: "out",
+			source: "orchestrator",
+			target: "web",
+			text: "아침 브리핑이에요.\\n\\n- 09:00 스탠드업\\n- 11:00 리뷰\\n\\n새 메일 2통이에요.\\n참고 파일: \`/tmp/notes.md\`\\n\\n[file] /tmp/report.pdf\\n\\n근거: 캘린더 2건",
+		});
+		const evCount = msgWithBrief ? msgWithBrief.querySelectorAll(".ans-ev").length : 0;
+		const pathWired = !!msgWithBrief?.querySelector("code.path.fp");
+		const rcSplitRaw = rcSplit("요약\\n\`\`\`md\\n원문\\n예시\\n\`\`\`").raw;
+		const rcRawOut = rcRawMd("항목 | 값\\n--- | ---\\na|b | 1");
+		const handoffNode = msgNode({
+			ts: "2026-11-04T09:01:00.000Z",
+			kind: "out",
+			source: "orchestrator",
+			target: "web",
+			text: "<project-info>\\nmeta\\n</project-info>\\nAsk: do x\\nFor you: summary\\nNow: done\\n\\n실제 답변이에요.",
+		});
+		const handoffText = handoffNode?.querySelector(".md")?.textContent?.trim() ?? "";
+		return { normalSched, fencedChip, inlineChipHtml, headingInPost, evCount, pathWired, rcSplitRaw, rcRawOut, handoffText };
+	})()`);
+	expect(got.normalSched).toBe(false);
+	expect(got.fencedChip).toBe(1);
+	expect(got.inlineChipHtml).toContain("<b>새 메일 ");
+	expect(got.inlineChipHtml).toContain('class="hcb-n"');
+	expect(got.headingInPost).toBe(1);
+	expect(got.evCount).toBe(1);
+	expect(got.pathWired).toBe(true);
+	expect(got.rcSplitRaw).toBe("");
+	expect(got.rcRawOut).toBe("| 항목 | 값 |\n| --- | --- |\n| a\\|b | 1 |");
+	expect(got.handoffText).toBe("실제 답변이에요.");
+});

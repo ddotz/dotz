@@ -12,7 +12,12 @@ const RQ_WHOLE = new Set();   // card keys a c.open card unfolded once (its orig
 const rqPress = new Map(), rqFail = new Map();
 const RQ_PRESS = { send: TX("decision.pending.send"), fix: TX("decision.pending.revise"), drop: TX("decision.pending.drop"), skip: TX("decision.pending.drop") };
 const rqNtKey = n => `nt:${n.id}`;
-const rqFailOf = (e, act) => ((e && e.data) || {}).code === "changed" ? { text: TX("reply.changed"), code: "changed" } : ({ text: act === "send" ? (e instanceof TypeError ? TX("decision.fail.send_offline") : TX("decision.fail.send")) : e instanceof TypeError ? TX("decision.fail.act_offline") : TX("decision.fail.act"), why: e instanceof TypeError ? "" : String((e && e.message) || "") });   // changed: the hub refused a 보내기 of a version the card no longer shows
+const rqErrKo = s => {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  return typeof noticeKo === "function" ? noticeKo(t, { ...(typeof NK !== "undefined" ? NK : {}), error: true }) : t;
+};
+const rqFailOf = (e, act) => ((e && e.data) || {}).code === "changed" ? { text: TX("reply.changed"), code: "changed" } : ({ text: act === "send" ? (e instanceof TypeError ? TX("decision.fail.send_offline") : TX("decision.fail.send")) : e instanceof TypeError ? TX("decision.fail.act_offline") : TX("decision.fail.act"), why: e instanceof TypeError ? "" : rqErrKo((e && e.message) || "") });
 // The app key of an instance id ("mail-2" -> "mail", a peer's "kakao~h1" -> "kakao").
 const rqBase = app => String(app || "").split("~")[0].split("-")[0];
 const rqAppName = app => (RQ_APPS[rqBase(app)] || [""])[0];
@@ -133,7 +138,7 @@ function rqIssuesDraft(d, part = "") {
 const rqAsIsAsk = d => { const issues = (d.attachIssues || []).join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
 const rqAttachWarnNode = issues => el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") })));
 // The line a failed action leaves above the buttons. f: { text, why, code (the server's reason when the card must tell one from another: `changed`) }
-const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: f.why || "", text: f.text });
+const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: rqErrKo(f.why || ""), text: rqErrKo(f.text || "") });
 // The original a draft answers, as a quiet quote (owner 2026-11-03): muted, behind one 2px left rule, two lines by default with a
 // 원문 보기 toggle. It reads as someone else's words, plainly separate from the draft under it (원칙 5). Open state is kept per card key.
 // When the draft has a ref (o.ref, o.t = its conversation), 원문 보기 always shows and opens the full original under the quote: a mail's sender, subject, date and

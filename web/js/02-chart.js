@@ -4,7 +4,8 @@ function chartDraw(spec, width) {
   let p = chartDrawn.get(k);
   if (!p) {
     p = api("/api/chart", "POST", { spec, width: width || undefined })
-      .catch(e => e.data || (chartDrawn.delete(k), { ok: false, note: TX("base.chart.load_failed") }));
+      .catch(e => e.data || { ok: false, note: TX("base.chart.load_failed") })
+      .then(r => { if (!r || !r.ok) chartDrawn.delete(k); return r; });
     chartDrawn.set(k, p);
   }
   return p;
@@ -108,17 +109,26 @@ function chartBarNode(fig) {
     el("button", { type: "button", class: "chart-act", title: TX("visual.chart.svg"), "aria-label": TX("visual.chart.svg"), text: "SVG", onclick: () => chartSaveSvg(fig) }),
     el("button", { type: "button", class: "chart-act", title: TX("visual.chart.revise"), "aria-label": TX("visual.chart.revise"), onclick: () => chartPick(fig) }, icon("pick"), el("span", { text: TX("visual.chart.revise") })));
 }
-const chartImg = (svg, theme, label) => `<img class="ans-chart-${theme}" alt="${esc(label)}" src="${URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }))}">`;
-async function chartFill(fig) {
+const chartImg = (svg, theme, label) => `<img class="ans-chart-${theme}" alt="${esc(label)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">`;
+async function chartFill(fig, waited = false) {
+  if (!waited && (!fig.isConnected || fig.clientWidth === 0)) {
+    fig.dataset.drawing = "1";
+    const defer = typeof requestAnimationFrame === "function" ? requestAnimationFrame : cb => setTimeout(cb, 0);
+    defer(() => {
+      if (!fig.isConnected) { delete fig.dataset.drawing; return; }
+      chartFill(fig, true);
+    });
+    return;
+  }
+  if (!fig.isConnected) { delete fig.dataset.drawing; return; }
   fig.dataset.drawing = "1";
   fig.classList.add("is-loading");
   const spec = fig.dataset.chart, label = fig.getAttribute("aria-label") || TX("base.chart.label"), r = await chartDraw(spec, fig.clientWidth);
-  if (!fig.isConnected) return;
+  if (!fig.isConnected) { delete fig.dataset.drawing; fig.classList.remove("is-loading"); return; }
   fig.classList.remove("is-loading");
   if (r && r.ok) {
     fig.__chartData = { spec, label, light: r.light, dark: r.dark };
     fig.innerHTML = chartImg(r.light, "light", label) + chartImg(r.dark, "dark", label);
-    for (const img of fig.querySelectorAll("img")) img.addEventListener("load", () => URL.revokeObjectURL(img.src), { once: true });
     fig.append(chartBarNode(fig));
   } else fig.outerHTML = `${codeBlockHtml("json", spec)}<p class="meta">${esc((r && r.note) || TX("base.chart.draw_failed"))}</p>`;
 }

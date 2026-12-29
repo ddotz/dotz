@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { isChartFile } from "./chart.ts";
 export { chartFiles } from "./chart.ts";
 import { cfg } from "./config.ts";
-import type { Body } from "./discord-format.ts";
+import { type Body, truncateSafe } from "./discord-format.ts";
 
 export type Attach = { path: string; name: string; size: number };
 export const attach = { maxBytes: Math.max(1, Number(cfg.discord?.attach_max_mb ?? 10)) * 1024 * 1024 };
@@ -65,4 +65,4 @@ export function planFiles(paths: string[]): { files: Attach[]; notes: string[] }
 	return { files, notes };
 }
 
-export const withNotes = (body: Body, notes: string[]): Body => (notes.length ? { ...body, content: [body.content, ...notes].filter(Boolean).join("\n").slice(0, 2000) } : body);
+export const withNotes = (body: Body, notes: string[]): Body => (notes.length ? { ...body, content: truncateSafe([body.content, ...notes].filter(Boolean).join("\n"), 2000) } : body);

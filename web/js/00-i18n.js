@@ -9,8 +9,8 @@ const TX_PLURAL = new Intl.PluralRules(TX_LOCALE);
 // word + the first form of `pair` ("이/가", "을/를", "은/는", "과/와", "으로/로") when the word ends in a final consonant, else the second;
 // a last letter that is not Hangul takes the second form, and 로 follows ㄹ.
 function txJosa(word, pair) {
-  const [a, b] = String(pair).split("/"), w = String(word), c = w.slice(-1).charCodeAt(0) - 0xac00;
-  const final = c >= 0 && c <= 11171 ? c % 28 : 0;
+  const [a, b] = String(pair).split("/"), w = String(word), code = w.slice(-1).charCodeAt(0);
+  const final = code >= 0xac00 && code <= 0xd7a3 ? (code - 0xac00) % 28 : code >= 48 && code <= 57 ? [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][code - 48] : 0;
   return `${w}${final && !(a === "\uc73c\ub85c" && final === 8) ? a : b}`;
 }
 function TX(key, vars) {

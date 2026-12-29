@@ -8,6 +8,39 @@ import { msg } from "./i18n.ts";
 import type { NotifyInfo } from "./watch-heal.ts";
 import { SLOT_SKIPPED_EXIT } from "./release-exit.ts";
 
+const safeSlice = (s: string, n: number): string => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+
+const HTTP_ERR_KO: Record<number, string> = { 401: "다시 로그인해 주세요", 403: "권한이 없어요", 404: "찾지 못했어요", 408: "시간이 너무 오래 걸렸어요", 429: "요청이 너무 잦아요. 잠시 뒤에 다시 해 주세요", 504: "시간이 너무 오래 걸렸어요" };
+const ERR_PATTERNS: readonly [RegExp, string][] = [
+	[/failed to fetch|network ?error|load failed|econn|enotfound|network/i, "연결이 끊겨 처리하지 못했어요"],
+	[/time(?:d)? ?out|etimedout/i, "시간이 너무 오래 걸렸어요"],
+	[/unauthori[sz]ed|forbidden/i, "권한이 없어요"],
+	[/not found|enoent/i, "찾지 못했어요"],
+];
+function watchErrorKo(raw: string, fallback = false): string {
+	const m = raw.trim();
+	if (!m) return "";
+	const colon = /^(.{1,60}?):\s+([^\n]+)$/.exec(m);
+	if (colon && HANGUL.test(colon[1]!) && !HANGUL.test(colon[2]!)) return colon[1]!;
+	if (HANGUL.test(m)) return m;
+	const code = Number(/^HTTP (\d{3})/.exec(m)?.[1] ?? 0);
+	if (code) return HTTP_ERR_KO[code] ?? (code >= 500 ? "서버에 문제가 있어요. 잠시 뒤에 다시 해 주세요" : "요청을 처리하지 못했어요");
+	for (const [re, ko] of ERR_PATTERNS) if (re.test(m)) return ko;
+	return fallback && /[A-Za-z]{2,}/.test(m) ? "처리하지 못했어요. 잠시 뒤에 다시 해 주세요" : m;
+}
+
+const APPS: Record<string, string> = {
+	kakao: "카카오톡", kakaotalk: "카카오톡", instagram: "인스타그램", ig: "인스타그램", youtube: "유튜브", yt: "유튜브", gmail: "지메일", naver: "네이버", daum: "다음",
+	discord: "디스코드", telegram: "텔레그램", slack: "슬랙", github: "깃허브", notion: "노션",
+};
+const WORDS: Record<string, string> = {
+	...APPS, sns: "SNS", webmail: "메일", comment: "댓글", comments: "댓글", dm: "DM", inbox: "새 영상", due: "예약 글 올리기", tokens: "연결 유지", metadata: "영상 정보",
+	login: "로그인", logout: "로그아웃", new: "새 소식", stock: "재고", build: "빌드", update: "업데이트", updates: "업데이트", upgrade: "업그레이드",
+	security: "보안", check: "확인", price: "가격", mail: "메일", patch: "패치", version: "버전", release: "릴리스", status: "상태", deploy: "배포",
+	error: "오류", session: "세션", keepalive: "유지",
+};
+const APP_KEY = new RegExp(`(?<![\\w.-])(?:${Object.keys(APPS).join("|")})(?![\\w.-])`, "g");
+
 // The words the gateway writes for a lost login, its recovery and a check that found nothing new. hub/notice-class.ts reads them back
 // (loginLost, watchUnchanged) and hub/limit-alert.ts writes the provider ones, so both sides share one spelling.
 export const LOGIN_LOST_KO = "로그인이 풀렸어요";
@@ -38,14 +71,15 @@ export function watchReasonKo(reason: string): string {
 	if (r.startsWith("stopped after")) return "실패가 이어져 멈췄어요. 승인하면 다시 확인해요";
 	if (r.startsWith("needs the owner's approval for a second factor")) return `${LOGIN_SECOND_FACTOR_KO}. 다시 연결을 누르면 휴대폰으로 승인 요청을 보내요`;
 	if (r.startsWith("needs the owner")) return "승인이 필요해요";
-	return r;
+	return r ? (HANGUL.test(r) ? r : watchErrorKo(r)) : "";
 }
 
 // What the owner reads for a watch: an internal key ("kakao-new") reads as words ("kakao new"); a label written for people stays.
 export function humanLabel(label: string, fallback = "모니터링"): string {
 	const s = label.trim();
 	if (!s) return fallback;
-	return /^[a-z0-9][a-z0-9_-]*$/.test(s) ? s.replace(/[-_]+/g, " ") : s;
+	if (/^[a-z0-9][a-z0-9_-]*$/.test(s)) return nameKo(s) || s.replace(/[-_]+/g, " ");
+	return s.replace(APP_KEY, k => APPS[k]!);
 }
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
@@ -94,8 +128,8 @@ export function watchSummary(output: string, now = Date.now(), tz = TZ): string 
 // The raw text kept short: a few lines, each cut, in one fence the web folds.
 export function rawFence(raw: string): string {
 	const lines = raw.trim().split("\n").filter(l => l.trim());
-	let body = lines.slice(0, RAW_LINES).map(l => (l.length > RAW_LINE_MAX ? `${l.slice(0, RAW_LINE_MAX - 1)}…` : l)).join("\n");
-	if (body.length > RAW_MAX) body = `${body.slice(0, RAW_MAX - 1)}…`;
+	let body = lines.slice(0, RAW_LINES).map(l => (l.length > RAW_LINE_MAX ? `${safeSlice(l, RAW_LINE_MAX - 1)}…` : l)).join("\n");
+	if (body.length > RAW_MAX) body = `${safeSlice(body, RAW_MAX - 1)}…`;
 	else if (lines.length > RAW_LINES) body += "\n…";
 	return `\`\`\`원문\n${body.replace(/```/g, "'''")}\n\`\`\``;
 }
@@ -110,8 +144,8 @@ const ITEM_FROM = /^(?:from|보낸 ?사람)[ \t]*[:=][ \t]*(\S.*)$/im;
 export function itemRefOf(output: string): ItemRef | undefined {
 	const m = ITEM_LINE.exec(output.replace(ANSI, ""));
 	if (!m) return undefined;
-	const subject = ITEM_SUBJECT.exec(output)?.[1]?.trim().slice(0, 200), from = ITEM_FROM.exec(output)?.[1]?.trim().slice(0, 200);
-	return { app: m[1]!, id: m[2]!, ...(subject ? { subject } : {}), ...(from ? { from } : {}) };
+	const subject = ITEM_SUBJECT.exec(output)?.[1]?.trim(), from = ITEM_FROM.exec(output)?.[1]?.trim();
+	return { app: m[1]!, id: m[2]!, ...(subject ? { subject: safeSlice(subject, 200) } : {}), ...(from ? { from: safeSlice(from, 200) } : {}) };
 }
 
 // A match whose whole output is that token: the reason says all there is, so no line, no 원문 and no model summary.
@@ -161,7 +195,7 @@ const plainLine = (l: string): boolean => {
 	const letters = (l.match(/[가-힣A-Za-z0-9]/g) ?? []).length;
 	return /[가-힣A-Za-z]{2,}/.test(l) && letters >= l.length * 0.6;
 };
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const cut = (s: string, n: number) => (s.length > n ? `${safeSlice(s, n - 1)}…` : s);
 const rows = (list: string[]) => [...list.slice(0, 3), ...(list.length > 3 ? [`외 ${list.length - 3}건`] : [])].map(l => `- ${l}`);
 // A changed line shaped "<kind>: <rest>" ("새 이슈: owner/repo#12 ..."), and the item it names: an "owner/repo#n" reference, else the text after the kind.
 const KIND = /^([^:\n]{1,20}?):\s+(\S.*)$/;
@@ -225,13 +259,41 @@ export function matchItems(text: string, title: string): string {
 	return text.replace(/^([ \t]*(?:[-•][ \t]+)?)([^:\n]{1,20}?):[ \t]+(?=\S)/gm, (m, pre: string, k: string) => (k === kind ? pre : m));
 }
 
+const isHiddenJsonKey = (k: string): boolean =>
+	/^(?:id|ids|uuid|token|secret|path|dir|cwd)$/i.test(k) ||
+	/(?:_|-)(?:id|ids|uuid|token|secret|path|dir|key)$/i.test(k) ||
+	/[a-z](?:Id|Ids|Uuid|Token|Secret|Path|Dir|Key)$/.test(k);
+
+function flatJsonItem(x: unknown, now?: number, tz?: string): string {
+	if (x === null || x === undefined) return "";
+	if (typeof x !== "object") return tidy(String(x), now, tz);
+	if (Array.isArray(x)) return x.map(y => flatJsonItem(y, now, tz)).filter(Boolean).join(", ");
+	const o = x as Record<string, unknown>;
+	const head = ["title", "name", "label", "message", "status", "state"].map(k => o[k]).find(v => typeof v === "string" || typeof v === "number");
+	if (head !== undefined) return tidy(String(head), now, tz);
+	const parts: string[] = [];
+	for (const [k, val] of Object.entries(o)) {
+		if (isHiddenJsonKey(k) || val === null || val === undefined || typeof val === "object") continue;
+		const s = tidy(String(val), now, tz);
+		if (s) parts.push(`${jsonKeyKo(k)} ${JSON_VALUE_KO[s.toLowerCase()] ?? s}`);
+		if (parts.length >= 2) break;
+	}
+	return parts.join(" · ");
+}
+
 function flatJson(v: unknown, key: string, out: string[], now?: number, tz?: string): void {
-	if (out.length >= 8) return;
-	if (v && typeof v === "object" && !Array.isArray(v)) {
-		for (const [k, x] of Object.entries(v)) if (!/(?:^|_)(?:id|uuid|token)$/i.test(k)) flatJson(x, key ? `${key}.${k}` : k, out, now, tz);
+	if (out.length >= 8 || v === null || v === undefined) return;
+	if (typeof v === "object" && !Array.isArray(v)) {
+		for (const [k, x] of Object.entries(v)) if (!isHiddenJsonKey(k)) flatJson(x, key ? `${key}.${k}` : k, out, now, tz);
 		return;
 	}
-	const val = Array.isArray(v) ? v.map(x => (x && typeof x === "object" ? JSON.stringify(x) : String(x))).join(", ") : String(v);
+	let val = "";
+	if (Array.isArray(v)) {
+		const parts = v.map(x => flatJsonItem(x, now, tz)).filter(Boolean);
+		val = parts.length ? parts.join(", ") : v.length ? `${v.length}건` : "";
+	} else {
+		val = String(v);
+	}
 	const shown = tidy(val, now, tz);
 	if (shown) out.push(`${key ? jsonKeyKo(key) : "값"}: ${cut(JSON_VALUE_KO[shown.toLowerCase()] ?? shown, 80)}`);
 }
@@ -256,10 +318,12 @@ export function describeOutput(output: string, opts: DescribeOpts = {}): Describ
 	const fail = /^DOTZ_FAIL[ =:]([a-z0-9-]{1,20})\b/m.exec(out);
 	if (fail) {
 		const said = linesOf(out, opts.now, opts.tz).filter(l => !l.startsWith("DOTZ_") && HANGUL.test(l) && !isMachineOutput(l)).slice(0, 2);
-		// The rest of the DOTZ_FAIL line is the check's own reason ("not-local 63: a.mp3"); a kind without a phrase keeps its word in front of it.
 		const rest = tidy(out.slice(fail.index + fail[0].length).split("\n", 1)[0]!.replace(/^[\s:=]+/, ""), opts.now, opts.tz);
-		const why = rest && !isMachineOutput(rest) ? cut(FAIL_KO[fail[1]!] ? rest : `${fail[1]} ${rest}`, 120) : "";
-		return { text: [failKindKo(fail[1]!), ...(why ? [why] : []), ...said.map(l => cut(l, 120))].join("\n"), readable: true };
+		const head = failKindKo(fail[1]!);
+		const rawWhy = rest && !isMachineOutput(rest) ? (FAIL_KO[fail[1]!] ? rest : `${fail[1]} ${rest}`) : "";
+		const koWhy = rawWhy ? watchErrorKo(rawWhy, true) : "";
+		const why = koWhy && koWhy !== head ? cut(koWhy, 120) : "";
+		return { text: [head, ...(why ? [why] : []), ...said.map(l => cut(l, 120))].join("\n"), readable: true };
 	}
 	if (/^[{[]/.test(out)) {
 		try {
@@ -339,27 +403,15 @@ export function watchIssueLine(label: string, reason: string, info: NotifyInfo |
 
 // The key of a watch ("acme-login", "ch-1234-2") as words the owner reads: known English words become Korean, other words (a site, a product)
 // stay. A key that carries no name of its own (a channel's numbered monitor) has no words: "".
-const APPS: Record<string, string> = {
-	kakao: "카카오톡", kakaotalk: "카카오톡", instagram: "인스타그램", ig: "인스타그램", youtube: "유튜브", yt: "유튜브", gmail: "지메일", naver: "네이버", daum: "다음",
-	discord: "디스코드", telegram: "텔레그램", slack: "슬랙", github: "깃허브", notion: "노션",
-};
-const WORDS: Record<string, string> = {
-	...APPS, sns: "SNS", webmail: "메일", comment: "댓글", comments: "댓글", dm: "DM", inbox: "새 영상", due: "예약 글 올리기", tokens: "연결 유지", metadata: "영상 정보",
-	login: "로그인", logout: "로그아웃", new: "새 소식", stock: "재고", build: "빌드", update: "업데이트", updates: "업데이트", upgrade: "업그레이드",
-	security: "보안", check: "확인", price: "가격", mail: "메일", patch: "패치", version: "버전", release: "릴리스", status: "상태", deploy: "배포",
-	error: "오류", session: "세션", keepalive: "유지",
-};
 export function nameKo(name: string): string {
 	const parts = name.replace(/^ch[-_ ](?:ch|\d+)[-_ ]\d+$/i, "").split(/[-_\s]+/).filter(Boolean);
-	if (parts[0]?.toLowerCase() === "sns" && APPS[parts[1]?.toLowerCase() ?? ""]) parts.shift();   // "sns-yt-comments" is 유튜브 댓글: the app already says where
+	if (parts[0]?.toLowerCase() === "sns" && APPS[parts[1]?.toLowerCase() ?? ""]) parts.shift();
 	const words = parts.map(p => WORDS[p.toLowerCase()] ?? p);
-	if (parts[0]?.toLowerCase() === "webmail" && words.length > 1) [words[0], words[1]] = [words[1]!, words[0]!];   // "webmail-naver" reads 네이버 메일
+	if (parts[0]?.toLowerCase() === "webmail" && words.length > 1) [words[0], words[1]] = [words[1]!, words[0]!];
 	return words.join(" ");
 }
 
-// A readable label that still carries an app's key ("kakao 새 소식", named before the app had words): the same label with the app's Korean name. Keys are lowercase, so a name the owner typed ("GitHub 감시") stays.
-const APP_KEY = new RegExp(`(?<![\\w.-])(?:${Object.keys(APPS).join("|")})(?![\\w.-])`, "g");
-export const plainLabel = (label: string): string => humanLabel(label).replace(APP_KEY, k => APPS[k]!);
+export const plainLabel = (label: string): string => humanLabel(label);
 
 export type LabelInput = { name: string; project?: string; index?: number; header?: string; site?: string };
 const KEYISH = /^[a-z0-9][a-z0-9_-]*$/;
@@ -397,23 +449,24 @@ const RUNS = new RegExp(
 // Where the last bracket or quote still open in s begins (-1: none), so a cut title never ends inside one.
 const openAt = (s: string): number => {
 	const open: number[] = [];
-	let quote = -1;
-	[...s].forEach((c, i) => {
-		if (c === '"') quote = quote < 0 ? i : -1;
-		else if ("([{（“‘".includes(c)) open.push(i);
+	let quote = -1, pos = 0;
+	for (const c of s) {
+		if (c === '"') quote = quote < 0 ? pos : -1;
+		else if ("([{（“‘".includes(c)) open.push(pos);
 		else if (")]}）”’".includes(c)) open.pop();
-	});
+		pos += c.length;
+	}
 	const at = [...open, ...(quote < 0 ? [] : [quote])];
 	return at.length ? Math.min(...at) : -1;
 };
 const cutWords = (s: string, n: number): string => {
 	if (s.length <= n) return s;
-	let t = s.slice(0, n - 1);
+	let t = safeSlice(s, n - 1);
 	const at = t.lastIndexOf(" ");
 	if (at > n / 2) t = t.slice(0, at);
 	const o = openAt(t);
 	if (o >= 0) t = t.slice(0, o);
-	return `${t.replace(/[\s,·:(]+$/, "")}…`;
+	return `${t.replace(/[\uD800-\uDBFF]$/, "").replace(/[\s,·:(]+$/, "")}…`;
 };
 // A channel tag the text starts with ("#big-bath-점검(ch:1567…):"): it names where the schedule posts, not what it does.
 const CHANNEL_TAG = /^\s*#[^\s(]+\((?:ch|lane|th):[^)\s]+\):?\s*/;

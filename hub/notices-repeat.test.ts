@@ -8,7 +8,7 @@ import { watchIssueText } from "./watch-ask.ts";
 const HOUR = 3600_000;
 const START = Math.floor(Date.now() / HOUR) * HOUR - HOUR;
 const at = (hours: number): string => new Date(START + hours * HOUR).toISOString();
-const firstDay = new Date(START).toLocaleDateString("en-CA", { timeZone: TZ, month: "2-digit", day: "2-digit" });
+const firstDay = new Date(START).toLocaleDateString("ko-KR", { timeZone: TZ, month: "long", day: "numeric" });
 const cards = () => listNotices(300).items.filter(n => n.kind === "decision");
 const down = { name: "price-check", state: { fails: 3 } };
 const watchIssue = (fails: number, ts: string) =>

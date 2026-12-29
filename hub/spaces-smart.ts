@@ -537,8 +537,8 @@ function seedResearch(prompt: string, context?: SpaceContextPacket): SmartSeedRe
 	if (!notes.length && prompt.length >= 2) {
 		const topic = extractBriefTopic(prompt, /\s*(?:자료\s*모음|링크\s*모음|참고\s*자료|조사\s*정리|리서치|대시보드|노트\s*모음|아카이브|research|bookmarks?|references?)\s*$/i);
 		const tags = topic.split(/\s+/).filter(w => w.length >= 2).slice(0, 2).map(w => w.slice(0, 16)), baseTags = tags.length ? tags : ["리서치"];
-		for (const f of extractInlineFacets(prompt)) if (!seenTitle.has(f.toLowerCase()) && notes.length < 6) { seenTitle.add(f.toLowerCase()); notes.push({ id: `n-${notes.length + 1}`, title: `${topic} — ${f}`.slice(0, 100), summary: `${topic}에서 ${f} 관점의 핵심 자료와 비교 포인트를 정리합니다.`, tags: baseTags, pinned: false }); }
-		for (const [s, sum] of [["개요 및 분류", `${topic}의 핵심 개념, 분류 체계, 주요 조사 범위를 정리합니다.`], ["주요 사례 및 비교", `${topic}의 대표 도구·사례별 특징과 장단점을 비교합니다.`], ["핵심 인사이트 및 후속 조사", `${topic} 조사에서 도출된 시사점과 추가 검증 주제를 기록합니다.`]] as const) if (notes.length < 3) notes.push({ id: `n-${notes.length + 1}`, title: `${topic} ${s}`.slice(0, 100), summary: sum, tags: baseTags, pinned: false });
+		for (const f of extractInlineFacets(prompt)) if (!seenTitle.has(f.toLowerCase()) && notes.length < 6) { seenTitle.add(f.toLowerCase()); notes.push({ id: `n-${notes.length + 1}`, title: `${topic} — ${f}`.slice(0, 100), summary: `${topic}에서 ${f} 관점의 핵심 자료와 비교 포인트를 정리해요.`, tags: baseTags, pinned: false }); }
+		for (const [s, sum] of [["개요 및 분류", `${topic}의 핵심 개념, 분류 체계, 주요 조사 범위를 정리해요.`], ["주요 사례 및 비교", `${topic}의 대표 도구·사례별 특징과 장단점을 비교해요.`], ["핵심 인사이트 및 후속 조사", `${topic} 조사에서 도출된 시사점과 추가 검증 주제를 기록해요.`]] as const) if (notes.length < 3) notes.push({ id: `n-${notes.length + 1}`, title: `${topic} ${s}`.slice(0, 100), summary: sum, tags: baseTags, pinned: false });
 		if (notes.length) { src.add("prompt"); synthesizedBare = true; }
 	}
 	return withSources({ data: { notes }, seededCount: notes.length, needsEnrichment: synthesizedBare || notes.length === 0 || (promptHits === 0 && notes.length < 2) }, src);
@@ -569,10 +569,10 @@ function seedDashboard(prompt: string, context?: SpaceContextPacket): SmartSeedR
 	}
 	if (!parsed.metrics.length && !parsed.items.length && prompt.length >= 2) {
 		const topic = extractBriefTopic(prompt, /\s*(?:리서치|조사|현황|모니터링|지표|kpi|대시보드|현황판|dashboard|status\s*board)\s*$/i);
-		for (const f of extractInlineFacets(prompt)) parsed.items.push({ id: `d-${parsed.items.length + 1}`, title: `${topic} — ${f}`.slice(0, 80), detail: `${topic}의 ${f} 현황과 주요 변화를 추적합니다.`, status: "ok" });
+		for (const f of extractInlineFacets(prompt)) parsed.items.push({ id: `d-${parsed.items.length + 1}`, title: `${topic} — ${f}`.slice(0, 80), detail: `${topic}의 ${f} 현황과 주요 변화를 추적해요.`, status: "ok" });
 		const tracks = /리서치|생태계|프레임워크|시장|트렌드|기술|비교|경쟁|\becosystem\b|\bresearch\b|\bframework\b|\bmarket\b/i.test(prompt)
-			? [["핵심 영역 분류", `${topic}의 주요 구성 요소와 분류 기준을 정리합니다.`], ["주요 프로젝트·도구 비교", `${topic} 내 핵심 플레이어별 강점과 특징을 비교합니다.`], ["최신 동향 및 채택 포인트", `${topic}의 최근 변화, 성숙도, 실무 적용 시사점을 추적합니다.`]]
-			: [["핵심 지표 현황", `${topic}의 주요 성과 지표와 목표 달성 추이를 확인합니다.`], ["운영 상태 점검", `${topic}의 정상 동작 여부와 이상 징후를 모니터링합니다.`], ["우선 개선 과제", `${topic}에서 즉시 조치가 필요한 항목을 관리합니다.`]];
+			? [["핵심 영역 분류", `${topic}의 주요 구성 요소와 분류 기준을 정리해요.`], ["주요 프로젝트·도구 비교", `${topic} 내 핵심 플레이어별 강점과 특징을 비교해요.`], ["최신 동향 및 채택 포인트", `${topic}의 최근 변화, 성숙도, 실무 적용 시사점을 추적해요.`]]
+			: [["핵심 지표 현황", `${topic}의 주요 성과 지표와 목표 달성 추이를 확인해요.`], ["운영 상태 점검", `${topic}의 정상 동작 여부와 이상 징후를 모니터링해요.`], ["우선 개선 과제", `${topic}에서 즉시 조치가 필요한 항목을 관리해요.`]];
 		for (const [s, detail] of tracks) if (parsed.items.length < 3) parsed.items.push({ id: `d-${parsed.items.length + 1}`, title: `${topic} ${s}`.slice(0, 80), detail, status: "ok" });
 		if (parsed.items.length) { src.add("prompt"); synthesizedBare = true; }
 	}
@@ -602,9 +602,9 @@ function seedReport(prompt: string, context?: SpaceContextPacket): SmartSeedResu
 	if (!sections.length && prompt.length >= 2) {
 		const topic = extractBriefTopic(prompt, /\s*(?:보고서|리포트|제안서|기획서|백서|문서|report|whitepaper|brief|memo)\s*$/i), facets = extractInlineFacets(prompt), seenHead = new Set<string>();
 		const pushSec = (heading: string, body: string) => { const k = heading.toLowerCase(); if (!seenHead.has(k)) { seenHead.add(k); sections.push({ id: `sec-${sections.length + 1}`, heading: heading.slice(0, 80), body }); } };
-		if (!facets.some(f => /요약|개요|현황|summary|overview/i.test(f))) pushSec(`${topic} 현황 요약`, `${topic}의 배경, 현재 상태, 핵심 관찰 포인트를 정리합니다.`);
-		for (const f of facets) pushSec(f, /지표|수치|성과|데이터|metric|kpi/i.test(f) ? `${topic}의 핵심 지표와 전 기간 대비 변화를 정리합니다.` : /개선|전략|실행|대안|로드맵|제언|action|plan|recommend/i.test(f) ? `${topic} 결과를 바탕으로 우선 적용할 개선 과제와 실행 순서를 정리합니다.` : /원인|리스크|문제|이슈|위험|risk|cause/i.test(f) ? `${topic}에서 확인된 주요 원인과 리스크 요인을 점검합니다.` : `${topic} 관점에서 ${f} 관련 핵심 내용을 정리합니다.`);
-		for (const [h, b, r] of [["주요 분석 및 원인", `${topic}의 핵심 동인과 세부 분석 결과를 정리합니다.`, /원인|분석|지표/i], ["개선안 및 다음 단계", `${topic} 결과를 바탕으로 실행할 우선 과제와 후속 조치를 정리합니다.`, /개선|전략|로드맵|제언/i]] as const) if (sections.length < 3 && !sections.some(s => r.test(s.heading))) pushSec(h, b);
+		if (!facets.some(f => /요약|개요|현황|summary|overview/i.test(f))) pushSec(`${topic} 현황 요약`, `${topic}의 배경, 현재 상태, 핵심 관찰 포인트를 정리해요.`);
+		for (const f of facets) pushSec(f, /지표|수치|성과|데이터|metric|kpi/i.test(f) ? `${topic}의 핵심 지표와 전 기간 대비 변화를 정리해요.` : /개선|전략|실행|대안|로드맵|제언|action|plan|recommend/i.test(f) ? `${topic} 결과를 바탕으로 우선 적용할 개선 과제와 실행 순서를 정리해요.` : /원인|리스크|문제|이슈|위험|risk|cause/i.test(f) ? `${topic}에서 확인된 주요 원인과 리스크 요인을 점검해요.` : `${topic} 관점에서 ${f} 관련 핵심 내용을 정리해요.`);
+		for (const [h, b, r] of [["주요 분석 및 원인", `${topic}의 핵심 동인과 세부 분석 결과를 정리해요.`, /원인|분석|지표/i], ["개선안 및 다음 단계", `${topic} 결과를 바탕으로 실행할 우선 과제와 후속 조치를 정리해요.`, /개선|전략|로드맵|제언/i]] as const) if (sections.length < 3 && !sections.some(s => r.test(s.heading))) pushSec(h, b);
 		synthesizedBare = sections.length > 0;
 	}
 	if (sections.length) src.add("prompt");

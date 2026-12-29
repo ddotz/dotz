@@ -28,7 +28,7 @@
   "project.fold": "접기",
   "project.unfold": "펼치기",
   "project.pc.cant": "{name}에 연결할 수 없어요",
-  "project.pc.switch": "{name}(으)로 넘어가요",
+  "project.pc.switch": "{name+으로/로} 넘어가요",
   "project.search": "프로젝트 검색",
   "project.view.aria": "프로젝트 보기",
   "project.more_n": "프로젝트 {n}개 더 보기",

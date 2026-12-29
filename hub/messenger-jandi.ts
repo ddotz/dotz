@@ -5,12 +5,14 @@ import { basename, join } from "node:path";
 import { D_CLOSE, parseChoices } from "./choices.ts";
 import { DATA_DIR, log, NAME, writeAtomic } from "./config.ts";
 import { resolveResultFile } from "./discord-files.ts";
+import { splitFenced } from "./discord-format.ts";
 import { UPLOAD_MAX_BYTES } from "./files.ts";
 import { dropForLine, forLines } from "./forline.ts";
 import { msg } from "./i18n.ts";
 import { createPeerChats, messageBody, peerReplyPush } from "./jandi-peers.ts";
 import { checkStatusRoomOf, createSelfChat, MAX_FILES, normalizeSelfChat, type SelfChat, type SelfChatConfig, selfChatReady } from "./jandi-selfchat.ts";
 import { createSessionMark } from "./jandi-session.ts";
+import { dropIdNote } from "./notice.ts";
 import { isProjectText, parseProjectAsk, type ProjectAsk } from "./relay-project.ts";
 import { chatTag, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { createSnapshotSender, snapshotFileStore } from "./relay-snapshot-send.ts";
@@ -19,6 +21,7 @@ import type { MessageSpec } from "./message-spec.ts";
 import { specOf } from "./message-spec-of.ts";
 import { sameRoom } from "./messenger-rooms.ts";
 import { postClass } from "./notify-route.ts";
+import { replaceFileLinks } from "./spec-inline.ts";
 import { renderJandi } from "./spec-jandi.ts";
 import { parkedTone, parseTone, plainChoice, stripHandoff, TONE_EMOJI } from "./tone.ts";
 
@@ -126,10 +129,12 @@ function jandiText(msg: OutMsg, spec: (body: string) => MessageSpec | null = spe
 	let fence = false;
 	const lines: string[] = [], unmarked: string[] = [];
 	for (const line of raw.split("\n")) {
-		if (/^\s*```/.test(line)) fence = !fence;
+		const isFence = /^\s*```/.test(line);
+		if (isFence) fence = !fence;
 		else if (!fence && GATEWAY_LINE.test(line)) continue;
-		unmarked.push(line);
-		lines.push(fence ? line : line.replace(/^-# /, ""));
+		const clean = fence || isFence ? line : replaceFileLinks(dropIdNote(line));
+		unmarked.push(clean);
+		lines.push(fence || isFence ? clean : clean.replace(/^-# /, ""));
 	}
 	const kept = lines.join("\n");
 	const shown = dropForLine(kept);
@@ -145,16 +150,7 @@ function jandiText(msg: OutMsg, spec: (body: string) => MessageSpec | null = spe
 }
 
 export function splitText(text: string, max = MAX_PART): string[] {
-	const parts: string[] = [];
-	let rest = text;
-	while (rest.length > max) {
-		let cut = rest.lastIndexOf("\n", max);
-		if (cut < max / 2) cut = max;
-		parts.push(rest.slice(0, cut));
-		rest = rest.slice(cut).replace(/^\n/, "");
-	}
-	parts.push(rest);
-	return parts;
+	return splitFenced(text, max, Math.floor(max / 2));
 }
 
 const errText = (e: unknown) => String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? "error");
@@ -203,8 +199,8 @@ function relaySettings(sc: SelfChatConfig | undefined): Pick<Settings, "relays">
 /** The self chat with the status sharing switched `on` or off (unchanged when `on` is not given); it needs the login-based connection. */
 function withShare(sc: SelfChatConfig | undefined, on: unknown): SelfChatConfig | undefined {
 	if (on === undefined) return sc;
-	if (typeof on !== "boolean") throw new SettingsError("share_status must be true or false");
-	if (!selfChatReady(sc)) throw new SettingsError("share_status needs the JANDI login connection");
+	if (typeof on !== "boolean") throw new SettingsError("상태 공유 설정은 참 또는 거짓이어야 해요");
+	if (!selfChatReady(sc)) throw new SettingsError("상태 공유를 쓰려면 먼저 JANDI 로그인 연결이 필요해요");
 	return normalizeSelfChat({ ...sc, share_status: on })!;
 }
 /** The listener fields of the settings screen, and the status room (`status_room_id`) once the self chat runs. */
@@ -221,8 +217,8 @@ function listenerFields(cfg: JandiConfig): SettingsField[] {
 function withStatusRoom(sc: SelfChatConfig | undefined, value: unknown): SelfChatConfig | undefined {
 	if (value === undefined) return sc;
 	const room = typeof value === "string" ? (value.trim() === "" ? 0 : Number(value)) : value;
-	if (typeof room !== "number" || !Number.isInteger(room) || room < 0) throw new SettingsError("status_room_id must be a whole number (0 or empty clears it)");
-	if (!selfChatReady(sc)) throw new SettingsError("status_room_id needs the JANDI login connection");
+	if (typeof room !== "number" || !Number.isInteger(room) || room < 0) throw new SettingsError("상태 방 번호는 0 이상의 정수여야 해요 (0이나 빈 값은 해제)");
+	if (!selfChatReady(sc)) throw new SettingsError("상태 방 번호를 설정하려면 먼저 JANDI 로그인 연결이 필요해요");
 	const { status_room_id: _old, ...rest } = sc;
 	return normalizeSelfChat(room ? { ...rest, status_room_id: room } : rest)!;
 }
@@ -250,7 +246,7 @@ async function testRooms(dataDir: string, selfChat: SelfChat | undefined): Promi
 					return { ...head, ok: false, error: errText(e) };
 				}
 			}
-			if (!url) return { ...head, ok: false, error: "no incoming url" };
+			if (!url) return { ...head, ok: false, error: "수신 웹훅 URL이 없어요" };
 			try {
 				const res = await fetch(url, {
 					method: "POST",
@@ -296,8 +292,8 @@ async function viaSession(selfChat: SelfChat | undefined, cfg: JandiConfig, msg:
 	// that project's chat. Only while the snapshot that names the tags is shared: a tag the reader cannot map would hide the reply.
 	const tag = sc.share_status && /^(ch|th|lane):/.test(msg.target) ? (msg.kind === "lane" && msg.target.startsWith("lane:") ? chatTag(msg.target) : await replyTagOf(msg.target)) : undefined;
 	const prefix = `${sc.reply_prefix || `[${NAME}]`} ${withChatTag(tag, "")}`;
-	const parts = splitText(text, MAX_PART - prefix.length);
 	const hint = !!msg.options?.length && !text.split("\n").some(l => D_CLOSE.test(l));
+	const parts = splitText(text, MAX_PART - prefix.length - (hint ? ASK_HINT.length + 2 : 0));
 	for (const [i, part] of parts.entries()) {
 		const body = i === parts.length - 1 && hint ? `${part}\n\n${ASK_HINT}` : part;
 		await selfChat.post(`message-api/v3/teams/${sc.team_id}/rooms/${sc.room_id}/messages`, 3, messageBody(prefix + body));
@@ -522,28 +518,28 @@ export function createJandiAdapter(dataDir: string = DATA_DIR, spec?: (body: str
 		const cfg = loadJandiConfig(dataDir);
 		const next: JandiConfig = { ...cfg, listen: { ...cfg.listen }, rooms: cfg.rooms.map(r => ({ ...r })) };
 		if (body.enabled !== undefined) {
-			if (typeof body.enabled !== "boolean") throw new SettingsError("enabled must be true or false");
+			if (typeof body.enabled !== "boolean") throw new SettingsError("사용 여부는 참 또는 거짓이어야 해요");
 			next.enabled = body.enabled;
 		}
 		const v = body.values;
 		if (v?.host !== undefined) {
-			if (typeof v.host !== "string" || !v.host.trim()) throw new SettingsError("host must be a non-empty string");
+			if (typeof v.host !== "string" || !v.host.trim()) throw new SettingsError("받는 주소는 비어 있지 않은 문자열이어야 해요");
 			next.listen.host = v.host.trim();
 		}
 		if (v?.port !== undefined) {
 			const port = typeof v.port === "string" && v.port.trim() !== "" ? Number(v.port) : v.port;
-			if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) throw new SettingsError("port must be a whole number from 0 to 65535");
+			if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) throw new SettingsError("받는 포트는 0에서 65535 사이의 정수여야 해요");
 			next.listen.port = port;
 		}
 		if (v?.incoming_url !== undefined) {
-			if (typeof v.incoming_url !== "string") throw new SettingsError("incoming_url must be a string");
+			if (typeof v.incoming_url !== "string") throw new SettingsError("기본 수신 웹훅 URL은 문자열이어야 해요");
 			const url = v.incoming_url.trim();
-			if (url && !isHttpUrl(url)) throw new SettingsError("incoming_url must be an http(s) URL");
+			if (url && !isHttpUrl(url)) throw new SettingsError("기본 수신 웹훅 URL은 http:// 또는 https:// 주소여야 해요");
 			if (url) next.incoming_url = url;
 			else delete next.incoming_url;
 		}
 		if (body.allow !== undefined) {
-			if (!Array.isArray(body.allow) || body.allow.some(x => typeof x !== "string")) throw new SettingsError("allow must be a list of strings");
+			if (!Array.isArray(body.allow) || body.allow.some(x => typeof x !== "string")) throw new SettingsError("허용 목록은 문자열 배열이어야 해요");
 			const items = strings(body.allow);
 			next.allow_emails = items.filter(s => s.includes("@")).map(s => s.toLowerCase());
 			const names = items.filter(s => !s.includes("@"));
@@ -551,32 +547,32 @@ export function createJandiAdapter(dataDir: string = DATA_DIR, spec?: (body: str
 			else delete next.allow_names;
 		}
 		if (body.rooms !== undefined) {
-			if (!Array.isArray(body.rooms)) throw new SettingsError("rooms must be a list");
+			if (!Array.isArray(body.rooms)) throw new SettingsError("방 목록 형식이 올바르지 않아요");
 			const old = new Map(cfg.rooms.map(r => [r.id, r]));
 			const taken = new Set<string>([...old.keys(), ...body.rooms.map(r => r?.id).filter((x): x is string => typeof x === "string")]);
 			const seen = new Set<string>();
 			const rooms: JandiRoom[] = [];
 			for (const r of body.rooms) {
-				if (!r || typeof r !== "object") throw new SettingsError("each room must be an object");
-				if (r.id !== undefined && (typeof r.id !== "string" || !ROOM_ID.test(r.id))) throw new SettingsError("room id must be letters, digits, _ or -");
+				if (!r || typeof r !== "object") throw new SettingsError("각 방 설정은 객체여야 해요");
+				if (r.id !== undefined && (typeof r.id !== "string" || !ROOM_ID.test(r.id))) throw new SettingsError("방 ID는 영문, 숫자, _, - 만 쓸 수 있어요");
 				const id = r.id ?? newRoomId(taken);
 				taken.add(id);
-				if (seen.has(id)) throw roomErr(id, "duplicate room id");
+				if (seen.has(id)) throw roomErr(id, "방 ID가 겹쳐요");
 				seen.add(id);
 				const was = old.get(id);
 				const kind = r.kind ?? was?.kind;
-				if (typeof kind !== "string" || !KINDS.includes(kind)) throw roomErr(id, "kind must be main, project, alert or worklog");
-				if (r.name !== undefined && typeof r.name !== "string") throw roomErr(id, "name must be a string");
+				if (typeof kind !== "string" || !KINDS.includes(kind)) throw roomErr(id, "방 종류는 main, project, alert, worklog 중 하나여야 해요");
+				if (r.name !== undefined && typeof r.name !== "string") throw roomErr(id, "방 이름은 문자열이어야 해요");
 				const project = kind === "project" ? (r.project !== undefined ? r.project : was?.project) : undefined;
-				if (kind === "project" && (typeof project !== "string" || !project.trim())) throw roomErr(id, "a project room needs a project");
+				if (kind === "project" && (typeof project !== "string" || !project.trim())) throw roomErr(id, "프로젝트 방에는 프로젝트가 필요해요");
 				const secret = (key: "outgoing_token" | "incoming_url"): string => {
 					const given = r.values?.[key];
 					if (given === undefined) return was?.[key] ?? "";
-					if (typeof given !== "string") throw roomErr(id, `${key} must be a string`);
+					if (typeof given !== "string") throw roomErr(id, `${key} 값은 문자열이어야 해요`);
 					return given.trim();
 				};
 				const incoming_url = secret("incoming_url");
-				if (incoming_url && !isHttpUrl(incoming_url)) throw roomErr(id, "incoming_url must be an http(s) URL");
+				if (incoming_url && !isHttpUrl(incoming_url)) throw roomErr(id, "수신 웹훅 URL은 http:// 또는 https:// 주소여야 해요");
 				rooms.push({
 					id,
 					name: (r.name ?? was?.name ?? "").trim() || id,
@@ -663,9 +659,9 @@ export function createJandiAdapter(dataDir: string = DATA_DIR, spec?: (body: str
 			return r;
 		}
 		const prefix = cfg.self_chat?.enabled && cfg.self_chat.reply_prefix ? `${cfg.self_chat.reply_prefix} ` : "";
-		const parts = splitText(text, MAX_PART - prefix.length).map(p => prefix + p);
 		const ask = !!msg.options?.length;
 		const hint = ask && !text.split("\n").some(l => D_CLOSE.test(l));
+		const parts = splitText(text, MAX_PART - prefix.length - (hint ? ASK_HINT.length + 2 : 0)).map(p => prefix + p);
 		const color = ask ? "#FAC11B" : msg.kind === "alert" ? "#E5484D" : undefined;
 		let failed: unknown;
 		let ok = 0;

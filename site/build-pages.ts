@@ -39,10 +39,11 @@ const render = (lang: string) => {
     footerLangs: langs.map((l) => `      <a href="${pathOf(l)}" lang="${copy[l].htmlLang}" hreflang="${copy[l].htmlLang}"${l === lang ? ' aria-current="page"' : ""}>${esc(copy[l].langName)}</a>`).join("\n"),
   };
   const raw = new Set(["pitch", "alternates", "ogAlternates", "langMenu", "footerLangs", "win1", "win2", "win3"]);
+  const plain = new Set(["htmlLang", "title", "description", "ogLocale", "ogAlt", "canonical", "path", "stamp"]);
   return template
     .replace(/\{\{#(\w+)\}\}([\s\S]*?)\{\{\/\1\}\}\n?/g, (_, k, body) => (vars[k] ? body : ""))
     .replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => get(vars, k))
-    .replace(/\{\{(\w+)\}\}/g, (_, k) => (raw.has(k) ? get(vars, k) : text(get(vars, k))));
+    .replace(/\{\{(\w+)\}\}/g, (_, k) => (raw.has(k) ? get(vars, k) : plain.has(k) ? esc(get(vars, k)) : text(get(vars, k))));
 };
 
 const get = (vars: Record<string, string>, k: string) => {

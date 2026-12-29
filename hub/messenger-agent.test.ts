@@ -306,6 +306,26 @@ describe("deliver", () => {
 		expect(fake.sent[0]!.text).toBe("❓ which?\n\n1) yes\n2) no\n\n번호로 답해 주세요");
 	});
 
+	test("ask options already present in text are not duplicated and internal lines/IDs/file links are stripped", async () => {
+		const a = await started();
+		await a.deliver(
+			out({
+				text: "[ask] 어떻게 할까요?\n결정: 배포 시점\n**1) 지금**\n**2) 내일**",
+				options: [{ n: 1, label: "지금" }, { n: 2, label: "내일" }],
+			}),
+		);
+		expect(fake.sent[0]!.text.match(/지금/g)).toHaveLength(1);
+		expect(fake.sent[0]!.text.endsWith("번호로 답해 주세요")).toBe(true);
+
+		expect(await a.deliver(out({ text: "For 땃쥐: 없음" }))).toEqual({ delivered: false, reason: "internal" });
+		await a.deliver(
+			out({
+				text: "Ask: test\nFor you: ok\nNow: idle\nNext: none\n\n[done] 워커(st_01a1a07f)가 [x.ts](file:///tmp/x.ts) 끝냈어요\nFor 땃쥐: 없음",
+			}),
+		);
+		expect(fake.sent.at(-1)!.text).toBe("✅ 워커가 `x.ts` 끝냈어요");
+	});
+
 	test("a failing send throws without the token and marks the chat", async () => {
 		const a = await started();
 		fake.send = async () => {

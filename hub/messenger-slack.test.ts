@@ -168,7 +168,31 @@ describe("slack web link", () => {
 	test("characters that would end the link early are encoded", async () => {
 		const { a, fake } = setup(tempDir());
 		await a.deliver({ target: "main", kind: "main", text: "x", link: "https://dotz.example.com/a|b>c d" });
+		await a.deliver({ target: "main", kind: "main", text: "x", link: "https://dotz.example.com/a?x=1&y=2" });
 		expect(fake.calls[0]!.body.get("text")).toBe("x\n\n<https://dotz.example.com/a%7Cb%3Ec%20d|웹에서 보기>");
+		expect(fake.calls[1]!.body.get("text")).toBe("x\n\n<https://dotz.example.com/a?x=1&amp;y=2|웹에서 보기>");
+	});
+});
+
+describe("slack filtering and markdown fallback", () => {
+	test("skips live progress updates, gateway notes, parked tones, and strips internal lines and file URLs", async () => {
+		const fake = slackFetch();
+		const a = createSlackAdapter(tempDir(), { fetch: fake.fetch, spec: () => null });
+		a.saveSettings!({ enabled: true, values: { token: TOKEN, main: "C0MAIN1234" } });
+		expect(await a.deliver({ target: "main", kind: "main", text: "진행 중", updateKey: "live" })).toEqual({ delivered: false, reason: "edit" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "재시작", gatewayNote: true })).toEqual({ delivered: false, reason: "internal" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "[run] 작업 중" })).toEqual({ delivered: false, reason: "internal" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "[wait] 대기 중" })).toEqual({ delivered: false, reason: "internal" });
+		expect(await a.deliver({ target: "main", kind: "main", text: "For 땃쥐: 없음" })).toEqual({ delivered: false, reason: "internal" });
+		expect(fake.calls).toHaveLength(0);
+
+		const res = await a.deliver({
+			target: "main",
+			kind: "main",
+			text: "Ask: test\nFor you: ok\nNow: idle\nNext: none\n\n[done] # 요약\n**굵게** 워커(st_01a1a07f) [doc.md](file:///tmp/doc.md) [위키](https://en.wikipedia.org/wiki/Foo_(bar))\nFor 땃쥐: 없음",
+		});
+		expect(res.delivered).toBe(true);
+		expect(fake.calls[0]!.body.get("text")).toBe("✅ *요약*\n*굵게* 워커 `doc.md` <https://en.wikipedia.org/wiki/Foo_(bar)|위키>");
 	});
 });
 

@@ -23,6 +23,31 @@ test("Korean particles follow the last syllable", () => {
 	expect(TX("t.p", { w: "\uBB38\uC11C" })).toBe("\uBB38\uC11C\uB97C \uBB38\uC11C\uB85C");
 	expect(TX("t.p", { w: "\uC9D1" })).toBe("\uC9D1\uC744 \uC9D1\uC73C\uB85C");
 	expect(TX("t.p", { w: "\uC11C\uC6B8" })).toBe("\uC11C\uC6B8\uC744 \uC11C\uC6B8\uB85C");
+	expect(TX("t.p", { w: "0" })).toBe("0\uC744 0\uC73C\uB85C");
+	expect(TX("t.p", { w: "1" })).toBe("1\uC744 1\uB85C");
+	expect(TX("t.p", { w: "2" })).toBe("2\uB97C 2\uB85C");
+	expect(TX("t.p", { w: "3" })).toBe("3\uC744 3\uC73C\uB85C");
+	expect(TX("t.p", { w: "6" })).toBe("6\uC744 6\uC73C\uB85C");
+	expect(TX("t.p", { w: "7" })).toBe("7\uC744 7\uB85C");
+	expect(TX("t.p", { w: "8" })).toBe("8\uC744 8\uB85C");
+	expect(TX("t.p", { w: "9" })).toBe("9\uB97C 9\uB85C");
+	expect(TX("t.p", { w: "\uC2AC\uB77C\uC774\uB4DC 14" })).toBe("\uC2AC\uB77C\uC774\uB4DC 14\uB97C \uC2AC\uB77C\uC774\uB4DC 14\uB85C");
+	expect(TX("t.p", { w: "\uC2AC\uB77C\uC774\uB4DC 13" })).toBe("\uC2AC\uB77C\uC774\uB4DC 13\uC744 \uC2AC\uB77C\uC774\uB4DC 13\uC73C\uB85C");
+});
+
+test("catalog particles, delete body names, and singular logout plural work", () => {
+	const ko = formatter(resolveView("ko", diskReader())).TX;
+	const en = formatter(resolveView("en", diskReader())).TX;
+	expect(ko("decision.note.go_answer", { label: "\uC9C0\uAE08" })).toBe("\uC9C0\uAE08\uC73C\uB85C \uB2F5\uD558\uAE30");
+	expect(ko("decision.note.go_answer", { label: "\uB0B4\uC77C" })).toBe("\uB0B4\uC77C\uB85C \uB2F5\uD558\uAE30");
+	expect(ko("visual.dk.slide_picked", { n: 3 })).toBe("\uC2AC\uB77C\uC774\uB4DC 3\uC744 \uC218\uC815 \uB300\uC0C1\uC73C\uB85C \uB2F4\uC558\uC5B4\uC694");
+	expect(ko("visual.dk.slide_picked", { n: 2 })).toBe("\uC2AC\uB77C\uC774\uB4DC 2\uB97C \uC218\uC815 \uB300\uC0C1\uC73C\uB85C \uB2F4\uC558\uC5B4\uC694");
+	expect(ko("settings.skills.del_body", { name: "pack-a" })).toContain("pack-a");
+	expect(en("settings.skills.del_body", { name: "pack-a" })).toContain("pack-a");
+	expect(ko("settings.plugins.del_body", { name: "plug-a" })).toContain("plug-a");
+	expect(en("settings.plugins.del_body", { name: "plug-a" })).toContain("plug-a");
+	expect(en("settings.logout.all", { name: "Claude", n: 1 })).toBe("1 Claude account will be signed out.");
+	expect(en("settings.logout.all", { name: "Claude", n: 2 })).toBe("All 2 Claude accounts will be signed out.");
 });
 
 test("txInLang: Korean needs Hangul, every other language takes any text", () => {

@@ -117,7 +117,7 @@ export function upsert(i: Input): Notice {
 	if (old) {
 		const reopened = (LOUD.has(i.tone) && i.tone !== old.tone) || (i.kind === "result" && i.text !== old.text) || i.unread === true;
 		const waited = waitKind(old), closed = waited && !waitsOf(old);
-		if (i.repeat || folded) old.repeats = [{ at: old.at ?? old.ts, text: old.text.slice(0, REPEAT_TEXT) }, ...(old.repeats ?? [])].slice(0, REPEATS_MAX);
+		if (i.repeat || folded) old.repeats = [{ at: old.at ?? old.ts, text: old.text.slice(0, REPEAT_TEXT).replace(/[\uD800-\uDBFF]$/, "") }, ...(old.repeats ?? [])].slice(0, REPEATS_MAX);
 		old.kind = i.kind;
 		old.tone = i.tone;
 		old.title = i.title;
@@ -369,7 +369,7 @@ function fromAnswer(e: HubEvent): void {
 	const owner = conv.startsWith("lane:") ? conv.slice(5) : conv.startsWith("ch:") ? channelLanes().get(conv) : undefined;
 	const closing = [owner, lane ? src.slice(5) : undefined].some(name => name !== undefined && stoppedSince(name) !== undefined);
 	const title = conv.startsWith("lane:") ? laneTitle(conv.slice(5)) : conv === "alert" ? "알림" : conv === "worklog" ? "작업내역" : channelTitle(conv);
-	upsert({ kind: "message", tone: "", title, text: preview.length > MESSAGE_PREVIEW ? `${preview.slice(0, MESSAGE_PREVIEW - 1)}…` : preview, open: conv, key: `msg:${conv}`, unread: true, src: conv, at: e.ts, read: closing && items.find(n => n.key === `msg:${conv}`)?.read === true });
+	upsert({ kind: "message", tone: "", title, text: preview.length > MESSAGE_PREVIEW ? `${preview.slice(0, MESSAGE_PREVIEW - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : preview, open: conv, key: `msg:${conv}`, unread: true, src: conv, at: e.ts, read: closing && items.find(n => n.key === `msg:${conv}`)?.read === true });
 }
 
 // A repeat of an ask that is already answered or ignored makes its twin item before putDecision sees it: that twin ends the same way.
@@ -445,7 +445,7 @@ export function settleDecision(item: Notice, answer: string, at = now(), resolve
 	d.state = "answered";
 	// A resolved matter was not answered: it is marked resolved and carries no answer text.
 	if (resolved) d.resolved = true;
-	else d.answer = (sending.get(item.id) ?? answer).slice(0, 200);
+	else d.answer = (sending.get(item.id) ?? answer).slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
 	const closing = how ?? (resolved ? { how: "done" as const } : undefined);
 	if (closing && (plainCard(d) || closing.how === "external")) Object.assign(d, closing.how === "words" ? { closed_how: "words", words: closing.words } : { closed_how: closing.how });
 	delete d.judging;

@@ -27,7 +27,7 @@
 @media (hover: hover) and (pointer: fine) { .rp-btn { pointer-events: auto; } [data-rid]:hover .rp-btn, .rp-btn:focus-visible { opacity: 1; } }
 @media (hover: none), (pointer: coarse) { .rp-btn { display: none; } }
 /* 인용 막대 (시제품 .rqt .chip): 입력 상자 위의 회색 칩 한 개 — ❞ · 상태 태그 · 한 줄 글 · 닫기. 누르면 그 메시지로 가요. */
-.rpbar { display: flex; align-items: center; gap: var(--sp-15); width: fit-content; min-width: 0; max-width: 100%; height: 32px; margin: 0 0 var(--sp-2); padding: 0 var(--sp-1) 0 var(--sp-3); border-radius: 16px; background: var(--layer); color: var(--fg); font-size: 14px; line-height: 20px; }
+.rpbar { display: flex; align-items: center; gap: var(--sp-15); width: fit-content; min-width: 0; max-width: 100%; height: 32px; margin: 0 0 var(--sp-2); padding: 0 var(--sp-1) 0 var(--sp-3); border-radius: var(--r-pill); background: var(--layer); color: var(--fg); font-size: 14px; line-height: 20px; }
 .rpbar[hidden] { display: none; }
 .rpbar .rp-ic { color: var(--fg-3); }
 .rp-tx { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -35,7 +35,7 @@
 .rp-tg:empty { display: none; }
 .rp-x { flex: none; width: 24px; height: 24px; border-radius: 50%; }
 .rp-ct, .rpq-ct { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rpq { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; padding: var(--sp-1) var(--sp-3); border: 0; border-radius: 8px; background: color-mix(in srgb, var(--accent) 8%, var(--bg)); color: var(--fg-2); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; }
+.rpq { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; padding: var(--sp-1) var(--sp-3); border: 0; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); color: var(--fg-2); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; }
 .rpq-au { font-weight: 700; color: var(--fg); }
 /* The pressed quote while its original loads; a fast jump never shows it. */
 @keyframes rp-wait { from { opacity: 0; } to { opacity: 1; } }

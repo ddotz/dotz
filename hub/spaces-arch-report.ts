@@ -327,7 +327,7 @@ function paint(){
       var fig=sec.imagePath?'<figure class="ed-fig"><img id="rp-img-'+S.esc(sec.id)+'" alt="'+S.esc(sec.caption||clean)+'" hidden>'+(sec.caption?'<figcaption class="ed-figcap">'+S.esc(sec.caption)+'</figcaption>':"")+'</figure>':"";
       return '<section class="ed-sec" id="sec-'+S.esc(sec.id)+'" data-sec-id="'+S.esc(sec.id)+'">'
         +'<div class="ed-sec-hd"><div class="ed-sec-title"><span class="ed-sec-num">'+num+'</span><h2 class="ed-h2">'+S.esc(clean)+'</h2></div>'
-        +'<button type="button" class="dz-btn dz-btn-ghost" data-ask-sec="'+S.esc(sec.id)+'" data-no-print>수정 요청</button></div>'
+        +'<button type="button" class="dz-btn dz-btn-ghost" data-ask-sec="'+S.esc(sec.id)+'" data-no-print data-edit-only>수정 요청</button></div>'
         +(sec.body?'<div class="ed-prose">'+formatBody(sec.body)+'</div>':"")
         +callout+table+chart+fig
         +'</section>';
@@ -349,6 +349,9 @@ themeBtn.addEventListener("click",function(){
   applyPaper(paperMode==="paper"?"clean":"paper");
   hydrateChartsAndImages(Array.isArray(latestData.sections)?latestData.sections:[]);
 });
+window.addEventListener("dotz-space:theme",function(){
+  hydrateChartsAndImages(Array.isArray(latestData.sections)?latestData.sections:[]);
+});
 document.getElementById("rp-print").addEventListener("click",function(){
   if(typeof S.print==="function")S.print().catch(function(){S.toast("인쇄 화면을 열지 못했어요");});
 });
@@ -368,7 +371,8 @@ srcEl.addEventListener("click",function(e){
   var b=e.target.closest("[data-copy-url]");
   if(!b)return;
   var u=b.getAttribute("data-copy-url")||"";
-  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});
+  if(typeof S.copyText==="function")S.copyText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});
+  else if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u).then(function(){S.toast("출처 주소를 복사했어요");},function(){S.toast(u);});
   else S.toast(u);
 });
 secsEl.addEventListener("click",function(e){
@@ -406,7 +410,7 @@ export function renderReportSpace(
 		headerActionsHtml: [
 			`<button type="button" class="dz-btn" id="rp-theme">${svgIcon("sun")}<span id="rp-theme-lbl">용지 모드</span></button>`,
 			`<button type="button" class="dz-btn" id="rp-print">${svgIcon("print")}<span>인쇄</span></button>`,
-			`<button type="button" class="dz-btn dz-btn-primary" id="dz-ask">${svgIcon("spark")}<span>보완 요청</span></button>`,
+			`<button type="button" class="dz-btn dz-btn-primary" id="dz-ask" data-edit-only>${svgIcon("spark")}<span>보완 요청</span></button>`,
 		].join(""),
 		bodyHtml: `
   <div class="ed-eyebrow" id="rp-eyebrow"></div>

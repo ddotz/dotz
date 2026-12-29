@@ -1,5 +1,31 @@
 const copyStatus = document.getElementById("copy-status");
 
+async function copyCommand(text) {
+  const val = String(text ?? "");
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+      await navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch {}
+  const ta = document.createElement("textarea");
+  ta.value = val;
+  ta.setAttribute("readonly", "");
+  ta.setAttribute("aria-hidden", "true");
+  ta.tabIndex = -1;
+  ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px";
+  document.body.append(ta);
+  let ok = false;
+  try {
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, val.length);
+    ok = document.execCommand("copy");
+  } catch {}
+  ta.remove();
+  return ok;
+}
+
 document.querySelectorAll("[data-copy]").forEach((button) => {
   const copyLabel = button.querySelector(".copy-label");
   const command = button.closest(".cmd").querySelector("code").textContent;
@@ -7,9 +33,7 @@ document.querySelectorAll("[data-copy]").forEach((button) => {
   let resetTimer;
 
   button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-    } catch {
+    if (!(await copyCommand(command))) {
       copyStatus.textContent = fail;
       return;
     }

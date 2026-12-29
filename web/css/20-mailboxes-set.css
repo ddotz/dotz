@@ -44,7 +44,9 @@
 
 /* chips with an x, and the input that adds one */
 .mxs-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); min-width: 0; }
-.mxs-c { max-width: 100%; padding: 0 var(--sp-1) 0 var(--sp-3); background: var(--card); }
+.mxs-chips .chip:not(.on):not(.mxs-c2) { background: var(--layer); }
+@media (hover: hover) { .mxs-chips .chip:not(.on):not(.mxs-c2):hover { background: var(--hover); color: var(--fg); } }
+.mxs-c { max-width: 100%; padding: 0 var(--sp-1) 0 var(--sp-3); background: var(--layer); }
 .mxs-c .tx { min-width: 0; }
 .mxs-cx { display: grid; place-items: center; width: var(--sp-6); height: var(--sp-6); padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--fg-3); }
 @media (hover: hover) { .mxs-cx:hover { background: var(--active); color: var(--fg); } }
@@ -84,6 +86,10 @@
 .mxs-del { display: flex; justify-content: flex-end; margin-top: var(--sp-4); }
 .mxs-foot { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-5); }
 
+@media (pointer: coarse), (max-width: 639px) {
+  .mxs-cx { position: relative; }
+  .mxs-cx::after { content: ""; position: absolute; left: 50%; top: 50%; width: var(--btn-hit); height: var(--btn-hit); transform: translate(-50%, -50%); }
+}
 @media (max-width: 639px) {
   .mxs-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mxs-kv { grid-template-columns: minmax(0, 1fr); gap: 0; }

@@ -23,6 +23,11 @@ function raUndoToast(item, msg) {
     toast(msg, false, { label: TX("common.undo"), onclick: () => raAct(latest, "undo") }, 10000);
   }
 }
+const raErrKo = s => {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  return typeof noticeKo === "function" ? noticeKo(t, { ...(typeof NK !== "undefined" ? NK : {}), error: true }) : t;
+};
 function raUndoBarNode(undos, cls = "") {
   if (!undos || !undos.length) return null;
   return el("div", { class: `rq-undo-bar${cls ? ` ${cls}` : ""}` }, ...undos.map(it => {
@@ -32,7 +37,7 @@ function raUndoBarNode(undos, cls = "") {
     return el("div", { class: "rq-undo-item", "data-ref": it.ref },
       el("span", { class: "rq-undo-who", text: [who || app, app && who && app !== who ? app : ""].filter(Boolean).join(" · ") }),
       rqSendNode(it),
-      f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: f.why ? `${f.text} · ${f.why}` : f.text }) : null);
+      f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: raErrKo(f.why ? `${f.text} · ${f.why}` : f.text) }) : null);
   }));
 }
 async function raConfirm(ref, fn) {
@@ -130,7 +135,7 @@ function raLive(e) {
   if (e.item) RA.items.set(e.item.ref, e.item);
   const it = RA.items.get(e.ref);
   if (e.send && it) it.send = e.send;
-  if (e.why) RA.fail.set(e.ref, { text: e.why });
+  if (e.why) RA.fail.set(e.ref, { text: raErrKo(e.why) });
   if (e.why && RA.asked.has(e.ref)) { RA.fix.set(e.ref, { ...(RA.fix.get(e.ref) || raFixNew()), ...RA.asked.get(e.ref) }); RA.asked.delete(e.ref); }   // the revise failed: its line is back in the panel
   if (e.next) { RA.asked.delete(e.ref); raFixMove(e.ref, e.next); }
   if (e.next && RA.nodes.has(e.ref)) {
@@ -232,7 +237,7 @@ async function raAct(item, action, args = {}) {
       RA.fail.set(ref, { text: TX(action === "undo" ? "reply.undo_net" : sends ? "reply.act_net" : "reply.act_net_change") });
       return false;
     }
-    RA.fail.set(ref, { text: d.error || TX("reply.act_fail"), why: Array.isArray(d.lint) ? d.lint.join(" · ") : "" });
+    RA.fail.set(ref, { text: raErrKo(d.error) || TX("reply.act_fail"), why: Array.isArray(d.lint) ? d.lint.map(raErrKo).filter(Boolean).join(" · ") : "" });
     return false;
   } finally {
     RA.busy.delete(ref);
@@ -380,7 +385,7 @@ function rqSendNode(item) {
   }
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return s.how === "external" ? el("div", { class: "rq-sent", role: "status", "data-state": "external" }, icon("check"), el("span", { text: TX("triage.sent.external") }), s.at ? el("span", { class: "rq-sent-at", text: `· ${typeof rqWhen === "function" ? rqWhen(s.at) : TX("decision.just_now")}` }) : null) : rqSentNode();
-  const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
+  const why = raErrKo(s.reason ? s.reason.text : ""), has = k => (s.actions || []).includes(k);
   const forget = () => {
     raAct(item, "forget").then(ok => {
       if (!ok || RA.items.get(item.ref)?.send) return;
@@ -397,7 +402,7 @@ function rqSendNode(item) {
     const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
     const goSend = extra => (raNeedsConfirm(item, extra) ? raConfirm(item.ref, () => raSendArgs(item, extra)).then(a => a && raAct(item, "send", a)) : raAct(item, "send", extra));
     const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", sendLbl, () => goSend({}), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => goSend({ part: "mail" }), "btn tonal sm")] : [];
-    if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => raAct(item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true })));
+    if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => raAct(item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true }), acts.length ? "btn text sm" : "btn tonal sm"));
     if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn text sm" : "btn tonal sm"));
     if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
     if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item, { pickAccount: true })));
@@ -499,7 +504,7 @@ function rqFixNodes(item, lead) {
       if (hasRows && (rows.files.remove.length || rows.files.add.length)) {
         st.busy = true; RA.fail.delete(ref); raPaint(ref);
         try { filesPayload = await raPrepareFiles(rowRef, rows.files); }
-        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : e.message }); raPaint(ref); return; }
+        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : raErrKo(e.message) }); raPaint(ref); return; }
         st.busy = false;
       }
       const editPart = p => ({ text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}) });
@@ -545,7 +550,7 @@ function rqFixNodes(item, lead) {
     foot: el("div", { class: "rq-edit" }, hand ? null : seg,
       note ? el("div", { class: "kk-rq", text: d.mail ? TX("reply.fix.note_part", { part: st.part === "mail" ? TX("common.mail") : TX("mon.cm.reply") }) : TX("reply.fix.note") }) : null, note,
       raOtherNode(f, st),
-      f ? el("div", { class: "ra-lint err", role: "alert", text: f.why || f.text }) : null,
+      f ? el("div", { class: "ra-lint err", role: "alert", text: raErrKo(f.why || f.text) }) : null,
       again.length ? el("div", { class: "ra-lint", role: "status", "data-k": "fix-repick", text: TX("reply.fix.repick", { n: again.length, names: again.join(", ") }) }) : null,
       el("div", { class: "btns" }, go, el("button", { class: "btn text sm", type: "button", "data-k": "fix-close", disabled: off(), text: TX("common.close"), onclick: close }))),
     card: { ...(mailKind && hand ? { subject: subject("reply") } : {}),

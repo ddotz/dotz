@@ -205,11 +205,12 @@ function hydrateSlideMedia(sl,prefix){
     var key=JSON.stringify(sl.chart);
     var box=document.getElementById(prefix+"-chart-"+sl.id);
     if(box){
+      var useDark=prefix!=="pr"&&isDarkDeck();
       if(chartCache[key]){
-        box.innerHTML=(isDarkDeck()?chartCache[key].dark:chartCache[key].light)||chartCache[key].light||chartCache[key].dark||"";
+        box.innerHTML=(useDark?chartCache[key].dark:chartCache[key].light)||chartCache[key].light||chartCache[key].dark||"";
       }else{
         S.renderChart(sl.chart,{width:680}).then(function(res){
-          var svg=res&&res.ok!==false&&((isDarkDeck()?res.dark:res.light)||res.light||res.dark);
+          var svg=res&&res.ok!==false&&(((prefix!=="pr"&&isDarkDeck())?res.dark:res.light)||res.light||res.dark);
           if(svg){
             chartCache[key]=res;
             var t=document.getElementById(prefix+"-chart-"+sl.id);
@@ -239,7 +240,7 @@ function paint(){
   var ratio=slides.length?(curIdx+1)/slides.length:1;
   countEl.textContent=pad2(curIdx+1)+" / "+pad2(slides.length);
   if(kindEl)kindEl.textContent=KIND_LBL[cur.layout||"bullets"]||"슬라이드";
-  pptxBtn.hidden=!data.sourcePptx;
+  pptxBtn.hidden=!data.sourcePptx||!!(S.isReadOnly&&S.isReadOnly());
   gridBtn.setAttribute("aria-pressed",showGrid?"true":"false");
   notesBtn.setAttribute("aria-pressed",showNotes?"true":"false");
   stageEl.className="dk-stage"+(cur.layout==="cover"?" dk-cover":cur.layout==="section"?" dk-section":"");
@@ -281,6 +282,11 @@ themeBtn.addEventListener("click",function(){
   applyDeckTheme(next);
   paint();
 });
+window.addEventListener("dotz-space:theme",function(){
+  var slides=Array.isArray(latestData.slides)?latestData.slides:[];
+  var cur=slides[curIdx];
+  if(cur)hydrateSlideMedia(cur,"st");
+});
 gridBtn.addEventListener("click",function(){if(isPresenting)setPresenting(false);showGrid=!showGrid;paint();});
 notesBtn.addEventListener("click",function(){showNotes=!showNotes;paint();});
 fsBtn.addEventListener("click",function(){setPresenting(!isPresenting);});
@@ -297,9 +303,13 @@ document.getElementById("dk-print").addEventListener("click",function(){
   if(typeof S.print==="function")S.print().catch(function(){S.toast("인쇄 화면을 열지 못했어요");});
 });
 pptxBtn.addEventListener("click",function(){
-  if(!latestData.sourcePptx)return;
-  try{parent.postMessage({source:"dotz-space",id:S.id,kind:"download-file",path:latestData.sourcePptx},"*");}catch(err){void err;}
-  S.toast("원본 PPTX 다운로드를 요청했어요");
+  if(!latestData.sourcePptx||(S.isReadOnly&&S.isReadOnly()))return;
+  if(typeof S.downloadFile==="function"){
+    S.downloadFile(latestData.sourcePptx).then(
+      function(){S.toast("원본 PPTX 다운로드를 요청했어요");},
+      function(){S.toast("원본 PPTX를 다운로드하지 못했어요");}
+    );
+  }
 });
 function onThumbClick(e){
   var btn=e.target.closest("[data-go]");
@@ -366,9 +376,9 @@ export function renderDeckSpace(
       <button type="button" class="dz-btn dz-btn-ghost" id="dk-grid-btn" aria-pressed="false">${svgIcon("grid")}<span>전체</span></button>
       <button type="button" class="dz-btn dz-btn-ghost" id="dk-notes-btn" aria-pressed="false">${svgIcon("note")}<span>노트</span></button>
       <button type="button" class="dz-btn dz-btn-ghost" id="dk-fs-btn" aria-pressed="false">${FS_ICON}<span id="dk-fs-lbl">전체 화면</span></button>
-      <button type="button" class="dz-btn dz-btn-ghost" id="dk-pptx" hidden>PPTX</button>
+      <button type="button" class="dz-btn dz-btn-ghost" id="dk-pptx" data-edit-only hidden>PPTX</button>
       <button type="button" class="dz-icon-btn" id="dk-print" aria-label="인쇄 및 PDF 저장" title="인쇄 및 PDF">${svgIcon("print")}</button>
-      <button type="button" class="dz-btn dz-btn-primary" id="dz-ask">${svgIcon("spark")}<span>수정</span></button>
+      <button type="button" class="dz-btn dz-btn-primary" id="dz-ask" data-edit-only>${svgIcon("spark")}<span>수정</span></button>
     </div>
   </div>
   <section class="dk-stage" id="dk-stage" tabindex="0" aria-live="polite"></section>
