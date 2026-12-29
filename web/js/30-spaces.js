@@ -512,8 +512,8 @@ function spRenderDetail() {
   }
 
   const access = spSpaceAccess(SP.detail);
-  const pickNonce = access.untrusted ? "" : spMakeNonce();
-  const src = spFrameSrc(meta, SP.nonce, { pick: !access.untrusted, pickNonce, embed: true });
+  const pickNonce = "";
+  const src = spFrameSrc(meta, SP.nonce, { pick: false, pickNonce, embed: true });
   const frame = el("iframe", {
     class: "apps-frame sp-frame",
     sandbox: "allow-scripts allow-forms",

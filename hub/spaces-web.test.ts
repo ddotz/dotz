@@ -389,7 +389,8 @@ describe("spaces muse ux in headless WebView", () => {
 		expect(side.open).toBe(true);
 		expect(side.title).toBe("도쿄 여행");
 		expect(side.metaId).toBe("tokyo-trip");
-		expect(side.src).toContain("/spaces/tokyo-trip/?pick=1&theme=");
+		expect(side.src).toContain("/spaces/tokyo-trip/?theme=");
+		expect(side.src).not.toContain("pick=1");
 
 		sentMessages.length = 0;
 		const sentPromise = new Promise<void>(resolve => { onMessageSent = resolve; });

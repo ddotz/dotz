@@ -325,8 +325,10 @@ describe("layout audit regressions", () => {
 			polOverflow: boolean;
 			safetyWrap: string;
 			spShareOverflow: boolean;
+			rolesPadTop: string;
 			rolesPadBottom: string;
 			rolesAlignDiff: number;
+			rolesHeightDiff: number;
 		}>(v, `(() => {
 			const host = document.createElement("div");
 			host.style.cssText = "width:320px;position:fixed;top:0;left:0;z-index:9999;background:var(--bg);padding:8px;";
@@ -345,6 +347,7 @@ describe("layout audit regressions", () => {
 			const btn = host.querySelector("#t-invbtn");
 			const rR = roles.getBoundingClientRect();
 			const bR = btn.getBoundingClientRect();
+			const rs = getComputedStyle(roles);
 			const out = {
 				linkOverflow: over("#t-link"),
 				invOverflow: over("#t-inv"),
@@ -352,8 +355,10 @@ describe("layout audit regressions", () => {
 				polOverflow: over("#t-pol"),
 				safetyWrap: getComputedStyle(host.querySelector("#t-safe > .row")).flexWrap,
 				spShareOverflow: over("#t-spsh"),
-				rolesPadBottom: getComputedStyle(roles).paddingBottom,
+				rolesPadTop: rs.paddingTop,
+				rolesPadBottom: rs.paddingBottom,
 				rolesAlignDiff: Math.abs((rR.top + rR.bottom) / 2 - (bR.top + bR.bottom) / 2),
+				rolesHeightDiff: Math.abs(rR.height - bR.height),
 			};
 			host.remove();
 			return out;
@@ -364,7 +369,8 @@ describe("layout audit regressions", () => {
 		expect(res.polOverflow).toBe(false);
 		expect(res.safetyWrap).toBe("wrap");
 		expect(res.spShareOverflow).toBe(false);
-		expect(res.rolesPadBottom).toBe("0px");
+		expect(res.rolesPadBottom).toBe(res.rolesPadTop);
 		expect(res.rolesAlignDiff).toBeLessThanOrEqual(2);
+		expect(res.rolesHeightDiff).toBeLessThanOrEqual(2);
 	});
 });

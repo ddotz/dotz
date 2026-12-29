@@ -108,7 +108,7 @@
 .sp-ro-tag { flex: none; }
 .sp-sh-box { gap: var(--sp-2); }
 .sp-sh-box .empty.compact { padding: var(--sp-3) var(--sp-4); }
-.sp-sh-sec { margin: var(--sp-3) var(--sp-1) 0; }
+.sp-sh-sec { margin: var(--sp-3) 0 0; }
 .sp-sh-sec:first-child { margin-top: 0; }
 .sp-sh-av { display: inline-flex; align-items: center; justify-content: center; width: var(--sp-8); height: var(--sp-8); border-radius: 50%; background: var(--layer); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 600; flex: none; }
 .sp-sh-row .heads { flex-wrap: wrap; row-gap: var(--sp-05); }
@@ -120,7 +120,9 @@
 .sp-sh-note { padding: var(--sp-2) 0; }
 .sp-sh-inv { gap: var(--sp-2); }
 .sp-sh-inv-bar { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
-.sp-sh-inv-roles { margin: 0; padding-bottom: 0; }
+.sp-sh-inv-roles { display: inline-flex; align-items: center; gap: var(--sp-05); margin: 0; padding: var(--sp-05); border-radius: var(--r-ctl); background: var(--seg-track); overflow: visible; }
+.sp-sh-inv-roles .chip { height: var(--chip-h); padding: 0 var(--sp-3); border-radius: var(--r-seg); background: transparent; color: var(--fg-2); font-size: var(--fs-body); }
+.sp-sh-inv-roles .chip.on { background: var(--seg-on); color: var(--fg); font-weight: 600; }
 .sp-act-box { display: flex; flex-direction: column; gap: var(--sp-2); }
 .sp-act-row .li-end { flex: none; }
 
@@ -186,6 +188,7 @@
   .sp-hd .ib, .sp-side-hd .ib { position: relative; width: var(--ctl-h); height: var(--ctl-h); }
   .sp-view-btn { position: relative; width: var(--chip-h); height: var(--chip-h); }
   .sp-net-btn, .sp-fu-acts .btn, .sp-sh-acts .btn, .sp-sh-acts .chip, .sp-conv-pend-acts .btn { position: relative; height: var(--btn-h-sm); min-height: 0; min-width: var(--btn-hit); justify-content: center; }
+  .sp-sh-inv-roles .chip { height: calc(var(--btn-hit) - var(--sp-1)); }
   .sp-create-btn { position: relative; }
   :where(.sp-create-btn, .sp-net-btn, .sp-hd .ib, .sp-side-hd .ib, .sp-fu-acts .btn, .sp-sh-acts .btn, .sp-sh-acts .chip, .sp-conv-pend-acts .btn)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
   :where(.sp-filters .chip, .sp-view-btn)::after { content: ""; position: absolute; left: 0; top: 50%; width: 100%; height: var(--btn-hit); transform: translateY(-50%); }

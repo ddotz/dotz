@@ -10,10 +10,6 @@ const SPS = {
   askAt: 0,
 };
 
-function spMakeNonce() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
-}
-
 function spSpaceAccess(detail) {
   const sh = detail && detail.sharing ? detail.sharing : null;
   const revoked = !!(sh && sh.revoked);
@@ -35,7 +31,7 @@ function spOpenPrint(id) {
 
 function spFrameSrc(meta, nonce, opts) {
   const theme = typeof dotzTheme !== "undefined" ? dotzTheme.get() : "light";
-  const pick = !(opts && opts.pick === false);
+  const pick = Boolean(opts && opts.pick === true);
   const embed = !(opts && opts.embed === false);
   const pickNonce = opts && opts.pickNonce ? String(opts.pickNonce) : "";
   const pickPart = pick ? "pick=1&" : "";
@@ -546,8 +542,7 @@ function spaceSideClose() {
 }
 
 function spSideMountFrame(pane, r) {
-  const access = spSpaceAccess(r);
-  const pickNonce = access.untrusted ? "" : spMakeNonce();
+  const pickNonce = "";
   SPS.detail = r;
   SPS.frameRev = (r.meta && r.meta.uiRev) || 1;
   SPS.pickNonce = pickNonce;
@@ -557,7 +552,7 @@ function spSideMountFrame(pane, r) {
     class: "apps-frame sp-frame sp-side-frame",
     sandbox: "allow-scripts allow-forms",
     referrerpolicy: "no-referrer",
-    src: spFrameSrc(r.meta, SPS.nonce, { pick: !access.untrusted, pickNonce, embed: true }),
+    src: spFrameSrc(r.meta, SPS.nonce, { pick: false, pickNonce, embed: true }),
     title: r.meta.title,
   });
   SPS.frame = frame;
