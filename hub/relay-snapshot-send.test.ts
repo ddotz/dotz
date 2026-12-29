@@ -122,6 +122,27 @@ describe("buildSnapshot", () => {
 		expect(decodeSnapshot(text.slice("[b] ".length))!.cut).toBe(true);
 	});
 
+	test("sessions, monitors and notices make room before a project goes: every project is still listed, with why it is in the list", () => {
+		const long = "가".repeat(70);
+		const snap = buildSnapshot(sources({
+			projects: Array.from({ length: 20 }, (_, i) => ({ key: `dir:/srv/shared/projects/folder-${i}`, name: `프로젝트${i}`, from: "pin" as const })),
+			monitors: Array.from({ length: 12 }, (_, i) => ({ name: `monitor ${i} ${long}`, kind: "watch" as const, last_result: "ok" as const, last_summary: long, last_run: "2026-01-01T00:00:00Z", next_run: "2026-01-01T01:00:00Z" })),
+		}), 1);
+		const got = decodeSnapshot(encodeSnapshot("[b]", snap)!.slice("[b] ".length))!;
+		expect(got.projects.map(p => [p.name, p.from])).toEqual(snap.projects.map(p => [p.name, "pin"]));
+		expect(got.more).toBeUndefined();
+		expect(got.cut).toBe(true);
+	});
+
+	test("projects that still do not fit are counted, so the reader can say how many are missing", () => {
+		const snap = buildSnapshot(sources({ projects: Array.from({ length: 60 }, (_, i) => ({ key: `dir:/srv/shared/projects/${"x".repeat(80)}-${i}`, name: `project ${i}` })) }), 1);
+		const text = encodeSnapshot("[b]", snap)!;
+		const got = decodeSnapshot(text.slice("[b] ".length))!;
+		expect(text.length).toBeLessThanOrEqual(MAX_SNAPSHOT_CHARS);
+		expect(got.projects.length).toBeGreaterThan(0);
+		expect(got.projects.length + got.more!).toBe(60);
+	});
+
 	test("too long with every project's note: the last notes go, never a project, and the first keeps its note", () => {
 		const note = "설명".repeat(55);
 		const snap = buildSnapshot(sources({
@@ -436,6 +457,19 @@ describe("one project's detail, asked over the room", () => {
 	// The list as the reader last got it, then as it is after the request: one project more or less.
 	const listed = (...names: string[]) => sources({ projects: names.map(n => ({ key: `dir:~/${n}`, name: n })) });
 	const lastList = (state: { posts: string[] }) => decodeSnapshot(state.posts.at(-1)!.slice("[b] ".length))!.projects.map(p => p.name);
+
+	test("a new name sends the list out at once too; next steps, which the list does not show, do not", async () => {
+		const { state, sender } = rig();
+		state.list = listed("프로젝트B");
+		await sender.tick();
+		state.now += TICK_MS;
+		state.list = listed("프로젝트A");
+		await sender.answer(TAG, { op: "set", field: "next", value: ["테스트"] });
+		expect(state.posts).toHaveLength(2);   // the first list, the answer
+		await sender.answer(TAG, { op: "set", field: "title", value: "프로젝트A" });
+		expect(state.posts).toHaveLength(4);
+		expect(lastList(state)).toEqual(["프로젝트A"]);
+	});
 
 	test("a new project asked with no tag is made through the web app's own create, and the list goes out at once, not 30 minutes later", async () => {
 		const { state, sender } = rig();

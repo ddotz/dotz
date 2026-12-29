@@ -72,15 +72,16 @@ function relayOpenProject(t, p) {
 }
 function relayProjectScreen(t, p) {
   const tag = p.tag || p.chat;
-  if (!tag) { relayOpenChat(t); return; }
+  if (!tag) { toast(TX("relay.project_old"), true); relayOpenChat(t); return; }   // its dotz is too old to be asked about one project
   go("project", relayProjT(t, p, tag));
 }
 
 /* ---------- one of its projects on the project screen (hub/relay-project.ts) ---------- */
-// GET .../project -> { detail, received_at?, asked_at?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
+// GET .../project -> { detail, received_at?, asked_at?, waiting?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
 // screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 5 s until it is in.
 const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 5000, RVP_SILENT_MS = 2 * 60_000;
-const RVP = { asked: {}, fail: {}, out: {}, wait: {} };
+// RVP.wrote: a write went out and no newer answer is in yet, so what the screen shows may be the value before it.
+const RVP = { asked: {}, fail: {}, out: {}, wait: {}, wrote: {} };
 // One pending re-read per project, so repeated reads while waiting do not stack timers.
 function rvpLater(t) {
   clearTimeout(RVP.wait[t]);
@@ -88,24 +89,25 @@ function rvpLater(t) {
 }
 function rvpAsk(t, body) {
   RVP.asked[t] = Date.now(); RVP.out[t] = true;
-  return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
+  return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; if (body.op === "set") RVP.wrote[t] = true; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
 }
 async function rvpDetail(t) {
   const pc = relayPc(t);
   if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);
   const r = await api(`${relayApi(t)}/project`);
   if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
-  const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
-  if (waiting && Date.now() - r.asked_at < RVP_SILENT_MS) rvpLater(t);
+  const waiting = !!r.waiting || (!r.detail && !!RVP.out[t]);   // nothing to show yet: the first request counts from when it leaves
+  if (!waiting) RVP.wrote[t] = false;
+  if (r.waiting && Date.now() - r.asked_at < RVP_SILENT_MS) rvpLater(t);
   return rvpView(t, r, waiting);
 }
 // The project screen's detail (hub/custom.ts projectDetailView's shape) from that computer's answer; nothing of this computer's own goes in.
-// Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
+// Silent matters when no answer ever came or a write is out: with an answer kept, an unanswered read (the sender skips a repeat within a minute) is just older.
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
   const d = r.detail, pc = relayPc(t), snap = (RV.by[pc] || {}).snap, tag = t.slice(pc.length + 1);
   const sp = snap && snap.projects.find(p => p.tag === tag || p.chat === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
-  const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, wrote: waiting && !!RVP.wrote[t], silent: !!r.waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
@@ -115,8 +117,10 @@ function rvpView(t, r, waiting) {
 }
 // What the screen says under its head for that computer: an older dotz that does not answer, a request still out, a write it refused.
 function rvpNotes(D) {
-  const r = D.relay;
-  if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
+  const r = D.relay, pc = targetName(r.pc), again = () => rvpAsk(PM.key, { op: "get" }).then(pmLoad, pmLoad);
+  if (!r.supported) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
+  if (r.silent && (r.wrote || !D.record)) return [emptyNode(TX(r.wrote ? "relay.write_silent" : "relay.project_silent", { pc }), again, { compact: true })];
+  if (r.wrote) return [el("div", { class: "note", role: "status", text: TX("relay.write_sent", { pc }) })];
   return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
 }
 function rvpDeletePlan(p) {
@@ -189,8 +193,8 @@ function rvProjects(t, s) {
   if (!s.projects.length) return [add, emptyNode(TX("relay.no_projects"))].filter(Boolean);
   return [add, el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
     el("span", { class: "ico" }, icon("projects")),
-    el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: p.note })) : null),
-    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))].filter(Boolean);
+    el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.from || p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: prjSub(p.from, p.note) })) : null),
+    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))), s.more ? prjMore(s.more) : null)].filter(Boolean);
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");

@@ -26,6 +26,10 @@
   },
   "project.group.pinned": "Pinned",
   "project.pc.this": "This computer",
+  "project.from.pin": "Pinned by hand",
+  "project.from.ch": "Made from a channel",
+  "project.from.dir": "Found from a working folder",
+  "project.from.unpin": "Kept after unpinning",
   "project.pc.offline": "Not connected",
   "project.count_n": {
     "one": "{n} project",

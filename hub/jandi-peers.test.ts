@@ -608,6 +608,24 @@ describe("a project's detail", () => {
 		expect((await chat.project!(KEY)).asked_at).toBe(NOW);
 	});
 
+	test("a request waits until an answer newer than the one known when it was sent, whatever the two clocks say", async () => {
+		messages.push(snapLine(5, true), answer(6, TAG, detail(1, "결제"), NOW + HOUR));
+		const { chat } = chats();
+		expect((await chat.project!(KEY)).waiting).toBeUndefined();
+		await chat.ask!(KEY, { op: "set", field: "title", value: "결제2" });
+		expect((await chat.project!(KEY)).waiting).toBe(true);
+		messages.push(answer(7, TAG, detail(2, "결제2"), NOW - HOUR));
+		const got = await chats().chat.project!(KEY);
+		expect([got.detail?.name, got.waiting]).toEqual(["결제2", undefined]);
+	});
+
+	test("a project the last list does not have is refused as not listed, not as an older dotz", async () => {
+		messages.push(snapLine(5, true));
+		const res = (await post(chats().chat, { op: "get" }, "/api/relay/jandi/work%400badf00d/project"))!;
+		expect([res.status, (await res.json()).error]).toEqual([409, msg().relay.project_unlisted]);
+		expect(posted).toEqual([]);
+	});
+
 	test("GET /project answers the detail; POST takes a get or a write of the name or purpose and refuses anything else; the computer's own chat key has no project", async () => {
 		messages.push(snapLine(5, true), answer(6, TAG, detail(2, "결제")));
 		const { chat } = chats();

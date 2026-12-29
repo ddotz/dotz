@@ -33,9 +33,9 @@ export type RelayLine = { id: number; at: number; me: boolean; text: string };
 export type RelayRow = Peer & { key: string; note: string; /** When the computer's last status snapshot reached the room (ms), when one is known. */ status_at?: number };
 /** The last status snapshot a relay computer posted into the room (hub/relay-snapshot.ts); `snapshot` is null while none has been seen. `received_at` is its line's time (ms). */
 export type RelayStatus = { snapshot: Snapshot | null; received_at?: number };
-/** One project's last detail (hub/relay-project.ts; null before the first answer) with its line's time, when the owner last asked, and whether that computer
- *  answers such requests at all (its snapshot says so; an older one does not). */
-export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; supported: boolean };
+/** One project's last detail (hub/relay-project.ts; null before the first answer) with its line's time, when the owner last asked, whether that is still
+ *  unanswered (`waiting`), and whether that computer answers such requests at all (its snapshot says so; an older one does not). */
+export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; waiting?: true; supported: boolean };
 /** What a relay refuses or cannot reach; the route answers with `status` and the message. */
 export class RelayError extends Error {
 	status: 404 | 409 | 502;

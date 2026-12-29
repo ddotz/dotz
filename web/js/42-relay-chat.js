@@ -34,7 +34,7 @@ async function relayShow(t, name, view, project) {
   await rvEnsure();
   if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
   const s = RV.by[t].snap;
-  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
+  relayProjectScreen(t, (s && s.projects.find(p => (project.tag ? p.tag === project.tag : p.key === project.key))) || project);
 }
 function rvDrawView(name) {
   if (!relayCur()) {

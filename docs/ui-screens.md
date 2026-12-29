@@ -139,7 +139,7 @@ flowchart LR
     o_peers_float["float (2)"]
     o_peers_menu["menu (3)"]
     o_peers_overlay["overlay (2)"]
-    o_peers_toast["toast (10)"]
+    o_peers_toast["toast (11)"]
   end
   subgraph a_projects["projects"]
     c_projects(["projects code"])

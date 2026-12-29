@@ -139,8 +139,8 @@ function pmOverview(q, D, rows) {
 const pmInfoRow = (text, tag, tone = "") => el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd pmv-clamp pmv-wrap", text })), tag ? el("span", { class: "li-end" }, el("span", { class: `tag ${tone}`, text: tag })) : null);
 const pmInfoRows = i => [...(i.blocked || []).map(t => pmInfoRow(t, TX("project.info.blocked_tag"), "warn")), ...(i.next || []).slice(0, 3).map(t => pmInfoRow(t, TX("project.info.next"))), ...(i.decided || []).slice(-3).toReversed().map(d => pmInfoRow(d.text, TX("project.info.decided_tag")))];
 const pmFileRow = f => el("button", { class: "li tap", type: "button", onclick: () => openPath(f.path) }, el("span", { class: "tx" }, el("div", { class: "hd", text: f.label })));
-// Next steps live in a project's info, which only a project with a work channel has (hub/projects.ts); another computer's when it takes requests.
-const pmCanNext = () => isRelayT(PM.key) ? !!(PM.D && PM.D.relay && PM.D.relay.supported) : /^ch:/.test((pmProject() || {}).recordKey || PM.key);
+// Next steps live in a project's info, which only a project with a work channel has (hub/projects.ts); another computer's when it takes requests (one too old to say whether it has a channel is asked anyway).
+const pmCanNext = () => isRelayT(PM.key) ? !!(PM.D && PM.D.relay && PM.D.relay.supported && (PM.D.relay.channel || !PM.D.relay.manage)) : /^ch:/.test((pmProject() || {}).recordKey || PM.key);
 function pmInfoBody(D) {
   const i = (D && D.info) || {}, part = (title, rows) => rows.length ? [el("div", { class: "pmv-day", text: title }), el("div", { class: "list" }, ...rows)] : [];
   const nodes = [
@@ -247,7 +247,7 @@ function pmHead(q, inChat) {
           at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
         ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
       chat || menu ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
-        chat && can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
+        chat && can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: relay && chat === relay.pc ? TX("relay.pc_chat", { pc: targetName(chat) }) : TX("project.chat") }) : null,
         menu)) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
