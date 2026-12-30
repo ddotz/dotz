@@ -365,7 +365,8 @@ async function listAll(deps: CustomDeps) {
 export function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">) {
 	const name = deps.machine?.() ?? "";
 	const list = projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins: readPins({ sync: false }).pins, records: loadProjects(), computer: name }).map(withPurpose);
-	return { name, rows: list.filter(p => p.computer === name).slice(0, 30) };
+	const mine = list.filter(p => p.computer === name);
+	return { name, rows: mine.slice(0, 30), more: Math.max(0, mine.length - 30) };
 }
 /** Why a project is in the list, as its row says it (web/js/18-lanes.js prjSub): pinned by hand (pins.json or the project screen), else made from a work
  *  channel, else found from a session's working folder; a folder with no session is only there because it was pinned before. */

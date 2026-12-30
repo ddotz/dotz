@@ -47,11 +47,12 @@ let asks: unknown[] = [];
 let made: unknown[] = [];
 let askedAt = 0;
 let waiting = false;   // the hub's word that the last request has no newer answer yet
+let askError = "";
 const hub = fakeHub({
 	api: async (req, url) => {
 		const p = url.pathname;
 		if (p === `${RELAY}/project` && req.method === "POST") { made.push(await req.json()); return json({ sent: true }); }
-		if (p === `${PROJ_API}/project` && req.method === "POST") { asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
+		if (p === `${PROJ_API}/project` && req.method === "POST") { if (askError) return json({ error: askError }, 409); asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
 		if (p === `${PTAG_API}/project` && req.method === "POST") { asks.push({ tag: PTAG, ...(await req.json()) }); askedAt = Date.now(); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project` || p === `${PTAG_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), ...(waiting ? { waiting } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
@@ -77,6 +78,7 @@ beforeEach(() => {
 	made = [];
 	askedAt = 0;
 	waiting = false;
+	askError = "";
 	sent = [];
 	groups = [{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] }];
 });
@@ -298,6 +300,9 @@ describe("a relayed computer chosen, read-only screens", () => {
 		askedAt = 1;   // long ago on the page's clock too
 		await run("pmLoad()");
 		await waitFor(`document.querySelector("#v-project").textContent.includes(TX("relay.write_silent", { pc: "work" }))`);
+		askError = "그 컴퓨터가 마지막으로 보낸 목록에 없는 프로젝트예요";
+		await run(`document.querySelector("#v-project .empty .btn").click()`);
+		await waitFor(`document.querySelector("#v-project").textContent.includes("목록에 없는 프로젝트예요")`);
 	});
 
 	test("a project without a work channel there does not offer next steps it cannot take", async () => {

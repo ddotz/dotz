@@ -119,9 +119,10 @@ function rvpView(t, r, waiting) {
 function rvpNotes(D) {
   const r = D.relay, pc = targetName(r.pc), again = () => rvpAsk(PM.key, { op: "get" }).then(pmLoad, pmLoad);
   if (!r.supported) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
-  if (r.silent && (r.wrote || !D.record)) return [emptyNode(TX(r.wrote ? "relay.write_silent" : "relay.project_silent", { pc }), again, { compact: true })];
-  if (r.wrote) return [el("div", { class: "note", role: "status", text: TX("relay.write_sent", { pc }) })];
-  return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
+  const err = r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null;
+  if (r.silent && (r.wrote || !D.record)) return [err, emptyNode(TX(r.wrote ? "relay.write_silent" : "relay.project_silent", { pc }), again, { compact: true })].filter(Boolean);
+  if (r.wrote) return [err, el("div", { class: "note", role: "status", text: TX("relay.write_sent", { pc }) })].filter(Boolean);
+  return [err, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
 }
 function rvpDeletePlan(p) {
   const D = PM.D || {};

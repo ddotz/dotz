@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { DATA_DIR } from "./config.ts";
 import { featureCatalog } from "./features.ts";
 import { saveProject } from "./projects.ts";
-import { BUILTIN_KEY, type CustomDeps, customRoute, ownFolders, type DetailInput, projectDetailView, projectsView, readCards, readPins, settleRefreshes, syncRoutineSchedules } from "./custom.ts";
+import { BUILTIN_KEY, type CustomDeps, customRoute, ownFolders, ownRows, type DetailInput, projectDetailView, projectsView, readCards, readPins, settleRefreshes, syncRoutineSchedules } from "./custom.ts";
 import { computerGroups } from "./custom-computers.ts";
 import { PEER_GET } from "./peer-auth.ts";
 import { createPeerProjects } from "./peer-projects.ts";
@@ -453,6 +453,13 @@ test("GET /api/custom/computers groups this gateway's projects with the peers'; 
 	expect(PEER_GET.some(r => r.test("/api/peer/projects"))).toBe(true);
 	const failing: CustomDeps = { ...d, peerProjects: async () => { throw new Error("down"); } };
 	expect((await json(await call("GET", "/api/custom/computers", undefined, failing))).map((g: any) => g.name)).toEqual(["home-pc", "office-pc"]);
+});
+
+test("ownRows caps at 30 projects and reports how many overflowed in more", () => {
+	pins({ projects: Array.from({ length: 35 }, (_, i) => ({ name: `P${i}`, path: `~/Code/p${i}` })) });
+	const out = ownRows({ ...deps, machine: () => "home-pc" });
+	expect(out.rows).toHaveLength(30);
+	expect(out.more).toBe(5);
 });
 
 test("peer projects: an online peer is read with its token and checked at the boundary; offline is not asked; a refused or old peer lists no projects", async () => {

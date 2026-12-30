@@ -97,7 +97,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 	const projects = arr(o.projects)
 		.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("tag", isChatTag(p.tag) ? p.tag : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)), ...opt("from", oneOf(p.from, PROJECT_FROM)) }))
 		.filter(p => p.key && p.name);
-	const more = (typeof o.more === "number" && o.more > 0 ? Math.floor(o.more) : 0) + Math.max(0, projects.length - LIMITS.projects);
+	const more = (typeof o.more === "number" && Number.isFinite(o.more) && o.more > 0 ? Math.floor(o.more) : 0) + Math.max(0, projects.length - LIMITS.projects);
 	const snap: Snapshot = {
 		v: 1,
 		at: o.at,

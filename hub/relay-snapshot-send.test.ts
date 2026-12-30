@@ -143,6 +143,15 @@ describe("buildSnapshot", () => {
 		expect(got.projects.length + got.more!).toBe(60);
 	});
 
+	test("buildSnapshot keeps caller-provided overflow more and normalizeSnapshot ignores non-finite more", () => {
+		const snap = buildSnapshot(sources({ projects: Array.from({ length: 30 }, (_, i) => ({ key: `dir:/srv/shared/projects/${"x".repeat(80)}-${i}`, name: `project ${i}` })), more: 10 }), 1);
+		const text = encodeSnapshot("[b]", snap)!;
+		const got = decodeSnapshot(text.slice("[b] ".length))!;
+		expect(text.length).toBeLessThanOrEqual(MAX_SNAPSHOT_CHARS);
+		expect(got.projects.length + got.more!).toBe(40);
+		expect(normalizeSnapshot({ ...snap, more: Number.POSITIVE_INFINITY })!.more).toBeUndefined();
+	});
+
 	test("too long with every project's note: the last notes go, never a project, and the first keeps its note", () => {
 		const note = "설명".repeat(55);
 		const snap = buildSnapshot(sources({

@@ -69,7 +69,7 @@ export function currentSnapshot(now: number): Snapshot {
 	const sessions = laneSummary().map(s => ({ ...s, lastReportAt: lanes.get(String(s.name))?.lastReportAt }));
 	const files = [orch.sessionFile, ...sessions.filter(s => s.live).map(s => lanes.get(String(s.name))?.sessionFile)];
 	const open = files.flatMap(f => readTodo(f).phases.flatMap(p => p.tasks)).filter(t => t.status === "pending" || t.status === "in_progress");
-	const d = deps(), chats = ownChats(d);
+	const d = deps(), chats = ownChats(d), { more } = ownRows(d);
 	const projects = ownProjects(d).projects.map(p => (chats.has(p.key) ? { ...p, target: chats.get(p.key) } : p));
-	return buildSnapshot({ projects, sessions, monitors: listMonitors(), todos: { open: open.length, items: open.slice(0, 5).map(t => t.content) }, notices: listNotices(5).items }, now);
+	return buildSnapshot({ projects, ...(more ? { more } : {}), sessions, monitors: listMonitors(), todos: { open: open.length, items: open.slice(0, 5).map(t => t.content) }, notices: listNotices(5).items }, now);
 }

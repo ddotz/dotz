@@ -25,6 +25,7 @@ export const WATCH_MS = 10 * 60_000;
 export type SnapshotSources = {
 	/** `target`: the project's own conversation (`ch:<id>` or `lane:<name>`, hub/custom.ts projectChat); only its tag is copied. */
 	projects: Array<{ key: string; name: string; note?: string; live?: number; target?: string; state?: ProjectState; from?: ProjectFrom }>;
+	more?: number;
 	/** laneSummary() rows (hub/laneviews.ts) with `lastReportAt` added. */
 	sessions: Array<Record<string, unknown>>;
 	monitors: Monitor[];
@@ -79,6 +80,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 		})),
 		todos: { open: src.todos.open, items: src.todos.items.map(t => plain(t) ?? "") },
 		notices: src.notices.map(n => ({ at: n.at ?? n.updated ?? "", tone: n.tone ?? "", title: plain(n.title) ?? "" })),
+		...(typeof src.more === "number" && Number.isFinite(src.more) && src.more > 0 ? { more: Math.floor(src.more) } : {}),
 		detail: true,
 		manage: true,
 	};
