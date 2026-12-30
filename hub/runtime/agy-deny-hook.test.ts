@@ -17,6 +17,7 @@ test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and rese
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("5+ tool-step");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("bug investigations");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("1-line plan");
 	expect(AGY_ORCHESTRATOR_ASYNC).not.toContain('Model: "flash"');
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("never `flash_lite`/`flash`/`pro`");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("owner_message");
