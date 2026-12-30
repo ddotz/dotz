@@ -212,7 +212,15 @@ export function setupsSummary(max = SETUPS_SUMMARY_MAX, channelFilter?: string):
 	const list = want ? setups.filter(s => s.channel === want) : setups;
 	if (!list.length) return "(none)";
 	const text = list
-		.map(s => `- #${s.name} (ch:${s.channel}): ${trimPurpose(s.purpose)}${s.standing ? ` | standing: ${standingLive(s) ? `${trimPurpose(s.standing)} (${s.scope ?? "no limit set"})` : "ended"}` : ""} | logins: ${s.logins.join(", ") || "none"} | monitors: ${s.monitors.length}`)
+		.map(s => {
+			const parts = [
+				`- #${s.name} (ch:${s.channel}): ${trimPurpose(s.purpose)}`,
+				...(s.standing ? [`standing: ${standingLive(s) ? `${trimPurpose(s.standing)} (${s.scope ?? "no limit set"})` : "ended"}`] : []),
+				...(s.logins.length ? [`logins: ${s.logins.join(", ")}`] : []),
+				...(s.monitors.length ? [`monitors: ${s.monitors.length}`] : []),
+			];
+			return parts.join(" | ");
+		})
 		.join("\n");
 	if (text.length <= max) return text;
 	const note = "\n[... cut; use dotz_channel list]";

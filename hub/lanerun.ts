@@ -4,7 +4,7 @@ import { headTail } from "./runtime/handover-files.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
 import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
 import { msg } from "./i18n.ts";
-import { DATA_DIR, DOTZ_ROOT, HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
+import { DATA_DIR, DOTZ_ROOT, HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAtFor, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
 import * as discord from "./discord.ts";
 import { loadProjects } from "./projects.ts";
 import { resolveLaneSkillPacks } from "./skill-packs.ts";
@@ -319,7 +319,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		// The omp-side orchestrator-guard blocks Fable / max-effort worker spawns unless the owner asked for them.
 		env,
 		// Rewritten at every spawn so changed lanes.* settings apply the next time the lane starts or resumes.
-		lane: { name: lane.name, dir: dir(lane.name), workerModel, workerFallback: keyedWorkers ? [] : chainAfter(laneWorkerModel(lane), fallbackChain("workers")).filter(e => !e.key_file && runtimeSupportsModel(rt.id, e.model)).map(e => e.model), compactAt: compactAtFor(spawnModel, lanesCompactAt()), keepRecent: lanesKeepRecent(), workerSlots: lane.workerSlots },
+		lane: { name: lane.name, dir: dir(lane.name), workerModel, workerFallback: keyedWorkers ? [] : chainAfter(laneWorkerModel(lane), fallbackChain("workers")).filter(e => !e.key_file && runtimeSupportsModel(rt.id, e.model)).map(e => e.model), compactAt: compactAtFor(spawnModel, lanesCompactAtFor(rt.id)), keepRecent: lanesKeepRecent(), workerSlots: lane.workerSlots },
 	}), steer);
 	} catch (e) {
 		startFailed(lane, (e as Error).message, resume);

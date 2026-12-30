@@ -1,4 +1,6 @@
-import { log } from "./config.ts";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DATA_DIR, log, writeAtomic } from "./config.ts";
 import { runLimited } from "./run-limited.ts";
 import { agyBin } from "./runtime/detect.ts";
 import { rolesOn } from "./runtime/runtime-id.ts";
@@ -85,11 +87,42 @@ export function parseAgyModels(out: string): AgyModelInfo[] {
 		});
 }
 
+const AGY_MODELS_CACHE_FILE = () => join(DATA_DIR, "cache", "agy-models.json");
+
+export function cachedAgyModels(file = AGY_MODELS_CACHE_FILE()): AgyModelInfo[] | undefined {
+	if (!existsSync(file)) return undefined;
+	try {
+		const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+		if (!Array.isArray(raw) || !raw.length) return undefined;
+		const valid = raw.filter(
+			(m): m is AgyModelInfo =>
+				Boolean(m) &&
+				typeof m === "object" &&
+				typeof (m as AgyModelInfo).selector === "string" &&
+				typeof (m as AgyModelInfo).name === "string" &&
+				(m as AgyModelInfo).provider === "agy" &&
+				Array.isArray((m as AgyModelInfo).thinking),
+		);
+		return valid.length ? valid : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export async function agyModels(run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited, force = false): Promise<AgyModelInfo[] | undefined> {
 	if (!force && !rolesOn("agy")) return [];
 	const r = await run([agyBin(), "models"], RUN_MS);
 	if (r.code !== 0) return undefined;
 	const list = parseAgyModels(r.stdout);
+	if (list.length && run === runLimited) {
+		try {
+			const file = AGY_MODELS_CACHE_FILE();
+			mkdirSync(join(DATA_DIR, "cache"), { recursive: true });
+			writeAtomic(file, `${JSON.stringify(list)}\n`);
+		} catch (err) {
+			void err;
+		}
+	}
 	return list.length ? list : undefined;
 }
 

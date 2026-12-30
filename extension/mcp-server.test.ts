@@ -454,6 +454,10 @@ test("mcpHandler applies universal output capping with spill files and 64K dotz_
 });
 
 test("compactWireSchema and jsonZod.record strip empty/false additionalProperties on tools/list while keeping non-empty schemas intact", async () => {
+	expect(compactWireSchema({ $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { a: { type: "string" } } })).toEqual({
+		type: "object",
+		properties: { a: { type: "string" } },
+	});
 	const emptyRec = params(jsonZod.record(jsonZod.string(), { json: {}, isOptional: false, optional: () => ({} as never), min: () => ({} as never), max: () => ({} as never) }));
 	expect(emptyRec).toEqual({ type: "object" });
 	const typedRec = params(jsonZod.record(jsonZod.string(), jsonZod.string()));

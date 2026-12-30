@@ -1,3 +1,4 @@
+import { cachedAgyModels } from "../agy-usage.ts";
 import { splitThinking, workerModel } from "../config.ts";
 import { heldModels, type ModelInfo } from "../providers.ts";
 import { workerRoutesOf } from "../worker-routes.ts";
@@ -32,7 +33,7 @@ export type AgyWorkerRoutePlan = { light?: string; standard?: string; hard?: str
 export function agyWorkerRoutePlan(
 	role: SpawnOpts["role"],
 	opts?: Partial<Pick<SpawnOpts, "env" | "model" | "lane" | "crossWorker">>,
-	models: readonly ModelInfo[] | undefined = heldModels(),
+	models: readonly ModelInfo[] | undefined = heldModels() ?? cachedAgyModels(),
 ): AgyWorkerRoutePlan | undefined {
 	if (!opts || opts.crossWorker || !models?.length) return undefined;
 	const lightSession = opts.env?.DOTZ_CONV === "quick" || Boolean(opts.env?.DOTZ_CONV_SCOPE) || opts.env?.DOTZ_LIGHT === "1";
@@ -49,16 +50,21 @@ export function agyWorkerRoutePlan(
 	if (!allowed.length) return undefined;
 	const sessionLabel = opts.model ? agySubagentModelLabel(opts.model, models) : undefined;
 	if (sessionLabel && allowed.length === 1 && allowed[0] === sessionLabel) return undefined;
-	const parts = [
-		light ? `light (lookup/research): "${light}"` : "",
-		standard ? `standard (implementation/tests): "${standard}"` : "",
-		hard ? `hard (deep debug/review): "${hard}"` : "",
-	].filter(Boolean);
+	const parts: string[] = [];
+	if (light && standard && hard && standard === hard && light !== standard) {
+		parts.push(`light (lookup/research/read-only check/test run): "${light}"`, `standard/hard (coding/debug/review): "${standard}"`);
+	} else if (light && standard && hard && light === standard && hard !== standard) {
+		parts.push(`light/standard (lookup/routine work): "${standard}"`, `hard (complex coding/debug/review): "${hard}"`);
+	} else {
+		if (light) parts.push(`light (lookup/research/read-only check): "${light}"`);
+		if (standard) parts.push(`standard (scoped implementation/tests): "${standard}"`);
+		if (hard && hard !== standard) parts.push(`hard (complex debug/cross-module/review): "${hard}"`);
+	}
 	return {
 		light,
 		standard,
 		hard,
 		allowed,
-		line: `AGY worker routing (auto): pass Model on invoke_subagent — ${parts.join(", ")} (or omit/"inherit"). Never pass abstract tiers (flash_lite/flash/pro).`,
+		line: `AGY worker routing (auto): pass Model on invoke_subagent — ${parts.join(", ")}. Route read-only lookup/research/verification to light and implementation/debugging to standard/hard (never pass abstract tiers flash_lite/flash/pro).`,
 	};
 }

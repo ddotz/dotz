@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { runningSubagents } from "./activity.ts";
-import { AGY_ROTATE_TOKENS, cfg, COALESCE_MAX_MS, CONFIG_FILE, DATA_DIR, DEFAULTS, HOST, IDENTITY_FILE, LANES_COMPACT_AT, NAME, orchestratorModel, lanesModel, parseSelector, paths, selectorOf, THINKING_LEVELS, uiOriginView, workerModel } from "./config.ts";
+import { AGY_LANE_ROTATE_TOKENS, AGY_ROTATE_TOKENS, cfg, COALESCE_MAX_MS, CONFIG_FILE, DATA_DIR, DEFAULTS, HOST, IDENTITY_FILE, LANES_COMPACT_AT, NAME, orchestratorModel, lanesModel, parseSelector, paths, selectorOf, THINKING_LEVELS, uiOriginView, workerModel } from "./config.ts";
 import { kTokens, percentOf } from "./context.ts";
 import * as discord from "./discord.ts";
 import { modeFile, lang, msg } from "./i18n.ts";
@@ -171,6 +171,7 @@ const modeOf = (d: Disk) => (typeof d.output_language === "string" ? d.output_la
 
 function settingDefault(path: string, d: Def): string | number | boolean | undefined {
 	if (path === "orchestrator.rotate_tokens" && runtimeFor("orchestrator").id === "agy") return AGY_ROTATE_TOKENS;
+	if (path === "lanes.compact_at" && runtimeFor("lane").id === "agy") return AGY_LANE_ROTATE_TOKENS;
 	return d.default;
 }
 

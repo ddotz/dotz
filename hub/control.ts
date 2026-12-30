@@ -1,4 +1,4 @@
-import { compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, lanesCompactAt, lanesModel, log, NAME, orchestratorModel, parseSelector, rotateTokensFor, selectorOf, setContextLimits, THINKING_LEVELS, TZ, workerModel } from "./config.ts";
+import { compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, lanesCompactAtFor, lanesModel, log, NAME, orchestratorModel, parseSelector, rotateTokensFor, selectorOf, setContextLimits, THINKING_LEVELS, TZ, workerModel } from "./config.ts";
 import { label, readAliases } from "./account-alias.ts";
 import { AccountsError, accountCommand } from "./accounts-api.ts";
 import { HARNESS_NAMES, runningModel, runningModelFor, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, runtimeForWorker } from "./runtime/index.ts";
@@ -50,7 +50,7 @@ export function contextView() {
 		...[...lanes.values()].map(l => {
 			const rtId = runtimeForLane(l).id;
 			const lm = runningModelFor(rtId, l.activeModel || l.model);
-			return { name: l.name, kind: "lane", status: l.status, live: laneLive(l), running: Boolean(l.proc), model: lm, ...procCtx(runningPartsFor(rtId, lm).model, l.ctx, lanesCompactAt()) };
+			return { name: l.name, kind: "lane", status: l.status, live: laneLive(l), running: Boolean(l.proc), model: lm, ...procCtx(runningPartsFor(rtId, lm).model, l.ctx, lanesCompactAtFor(rtId)) };
 		}),
 	];
 	const users = new Map<string, { names: string[]; roleDefault: number }>();
@@ -61,8 +61,12 @@ export function contextView() {
 		users.set(id, u);
 	};
 	use(runtimeFor("orchestrator").id, orchModel, "orchestrator", orchDefault);
-	for (const l of lanes.values()) use(runtimeForLane(l).id, l.activeModel || l.model, l.name, lanesCompactAt());
-	use(runtimeFor("lane").id, selectorOf(lanesModel()), "lanes", lanesCompactAt());
+	for (const l of lanes.values()) {
+		const rtId = runtimeForLane(l).id;
+		use(rtId, l.activeModel || l.model, l.name, lanesCompactAtFor(rtId));
+	}
+	const laneRtId = runtimeFor("lane").id;
+	use(laneRtId, selectorOf(lanesModel()), "lanes", lanesCompactAtFor(laneRtId));
 	const models = [...users].map(([model, u]) => {
 		const l = contextLimitsOf(model);
 		return {

@@ -2,17 +2,19 @@
 // compaction trigger uses the running model's value, a window replaces the reported one, and bad values are refused.
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { AGY_ROTATE_TOKENS, cfg, compactAtFor, CONFIG_FILE, ContextLimitError, DEFAULTS, rotateTokensFor, setContextLimits } from "./config.ts";
+import { AGY_LANE_ROTATE_TOKENS, AGY_ROTATE_TOKENS, cfg, compactAtFor, CONFIG_FILE, ContextLimitError, DEFAULTS, LANES_COMPACT_AT, lanesCompactAtFor, rotateTokensFor, setContextLimits } from "./config.ts";
 import { contextView } from "./control.ts";
 import { orch, orchestratorCompactAt } from "./orchestrator.ts";
 
 const saved = readFileSync(CONFIG_FILE, "utf8");
 const savedCtx = cfg.context;
 const savedOrch = cfg.orchestrator;
+const savedLanes = cfg.lanes;
 afterEach(() => {
 	writeFileSync(CONFIG_FILE, saved);
 	cfg.context = savedCtx;
 	cfg.orchestrator = savedOrch;
+	cfg.lanes = savedLanes;
 	orch.activeModel = "";
 	orch.ctx.tokens = 0;
 	orch.ctx.window = 0;
@@ -95,4 +97,20 @@ test("contextView reflects agy 150K rotate default when orchestrator.rotate_toke
 	} finally {
 		cfg.orchestrator = prev;
 	}
+});
+
+test("per-runtime lane compact ceiling: agy defaults to 250K for unset or legacy 400K while keeping custom values and non-agy 400K", () => {
+	cfg.context = {};
+	cfg.lanes = { ...cfg.lanes, compact_at: undefined };
+	expect(AGY_LANE_ROTATE_TOKENS).toBe(250_000);
+	expect(LANES_COMPACT_AT).toBe(400_000);
+	expect(lanesCompactAtFor("agy")).toBe(250_000);
+	expect(lanesCompactAtFor("omp")).toBe(400_000);
+	expect(lanesCompactAtFor("omo")).toBe(400_000);
+	cfg.lanes = { ...cfg.lanes, compact_at: 400_000 };
+	expect(lanesCompactAtFor("agy")).toBe(250_000);
+	expect(lanesCompactAtFor("omp")).toBe(400_000);
+	cfg.lanes = { ...cfg.lanes, compact_at: 300_000 };
+	expect(lanesCompactAtFor("agy")).toBe(300_000);
+	expect(lanesCompactAtFor("omp")).toBe(300_000);
 });

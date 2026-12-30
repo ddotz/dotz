@@ -277,7 +277,17 @@ export function renderSetups(raw: string, max = 3000, channelFilter?: string): s
 	const want = channelFilter?.replace(/^ch:/, "");
 	const text = list
 		.filter(s => s && typeof s === "object" && (!want || String((s as { channel?: unknown }).channel ?? "") === want))
-		.map(s => `- #${s.name} (ch:${s.channel}): ${cut(s.purpose)}${s.standing ? ` | standing: ${cut(s.standing)} (${s.scope ?? "no limit set"}${s.expires ? `, until ${s.expires}` : ""})` : ""} | logins: ${(s.logins ?? []).join(", ") || "none"} | monitors: ${(s.monitors ?? []).length}`)
+		.map(s => {
+			const logins = Array.isArray(s.logins) ? s.logins : [];
+			const monitors = Array.isArray(s.monitors) ? s.monitors : [];
+			const parts = [
+				`- #${s.name} (ch:${s.channel}): ${cut(s.purpose)}`,
+				...(s.standing ? [`standing: ${cut(s.standing)} (${s.scope ?? "no limit set"}${s.expires ? `, until ${s.expires}` : ""})`] : []),
+				...(logins.length ? [`logins: ${logins.join(", ")}`] : []),
+				...(monitors.length ? [`monitors: ${monitors.length}`] : []),
+			];
+			return parts.join(" | ");
+		})
 		.join("\n");
 	return text.length > max ? `${text.slice(0, max)}\n[... cut at ${max} characters; dotz_channel list]` : text;
 }

@@ -6,7 +6,7 @@ import { noteEvent, compactDue, requestCompact, flushCompact, requeueRefused, ab
 import { rmSync } from "node:fs";
 import { handleError, laneRanOn, laneRecovered, settleRevert, settleChain } from "./lanefailover.ts";
 import { nextLastText, scheduleReport, REPORT_DEBOUNCE_MS, report } from "./lanereport.ts";
-import { compactAtFor, lanesCompactAt, log, now } from "./config.ts";
+import { compactAtFor, lanesCompactAtFor, log, now } from "./config.ts";
 import { COMPACTION_FAILED, armCompactDeadline, clearCompactDeadline, laneStuck, recover, rotateLaneSession } from "./lanerun.ts";
 import { laneLive as laneWorkersLive } from "./lanehold.ts";
 import { prompt } from "./laneprompt.ts";
@@ -186,8 +186,9 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					lane.proc?.refreshUsage();
 					// OmO lanes do not read lanes.compact_at (only the omp overlay does), so the hub compacts an idle lane at it, or at
 					// the running model's own point (config context.models, the 컨텍스트 screen), re-read here at every turn end.
-					const rotateOnly = runtimeForLane(lane).caps.contextLimit === "rotate" || lane.runtime === "agy";
-					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAt());
+					const rt = runtimeForLane(lane);
+					const rotateOnly = rt.caps.contextLimit === "rotate" || lane.runtime === "agy";
+					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAtFor(rt.id));
 					if (rotateOnly) {
 						if (compactDue(lane.ctx, at) && portOf(lane).idle() && lane.startingOn !== lane.proc && !lane.restarting && !lane.revive) {
 							log(`lane ${lane.name} context ${lane.ctx.tokens} reached ${at} on rotate-only runtime; rotating to a fresh session`);
@@ -250,8 +251,9 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					compactFailed.delete(lane.name);
 					if (first) lane.ctx.compaction = first.before;
 					const shouldContinue = wasWorking || Boolean(first?.working);
-					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAt());
-					const canRotate = runtimeForLane(lane).caps.sessionTranscript && lane.ctx.tokens >= at && Boolean(lane.proc) && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0;
+					const rt = runtimeForLane(lane);
+					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAtFor(rt.id));
+					const canRotate = rt.caps.sessionTranscript && lane.ctx.tokens >= at && Boolean(lane.proc) && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0;
 					if (canRotate) {
 						log(`lane ${lane.name} compaction failed twice at ${lane.ctx.tokens} tokens (limit ${at}); rotating to a fresh session with handover`);
 						void rotateLaneSession(lane, COMPACTION_FAILED, shouldContinue).catch(e => log(`lane ${lane.name} rotation after repeated compaction failure failed: ${(e as Error).message}`));

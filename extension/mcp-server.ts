@@ -183,6 +183,7 @@ export function compactWireSchema(schema: unknown): unknown {
 			out[k] = props;
 			continue;
 		}
+		if (k === "$schema") continue;
 		if (k === "additionalProperties") {
 			if (v === false) continue;
 			if (isPlainObject(v) && Object.keys(v).length === 0) continue;

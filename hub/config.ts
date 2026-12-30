@@ -276,6 +276,7 @@ export function updateNotifyPush(values: Record<string, boolean>): void {
 const positive = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback);
 // Owner value 2026-10-20 (was 400K); the 구성 page shows this default when config.json leaves it unset.
 export const LANES_COMPACT_AT = 400_000;
+export const AGY_LANE_ROTATE_TOKENS = 250_000;
 // Antigravity (`agy`) uses a 5-min prompt cache and rotate-only context management: keep its default ceiling at 150K and
 // rotate idle keepalive sessions at >= 80K (0 LLM tokens via disk handover) so the next turn avoids a cold uncached bust.
 export const AGY_ROTATE_TOKENS = 150_000;
@@ -284,6 +285,11 @@ export const rotateTokensFor = (runtimeId: string): number => {
 	const configured = cfg.orchestrator?.rotate_tokens;
 	if (runtimeId === "agy") return configured !== undefined && configured !== DEFAULTS.rotate_tokens ? configured : AGY_ROTATE_TOKENS;
 	return configured ?? DEFAULTS.rotate_tokens;
+};
+export const lanesCompactAtFor = (runtimeId: string): number => {
+	const configured = positive(cfg.lanes?.compact_at, 0);
+	if (runtimeId === "agy") return configured > 0 && configured !== LANES_COMPACT_AT ? configured : AGY_LANE_ROTATE_TOKENS;
+	return configured > 0 ? configured : LANES_COMPACT_AT;
 };
 // Defaults of the config.json keys the 구성 view shows and edits: the module that reads each key and the view (hub/harness.ts)
 // take them from here, so the screen never shows a value the gateway does not use (owner 2026-10-21: per-install values).

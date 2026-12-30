@@ -2,11 +2,12 @@ import { expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cfg } from "../config.ts";
+import { cachedAgyModels } from "../agy-usage.ts";
+import { cfg, DATA_DIR } from "../config.ts";
 import * as providers from "../providers.ts";
 import { workerRoutesOf } from "../worker-routes.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
-import { AGY_ORCHESTRATOR_ASYNC, installPlugin, WORKER_AGENT } from "./agy-launch.ts";
+import { AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, installPlugin, WORKER_AGENT, WORKER_AGENT_MD } from "./agy-launch.ts";
 import { agySubagentModelLabel, agyWorkerRoutePlan } from "./agy-routes.ts";
 import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, pollSubagentTranscript, readDeltaLines, scanParentTranscript, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { BG_TASK_RE } from "./agy-updates.ts";
@@ -907,5 +908,78 @@ test("readDeltaLines never resets on >128KB normal growth and preserves pollSuba
 		expect(pState.live?.has(convId)).toBe(false);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("subagentCtxWarnReason denies at most once across concurrent parallel tool calls at 260K+", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-sub-race-data-"));
+	const geminiDir = mkdtempSync(join(tmpdir(), "agy-sub-race-gem-"));
+	try {
+		const txDir = join(geminiDir, "antigravity-cli", "brain", "sub-race", ".system_generated", "logs");
+		mkdirSync(txDir, { recursive: true });
+		writeFileSync(join(txDir, "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", input_tokens: 15_000, cache_read_tokens: 250_000 })}\n`);
+		const t0 = 1_700_000_000_000;
+		const results = await Promise.all(
+			Array.from({ length: 6 }, (_, i) =>
+				agyDenyReason({ name: "edit_file", args: { Path: join(data, `f${i}.ts`) } }, data, data, "", true, t0, { conversationId: "sub-race", geminiDir }),
+			),
+		);
+		const denied = results.filter((r): r is string => typeof r === "string");
+		expect(denied).toHaveLength(1);
+		expect(denied[0]).toContain("265K");
+	} finally {
+		rmSync(data, { recursive: true, force: true });
+		rmSync(geminiDir, { recursive: true, force: true });
+	}
+});
+
+test("WORKER_AGENT_MD enforces batching, AGY_TOOL_HYGIENE states hook-blocked shell search, and agyWorkerRoutePlan falls back to disk cache with Pareto tiers", () => {
+	expect(WORKER_AGENT_MD).toContain("batch independent");
+	expect(WORKER_AGENT_MD).toContain("Edits");
+	expect(WORKER_AGENT_MD).toContain("&&");
+	expect(WORKER_AGENT_MD).toContain("never re-read unchanged file ranges already in context");
+	expect(AGY_TOOL_HYGIENE).toContain("hook-blocked");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("delegate BEFORE reading full files");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("hook-blocked");
+
+	const cacheDir = join(DATA_DIR, "cache");
+	const cacheFile = join(cacheDir, "agy-models.json");
+	const prevCache = (() => {
+		try {
+			return readFileSync(cacheFile, "utf8");
+		} catch {
+			return undefined;
+		}
+	})();
+	const savedModels = cfg.models;
+	const heldSpy = spyOn(providers, "heldModels").mockReturnValue(undefined);
+	try {
+		mkdirSync(cacheDir, { recursive: true });
+		const catalog = [
+			{ selector: "agy/gemini-4-neon", name: "Gemini Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+			{ selector: "agy/gemini-helium", name: "Gemini Helium", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+		];
+		writeFileSync(cacheFile, `${JSON.stringify(catalog)}\n`);
+		expect(cachedAgyModels(cacheFile)).toEqual(catalog);
+		cfg.models = { ...savedModels, workers: { model: "agy/gemini-4-neon", thinking: "high" } };
+		const autoPlan = agyWorkerRoutePlan("orchestrator", { model: "agy/gemini-4-neon:high", env: {} });
+		expect(autoPlan?.standard).toBe("Gemini Neon (High)");
+		expect(autoPlan?.hard).toBe("Gemini Neon (High)");
+		expect(autoPlan?.light).toBeDefined();
+		expect(autoPlan?.light).not.toBe(autoPlan?.standard);
+		expect(autoPlan?.line).toContain("standard/hard (coding/debug/review)");
+		expect(autoPlan?.line).toContain("Route read-only lookup/research/verification to light");
+
+		cfg.models = { ...savedModels, workers: { model: "agy/gemini-4-neon", thinking: "medium" } };
+		const threeTier = agyWorkerRoutePlan("orchestrator", { model: "agy/gemini-4-neon:high", env: {} });
+		expect(threeTier?.standard).toBe("Gemini Neon (Medium)");
+		expect(threeTier?.hard).toBe("Gemini Neon (High)");
+		expect(threeTier?.line).toContain("standard (scoped implementation/tests)");
+		expect(threeTier?.line).toContain("hard (complex debug/cross-module/review)");
+	} finally {
+		heldSpy.mockRestore();
+		cfg.models = savedModels;
+		if (prevCache === undefined) rmSync(cacheFile, { force: true });
+		else writeFileSync(cacheFile, prevCache);
 	}
 });

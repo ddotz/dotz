@@ -37,7 +37,7 @@ const TASK_POLL_WINDOW_MS = 60_000;
 const TASK_POLL_TTL_MS = 5 * 60_000;
 const TASK_POLL_FILE = "agy-task-poll.json";
 const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
-const SUBAGENT_CTX_WARN_FILE = "agy-subagent-ctx-warn.json";
+const SUBAGENT_CTX_WARN_DIR = "agy-subagent-ctx-warn";
 const SUBAGENT_CTX_TAIL_BYTES = 32_768;
 const PARALLEL_SUBAGENT_MAX = 2;
 const PARALLEL_SUBAGENT_DENY =
@@ -434,6 +434,66 @@ function subagentTranscriptPath(conversationId: string, dataDir: string, lane?: 
 	return join(process.env.AGY_GEMINI_DIR || join(homedir(), ".gemini"), rel);
 }
 
+function pruneWarnLocks(dir: string, now: number): void {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	if (names.length <= 16) return;
+	for (const name of names) {
+		if (!name.endsWith(".lock")) continue;
+		const full = join(dir, name);
+		try {
+			const raw = readFileSync(full, "utf8").trim();
+			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
+			if (Number.isFinite(ts) && now - ts >= SUBAGENT_CTX_WARN_TTL_MS) unlinkSync(full);
+		} catch {
+			continue;
+		}
+	}
+}
+
+function claimSubagentCtxWarn(dataDir: string, conversationId: string, now: number): boolean {
+	const dir = join(dataDir, "state", SUBAGENT_CTX_WARN_DIR);
+	const safe = conversationId.replace(/[^A-Za-z0-9_.-]/g, "_");
+	const file = join(dir, `${safe}.lock`);
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch {
+		return true;
+	}
+	try {
+		const fd = openSync(file, "wx");
+		try {
+			writeSync(fd, String(now));
+		} finally {
+			closeSync(fd);
+		}
+		pruneWarnLocks(dir, now);
+		return true;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
+	}
+	let prev = Number.NaN;
+	try {
+		const raw = readFileSync(file, "utf8").trim();
+		prev = raw ? Number(raw) : now;
+	} catch {
+		return false;
+	}
+	if (Number.isFinite(prev) && now - prev < SUBAGENT_CTX_WARN_TTL_MS) return false;
+	try {
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, String(now));
+		renameSync(tmp, file);
+	} catch {
+		return false;
+	}
+	return true;
+}
+
 function subagentCtxWarnReason(
 	conversationId: string | undefined,
 	dataDir: string,
@@ -450,24 +510,7 @@ function subagentCtxWarnReason(
 	const ctxTokens = latestSubagentContextTokens(tail.lines);
 	if (ctxTokens === undefined || ctxTokens < ctxWarnLimit) return undefined;
 	if (ctxTokens >= ctxHardLimit) return subagentCtxHardDeny(Math.round(ctxTokens / 1000), Math.round(ctxHardLimit / 1000));
-	const stateFile = join(dataDir, "state", SUBAGENT_CTX_WARN_FILE);
-	let seen: Record<string, number> = {};
-	try {
-		const raw = JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, unknown>;
-		if (raw && typeof raw === "object") {
-			for (const [k, v] of Object.entries(raw)) {
-				if (typeof v === "number" && now - v < SUBAGENT_CTX_WARN_TTL_MS) seen[k] = v;
-			}
-		}
-	} catch {}
-	if (typeof seen[conversationId] === "number") return undefined;
-	seen[conversationId] = now;
-	try {
-		mkdirSync(dirname(stateFile), { recursive: true });
-		const tmp = `${stateFile}.${process.pid}.tmp`;
-		writeFileSync(tmp, JSON.stringify(seen));
-		renameSync(tmp, stateFile);
-	} catch {}
+	if (!claimSubagentCtxWarn(dataDir, conversationId, now)) return undefined;
 	return subagentCtxWarnDeny(Math.round(ctxTokens / 1000), Math.round(ctxWarnLimit / 1000));
 }
 

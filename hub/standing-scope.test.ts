@@ -156,6 +156,13 @@ test("setupsSummary and renderSetups truncate long purposes and standings at 120
 		expect(rendered).toContain(`${"P".repeat(120)}…`);
 		expect(rendered).toContain(`${"S".repeat(120)}…`);
 		expect(rendered).not.toContain("STANDING-TAIL-CUT");
+		expect(single).not.toContain("logins: none");
+		expect(single).not.toContain("monitors: 0");
+		expect(rendered).not.toContain("logins: none");
+		expect(rendered).not.toContain("monitors: 0");
+		const withMeta = renderSetups(JSON.stringify([{ name: "메타", channel: CH, purpose: "p", logins: ["site-a"], monitors: ["m1", "m2"] }]));
+		expect(withMeta).toContain("logins: site-a");
+		expect(withMeta).toContain("monitors: 2");
 
 		for (let i = 0; i < 25; i++) {
 			const id = `150000000000799${String(i).padStart(4, "0")}`;
