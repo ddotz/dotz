@@ -15,6 +15,7 @@ import { type FixRow, type SessionUse, sharesOf, type UseShare } from "./usage-s
 import { expensiveMatch, loadGuardConfig } from "./lanegates.ts";
 import { addBigContext, addErrorTurn, addToolCalls, addTurn, addWake, collectSessions, eachSessionEvent, newStreaks, OMO_WAKE, projectLabel as labelOf, type Runtime, sessionIdOf, type Src } from "./session-sources.ts";
 import { agyAuditFindings, analyzeAgyEfficiency, formatAgyEfficiencySection } from "./token-audit-agy.ts";
+import { analyzeRuntimeTools, formatRuntimeToolsSection, runtimeToolFindings } from "./token-audit-tools.ts";
 
 // OmO (senpi) trims the context of every request once the last usage reaches 50% of the window; the trim is not saved, so
 // requests alternate full/trimmed and the trimmed prefix misses the cache (measured on the earlier secretary, 2026-10-08).
@@ -617,9 +618,11 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 			return [];
 		}
 	});
-	const agyEff = analyzeAgyEfficiency(results.map(r => r.src), since);
+	const srcs = results.map(r => r.src);
+	const agyEff = analyzeAgyEfficiency(srcs, since);
+	const runtimeTools = analyzeRuntimeTools(srcs, since);
 	const asked = askedBy(results);
-	const findings: Finding[] = [...findingsOf(results, exhaust, asked), ...agyAuditFindings(agyEff)];
+	const findings: Finding[] = [...findingsOf(results, exhaust, asked), ...agyAuditFindings(agyEff), ...runtimeToolFindings(runtimeTools)];
 	const ownerUse = ownerUseOf(results, asked);
 	const byRt = (r: Runtime) => results.filter(s => s.src.runtime === r).length;
 	const total = results.reduce((a, s) => a + s.tokens, 0);
@@ -661,6 +664,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 		`7일 중앙값: ${usual ? `${M(usual.tokens)} tok / ${usd(usual.cost)} (${usual.days}일)` : "기록 없음"}`,
 		...(bigSubs.length ? [`서브에이전트 >${K(BIG_CTX)} (압축 0회): ${bigSubs.length}개, 초과 턴 ${M(bigSubTokens)} tok (전체의 ${total ? Math.round((bigSubTokens / total) * 100) : 0}%)`] : []),
 		...formatAgyEfficiencySection(agyEff),
+		...formatRuntimeToolsSection(runtimeTools),
 		"",
 		...(ownerUse.sessions ? [msg().doctor.ownerExpensive(ownerUse.sessions, usd(ownerUse.cost)), ""] : []),
 		"모든 항목은 보고만 해요. 자동 적용은 없어요. \"제안\"은 성능 트레이드오프가 없는 것만, 트레이드오프가 있는 후보는 \"보류\"로 따로 표시해요.",

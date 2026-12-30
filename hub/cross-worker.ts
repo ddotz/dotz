@@ -50,10 +50,10 @@ export class CrossWorkerConflictError extends Error {
 }
 
 export const CROSS_WORKER_SYSTEM_NOTE =
-	"You are a focused cross-runtime worker executing a single delegated task. Complete the task directly and return a conclusion-first, concise summary (under 3KB) with exact file paths and verification evidence.";
+	"You are a focused cross-runtime worker executing a single delegated task. Batch independent reads/checks in parallel, never re-read unchanged file ranges already in context, chain shell commands with && (avoid piping test/build/push through | head/| tail), keep tool output bounded, and return a conclusion-first, concise summary (under 3KB) with exact file paths and verification evidence.";
 
 export const CROSS_WORKER_READONLY_NOTE =
-	"You are a focused read-only cross-runtime worker. Do NOT modify, create, or delete any files or run mutating commands. Inspect directly and return a conclusion-first, concise summary (under 3KB) with exact file paths and evidence.";
+	"You are a focused read-only cross-runtime worker. Do NOT modify, create, or delete any files or run mutating commands. Batch independent reads/searches in parallel, never re-read unchanged file ranges already in context, keep tool output bounded, and return a conclusion-first, concise summary (under 3KB) with exact file paths and evidence.";
 
 export const CROSS_WORKER_NON_CODING_NOTE =
 	"Non-coding discipline: verify primary sources over snippets, surface hidden caveats and uncollected sources with reasons, run a short bun/python script instead of mental arithmetic for multi-number/date/rule math, separate verified facts from estimates, self-critique gaps, and stop before irreversible external actions.";

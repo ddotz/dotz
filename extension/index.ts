@@ -42,6 +42,8 @@ import { installBgGuard } from "./bg-guard.ts";
 import { shortCache } from "./short-cache.ts";
 import { installSubagentBrief } from "./subagent-brief.ts";
 import { jsonZod, params } from "./schema.ts";
+import { formatChannelsList, formatConvHistory, formatConvList, formatLanesList, formatSchedulesList, formatWatchesList, validateConvParams, validateLaneParams } from "./tool-format.ts";
+import { wrapDotzTool } from "./tool-normalize.ts";
 import { secretIn } from "./peer-secrets.ts";
 import { recallTool } from "./recall-tool.ts";
 import { scheduleAddRefusal } from "./schedule-tool.ts";
@@ -397,14 +399,15 @@ function orchestratorTools(pi: any, withCompact = true): void {
 		parameters: z.object({ action: z.enum(["list", "read", "send"]), key: z.string().optional(), text: z.string().optional(), limit: z.number().min(1).max(40).optional(), back: z.boolean().optional(), quiet: z.boolean().optional() }),
 		async execute(_id: string, p: any) {
 			const from = process.env.DOTZ_CONV ?? "main";
-			if (p.action === "list") return okOut(clipJson(await call("/api/conv-sessions")));
-			if (p.action !== "read" && p.action !== "send") return errOut(`Invalid action: ${String(p.action)}`);
-			if (!p.key) return errOut("key required (from list)");
-			const enc = encodeURIComponent(p.key);
+			if (p.action === "list") return okOut(formatConvList(await call("/api/conv-sessions")));
+			const bad = validateConvParams(p);
+			if (bad) return errOut(bad);
+			const enc = encodeURIComponent(String(p.key).trim());
 			const out = p.action === "read"
 				? await call(`/api/conv-sessions/${enc}/history?limit=${p.limit ?? 20}`).catch(e => ({ error: e.message }))
 				: await call(`/api/conv-sessions/${enc}/send`, { method: "POST", body: JSON.stringify({ text: p.text, from, back: p.back, quiet: p.quiet }) }).catch(e => ({ error: e.message }));
-			return out && typeof out === "object" && "error" in out ? errOut(clipJson(out)) : okOut(clipJson(out));
+			if (out && typeof out === "object" && "error" in out) return errOut(clipJson(out));
+			return okOut(p.action === "read" ? formatConvHistory(out) : clipJson(out));
 		},
 	});
 	pi.registerTool({
@@ -461,7 +464,7 @@ function orchestratorTools(pi: any, withCompact = true): void {
 			if (p.action === "create") return okOut(clipJson(await call("/api/channels/create", { method: "POST", body: JSON.stringify({ name: p.name }) })));
 			if (p.action === "thread") return okOut(clipJson(await call("/api/channels/thread", { method: "POST", body: JSON.stringify({ channel: p.channel, name: p.name, kind: p.kind, text: p.text }) })));
 			if (p.action === "thread_status") return okOut(clipJson(await call("/api/channels/thread_status", { method: "POST", body: JSON.stringify({ thread: p.channel, status: p.status }) })));
-			if (p.action === "list") return okOut(clipJson(await call("/api/channels")));
+			if (p.action === "list") return okOut(formatChannelsList(await call("/api/channels")));
 			if (p.action === "delete") return ch ? okOut(clipJson(await call(`/api/projects/${encodeURIComponent(`ch:${ch}`)}`, { method: "DELETE", body: JSON.stringify({ archive: p.archive }) }))) : errOut("channel required");
 			if (p.action === "clear") return ch ? okOut(clipJson(await call(`/api/channels/${encodeURIComponent(ch)}`, { method: "DELETE" }))) : errOut("channel required");
 			return errOut(`Invalid action: ${String(p.action)}`);
@@ -512,15 +515,13 @@ function orchestratorTools(pi: any, withCompact = true): void {
 		async execute(_id: string, p: any) {
 			const held = laneHeld(p.action) ?? restartHeld(p.action, DATA);
 			if (held) return errOut(held);
+			if (p.action === "list") return okOut(formatLanesList(await call("/api/lanes")));
+			const bad = validateLaneParams(p);
+			if (bad) return errOut(bad);
 			if (p.action === "launch") {
-				if (!String(p.title ?? "").trim()) return errOut("title required: use 2-4 plain words of the work in the owner's language (e.g. 디스코드 설정)");
 				return okOut(clipJson(await call("/api/lanes", { method: "POST", body: JSON.stringify({ why: p.why, hours: p.hours, owner_asked_for_lane: p.owner_asked_for_lane, session: process.env.DOTZ_CONV ?? "main", name: p.name, title: p.title, kind: p.kind, home: p.home, cwd: p.cwd, brief: p.brief, model: p.model, runtime: p.runtime, owner_message: p.owner_message, worker_model: p.worker_model, worker_runtime: p.worker_runtime, est: p.est, force: p.force, owner_asked_for_fable: p.owner_asked_for_fable, computer: p.computer, mode: p.mode, relay: p.relay }) })));
 			}
-			if (p.action === "list") return okOut(clipJson(await call("/api/lanes")));
-			if (!["send", "handover", "verify", "mode", "stop"].includes(p.action)) return errOut(`Invalid action: ${String(p.action)}`);
-			const name = String(p.name ?? "").trim();
-			if (!name) return errOut("name required");
-			const enc = encodeURIComponent(name);
+			const enc = encodeURIComponent(String(p.name).trim());
 			const out =
 				p.action === "send" ? await call(`/api/lanes/${enc}/send`, { method: "POST", body: JSON.stringify({ text: p.text, session: process.env.DOTZ_CONV ?? "main" }) })
 				: p.action === "handover" ? await call(`/api/lanes/${enc}/handover`, { method: "POST", body: JSON.stringify({ text: p.text }) })
@@ -542,7 +543,7 @@ function orchestratorTools(pi: any, withCompact = true): void {
 		parameters: z.object({ action: z.enum(["add", "list", "remove", "approve"]), timeout_seconds: z.number().optional(), retry: z.record(z.string(), z.array(z.number())).optional(), approval_minutes: z.number().optional(), once: z.boolean().optional(), name: z.string().optional(), label: z.string().optional(), command: z.string().optional(), script: z.string().optional(), every_minutes: z.number().optional(), on: z.enum(["change", "match", "fail"]).optional(), pattern: z.string().optional(), to: z.string().optional(), cwd: z.string().optional(), session_url: z.string().optional(), expect: z.string().optional(), refresh_hours: z.number().optional(), host: z.string().optional(), profile: z.string().optional(), app: z.string().optional(), project: z.string().optional(), internal: z.boolean().optional() }),
 		async execute(_id: string, p: any) {
 			if (p.action === "add") return okOut(clipJson(await call("/api/watches", { method: "POST", body: JSON.stringify({ ...p, session: process.env.DOTZ_CONV ?? "main" }) }), 3000));
-			if (p.action === "list") return okOut(clipJson(await call("/api/watches"), 3000));
+			if (p.action === "list") return okOut(formatWatchesList(await call("/api/watches")));
 			if (p.action !== "approve" && p.action !== "remove") return errOut(`Invalid action: ${String(p.action)}`);
 			const name = String(p.name ?? "").trim();
 			if (!name) return errOut("name required");
@@ -560,7 +561,7 @@ function orchestratorTools(pi: any, withCompact = true): void {
 			const refusal = scheduleAddRefusal(p);
 			if (refusal) return errOut(refusal);
 			if (p.action === "add") return okOut(clipJson(await call("/api/schedules", { method: "POST", body: JSON.stringify({ ...p, session: process.env.DOTZ_CONV ?? "main" }) }), 3000));
-			if (p.action === "list") return okOut(clipJson(await call("/api/schedules"), 3000));
+			if (p.action === "list") return okOut(formatSchedulesList(await call("/api/schedules")));
 			if (p.action !== "edit" && p.action !== "remove") return errOut(`Invalid action: ${String(p.action)}`);
 			const rawId = String(p.id ?? "").trim();
 			if (!rawId) return errOut("id required");
@@ -731,9 +732,9 @@ export { isMain };
 // OmO (senpi) gives extensions no zod and takes plain JSON Schema tool parameters: the same tool definitions are built
 // with the JSON Schema builder there (schema.ts).
 function compatHost(pi: any): any {
-	if (pi.zod) return pi;
 	const register = pi.registerTool.bind(pi);
-	return Object.assign(Object.create(pi), { zod: jsonZod, registerTool: (tool: any) => register({ ...tool, parameters: params(tool.parameters) }) });
+	if (pi.zod) return Object.assign(Object.create(pi), { registerTool: (tool: any) => register(wrapDotzTool(tool)) });
+	return Object.assign(Object.create(pi), { zod: jsonZod, registerTool: (tool: any) => register(wrapDotzTool({ ...tool, parameters: params(tool.parameters) })) });
 }
 
 /** The dotz tools of an orchestrator, conversation or lane session (by DOTZ_LANE / DOTZ_ORCHESTRATOR) for a host that runs no extension: the MCP server (mcp-server.ts) registers the same definitions; their session hooks never fire there. */

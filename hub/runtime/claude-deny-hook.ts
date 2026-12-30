@@ -8,15 +8,25 @@
 // through) blocks the call; a crash that exits with another code is turned into a block by the hook command in
 // claude.ts. A single bad regex in RULES.md is skipped like the omp extension skips it.
 // Pure fs + featuredirs.ts, so each Bash call starts a light bun process.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { blockedByFeatures } from "../featuredirs.ts";
 import { codeLockReason, isOutboundZeleMutation, netSessionBlock } from "../codeguard.ts";
 import { projectWriteBlock } from "../project-write-guard.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
-import { prepareCommitIdentity, publicPostDeny, systemDeny } from "../systemdeny.ts";
-import { loadDenyPlugins, pluginDeny } from "../plugins.ts";
+
+const localRequire = createRequire(import.meta.url);
+const PLUGIN_FILE_RE = /\.(ts|js)$/;
+const IGNORED_PLUGIN_RE = /\.(test|d)\.(ts|js)$/;
+
+function hasPluginFiles(dataDir: string): boolean {
+	try {
+		return readdirSync(join(dataDir, "custom", "plugins")).some(f => PLUGIN_FILE_RE.test(f) && !IGNORED_PLUGIN_RE.test(f) && !f.startsWith("."));
+	} catch (e) {
+		return Boolean(e) && false;
+	}
+}
 
 export const BLOCK_EXIT_CODE = 2;
 // Claude Code is told to wait 10 s (claude.ts writeSettings); the hook gives up and blocks before that.
@@ -46,7 +56,8 @@ function isClaudeSubagent(input?: Pick<ClaudeHookInput, "agent_id" | "agent_type
 	return Boolean(env.CLAUDE_AGENT_ID?.trim() || env.CLAUDE_SUBAGENT === "1" || env.DOTZ_SUBAGENT === "1");
 }
 
-export function denyReason(command: string, dataDir: string, cwd = process.cwd(), isSubagent = false): string | undefined {
+function fastBashDeny(command: string, dataDir: string, cwd: string, isSubagent: boolean): string | undefined {
+	const { publicPostDeny, systemDeny } = localRequire("../systemdeny.ts") as typeof import("../systemdeny.ts");
 	const system = systemDeny(command);
 	if (system) return `Blocked by dotz: ${system}.`;
 	if ((process.env.DOTZ_CROSS_WORKER || isSubagent) && isOutboundZeleMutation(command)) {
@@ -56,8 +67,10 @@ export function denyReason(command: string, dataDir: string, cwd = process.cwd()
 	if (projWrite) return projWrite;
 	const post = publicPostDeny(command, dataDir, cwd);
 	if (post) return `Blocked by dotz: ${post}.`;
-	const plugin = pluginDeny(command, dataDir);
-	if (plugin) return plugin;
+	return undefined;
+}
+
+function tailBashDeny(command: string, dataDir: string, cwd: string): string | undefined {
 	const rules = join(dataDir, "RULES.md");
 	if (existsSync(rules)) {
 		const section = readFileSync(rules, "utf8").split(/^## Blocked commands\s*$/m)[1]?.split(/^## /m)[0] ?? "";
@@ -69,10 +82,21 @@ export function denyReason(command: string, dataDir: string, cwd = process.cwd()
 			}
 		}
 	}
+	const { blockedByFeatures } = localRequire("../featuredirs.ts") as typeof import("../featuredirs.ts");
 	const feature = blockedByFeatures(dataDir, command);
 	if (feature) return `Blocked by the owner's feature (${join(dataDir, "features", feature.id, "feature.md")}): ${feature.reason}. Do not work around it; report it if the task needs it.`;
+	const { prepareCommitIdentity } = localRequire("../systemdeny.ts") as typeof import("../systemdeny.ts");
 	const prepared = prepareCommitIdentity(command, dataDir, cwd);
 	return prepared && `Blocked by dotz: ${prepared}`;
+}
+
+export function denyReason(command: string, dataDir: string, cwd = process.cwd(), isSubagent = false): string | undefined {
+	const fast = fastBashDeny(command, dataDir, cwd, isSubagent);
+	if (fast) return fast;
+	const { pluginDeny } = localRequire("../plugins.ts") as typeof import("../plugins.ts");
+	const plugin = pluginDeny(command, dataDir);
+	if (plugin) return plugin;
+	return tailBashDeny(command, dataDir, cwd);
 }
 
 if (import.meta.main) {
@@ -93,8 +117,15 @@ if (import.meta.main) {
 				reason = projectWriteBlock({ tool: input.tool_name, input: input.tool_input, cwd: input.cwd ?? process.cwd(), dataDir });
 			}
 			if (command && !reason) {
-				await loadDenyPlugins(dataDir);
-				reason = denyReason(command, dataDir, input.cwd, isClaudeSubagent(input));
+				const cwd = input.cwd ?? process.cwd();
+				const isSub = isClaudeSubagent(input);
+				reason = fastBashDeny(command, dataDir, cwd, isSub);
+				if (!reason && hasPluginFiles(dataDir)) {
+					const { loadDenyPlugins, pluginDeny } = await import("../plugins.ts");
+					await loadDenyPlugins(dataDir);
+					reason = pluginDeny(command, dataDir);
+				}
+				if (!reason) reason = tailBashDeny(command, dataDir, cwd);
 			}
 		}
 	} catch (e) {
