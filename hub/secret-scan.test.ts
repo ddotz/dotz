@@ -124,3 +124,40 @@ test("outbound out() masks leaked secrets before emitting externally", async () 
 	expect(last?.text).not.toContain(FAKE_SK_LIVE);
 	expect(DATA_DIR).toBeTruthy();
 });
+
+test("secretIn and maskSecrets catch zero-width, newline, Base64, Hex, and URL-encoded variants of high-entropy secrets", () => {
+	const high = "Kj8#mP2+vQ9/xR4=nL7";
+	writeFileSync(join(dir, "secrets", "high-tok"), `${high}\n`);
+
+	const withZeroWidth = `${high.slice(0, 5)}\u200B${high.slice(5, 11)}\uFEFF${high.slice(11)}`;
+	const withNewline = `${high.slice(0, 6)}\r\n${high.slice(6, 13)}\n${high.slice(13)}`;
+	const b64Padded = Buffer.from(high, "utf8").toString("base64");
+	const b64Unpadded = b64Padded.replace(/=+$/, "");
+	const hexLower = Buffer.from(high, "utf8").toString("hex");
+	const hexUpper = hexLower.toUpperCase();
+	const urlUpper = encodeURIComponent(high);
+	const urlLower = urlUpper.replace(/%[0-9A-F]{2}/g, m => m.toLowerCase());
+
+	for (const sample of [withZeroWidth, withNewline, b64Padded, b64Unpadded, hexLower, hexUpper, urlUpper, urlLower]) {
+		expect(secretIn(`payload ${sample} end`, { dataDir: dir })).toContain("secret");
+		const masked = maskSecrets(`payload ${sample} end`, { dataDir: dir });
+		expect(masked.masked).toBe(true);
+		expect(masked.text).toBe("payload [REDACTED_SECRET] end");
+	}
+});
+
+test("encoded and obfuscated checks skip low-entropy values, reversed strings, and partial windows to avoid false positives", () => {
+	const low = "just-an-ordinary-setting";
+	const high = "Zx9Qv4Bn7Mk2Lp5Rt8Wy1";
+	writeFileSync(join(dir, "secrets", "low-val"), `${low}\n`);
+	writeFileSync(join(dir, "secrets", "high-val"), `${high}\n`);
+
+	const lowB64 = Buffer.from(low, "utf8").toString("base64");
+	const lowHex = Buffer.from(low, "utf8").toString("hex");
+	const lowSplit = `${low.slice(0, 8)}\n${low.slice(8)}`;
+	expect(secretIn(`text ${lowB64} ${lowHex} ${lowSplit}`, { dataDir: dir })).toBeUndefined();
+
+	const reversedHigh = [...high].reverse().join("");
+	const partialHigh = high.slice(0, 16);
+	expect(secretIn(`reversed=${reversedHigh} slice=${partialHigh}`, { dataDir: dir })).toBeUndefined();
+});

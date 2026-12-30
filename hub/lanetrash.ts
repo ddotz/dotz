@@ -17,7 +17,7 @@ import { newCtx } from "./context.ts";
 import { broadcast } from "./events.ts";
 import { type Lane, laneRunning, lanes } from "./lanes.ts";
 import { dropChannelNotices, dropLaneNotices } from "./notices.ts";
-import { git } from "./lanetree.ts";
+import { deleteBranchCas, git } from "./lanetree.ts";
 
 export const TRASH_DIR = join(DATA_DIR, "trash");
 export const TRASH_KEEP_MS = 7 * 86_400_000;
@@ -91,12 +91,13 @@ function dropWorktree(lane: Lane): Meta["worktree"] {
 	const status = git(w.path, "status", "--porcelain");
 	if (!status.ok) throw new LaneDeleteRefused(`worktree ${w.path} could not be checked: ${status.err}`);
 	if (status.out) throw new LaneDeleteRefused(`worktree ${w.path} has uncommitted changes; nothing was deleted`);
-	const unique = git(w.repo, "rev-list", "--count", `${w.base}..${w.branch}`);
-	const kept = !unique.ok || Number(unique.out) > 0;
+	const tip = git(w.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${w.branch}`);
+	const unique = tip.ok ? git(w.repo, "rev-list", "--count", `${w.base}..${tip.out}`) : { ok: false, out: "", err: tip.err };
+	const kept = !tip.ok || !unique.ok || Number(unique.out) > 0;
 	const rm = git(w.repo, "worktree", "remove", w.path);
 	if (!rm.ok) throw new LaneDeleteRefused(`git worktree remove ${w.path} failed: ${rm.err}`);
 	if (kept) return { ...w, branchKept: true, note: `branch ${w.branch} kept (${unique.ok ? `${unique.out} commit(s) not in ${w.base}` : `could not compare with ${w.base}`}); worktree folder removed` };
-	const del = git(w.repo, "branch", "-d", w.branch);
+	const del = deleteBranchCas(w.repo, w.branch, tip.out);
 	return { ...w, branchKept: !del.ok, note: del.ok ? `worktree and branch ${w.branch} removed (no commits outside ${w.base})` : `worktree removed; branch ${w.branch} kept: ${del.err}` };
 }
 

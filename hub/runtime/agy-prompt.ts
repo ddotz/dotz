@@ -9,10 +9,31 @@ type Json = Record<string, any>;
 const MAX_TOOL_RESULT_CHARS = 4000;
 const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const ALLOWED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME));
+const COMPRESSIBLE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const ATTACH_LINE = /^\[attachment\]\s+(?:.+?\s+)?(?:\(([^)\s]+)\)\s+)?(\/[^\r\n]+)$/;
 const MAX_PROMPT_IMAGES = 4;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_MAX_DIM = 1600;
+const IMAGE_COMPRESS_MIN_BYTES = 256 * 1024;
+const IMAGE_QUALITY = 82;
+
+export type PromptImageHandle = {
+	metadata(): Promise<{ width?: number; height?: number; format?: string }>;
+	resize(width: number, height: number, opts?: { fit?: "inside" }): PromptImageHandle;
+	webp(opts?: { quality?: number }): PromptImageHandle;
+	jpeg(opts?: { quality?: number }): PromptImageHandle;
+	bytes(): Promise<Uint8Array>;
+};
+
+export type PromptBlocksOpts = {
+	maxDim?: number;
+	minCompressBytes?: number;
+	quality?: number;
+	format?: "webp" | "jpeg";
+	openImage?: (path: string) => PromptImageHandle | undefined;
+};
 
 export const textOf = (content: unknown): string => {
 	if (!content || typeof content !== "object") return "";
@@ -51,28 +72,99 @@ export function toolRow(u: Json): ActivityRow {
 	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, own) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
 }
 
-export function promptBlocks(text: string, allowImages: boolean): Json[] {
-	const blocks: Json[] = [{ type: "text", text }];
-	if (!allowImages || !text.includes("[attachment]")) return blocks;
+function imageCandidates(text: string): { file: string; mimeType: string }[] {
+	const out: { file: string; mimeType: string }[] = [];
 	const seen = new Set<string>();
-	let total = 0;
 	for (const raw of text.split("\n")) {
-		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
 		const m = ATTACH_LINE.exec(raw.trim());
 		if (!m) continue;
 		const file = m[2]!.trim();
 		const hinted = m[1]?.toLowerCase();
 		const mimeType = hinted ? (ALLOWED_IMAGE_MIMES.has(hinted) ? hinted : undefined) : IMAGE_MIME[extname(file).toLowerCase()];
 		if (!mimeType || seen.has(file) || secretPath(file)) continue;
+		seen.add(file);
+		out.push({ file, mimeType });
+	}
+	return out;
+}
+
+function isSkippableFsError(e: unknown): boolean {
+	const code = (e as NodeJS.ErrnoException)?.code;
+	return code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "EISDIR" || code === "ENOTDIR";
+}
+
+function defaultOpenImage(path: string): PromptImageHandle | undefined {
+	const file = Bun.file(path) as unknown as { image?: () => PromptImageHandle };
+	return typeof file.image === "function" ? file.image() : undefined;
+}
+
+async function normalizeImage(file: string, mimeType: string, rawSize: number, opts: PromptBlocksOpts): Promise<{ bytes: Buffer; mimeType: string } | undefined> {
+	if (rawSize > MAX_RAW_IMAGE_BYTES) return undefined;
+	const maxDim = opts.maxDim ?? IMAGE_MAX_DIM;
+	const minCompressBytes = opts.minCompressBytes ?? IMAGE_COMPRESS_MIN_BYTES;
+	const quality = opts.quality ?? IMAGE_QUALITY;
+	const format = opts.format ?? "webp";
+	const openImage = opts.openImage ?? defaultOpenImage;
+
+	if (COMPRESSIBLE_IMAGE_MIMES.has(mimeType)) {
+		try {
+			const img = openImage(file);
+			if (img) {
+				const meta = await img.metadata();
+				const longEdge = Math.max(meta.width ?? 0, meta.height ?? 0);
+				const needsResize = longEdge > maxDim;
+				if (needsResize || rawSize > minCompressBytes) {
+					const pipeline = needsResize ? img.resize(maxDim, maxDim, { fit: "inside" }) : img;
+					const encoded = format === "jpeg" ? await pipeline.jpeg({ quality }).bytes() : await pipeline.webp({ quality }).bytes();
+					if (encoded.byteLength > 0 && encoded.byteLength < rawSize) {
+						return {
+							bytes: Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength),
+							mimeType: format === "jpeg" ? "image/jpeg" : "image/webp",
+						};
+					}
+				}
+			}
+		} catch (err) {
+			void err;
+		}
+	}
+	if (rawSize > MAX_IMAGE_BYTES) return undefined;
+	return { bytes: readFileSync(file), mimeType };
+}
+
+export function promptBlocks(text: string, allowImages: boolean): Json[] {
+	const blocks: Json[] = [{ type: "text", text }];
+	if (!allowImages || !text.includes("[attachment]")) return blocks;
+	let total = 0;
+	for (const { file, mimeType } of imageCandidates(text)) {
+		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
 		try {
 			const st = statSync(file);
 			if (!st.isFile() || !st.size || st.size > MAX_IMAGE_BYTES || total + st.size > MAX_TOTAL_IMAGE_BYTES) continue;
 			blocks.push({ type: "image", data: readFileSync(file).toString("base64"), mimeType });
-			seen.add(file);
 			total += st.size;
 		} catch (e) {
-			const code = (e as NodeJS.ErrnoException)?.code;
-			if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") throw e;
+			if (!isSkippableFsError(e)) throw e;
+		}
+	}
+	return blocks;
+}
+
+export async function promptBlocksAsync(text: string, allowImages: boolean, opts: PromptBlocksOpts = {}): Promise<Json[]> {
+	const blocks: Json[] = [{ type: "text", text }];
+	if (!allowImages || !text.includes("[attachment]")) return blocks;
+	let total = 0;
+	for (const { file, mimeType } of imageCandidates(text)) {
+		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
+		try {
+			const st = statSync(file);
+			if (!st.isFile() || !st.size) continue;
+			const normalized = await normalizeImage(file, mimeType, st.size, opts);
+			if (!normalized || !normalized.bytes.length || normalized.bytes.length > MAX_IMAGE_BYTES || total + normalized.bytes.length > MAX_TOTAL_IMAGE_BYTES) continue;
+			blocks.push({ type: "image", data: normalized.bytes.toString("base64"), mimeType: normalized.mimeType });
+			total += normalized.bytes.length;
+		} catch (e) {
+			if (!isSkippableFsError(e)) throw e;
 		}
 	}
 	return blocks;

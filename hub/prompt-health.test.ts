@@ -8,7 +8,7 @@ import { evidenceLines, type Finding } from "./doctor-types.ts";
 import { ENFORCED_RULES } from "./enforced-rules.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
 import { msg } from "./i18n.ts";
-import { BOUNDARIES_MAX_CHARS, editLines, enforcedFindings, promptGrowth, promptHealth, readState, ruleCard, RULES_MAX_CHARS } from "./prompt-health.ts";
+import { BOUNDARIES_MAX_CHARS, editLines, enforcedFindings, OBSERVATIONS_MAX_CHARS, promptGrowth, promptHealth, readState, ruleCard, RULES_MAX_CHARS } from "./prompt-health.ts";
 
 const root = mkdtempSync(join(tmpdir(), "prompt-health-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -208,6 +208,21 @@ test("a prompt file over its cap is reported once per file", () => {
 	setRules("r".repeat(RULES_MAX_CHARS));
 	writeFileSync(join(dir, "memory", "boundaries.md"), "b".repeat(BOUNDARIES_MAX_CHARS));
 	expect(keys(run(1)).filter(k => k.startsWith("prompt:cap:"))).toEqual([]);
+});
+
+test("observations.md over OBSERVATIONS_MAX_CHARS raises a cap finding and clears at the limit", () => {
+	mkdirSync(join(dir, "memory"), { recursive: true });
+	const obsPath = join(dir, "memory", "observations.md");
+	writeFileSync(obsPath, "o".repeat(OBSERVATIONS_MAX_CHARS + 17));
+	const found = run(0);
+	const hit = found.find(f => f.key === "prompt:cap:memory/observations.md");
+	expect(hit).toBeDefined();
+	expect(hit?.area).toBe("prompt");
+	expect(hit?.ask).toBe(true);
+	expect(hit?.level).toBe(17);
+	expect(hit?.evidence.join("\n")).toContain(String(OBSERVATIONS_MAX_CHARS));
+	writeFileSync(obsPath, "o".repeat(OBSERVATIONS_MAX_CHARS));
+	expect(keys(run(1)).filter(k => k === "prompt:cap:memory/observations.md")).toEqual([]);
 });
 
 test("every shipped feature setup line fits within INLINE_MAX and prompt-health flags none", () => {

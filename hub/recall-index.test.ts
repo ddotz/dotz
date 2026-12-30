@@ -266,6 +266,62 @@ describe("structured memory and runtime roots", () => {
 		expect(find("oxygen")).toHaveLength(0);
 	});
 
+	test("indexes all top-level memory/*.md files while excluding days/, hidden and temp files, keeping owner.md keys and incremental sync", () => {
+		const memDir = join(dataDir, "memory");
+		const daysDir = join(memDir, "days");
+		mkdirSync(daysDir, { recursive: true });
+
+		const ownerFile = join(memDir, "owner.md");
+		const obsFile = join(memDir, "observations.md");
+		const bndFile = join(memDir, "boundaries.md");
+		const topicFile = join(memDir, "topic.md");
+		const dayFile = join(daysDir, "2026-12-01.md");
+
+		writeFileSync(ownerFile, "# Owner\n\n## Core\n- Prefers concise answers for quartz project\n");
+		const longObsPrefix = `${"- filler observation entry ".repeat(140)}\n`;
+		writeFileSync(obsFile, `# Observations\n${longObsPrefix}- [2026-12-01] Noticed topaz deployment cadence\n`);
+		writeFileSync(bndFile, "# Boundaries\n- Never auto-send sapphire billing emails\n");
+		writeFileSync(topicFile, "# Topic\n\n## Notes\n- Keeps emerald archive notes here\n");
+		writeFileSync(dayFile, "# 2026-12-01\n\n## Done\n- dayfileonly token\n");
+		writeFileSync(join(memDir, ".hidden.md"), "# Hidden\n- stealthword\n");
+		writeFileSync(join(memDir, "~draft.md"), "# Draft\n- tildeword\n");
+		writeFileSync(join(memDir, "scratch.tmp.md"), "# Temp\n- tempmdword\n");
+		writeFileSync(join(memDir, "notes.md.tmp"), "# Temp2\n- rawtmpword\n");
+
+		const r1 = ingest(db, { roots: [], dataDir });
+		expect(r1.docs).toBeGreaterThanOrEqual(4);
+
+		const ownerDoc = db.query<{ entry: string; project: string; kind: string }, [string]>("SELECT entry, project, kind FROM docs WHERE file = ?").get(ownerFile);
+		expect(ownerDoc).toEqual({ entry: "owner#0", project: "owner", kind: "memory" });
+
+		expect(find("quartz")[0]?.project).toBe("owner");
+		expect(find("topaz")[0]).toMatchObject({ kind: "memory", project: "observations" });
+		expect(find("sapphire")[0]).toMatchObject({ kind: "memory", project: "boundaries" });
+		expect(find("emerald")[0]).toMatchObject({ kind: "memory", project: "topic" });
+
+		expect(find("dayfileonly")).toHaveLength(0);
+		expect(find("stealthword")).toHaveLength(0);
+		expect(find("tildeword")).toHaveLength(0);
+		expect(find("tempmdword")).toHaveLength(0);
+		expect(find("rawtmpword")).toHaveLength(0);
+
+		expect(ingest(db, { roots: [], dataDir }).docs).toBe(0);
+
+		writeFileSync(obsFile, "# Observations\n- [2026-12-02] Updated amethyst observation\n");
+		expect(ingest(db, { roots: [], dataDir }).docs).toBe(1);
+		expect(find("topaz")).toHaveLength(0);
+		expect(find("amethyst")[0]).toMatchObject({ kind: "memory", project: "observations" });
+
+		rmSync(topicFile);
+		ingest(db, { roots: [], dataDir });
+		expect(find("emerald")).toHaveLength(0);
+	});
+
+	test("configures SQLite journal_size_limit on openRecall", () => {
+		const row = db.query<{ journal_size_limit: number }, []>("PRAGMA journal_size_limit").get();
+		expect(row?.journal_size_limit).toBe(67108864);
+	});
+
 	test("sessionDirs adds claude and agy session roots when present on disk", () => {
 		const fakeHome = join(dataDir, "fake-home");
 		const claudeDir = join(fakeHome, ".claude", "projects");

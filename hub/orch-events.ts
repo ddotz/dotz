@@ -58,6 +58,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 
 	return async function readEvents(p: AgentProcess): Promise<void> {
 		for await (const ev of p.events) {
+			if (p !== s.proc) break;
 			stuck.event(ev);
 			emitEventActivity(opts.source, ev);
 			noteEvent(orch.ctx, ev, compaction.port);

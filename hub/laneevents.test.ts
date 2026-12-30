@@ -160,3 +160,41 @@ test("turn_start flushes a pending debounced report before clearing lane.timer s
 	l.stopLane("ev-flush-pending");
 	await flush();
 });
+
+test("readEvents breaks immediately and drops late events from a replaced process", async () => {
+	reports.length = 0;
+	const { lane, agent: oldAgent } = await idleLane("ev-proc-fence", "fakeagy");
+	await oldAgent.push({ type: "turn_start" }, { type: "usage", tokens: 450_000, window: 1_000_000 }, { type: "assistant", text: "[run] rotating", stop: "stop" }, { type: "turn_end" });
+	await flush();
+	const newAgent = spawns.at(-1)!;
+	expect(newAgent).not.toBe(oldAgent);
+	expect(lane.proc).toBe(newAgent);
+
+	const newSession = join(DATA, "ev-proc-fence-new.jsonl");
+	writeFileSync(newSession, "{}\n");
+	await newAgent.push({ type: "session", ref: newSession }, { type: "turn_start" }, { type: "assistant", text: "handover ack", stop: "stop" }, { type: "turn_end" });
+	await newAgent.push({ type: "turn_start" }, { type: "assistant", text: "[run] fresh reply", stop: "stop" }, { type: "turn_end" });
+	expect(lane.status).toBe("idle");
+	expect(lane.sessionFile).toBe(newSession);
+	expect(lane.lastText).toBe("[run] fresh reply");
+	const reportsBefore = reports.length;
+
+	await oldAgent.push(
+		{ type: "turn_start" },
+		{ type: "usage", tokens: 888_888, window: 1_000_000 },
+		{ type: "session", ref: join(DATA, "stale-session.jsonl") },
+		{ type: "assistant", text: "[run] stale pipe leak", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	await flush();
+
+	expect(lane.proc).toBe(newAgent);
+	expect(lane.status).toBe("idle");
+	expect(lane.sessionFile).toBe(newSession);
+	expect(lane.lastText).toBe("[run] fresh reply");
+	expect(lane.ctx.tokens).not.toBe(888_888);
+	expect(reports.length).toBe(reportsBefore);
+
+	l.stopLane("ev-proc-fence");
+	await flush();
+});

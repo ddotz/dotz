@@ -72,6 +72,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 	// Whether the turn was running when the current frame's first event arrived (before any of its events took effect).
 	let wasWorking = false;
 	for await (const ev of proc.events) {
+		if (proc !== lane.proc) break;
 		laneStuck(lane).progress(ev.type, ev);
 		emitEventActivity(source, ev);
 		const wasAborting = lane.ctx.aborting;

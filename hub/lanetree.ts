@@ -41,19 +41,29 @@ export function laneWorktree(name: string, cwd: string): { cwd: string; worktree
 	return { cwd: join(w.path, rel), worktree: w };
 }
 
+export function deleteBranchCas(repo: string, branch: string, expectedTip: string): { ok: boolean; out: string; err: string } {
+	if (!expectedTip) return { ok: false, out: "", err: `missing expected tip for ${branch}` };
+	const ref = `refs/heads/${branch}`;
+	if (git(repo, "symbolic-ref", "--quiet", "HEAD").out === ref) return { ok: false, out: "", err: `cannot delete checked-out branch ${branch}` };
+	return git(repo, "update-ref", "-d", ref, expectedTip);
+}
+
 // Removes a closed lane's worktree and branch once its work is in the base branch and nothing is left uncommitted;
 // otherwise keeps both and says why.
 export function dropWorktree(lane: Lane): string {
 	const w = lane.worktree;
 	if (!w || !existsSync(w.path)) return "";
+	const tip = git(w.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${w.branch}`);
 	const why = unlanded(w);
 	if (why) return `worktree kept: ${why}`;
+	if (!tip.ok || !git(w.repo, "merge-base", "--is-ancestor", tip.out, w.base).ok) return `worktree kept: ${w.branch} is not merged into ${w.base}`;
 	const rm = git(w.repo, "worktree", "remove", "--force", w.path);
 	if (!rm.ok) return `worktree kept: ${rm.err}`;
-	git(w.repo, "branch", "-d", w.branch);
+	const del = deleteBranchCas(w.repo, w.branch, tip.out);
 	lane.cwd = join(w.repo, relative(w.path, lane.cwd));
 	lane.worktree = undefined;
 	persist(lane);
+	if (!del.ok) return `worktree removed; branch ${w.branch} kept: ${del.err}`;
 	return `worktree removed (${w.branch} merged into ${w.base})`;
 }
 

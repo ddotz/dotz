@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dropWorktree, laneWorktree } from "./lanetree.ts";
+import { deleteBranchCas, dropWorktree, laneWorktree } from "./lanetree.ts";
 
 const sh = (cwd: string, ...args: string[]) => {
 	const r = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" } });
@@ -123,4 +123,31 @@ test("dropWorktree forces removal after unlanded passes even when ignored build 
 	writeFileSync(join(path, "dist", "bundle.js"), "console.log(1);\n");
 	expect(dropWorktree(lane)).toContain("worktree removed");
 	expect(existsSync(path)).toBe(false);
+});
+
+test("deleteBranchCas refuses deletion when branch tip moved past expected SHA and deletes on exact match", () => {
+	const { repo, path } = setup("tree-cas");
+	const staleTip = sh(repo, "rev-parse", "refs/heads/lane/tree-cas");
+	writeFileSync(join(path, "new.txt"), "concurrent\n");
+	sh(path, "add", "-A");
+	sh(path, "commit", "-qm", "concurrent commit");
+	const currentTip = sh(repo, "rev-parse", "refs/heads/lane/tree-cas");
+	expect(currentTip).not.toBe(staleTip);
+
+	sh(repo, "worktree", "remove", "--force", path);
+
+	const stale = deleteBranchCas(repo, "lane/tree-cas", staleTip);
+	expect(stale.ok).toBe(false);
+	expect(sh(repo, "rev-parse", "refs/heads/lane/tree-cas")).toBe(currentTip);
+
+	const empty = deleteBranchCas(repo, "lane/tree-cas", "");
+	expect(empty.ok).toBe(false);
+
+	const checkedOut = deleteBranchCas(repo, "main", sh(repo, "rev-parse", "refs/heads/main"));
+	expect(checkedOut.ok).toBe(false);
+	expect(sh(repo, "rev-parse", "--verify", "--quiet", "refs/heads/main")).toBeTruthy();
+
+	const exact = deleteBranchCas(repo, "lane/tree-cas", currentTip);
+	expect(exact.ok).toBe(true);
+	expect(() => sh(repo, "rev-parse", "--verify", "--quiet", "refs/heads/lane/tree-cas")).toThrow();
 });

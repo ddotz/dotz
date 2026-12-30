@@ -24,6 +24,7 @@ export const PART_GROWTH = { share: 0.25, chars: 1000 };
 // read in hub/recall-contract.ts and the file cap in hub/harness.ts, which keep it inline and not exported).
 export const RULES_MAX_CHARS = 12_000;
 export const BOUNDARIES_MAX_CHARS = 4_000;
+export const OBSERVATIONS_MAX_CHARS = 8_000;
 
 export const PART_KEYS = ["mode", "rules", "lessons", "identity", "features", "owner", "setups", "state", "rest"] as const;
 export const CONTRACT_SHAPE = 3;
@@ -332,6 +333,8 @@ export function capFindings(dataDir: string, now: number): Finding[] {
 	if (rules !== undefined) over("RULES.md", rules.length, RULES_MAX_CHARS, "chars");
 	const boundaries = read(join("memory", "boundaries.md"));
 	if (boundaries !== undefined) over("memory/boundaries.md", boundaries.length, BOUNDARIES_MAX_CHARS, "chars", m.promptInboxOver(boundaries.length, BOUNDARIES_MAX_CHARS));
+	const observations = read(join("memory", "observations.md"));
+	if (observations !== undefined) over("memory/observations.md", observations.length, OBSERVATIONS_MAX_CHARS, "chars");
 	for (const f of loadFeatureDirs(dataDir).features) {
 		if (f.enabled && f.body) over(`features/${f.id}/feature.md`, f.what.length, INLINE_MAX, "chars");
 		if ((f.origin === "shipped" || f.switchFile) && f.setup !== undefined) over(`features/${f.id}/feature.md:setup`, f.rawSetupLen ?? f.setup.length, INLINE_MAX, "chars");

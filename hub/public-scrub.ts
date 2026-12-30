@@ -7,6 +7,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { cachedSecretFiles, looksRandom } from "./secret-scan.ts";
+
+export { looksRandom };
 
 // `except`: ordinary words holding the value (a short name inside a common word), never masked.
 export type Term = { value: string; label: string; except?: readonly string[] };
@@ -98,7 +101,6 @@ function fileText(file: string, max = MAX_SECRET_BYTES): string {
 
 export const PRIVACY_ALLOW = "privacy-terms-allow.txt"; // beside the list, one ordinary word per line
 export const listLines = (file: string) => fileText(file).split("\n").map(l => l.trim()).filter(Boolean);
-const NOT_A_SECRET = /^(?:privacy-terms(?:-allow)?\.txt$|[^/]+-tools\/)/; // the list itself, and folders of private scripts: their lines are code, not values
 
 // This install's identifying values: config fields that name a person, host or account, every secret, the owner's privacy list, and this machine.
 export function installTerms(dataDir: string): Term[] {
@@ -118,11 +120,8 @@ export function installTerms(dataDir: string): Term[] {
 		}
 		for (const value of [hostname().replace(/\.local$/, ""), userInfo().username]) if (value.length >= MIN_CONFIG && !GENERIC_MACHINE.test(value)) terms.push({ value, label: "machine or user name" });
 	}
-	if (existsSync(secrets)) {
-		for (const name of readdirSync(secrets, { recursive: true }).map(String)) {
-			if (NOT_A_SECRET.test(name)) continue;
-			for (const value of secretValues(fileText(join(secrets, name)))) if (value.length >= MIN_SECRET) terms.push({ value, label: "secret" });
-		}
+	for (const raw of cachedSecretFiles(dataDir)) {
+		for (const value of secretValues(raw)) if (value.length >= MIN_SECRET) terms.push({ value, label: "secret" });
 	}
 	const allow = listLines(join(secrets, PRIVACY_ALLOW)).map(w => w.toLowerCase());
 	for (const value of listLines(join(secrets, "privacy-terms.txt"))) terms.push({ value, label: "privacy list", except: allow.filter(w => w.includes(value.toLowerCase())) });
@@ -562,23 +561,6 @@ export function publicPostDeny(command: string, dataDir: string, cwd: string): s
 // ingest, hub/session-hygiene.ts in session files). Ordinary content (commit ids, sha hashes, uuids, paths) matches no rule: a key=value
 // pair is masked only when its key names a secret and its value looks random. Hits are counts per kind, so a report never repeats a value.
 export const secretMark = (kind: string): string => `[가림:${kind}]`;
-const NOT_A_VALUE = /^(?:[$<{[%*!]|\.{3}|x{4,}|(?:true|false|null|undefined|none|redacted|changeme|password|secret|token)$)/i;
-const MEMBER = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?$/; // opts.token, process.env.X: code, not a value
-function entropy(s: string): number {
-	const seen = new Map<string, number>();
-	for (const c of s) seen.set(c, (seen.get(c) ?? 0) + 1);
-	let h = 0;
-	for (const n of seen.values()) h -= (n / s.length) * Math.log2(n / s.length);
-	return h;
-}
-// A value that looks generated: letters and digits with some spread, or a long high-spread mixed-case run. Words, camelCase
-// identifiers, numbers and member paths are not.
-export function looksRandom(v: string): boolean {
-	if (v.length < 8 || NOT_A_VALUE.test(v) || MEMBER.test(v) || /^[/~.]|^https?:/.test(v) || /^[a-z]+(?:[_-][a-z]+)*$/.test(v) || /^\d+$/.test(v)) return false;
-	const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(v)).length;
-	if (/[A-Za-z]/.test(v) && /\d/.test(v)) return classes >= 2 && entropy(v) >= 2.5;
-	return v.length >= 24 && /[a-z]/.test(v) && /[A-Z]/.test(v) && entropy(v) >= 4;
-}
 const SEP = String.raw`\\?["']?\s*[:=]\s*\\?["']?`; // key: value, key=value, "key": "value", and the same JSON-escaped
 type SecretRule = { kind: string; re: RegExp; prefixed?: boolean; random?: boolean };
 // Order matters: a specific shape is masked before a generic one sees its text. `prefixed`: group 1 (a header or key name) is kept.
@@ -629,15 +611,20 @@ export function maskSecrets(input: string, values: readonly string[] = []): { te
 	return { text, hits };
 }
 
+const secretFileValuesCache = new WeakMap<readonly string[], string[]>();
+
 // The values of the files in <dataDir>/secrets that could be pasted somewhere: long, unspaced and random-looking (a mail address or a
 // setting inside a JSON secret file is not one). Read at call time, never logged.
 export function secretFileValues(dataDir: string): string[] {
-	const secrets = join(dataDir, "secrets");
-	if (!existsSync(secrets)) return [];
+	const rawFiles = cachedSecretFiles(dataDir);
+	if (!rawFiles.length) return [];
+	const cached = secretFileValuesCache.get(rawFiles);
+	if (cached) return [...cached];
 	const out = new Set<string>();
-	for (const name of readdirSync(secrets, { recursive: true }).map(String)) {
-		if (NOT_A_SECRET.test(name)) continue;
-		for (const value of secretValues(fileText(join(secrets, name)))) if (value.length >= 12 && !/\s/.test(value) && looksRandom(value)) out.add(value);
+	for (const raw of rawFiles) {
+		for (const value of secretValues(raw)) if (value.length >= 12 && !/\s/.test(value) && looksRandom(value)) out.add(value);
 	}
-	return [...out];
+	const list = [...out];
+	secretFileValuesCache.set(rawFiles, list);
+	return [...list];
 }

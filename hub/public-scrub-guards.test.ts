@@ -50,3 +50,15 @@ test("secret file values leave out the privacy list, private tools folders, shor
 	writeFileSync(join(secrets, "shop.json"), JSON.stringify({ short: "aB3dE9fGh1", word: "just-an-ordinary-setting", address: "서울 어딘가 1번지 길게길게" }));
 	expect(secretFileValues(data)).toEqual(["Lk5Jh9Gf3Ds7Aq"]);
 });
+
+test("secretFileValues shares secret-scan mtime cache and refreshes when a secret file updates", () => {
+	const data = temp();
+	const secrets = join(data, "secrets");
+	mkdirSync(secrets, { recursive: true });
+	const file = join(secrets, "api-key");
+	writeFileSync(file, "Ab3Cd7Ef9Gh1Jk5Mn\n");
+	expect(secretFileValues(data)).toEqual(["Ab3Cd7Ef9Gh1Jk5Mn"]);
+	expect(secretFileValues(data)).toEqual(["Ab3Cd7Ef9Gh1Jk5Mn"]);
+	writeFileSync(file, "Xy8Zw4Vu2Ts6Rq1Po9Nm\n");
+	expect(secretFileValues(data)).toEqual(["Xy8Zw4Vu2Ts6Rq1Po9Nm"]);
+});

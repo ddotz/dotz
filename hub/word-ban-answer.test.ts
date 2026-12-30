@@ -507,6 +507,7 @@ test("orch-events strips gateway wrappers from promptText, tracks agent as worke
 			refreshUsage: () => {},
 			abort: () => {},
 		} as unknown as AgentProcess;
+		s.proc = proc;
 		await readEvents(proc);
 	};
 

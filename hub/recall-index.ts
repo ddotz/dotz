@@ -47,7 +47,7 @@ export function openRecall(dataDir: string, readOnly = false): Database {
 	chmodSync(join(dataDir, "recall"), 0o700);
 	const db = new Database(file, { create: true });
 	chmodSync(file, 0o600);
-	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000");
+	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA journal_size_limit = 67108864");
 	db.exec(SCHEMA);
 	if (!db.query<{ name: string }, []>("PRAGMA table_info(files)").all().some(c => c.name === "kept")) db.exec("ALTER TABLE files ADD COLUMN kept INTEGER");
 	return db;
@@ -347,34 +347,62 @@ function ingestNotes(db: Database, dir: string, secrets: readonly string[]): num
 
 interface StructuredEntry { id: string; entry: string; line: number; tsMs: number; room: string; project: string; title: string; kind: string; owner: string; answer: string }
 
-function parseOwnerDocs(raw: string, tsMs: number): StructuredEntry[] {
+function isMemoryMarkdownFile(name: string): boolean {
+	return name.endsWith(".md") && !name.startsWith(".") && !name.startsWith("~") && !name.startsWith("#") && !/\.(?:tmp|temp|part|bak|swp)\.md$/i.test(name);
+}
+
+function parseMemoryMarkdown(fileName: string, raw: string, tsMs: number): StructuredEntry[] {
 	const text = raw.replace(/\r\n?/g, "\n").trim();
 	if (!text) return [];
-	const sections: { heading: string; lines: string[]; line: number }[] = [];
+	const slug = fileName.replace(/\.md$/i, "");
+	const sections: { heading: string; lines: { text: string; line: number }[]; line: number }[] = [];
 	const rawLines = text.split("\n");
-	let cur = { heading: "owner.md", lines: [] as string[], line: 1 };
+	let cur = { heading: fileName, lines: [] as { text: string; line: number }[], line: 1 };
 	for (let i = 0; i < rawLines.length; i++) {
 		const l = rawLines[i] ?? "";
 		if (/^##\s+/.test(l)) {
 			if (cur.lines.length) sections.push(cur);
 			cur = { heading: l.replace(/^##\s+/, "").trim(), lines: [], line: i + 1 };
 		} else if (l.trim() && !/^#\s+/.test(l)) {
-			cur.lines.push(l.trim());
+			cur.lines.push({ text: l.trim(), line: i + 1 });
 		}
 	}
 	if (cur.lines.length) sections.push(cur);
-	return sections.map((s, idx) => ({
-		id: sha(`mem:owner:${idx}:${s.heading}`),
-		entry: `owner#${idx}`,
-		line: s.line,
-		tsMs,
-		room: "memory",
-		project: "owner",
-		title: `owner ${s.heading}`,
-		kind: "memory",
-		owner: s.heading.slice(0, OWNER_CAP),
-		answer: s.lines.join("\n").slice(0, ANSWER_CAP),
-	}));
+	const entries: StructuredEntry[] = [];
+	for (const s of sections) {
+		let chunk: string[] = [];
+		let chunkLen = 0;
+		let chunkLine = s.line;
+		const flush = () => {
+			if (!chunk.length) return;
+			const idx = entries.length;
+			entries.push({
+				id: sha(`mem:${slug}:${idx}:${s.heading}`),
+				entry: `${slug}#${idx}`,
+				line: chunkLine,
+				tsMs,
+				room: "memory",
+				project: slug,
+				title: `${slug} ${s.heading}`,
+				kind: "memory",
+				owner: s.heading.slice(0, OWNER_CAP),
+				answer: chunk.join("\n").slice(0, ANSWER_CAP),
+			});
+			chunk = [];
+			chunkLen = 0;
+		};
+		for (const item of s.lines) {
+			const addLen = (chunk.length ? 1 : 0) + item.text.length;
+			if (chunk.length && chunkLen + addLen > ANSWER_CAP) {
+				flush();
+				chunkLine = item.line;
+			}
+			chunk.push(item.text);
+			chunkLen += (chunk.length > 1 ? 1 : 0) + item.text.length;
+		}
+		flush();
+	}
+	return entries;
 }
 
 function parseLedgerDocs(raw: string, tsMs: number): StructuredEntry[] {
@@ -461,10 +489,18 @@ function writeStructuredFile(db: Database, path: string, stamp: string, entries:
 function ingestStructuredMemory(db: Database, dataDir: string, secrets: readonly string[]): number {
 	const seen = new Set<string>();
 	let docs = 0;
-	const targets: { path: string; parse: (raw: string, tsMs: number) => StructuredEntry[] }[] = [
-		{ path: join(dataDir, "memory", "owner.md"), parse: parseOwnerDocs },
-		{ path: join(dataDir, "ledger.json"), parse: parseLedgerDocs },
-	];
+	const targets: { path: string; parse: (raw: string, tsMs: number) => StructuredEntry[] }[] = [];
+	const memDir = join(dataDir, "memory");
+	if (existsSync(memDir)) {
+		const names = readdirSync(memDir, { withFileTypes: true })
+			.filter(d => d.isFile() && isMemoryMarkdownFile(d.name))
+			.map(d => d.name)
+			.sort();
+		for (const name of names) {
+			targets.push({ path: join(memDir, name), parse: (raw, tsMs) => parseMemoryMarkdown(name, raw, tsMs) });
+		}
+	}
+	targets.push({ path: join(dataDir, "ledger.json"), parse: parseLedgerDocs });
 	const recipesRoot = join(dataDir, "custom", "recipes");
 	if (existsSync(recipesRoot)) {
 		for (const d of readdirSync(recipesRoot, { withFileTypes: true })) {
@@ -516,6 +552,7 @@ export function ingest(db: Database, opts: IngestOpts): IngestResult {
 	}
 	if (opts.notesDir) result.docs += ingestNotes(db, opts.notesDir, secrets);
 	if (opts.dataDir) result.docs += ingestStructuredMemory(db, opts.dataDir, secrets);
+	db.exec("PRAGMA optimize");
 	return result;
 }
 

@@ -23,7 +23,7 @@ import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
 import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, agySystemAppend, installPlugin, mcpServers } from "./agy-launch.ts";
 import { agyWorkerRoutePlan } from "./agy-routes.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
-import { promptBlocks, textOf } from "./agy-prompt.ts";
+import { promptBlocks, promptBlocksAsync, textOf } from "./agy-prompt.ts";
 import { readLastCompactionSummary, readRecentExchanges, readSummaryStale, seedParentSubagents, subagentToolConvId, syncAndPollSubagents, type ParentSubState } from "./agy-subagents.ts";
 import { AgyUpdates, isQuotaBanner } from "./agy-updates.ts";
 import type { Probes } from "./claude-probes.ts";
@@ -75,6 +75,8 @@ class AgyProcess implements AgentProcess {
 	private readonly early: { text: string; mode: SendMode }[] = [];
 	private readonly followUps: string[] = [];
 	private readonly activePrompts = new Set<number>();
+	private promptPrepCount = 0;
+	private promptPrep: Promise<void> = Promise.resolve();
 	private readonly yieldedPrompts = new Set<number>();
 	private readonly silentPrompts = new Set<number>();
 	private promptImages = false;
@@ -535,7 +537,27 @@ class AgyProcess implements AgentProcess {
 		const out: AgentEvent[] = [];
 		this.updates.startTurn(out, text);
 		this.push(...out);
-		const id = this.request("session/prompt", { sessionId: this.session, prompt: promptBlocks(text, this.promptImages) }, true);
+		const needsAsync = this.promptImages && text.includes("[attachment]");
+		if (needsAsync || this.promptPrepCount > 0) {
+			const sid = this.session;
+			this.promptPrepCount++;
+			const prepared = needsAsync ? promptBlocksAsync(text, true).catch(() => promptBlocks(text, true)) : Promise.resolve(promptBlocks(text, false));
+			this.promptPrep = this.promptPrep.then(async () => {
+				const blocks = await prepared;
+				this.promptPrepCount--;
+				if (this.done || !this.session || this.session !== sid || this.updates.aborting) {
+					if (this.updates.aborting && this.activePrompts.size === 0 && this.promptPrepCount === 0) {
+						this.push(...this.updates.endTurn({ stopReason: "cancelled" }));
+						this.drainNext();
+					}
+					return;
+				}
+				const id = this.request("session/prompt", { sessionId: this.session, prompt: blocks }, true);
+				this.activePrompts.add(id);
+			});
+			return;
+		}
+		const id = this.request("session/prompt", { sessionId: this.session, prompt: promptBlocks(text, false) }, true);
 		this.activePrompts.add(id);
 	}
 
@@ -580,7 +602,7 @@ class AgyProcess implements AgentProcess {
 		this.prompt("/compact");
 	}
 	private drainNext(): void {
-		if (this.done || this.pendingKill || !this.session || (this.updates.busy && !this.updates.silent) || this.activePrompts.size > 0) return;
+		if (this.done || this.pendingKill || !this.session || (this.updates.busy && !this.updates.silent) || this.activePrompts.size > 0 || this.promptPrepCount > 0) return;
 		if (this.pendingCompact && this.yieldedPrompts.size === 0 && this.silentPrompts.size === 0 && !this.awaitingAsync()) {
 			this.pendingCompact = false;
 			this.compact();
