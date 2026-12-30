@@ -40,7 +40,10 @@ const DISCORD_IMAGE_MAX_REDIRECTS = 2;
 const DISCORD_IMAGE_MAX_COUNT = 10;
 const snowflakeMs = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
 const uploadDay = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
-const normalizeMime = (raw?: string): string => (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+const normalizeMime = (raw?: string): string => {
+	const base = (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+	return base === "image/jpg" ? "image/jpeg" : base;
+};
 
 type DiscordAttachment = { filename: string; url: string; content_type?: string; size?: number };
 type DiscordAuthor = { id?: string; bot?: boolean; global_name?: string; username?: string };
@@ -69,7 +72,7 @@ function localImageDest(uploadsDir: string, filename: string, mime: string): str
 	const folder = join(uploadsDir, uploadDay());
 	mkdirSync(folder, { recursive: true });
 	let name = safeName(filename || "discord-image");
-	if (!extname(name)) name = `${name}${IMAGE_MIME_EXT[mime] ?? ".png"}`;
+	if (!extname(name) || !IMAGE_EXT_RE.test(name)) name = `${name}${IMAGE_MIME_EXT[mime] ?? ".png"}`;
 	return join(folder, `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}-${name}`);
 }
 
@@ -144,7 +147,7 @@ async function downloadDiscordImage(
 				return fallback;
 			}
 			renameSync(tmp, dest);
-			return { name: a.filename, url: dest, type: a.content_type || (resCt in IMAGE_MIME_EXT ? resCt : undefined) };
+			return { name: a.filename, url: dest, type: finalMime || undefined };
 		} catch (err) {
 			void err;
 			await fh?.close().catch(e => { void e; });
@@ -317,6 +320,7 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 
 	function connect(onMessage: (m: Incoming) => void): void {
 		if (!status.enabled) return;
+		const channelQueues = new Map<string, Promise<void>>();
 		const deliverIncoming = (m: DiscordMessage, channel: Incoming["channel"], edited?: string, sink = onMessage): Promise<void> | void => {
 			if (!intakeOpen) return;
 			if (edited === undefined) {
@@ -325,27 +329,47 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 				remember(m.id, String(m.content ?? ""));
 			}
 			if (handled.size > 500) handled.delete(handled.values().next().value!);
-			recordSeen(seen, m.ack_channel_id ?? m.channel_id, m.id, seenFile);
+			const ackChannelId = m.ack_channel_id ?? m.channel_id;
 			const ref = m.referenced_message;
 			const refId = ref?.id ?? m.message_reference?.message_id;
 			const rawAttachments = m.attachments ?? [];
 			const build = (attachments: Incoming["attachments"]): Incoming => ({
 				id: m.id,
 				channelId: m.channel_id,
-				ackChannelId: m.ack_channel_id ?? m.channel_id,
+				ackChannelId,
 				channel,
 				author: m.author?.global_name ?? m.author?.username ?? "?",
 				content: edited ?? String(m.content ?? ""),
 				attachments,
 				...(ref ? { replyTo: { ...(refId ? { id: String(refId) } : {}), author: ref.author?.bot ? NAME : (ref.author?.global_name ?? ref.author?.username ?? "?"), content: String(ref.content ?? "").slice(0, 300) } } : {}),
 			});
-			if (!rawAttachments.some(a => isDiscordImageAttachment(a) && isAllowedDiscordCdnUrl(a.url))) {
+			const needsDownload = rawAttachments.some(a => isDiscordImageAttachment(a) && isAllowedDiscordCdnUrl(a.url));
+			const queueKey = m.channel_id;
+			if (!needsDownload && !channelQueues.has(queueKey)) {
+				recordSeen(seen, ackChannelId, m.id, seenFile);
 				sink(build(rawAttachments.map(a => ({ name: a.filename, url: a.url, type: a.content_type }))));
 				return;
 			}
-			return resolveDiscordAttachments(rawAttachments, attachOpts).then(attachments => {
-				if (intakeOpen) sink(build(attachments));
-			});
+			const prev = channelQueues.get(queueKey) ?? Promise.resolve();
+			let task!: Promise<void>;
+			task = prev
+				.then(async () => {
+					if (!intakeOpen) return;
+					const attachments = needsDownload
+						? await resolveDiscordAttachments(rawAttachments, attachOpts)
+						: rawAttachments.map(a => ({ name: a.filename, url: a.url, type: a.content_type }));
+					if (!intakeOpen) return;
+					recordSeen(seen, ackChannelId, m.id, seenFile);
+					sink(build(attachments));
+				})
+				.catch(err => {
+					log(`discord deliver failed (${queueKey}/${m.id}): ${err instanceof Error ? err.message : String(err)}`);
+				})
+				.finally(() => {
+					if (channelQueues.get(queueKey) === task) channelQueues.delete(queueKey);
+				});
+			channelQueues.set(queueKey, task);
+			return task;
 		};
 		let seq: number | null = null;
 		let sessionId = "";
@@ -440,14 +464,19 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 			const ids = [...new Set([channels.chat, channels.dm, channels.worklog, channels.alert, channels.brief, ...Object.values(channels.lanes), ...Object.keys(channels.work).filter(id => !localIds.has(id)), ...recentThreads].filter((x): x is string => !!x))];
 			const missed: DiscordMessage[] = [];
 			await mapLimit(ids, catchUpConcurrency, async id => {
+				if (!intakeOpen) return;
 				const after = snapshotChannels.get(id) ?? snapshotFallback;
 				if (!after) return;
 				const list = await rest("GET", `/channels/${id}/messages?after=${after}&limit=50`).catch(() => []);
 				if (Array.isArray(list)) missed.push(...(list as DiscordMessage[]).filter(m => !m.author?.bot && String(m.author?.id) === owner && snowflakeMs(m.id) >= floor && !handled.has(m.id)));
 			});
+			if (!intakeOpen) return;
 			missed.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 			if (missed.length) log(`discord: catching up ${missed.length} owner message(s) sent while offline`);
-			for (const m of missed) await handle({ ...m, guild_id: m.guild_id ?? (m.channel_id === channels.dm ? undefined : guild) });
+			for (const m of missed) {
+				if (!intakeOpen) break;
+				await handle({ ...m, guild_id: m.guild_id ?? (m.channel_id === channels.dm ? undefined : guild) });
+			}
 		};
 		const handle = (m: DiscordMessage, edited?: string): Promise<void> | void => {
 			if (!intakeOpen) return;

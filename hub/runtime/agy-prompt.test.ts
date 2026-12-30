@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -163,5 +163,96 @@ describe("promptBlocksAsync image normalization", () => {
 
 		expect(await promptBlocksAsync(text, false)).toEqual([{ type: "text", text }]);
 		expect(await promptBlocksAsync(text, true)).toEqual([{ type: "text", text }]);
+	});
+
+	test("skips ENAMETOOLONG and ELOOP attachment paths without throwing while keeping valid sibling images", async () => {
+		const validPath = join(dir, "ok-sibling.png");
+		const orig = makePng(16, 16, false);
+		writeFileSync(validPath, orig);
+		const tooLong = join(dir, `${"a".repeat(300)}.png`);
+		const loopA = join(dir, "loop-a.png");
+		const loopB = join(dir, "loop-b.png");
+		symlinkSync(loopB, loopA);
+		symlinkSync(loopA, loopB);
+		const text = [
+			`[attachment] long.png (image/png) ${tooLong}`,
+			`[attachment] loop.png (image/png) ${loopA}`,
+			`[attachment] ok-sibling.png (image/png) ${validPath}`,
+		].join("\n");
+
+		const syncBlocks = promptBlocks(text, true);
+		expect(syncBlocks).toHaveLength(2);
+		expect(syncBlocks[1]).toEqual({ type: "image", data: orig.toString("base64"), mimeType: "image/png" });
+
+		const asyncBlocks = await promptBlocksAsync(text, true);
+		expect(asyncBlocks).toHaveLength(2);
+		expect(asyncBlocks[1]).toEqual({ type: "image", data: orig.toString("base64"), mimeType: "image/png" });
+	});
+
+	test("normalizes image/jpg and MIME hints with parameters in both sync and async prompt blocks", async () => {
+		const jpgPath = join(dir, "alias.jpg");
+		const pngParamPath = join(dir, "param.png");
+		const binPath = join(dir, "photo.bin");
+		const pngBytes = makePng(24, 24, false);
+		const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+		writeFileSync(jpgPath, jpgBytes);
+		writeFileSync(pngParamPath, pngBytes);
+		writeFileSync(binPath, pngBytes);
+
+		const text = [
+			`[attachment] alias.jpg (image/jpg) ${jpgPath}`,
+			`[attachment] param.png (image/png;charset=utf-8) ${pngParamPath}`,
+			`[attachment] photo.bin (image/png; charset=utf-8) ${binPath}`,
+		].join("\n");
+
+		const syncBlocks = promptBlocks(text, true);
+		expect(syncBlocks).toHaveLength(4);
+		expect(syncBlocks.slice(1).map(b => b.mimeType)).toEqual(["image/jpeg", "image/png", "image/png"]);
+
+		const asyncBlocks = await promptBlocksAsync(text, true);
+		expect(asyncBlocks).toHaveLength(4);
+		expect(asyncBlocks.slice(1).map(b => b.mimeType)).toEqual(["image/jpeg", "image/png", "image/png"]);
+	});
+
+	test("caps concurrent image normalization to at most 4 in flight across 8 candidates", async () => {
+		const files: string[] = [];
+		const raw = makePng(32, 32, false);
+		for (let i = 0; i < 8; i++) {
+			const f = join(dir, `cap-${i}.png`);
+			writeFileSync(f, raw);
+			files.push(f);
+		}
+		const text = files.map((f, i) => `[attachment] cap-${i}.png (image/png) ${f}`).join("\n");
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const gates: (() => void)[] = [];
+
+		const openImage = (): PromptImageHandle => {
+			const handle: PromptImageHandle = {
+				metadata: async () => {
+					inFlight++;
+					if (inFlight > maxInFlight) maxInFlight = inFlight;
+					await new Promise<void>(resolve => {
+						gates.push(resolve);
+						if (gates.length === 4 || inFlight === 4) {
+							queueMicrotask(() => {
+								for (const g of gates.splice(0)) g();
+							});
+						}
+					});
+					inFlight--;
+					return { width: 32, height: 32, format: "png" };
+				},
+				resize: () => handle,
+				webp: () => handle,
+				jpeg: () => handle,
+				bytes: async () => new Uint8Array(raw),
+			};
+			return handle;
+		};
+
+		const blocks = await promptBlocksAsync(text, true, { openImage });
+		expect(maxInFlight).toBeLessThanOrEqual(4);
+		expect(blocks).toHaveLength(5);
 	});
 });

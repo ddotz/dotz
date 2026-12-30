@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { extname } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { secretPath } from "../files.ts";
+import { mapLimit } from "../map-limit.ts";
 import type { ActivityRow } from "./types.ts";
 
 type Json = Record<string, any>;
@@ -10,7 +11,8 @@ const MAX_TOOL_RESULT_CHARS = 4000;
 const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const ALLOWED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME));
 const COMPRESSIBLE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const ATTACH_LINE = /^\[attachment\]\s+(?:.+?\s+)?(?:\(([^)\s]+)\)\s+)?(\/[^\r\n]+)$/;
+const ATTACH_LINE = /^\[attachment\]\s+(?:.+?\s+)?(?:\(([a-z0-9.+-]+\/[a-z0-9.+-]+(?:\s*;[^)]*)?)\)\s+)?(\/[^\r\n]+)$/i;
+const SKIPPABLE_FS_CODES = new Set(["ENOENT", "EACCES", "EPERM", "EISDIR", "ENOTDIR", "ENAMETOOLONG", "ELOOP", "EINVAL", "EIO"]);
 const MAX_PROMPT_IMAGES = 4;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -72,6 +74,11 @@ export function toolRow(u: Json): ActivityRow {
 	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, own) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
 }
 
+function normalizeMimeHint(raw: string): string {
+	const base = raw.split(";")[0]?.trim().toLowerCase() ?? "";
+	return base === "image/jpg" ? "image/jpeg" : base;
+}
+
 function imageCandidates(text: string): { file: string; mimeType: string }[] {
 	const out: { file: string; mimeType: string }[] = [];
 	const seen = new Set<string>();
@@ -79,7 +86,7 @@ function imageCandidates(text: string): { file: string; mimeType: string }[] {
 		const m = ATTACH_LINE.exec(raw.trim());
 		if (!m) continue;
 		const file = m[2]!.trim();
-		const hinted = m[1]?.toLowerCase();
+		const hinted = m[1] ? normalizeMimeHint(m[1]) : undefined;
 		const mimeType = hinted ? (ALLOWED_IMAGE_MIMES.has(hinted) ? hinted : undefined) : IMAGE_MIME[extname(file).toLowerCase()];
 		if (!mimeType || seen.has(file) || secretPath(file)) continue;
 		seen.add(file);
@@ -90,7 +97,7 @@ function imageCandidates(text: string): { file: string; mimeType: string }[] {
 
 function isSkippableFsError(e: unknown): boolean {
 	const code = (e as NodeJS.ErrnoException)?.code;
-	return code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "EISDIR" || code === "ENOTDIR";
+	return typeof code === "string" && SKIPPABLE_FS_CODES.has(code);
 }
 
 function defaultOpenImage(path: string): PromptImageHandle | undefined {
@@ -165,16 +172,14 @@ export async function promptBlocksAsync(text: string, allowImages: boolean, opts
 		}
 	}
 	if (!ready.length) return blocks;
-	const normalized = await Promise.all(
-		ready.map(async ({ file, mimeType, size }) => {
-			try {
-				return await normalizeImage(file, mimeType, size, opts);
-			} catch (e) {
-				if (!isSkippableFsError(e)) throw e;
-				return undefined;
-			}
-		}),
-	);
+	const normalized = await mapLimit(ready, MAX_PROMPT_IMAGES, async ({ file, mimeType, size }) => {
+		try {
+			return await normalizeImage(file, mimeType, size, opts);
+		} catch (e) {
+			if (!isSkippableFsError(e)) throw e;
+			return undefined;
+		}
+	});
 	let total = 0;
 	for (const item of normalized) {
 		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;

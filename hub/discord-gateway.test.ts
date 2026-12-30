@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Channels } from "./discord-channels.ts";
 import { createDiscordGateway, type Incoming, isAllowedDiscordCdnUrl, loadSeenState, resolveDiscordAttachments } from "./discord-gateway.ts";
-import { promptBlocks } from "./runtime/agy-prompt.ts";
+import { promptBlocks, promptBlocksAsync } from "./runtime/agy-prompt.ts";
 
 let dir = "";
 beforeEach(() => {
@@ -106,6 +106,39 @@ describe("resolveDiscordAttachments", () => {
 		const files = dayDirs.flatMap(d => readdirSync(join(uploadsDir, d)));
 		expect(files.filter(f => f.endsWith(".tmp"))).toEqual([]);
 		expect(files).toHaveLength(1);
+	});
+
+	test("normalizes image/jpg, parameterized content_type, and non-image extensions through to promptBlocksAsync", async () => {
+		const uploadsDir = join(dir, "uploads");
+		const fetchFn = (async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.includes("a.jpg")) return new Response(PNG_BYTES, { status: 200, headers: { "content-type": "image/jpg" } });
+			if (url.includes("b.png")) return new Response(PNG_BYTES, { status: 200, headers: { "content-type": "image/png; charset=utf-8" } });
+			return new Response(PNG_BYTES, { status: 200, headers: { "content-type": "application/octet-stream" } });
+		}) as unknown as typeof fetch;
+
+		const out = await resolveDiscordAttachments(
+			[
+				{ filename: "a.jpg", url: "https://cdn.discordapp.com/attachments/1/2/a.jpg", content_type: "image/jpg" },
+				{ filename: "b.png", url: "https://cdn.discordapp.com/attachments/1/2/b.png", content_type: "image/png;charset=utf-8" },
+				{ filename: "photo.bin", url: "https://cdn.discordapp.com/attachments/1/2/photo.bin", content_type: "image/png" },
+			],
+			{ uploadsDir, fetchFn },
+		);
+
+		expect(out[0]!.type).toBe("image/jpeg");
+		expect(out[1]!.type).toBe("image/png");
+		expect(out[2]!.type).toBe("image/png");
+		expect(out[2]!.url.endsWith(".png")).toBe(true);
+
+		const textWithHints = out.map(a => `[attachment] ${a.name} (${a.type}) ${a.url}`).join("\n");
+		const blocksWithHints = await promptBlocksAsync(textWithHints, true);
+		expect(blocksWithHints).toHaveLength(4);
+		expect(blocksWithHints.slice(1).map(b => b.mimeType)).toEqual(["image/jpeg", "image/png", "image/png"]);
+
+		const extOnly = await promptBlocksAsync(`[attachment] ${out[2]!.name} ${out[2]!.url}`, true);
+		expect(extOnly).toHaveLength(2);
+		expect(extOnly[1]!.mimeType).toBe("image/png");
 	});
 });
 
@@ -271,6 +304,173 @@ describe("createDiscordGateway catchUp watermarks and image delivery", () => {
 			expect(finalDisk.channels.chB).toBe(idChBOffline);
 			expect(finalDisk.channels.chC).toBe(idChCLive);
 			expect(finalDisk.last).toBe(idChCLive);
+		} finally {
+			await gw.disconnect();
+			server.stop(true);
+		}
+	});
+
+	test("preserves same-channel FIFO order across image and text messages and never records seen when stopIntake fires mid-download", async () => {
+		const now = Date.now();
+		const idM1 = snowflakeAt(now - 30_000, 1n);
+		const idM2 = snowflakeAt(now - 20_000, 2n);
+		const idM3 = snowflakeAt(now - 10_000, 3n);
+
+		const seenFile = join(dir, "discord-seen.json");
+		const uploadsDir = join(dir, "uploads");
+		const m1FetchStarted = deferred<void>();
+		const m1FetchRelease = deferred<void>();
+		const m3FetchStarted = deferred<void>();
+		const m3FetchRelease = deferred<void>();
+		const readySeen = deferred<void>();
+		const bothDelivered = deferred<void>();
+		const delivered: Incoming[] = [];
+
+		let serverWs: { send(data: string): void } | undefined;
+		const server = Bun.serve({
+			port: 0,
+			fetch(req, srv) {
+				if (srv.upgrade(req)) return undefined;
+				return new Response("ok");
+			},
+			websocket: {
+				open(ws) {
+					serverWs = ws;
+					ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }));
+				},
+				message(ws, data) {
+					const pkt = JSON.parse(String(data));
+					if (pkt.op === 2) {
+						ws.send(JSON.stringify({
+							op: 0,
+							s: 1,
+							t: "READY",
+							d: { session_id: "sess2", resume_gateway_url: `ws://127.0.0.1:${server.port}`, user: { username: "bot" } },
+						}));
+						readySeen.resolve();
+					}
+				},
+			},
+		});
+
+		const channels: Channels = {
+			chat: "ch1",
+			dm: "",
+			worklog: "",
+			alert: "",
+			brief: "",
+			lanes: {},
+			homes: {},
+			work: {},
+			threads: {},
+		};
+		const status = { enabled: true, connected: false, user: "", error: "" };
+
+		const gw = createDiscordGateway({
+			token: "tok",
+			guild: "g1",
+			owner: "owner1",
+			channels,
+			localIds: new Set(),
+			status,
+			save: () => {},
+			rest: async () => [],
+			isWorkParent: () => false,
+			fixedConversation: id => (id === "ch1" ? "chat" : undefined),
+			starterThreads: () => ({}),
+			classify: async () => undefined,
+			onInteraction: () => {},
+			onGone: () => {},
+			onWork: () => {},
+			seenFile,
+			uploadsDir,
+			gatewayUrl: `ws://127.0.0.1:${server.port}`,
+			fetchFn: (async (input: string | URL | Request) => {
+				const url = String(input);
+				if (url.includes("m1.png")) {
+					m1FetchStarted.resolve();
+					await m1FetchRelease.promise;
+				} else if (url.includes("m3.png")) {
+					m3FetchStarted.resolve();
+					await m3FetchRelease.promise;
+				}
+				return new Response(PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+			}) as unknown as typeof fetch,
+		});
+
+		try {
+			gw.connect(msg => {
+				delivered.push(msg);
+				if (delivered.length === 2) bothDelivered.resolve();
+			});
+
+			await readySeen.promise;
+
+			serverWs!.send(JSON.stringify({
+				op: 0,
+				s: 2,
+				t: "MESSAGE_CREATE",
+				d: {
+					id: idM1,
+					channel_id: "ch1",
+					guild_id: "g1",
+					author: { id: "owner1", username: "owner" },
+					content: "first with image",
+					attachments: [{ filename: "m1.png", url: "https://cdn.discordapp.com/attachments/1/2/m1.png", content_type: "image/png" }],
+				},
+			}));
+			await m1FetchStarted.promise;
+
+			serverWs!.send(JSON.stringify({
+				op: 0,
+				s: 3,
+				t: "MESSAGE_CREATE",
+				d: {
+					id: idM2,
+					channel_id: "ch1",
+					guild_id: "g1",
+					author: { id: "owner1", username: "owner" },
+					content: "second text only",
+					attachments: [],
+				},
+			}));
+
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(delivered).toEqual([]);
+
+			m1FetchRelease.resolve();
+			await bothDelivered.promise;
+			expect(delivered.map(m => m.id)).toEqual([idM1, idM2]);
+			expect(delivered[0]!.attachments[0]!.url.startsWith(uploadsDir)).toBe(true);
+
+			const afterM2 = JSON.parse(readFileSync(seenFile, "utf8"));
+			expect(afterM2.channels.ch1).toBe(idM2);
+			expect(afterM2.last).toBe(idM2);
+
+			serverWs!.send(JSON.stringify({
+				op: 0,
+				s: 4,
+				t: "MESSAGE_CREATE",
+				d: {
+					id: idM3,
+					channel_id: "ch1",
+					guild_id: "g1",
+					author: { id: "owner1", username: "owner" },
+					content: "third during shutdown",
+					attachments: [{ filename: "m3.png", url: "https://cdn.discordapp.com/attachments/1/2/m3.png", content_type: "image/png" }],
+				},
+			}));
+			await m3FetchStarted.promise;
+			gw.stopIntake();
+			m3FetchRelease.resolve();
+			await Promise.resolve();
+			await Promise.resolve();
+
+			expect(delivered.map(m => m.id)).toEqual([idM1, idM2]);
+			const afterStop = JSON.parse(readFileSync(seenFile, "utf8"));
+			expect(afterStop.channels.ch1).toBe(idM2);
+			expect(afterStop.last).toBe(idM2);
 		} finally {
 			await gw.disconnect();
 			server.stop(true);

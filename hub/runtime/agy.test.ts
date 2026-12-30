@@ -835,4 +835,34 @@ test("async image steer holds turn_end until compression finishes and never leak
 	expect(prompts2[1]?.[1]?.mimeType).toBe("image/webp");
 	expect(r2.events.filter(e => e.type === "turn_start")).toHaveLength(2);
 	expect(r2.events.filter(e => e.type === "turn_end")).toHaveLength(2);
+
+	const tooLongPath = join(tmpdir(), `${"x".repeat(300)}.png`);
+	const nullBytePath = "/tmp/bad\0name.png";
+	const r3 = start();
+	await r3.until(e => e.type === "session");
+	r3.proc.send(`bad-path\n[attachment] long.png (image/png) ${tooLongPath}`, "prompt");
+	const end3a = await r3.until(e => e.type === "turn_end");
+	r3.proc.send(`null-path\n[attachment] null.png (image/png) ${nullBytePath}`, "prompt");
+	const end3b = await r3.until(e => e.type === "turn_end", end3a + 1);
+	r3.proc.send("after-bad-path", "prompt");
+	await r3.until(e => e.type === "turn_end", end3b + 1);
+	const sent3 = received(r3.log).filter(m => m.method === "session/prompt").map(m => m.params?.prompt?.[0]?.text ?? "");
+	expect(sent3).toEqual([
+		`bad-path\n[attachment] long.png (image/png) ${tooLongPath}`,
+		`null-path\n[attachment] null.png (image/png) ${nullBytePath}`,
+		"after-bad-path",
+	]);
+	expect(r3.events.filter(e => e.type === "turn_end")).toHaveLength(3);
+
+	const r4 = start();
+	await r4.until(e => e.type === "session");
+	r4.proc.send(`abort-prep\n[attachment] big.png (image/png) ${bigPng}`, "prompt");
+	r4.proc.abort();
+	r4.proc.send("after-abort-immediate", "prompt");
+	const end4a = await r4.until(e => e.type === "turn_end");
+	await r4.until(e => e.type === "turn_end", end4a + 1);
+	const sent4 = received(r4.log).filter(m => m.method === "session/prompt").map(m => m.params?.prompt?.[0]?.text ?? "");
+	expect(sent4).toEqual(["after-abort-immediate"]);
+	expect(r4.events.slice(0, end4a + 1).some(e => e.type === "assistant" && e.stop === "aborted")).toBe(true);
+	expect(r4.events.slice(end4a + 1).some(e => e.type === "assistant" && e.stop === "stop" && e.text === "echo: after-abort-immediate")).toBe(true);
 });
