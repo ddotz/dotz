@@ -295,18 +295,19 @@ export function maskSecrets(
 		masked = true;
 	}
 	if (variants.length) {
-		for (const item of variants) {
-			if (out.includes(item.b64)) {
-				out = out.replace(new RegExp(`${escapeRe(item.b64)}={0,2}`, "g"), REDACTED);
-				masked = true;
+		if (!HAS_OBFUSCATION_RE.test(out)) {
+			for (const item of variants) {
+				if (out.includes(item.b64)) {
+					out = out.replace(new RegExp(`${escapeRe(item.b64)}={0,2}`, "g"), REDACTED);
+					masked = true;
+				}
+				for (const enc of item.exact) {
+					if (!out.includes(enc)) continue;
+					out = out.split(enc).join(REDACTED);
+					masked = true;
+				}
 			}
-			for (const enc of item.exact) {
-				if (!out.includes(enc)) continue;
-				out = out.split(enc).join(REDACTED);
-				masked = true;
-			}
-		}
-		if (HAS_OBFUSCATION_RE.test(out)) {
+		} else {
 			let normalized = out.replace(OBFUSCATION_CHARS_RE, "");
 			for (const item of variants) {
 				let changed = false;
@@ -315,11 +316,13 @@ export function maskSecrets(
 					changed = true;
 				}
 				if (normalized.includes(item.b64)) {
+					if (out.includes(item.b64)) out = out.replace(new RegExp(`${escapeRe(item.b64)}={0,2}`, "g"), REDACTED);
 					out = out.replace(obfuscatedRe(item.b64, "(?:[\\u200B-\\u200D\\uFEFF\\r\\n]*=){0,2}"), REDACTED);
 					changed = true;
 				}
 				for (const enc of item.exact) {
 					if (!normalized.includes(enc)) continue;
+					if (out.includes(enc)) out = out.split(enc).join(REDACTED);
 					out = out.replace(obfuscatedRe(enc), REDACTED);
 					changed = true;
 				}

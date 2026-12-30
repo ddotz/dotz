@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, lastCompactionSummary, promptBlocks, recentExchanges } from "./agy.ts";
 import { installOneshotAgent, ONESHOT_AGENT, ONESHOT_AGENT_MD } from "./agy-launch.ts";
 import { createFinalGuard, transcriptFinalAnswer } from "./agy-final-guard.ts";
@@ -764,4 +765,74 @@ test("early queued steers on a fresh agy process receive [dotz-steer] exactly on
 	const sent = entries.filter(e => e.method === "session/prompt").map(e => e.params?.prompt?.[0]?.text ?? "").join("\n");
 	const marks = sent.match(/\[dotz-steer:deadbeef12345678\]/g) ?? [];
 	expect(marks).toHaveLength(1);
+});
+
+test("async image steer holds turn_end until compression finishes and never leaks after abort", async () => {
+	const makeLargePng = (width: number, height: number): Buffer => {
+		const crcTable = new Uint32Array(256);
+		for (let n = 0; n < 256; n++) {
+			let c = n;
+			for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+			crcTable[n] = c >>> 0;
+		}
+		const chunk = (type: string, data: Buffer) => {
+			const len = Buffer.alloc(4);
+			len.writeUInt32BE(data.length, 0);
+			const body = Buffer.concat([Buffer.from(type), data]);
+			let c = 0xffffffff;
+			for (let i = 0; i < body.length; i++) c = crcTable[(c ^ body[i]!) & 0xff]! ^ (c >>> 8);
+			const crc = Buffer.alloc(4);
+			crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+			return Buffer.concat([len, body, crc]);
+		};
+		const ihdr = Buffer.alloc(13);
+		ihdr.writeUInt32BE(width, 0);
+		ihdr.writeUInt32BE(height, 4);
+		ihdr[8] = 8;
+		ihdr[9] = 2;
+		const stride = 1 + width * 3;
+		const raw = Buffer.alloc(height * stride);
+		for (let y = 0; y < height; y++) {
+			const off = y * stride;
+			for (let x = 0; x < width; x++) {
+				raw[off + 1 + x * 3] = (x * 17 + y * 31) & 255;
+				raw[off + 2 + x * 3] = (x * 13 ^ y * 29) & 255;
+				raw[off + 3 + x * 3] = (x * 7 + y * 11) & 255;
+			}
+		}
+		return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+	};
+
+	const bigPng = join(mkdtempSync(join(tmpdir(), "agy-img-race-")), "big.png");
+	writeFileSync(bigPng, makeLargePng(2400, 1400));
+
+	// Case 1: active hang prompt + async image steer + immediate abort must never leak the aborted steer or emit double turn_end.
+	const r1 = start();
+	await r1.until(e => e.type === "session");
+	r1.proc.send("hang", "prompt");
+	await r1.until(e => e.type === "turn_start");
+	r1.proc.send(`steer-abort\n[attachment] big.png (image/png) ${bigPng}`, "steer");
+	r1.proc.abort();
+	const end1 = await r1.until(e => e.type === "turn_end");
+	r1.proc.send("after-abort", "prompt");
+	await r1.until(e => e.type === "turn_end", end1 + 1);
+	const sent1 = received(r1.log).filter(m => m.method === "session/prompt").map(m => m.params?.prompt?.[0]?.text ?? "");
+	expect(sent1).toEqual(["hang", "after-abort"]);
+	expect(r1.events.filter(e => e.type === "turn_start")).toHaveLength(2);
+	expect(r1.events.filter(e => e.type === "turn_end")).toHaveLength(2);
+	expect(r1.events.slice(0, end1 + 1).some(e => e.type === "assistant" && e.stop === "aborted")).toBe(true);
+
+	// Case 2: fast prompt completes while async image steer is compressing -> single turn_start / single turn_end, FIFO preserved.
+	const r2 = start();
+	await r2.until(e => e.type === "session");
+	r2.proc.send("quick", "prompt");
+	r2.proc.send(`steer-late\n[attachment] big.png (image/png) ${bigPng}`, "steer");
+	const end2 = await r2.until(e => e.type === "turn_end");
+	r2.proc.send("after-late", "prompt");
+	await r2.until(e => e.type === "turn_end", end2 + 1);
+	const prompts2 = received(r2.log).filter(m => m.method === "session/prompt").map(m => m.params?.prompt);
+	expect(prompts2.map(p => p[0]?.text)).toEqual(["quick", `steer-late\n[attachment] big.png (image/png) ${bigPng}`, "after-late"]);
+	expect(prompts2[1]?.[1]?.mimeType).toBe("image/webp");
+	expect(r2.events.filter(e => e.type === "turn_start")).toHaveLength(2);
+	expect(r2.events.filter(e => e.type === "turn_end")).toHaveLength(2);
 });

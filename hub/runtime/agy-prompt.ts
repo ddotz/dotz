@@ -153,19 +153,34 @@ export function promptBlocks(text: string, allowImages: boolean): Json[] {
 export async function promptBlocksAsync(text: string, allowImages: boolean, opts: PromptBlocksOpts = {}): Promise<Json[]> {
 	const blocks: Json[] = [{ type: "text", text }];
 	if (!allowImages || !text.includes("[attachment]")) return blocks;
-	let total = 0;
+	const ready: { file: string; mimeType: string; size: number }[] = [];
 	for (const { file, mimeType } of imageCandidates(text)) {
-		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
+		if (ready.length >= MAX_PROMPT_IMAGES * 2) break;
 		try {
 			const st = statSync(file);
-			if (!st.isFile() || !st.size) continue;
-			const normalized = await normalizeImage(file, mimeType, st.size, opts);
-			if (!normalized || !normalized.bytes.length || normalized.bytes.length > MAX_IMAGE_BYTES || total + normalized.bytes.length > MAX_TOTAL_IMAGE_BYTES) continue;
-			blocks.push({ type: "image", data: normalized.bytes.toString("base64"), mimeType: normalized.mimeType });
-			total += normalized.bytes.length;
+			if (!st.isFile() || !st.size || st.size > MAX_RAW_IMAGE_BYTES) continue;
+			ready.push({ file, mimeType, size: st.size });
 		} catch (e) {
 			if (!isSkippableFsError(e)) throw e;
 		}
+	}
+	if (!ready.length) return blocks;
+	const normalized = await Promise.all(
+		ready.map(async ({ file, mimeType, size }) => {
+			try {
+				return await normalizeImage(file, mimeType, size, opts);
+			} catch (e) {
+				if (!isSkippableFsError(e)) throw e;
+				return undefined;
+			}
+		}),
+	);
+	let total = 0;
+	for (const item of normalized) {
+		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
+		if (!item || !item.bytes.length || item.bytes.length > MAX_IMAGE_BYTES || total + item.bytes.length > MAX_TOTAL_IMAGE_BYTES) continue;
+		blocks.push({ type: "image", data: item.bytes.toString("base64"), mimeType: item.mimeType });
+		total += item.bytes.length;
 	}
 	return blocks;
 }

@@ -102,6 +102,21 @@ function fileText(file: string, max = MAX_SECRET_BYTES): string {
 export const PRIVACY_ALLOW = "privacy-terms-allow.txt"; // beside the list, one ordinary word per line
 export const listLines = (file: string) => fileText(file).split("\n").map(l => l.trim()).filter(Boolean);
 
+const installSecretTermsCache = new WeakMap<readonly string[], Term[]>();
+
+function cachedInstallSecretTerms(dataDir: string): readonly Term[] {
+	const rawFiles = cachedSecretFiles(dataDir);
+	if (!rawFiles.length) return [];
+	const cached = installSecretTermsCache.get(rawFiles);
+	if (cached) return cached;
+	const list: Term[] = [];
+	for (const raw of rawFiles) {
+		for (const value of secretValues(raw)) if (value.length >= MIN_SECRET) list.push({ value, label: "secret" });
+	}
+	installSecretTermsCache.set(rawFiles, list);
+	return list;
+}
+
 // This install's identifying values: config fields that name a person, host or account, every secret, the owner's privacy list, and this machine.
 export function installTerms(dataDir: string): Term[] {
 	const terms: Term[] = [];
@@ -120,9 +135,7 @@ export function installTerms(dataDir: string): Term[] {
 		}
 		for (const value of [hostname().replace(/\.local$/, ""), userInfo().username]) if (value.length >= MIN_CONFIG && !GENERIC_MACHINE.test(value)) terms.push({ value, label: "machine or user name" });
 	}
-	for (const raw of cachedSecretFiles(dataDir)) {
-		for (const value of secretValues(raw)) if (value.length >= MIN_SECRET) terms.push({ value, label: "secret" });
-	}
+	terms.push(...cachedInstallSecretTerms(dataDir));
 	const allow = listLines(join(secrets, PRIVACY_ALLOW)).map(w => w.toLowerCase());
 	for (const value of listLines(join(secrets, "privacy-terms.txt"))) terms.push({ value, label: "privacy list", except: allow.filter(w => w.includes(value.toLowerCase())) });
 	return terms.filter(t => !PUBLIC_URL.includes(t.value.toLowerCase()) && !GENERIC_MACHINE.test(t.value));

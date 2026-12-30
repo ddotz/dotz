@@ -76,6 +76,7 @@ class AgyProcess implements AgentProcess {
 	private readonly followUps: string[] = [];
 	private readonly activePrompts = new Set<number>();
 	private promptPrepCount = 0;
+	private abortGen = 0;
 	private promptPrep: Promise<void> = Promise.resolve();
 	private readonly yieldedPrompts = new Set<number>();
 	private readonly silentPrompts = new Set<number>();
@@ -161,7 +162,7 @@ class AgyProcess implements AgentProcess {
 		return [...this.updates.subagents.values()].some(s => s.status === "running");
 	}
 	private allPromptsIdle(): boolean {
-		return this.activePrompts.size === 0 && this.yieldedPrompts.size === 0 && this.silentPrompts.size === 0;
+		return this.activePrompts.size === 0 && this.promptPrepCount === 0 && this.yieldedPrompts.size === 0 && this.silentPrompts.size === 0;
 	}
 	private push(...events: AgentEvent[]): void {
 		this.queue.push(...events);
@@ -377,7 +378,7 @@ class AgyProcess implements AgentProcess {
 				}
 				return;
 			}
-			if (this.activePrompts.delete(m.id) && this.activePrompts.size === 0) {
+			if (this.activePrompts.delete(m.id) && this.activePrompts.size === 0 && this.promptPrepCount === 0) {
 				if (this.allPromptsIdle()) this.settleCompletedSubagents(settleOutcome());
 				this.finishTurn(m.result?.stopReason, error);
 			}
@@ -390,6 +391,7 @@ class AgyProcess implements AgentProcess {
 			!this.done &&
 			Boolean(this.session) &&
 			this.updates.busy &&
+			this.promptPrepCount === 0 &&
 			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0) &&
 			!this.updates.compacting &&
 			!this.updates.replaying &&
@@ -540,14 +542,17 @@ class AgyProcess implements AgentProcess {
 		const needsAsync = this.promptImages && text.includes("[attachment]");
 		if (needsAsync || this.promptPrepCount > 0) {
 			const sid = this.session;
+			const gen = this.abortGen;
 			this.promptPrepCount++;
 			const prepared = needsAsync ? promptBlocksAsync(text, true).catch(() => promptBlocks(text, true)) : Promise.resolve(promptBlocks(text, false));
 			this.promptPrep = this.promptPrep.then(async () => {
 				const blocks = await prepared;
 				this.promptPrepCount--;
-				if (this.done || !this.session || this.session !== sid || this.updates.aborting) {
-					if (this.updates.aborting && this.activePrompts.size === 0 && this.promptPrepCount === 0) {
-						this.push(...this.updates.endTurn({ stopReason: "cancelled" }));
+				const aborted = gen !== this.abortGen || this.updates.aborting;
+				if (this.done || !this.session || this.session !== sid || aborted) {
+					if (aborted && this.updates.busy && this.activePrompts.size === 0 && this.promptPrepCount === 0) {
+						if (this.allPromptsIdle()) this.settleCompletedSubagents("aborted");
+						this.finishTurn("cancelled");
 						this.drainNext();
 					}
 					return;
@@ -579,8 +584,9 @@ class AgyProcess implements AgentProcess {
 				this.push({ type: "compaction", state: "error", error: "aborted", requested: true });
 			}
 		}
-		const hasOpenPrompt = this.updates.busy || this.activePrompts.size > 0 || (Boolean(clearQueue) && (this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0));
+		const hasOpenPrompt = this.updates.busy || this.activePrompts.size > 0 || this.promptPrepCount > 0 || (Boolean(clearQueue) && (this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0));
 		if (!hasOpenPrompt || !this.session) return;
+		this.abortGen++;
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
 		this.updates.aborting = true;
