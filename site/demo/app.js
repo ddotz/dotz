@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "87367fc7f26a";
+const WEB_BUILD = "69411bd4c01e";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -3929,7 +3929,9 @@ function parseHash(hash = location.hash) {
 // #chat/alert is the 알림 screen now; only ntGo (a row's way to its source message) sets NSC.pass, which lets one go() open the record conversation.
 const alertAddr = (name, tgt) => (name === "chat" || name === "activity") && tgt === "alert" && !(NSC.pass > Date.now());
 const routeAlias = (name, tgt) => (alertAddr(name, tgt) ? ["notices", undefined] : name === "lanes" ? ["chat", "list"] : name === "providers" || name === "provider" ? ["accounts", tgt] : name === "settings" && tgt === "accounts" ? ["accounts", undefined] : name === "project" && tgt === "builtin:custom" ? ["custom", undefined] : [name, tgt]);
+let goSeq = 0;
 function go(name, tgt) {
+  const seq = ++goSeq;
   closeMenu(false);
   // A toast belongs to the screen it was raised on: moving on takes it down. One that offers 되돌리기 stays until its time is up, and so
   // does one raised together with the move ("프로젝트를 지웠어요" and then the list).
@@ -3957,7 +3959,8 @@ function go(name, tgt) {
   SCREEN_HOOKS[name]?.route?.(tgt);
   if (convSync()) renderAll();
   const tv = SCREENS[name].tab === "chat";
-  const hash = tv ? (chatList ? "chat/list" : mc ? `monitoring/c:${enc(target)}` : SCREEN_HOOKS[name]?.hash?.(tgt) || `${name}/${target}`) : SCREEN_HOOKS[name]?.hash?.(tgt) || name;
+  const keyedHash = SCREENS[name].keyed && tgt ? `${name}/${enc(tgt)}` : name;
+  const hash = tv ? (chatList ? "chat/list" : mc ? `monitoring/c:${enc(target)}` : SCREEN_HOOKS[name]?.hash?.(tgt) || `${name}/${target}`) : SCREEN_HOOKS[name]?.hash?.(tgt) || keyedHash;
   navSync(name, hash);
   const beside = SCREEN_HOOKS[name]?.beside?.() || "";   // a view shown beside this one (19-project-main.js projectBeside)
   for (const v of views) $(`#v-${v}`).hidden = v !== name && v !== beside;
@@ -3977,13 +3980,15 @@ function go(name, tgt) {
   const screenChunk = SCREENS[name].chunk;
   if (screenChunk && !APP_CHUNKS_READY.has(screenChunk)) {
     loadChunk(screenChunk).then(() => {
-      if (current !== name) return;
+      if (seq !== goSeq || current !== name) return;
       SCREEN_HOOKS[name]?.route?.(tgt);
       const h2 = SCREEN_HOOKS[name]?.hash?.(tgt);
       if (h2) navSync(name, h2);
+      const title = SCREEN_HOOKS[name]?.title?.();
+      if (title != null) $("#title").textContent = title;
       SCREEN_HOOKS[name]?.enter?.(tgt);
     }).catch(e => { toast(e.message, true); });
-  } else SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
+  } else SCREEN_HOOKS[name]?.enter?.(tgt);
   // No screen is empty on its first frame: one whose loader has not drawn yet (사용량, 컨텍스트, 구성 ...) says so, and the loader replaces this line.
   const body = $(`#v-${name} > #${name}`) || (screenChunk ? $(`#v-${name}`) : null);
   if (body && !body.firstChild) body.append(emptyNode(TX("common.loading")));
@@ -6686,7 +6691,7 @@ timeline.addEventListener("scroll", () => {
   if (jump.hidden !== chatStick) jump.hidden = chatStick;
   edgeFade(timeline, top, ch, sh);
   convReadSoon();
-  if (top < 80) loadOlderMsgs();
+  if (top < 80) loadOlderMsgs(true);
 }, { passive: true });
 term.addEventListener("scroll", () => {
   const top = term.scrollTop, ch = term.clientHeight, sh = term.scrollHeight;
@@ -6702,7 +6707,7 @@ $("#act-jump").onclick = () => scrollTerm(true);
 // Older messages load by themselves when the owner reaches the top: the sentinel sits above them inside the scrolling
 // timeline (11-todo-strip.js keeps it across redraws), so the observer fires without a scroll event; its button stays the fallback.
 if ("IntersectionObserver" in window && $("#tl-top"))
-  new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) loadOlderMsgs(); }, { root: timeline, threshold: 0 }).observe($("#tl-top"));
+  new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) loadOlderMsgs(true); }, { root: timeline, threshold: 0 }).observe($("#tl-top"));
 // Messages read top-down: `top` = a message that just arrived while the owner sits at the bottom. When it is taller than the visible area
 // its TOP goes to the top of the view (leaving the bottom, so the "new message" jump button shows); a short one keeps sticking to the bottom.
 function scrollChat(force, top) {
@@ -7563,6 +7568,7 @@ function dcShowDraft(dc) {
   requestAnimationFrame(() => {
     const m = dc.at && [...document.querySelectorAll("#timeline .bm[data-ts]")].find(x => x.dataset.ts === dc.at);
     if (!m || target !== dc.t) return;
+    if ((CV.pin === "at" && CV.pinTs !== dc.at) || (CV.jump && CV.jump !== dc.at)) return;
     const tb = timeline.getBoundingClientRect(), mb = m.getBoundingClientRect();
     if (mb.bottom <= tb.bottom && mb.bottom > tb.top) return;
     chatUnpin();
@@ -11419,7 +11425,7 @@ async function loadTarget(t, quiet) {
   await latest(targetKey(t), () => targetRead(t, s));
   snapSoon(t);
   if (t !== target) return;
-  if (!quiet || s.settles !== settles || chatTail(s) !== before) renderAll();
+  if (!quiet || !CV.placed || s.settles !== settles || chatTail(s) !== before) renderAll();
   else if (CV.full) { if (s.msgs[0] && s.msgs[0].ts < CV.low) cvFrom(CV.low); cvDrawn(chatSig(s)); }
   if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(t);
 }
@@ -11429,7 +11435,7 @@ async function targetRead(t, s) {
   await Promise.all([
     api(`/api/history?target=${enc(t)}&limit=150`).then(r => {
       const got = r.events || [];
-      workRowsOf(got); settle("msgs", got); s.hmore = got.length >= 150;
+      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = got.length >= 150;
       // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
       const top = s.msgs.at(-1)?.ts;
       if (s.hmore && top && got[0].ts > top) s.gaps.add(top);
@@ -11452,6 +11458,7 @@ function resync() {
   tsStale(target);
   loadTarget(target, hasCached(ts(target))); loadSubs(); loadQueue(); convLoad();
   if (typeof spListLoad === "function" && current === "spaces") spListLoad();
+  if (typeof spDetailLoad === "function" && current === "space" && typeof SP !== "undefined" && SP && SP.cur) spDetailLoad(SP.cur);
   if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
 }
 // Older activity from the saved session transcript, 300 at a time, prepended while the scroll position stays put.
@@ -11495,13 +11502,15 @@ function prependOlderMsgs(add) {
   if (TL_TOP_NODE && TL_TOP_NODE.parentNode === tl) TL_TOP_NODE.after(frag);
   else tl.prepend(frag);
 }
-async function loadOlderMsgs() {
+async function loadOlderMsgs(auto = false) {
   const t = target, s = ts(t);
+  if (auto && t === target && CV.pin === "at") return;
   if (t === target && CV.from) chatWiden();
   if (!s.hmore || s.olderMsgs || !s.hLoaded || !s.msgs.length) return;
   s.olderMsgs = true;
   try {
-    if (t === target) chatUnpin();
+    const pinned = t === target && CV.pin === "at" && CV.pinTs;
+    if (t === target && !pinned) chatUnpin();
     const at = t === target ? chatAnchor() : null, ch = timeline.scrollHeight - timeline.scrollTop;
     const r = await api(`/api/history?target=${enc(t)}&limit=150&before=${enc(s.msgs[0].ts)}`);
     const add = (r.events || []).filter(e => !s.mk.has(msgKey(e)));
@@ -11513,14 +11522,18 @@ async function loadOlderMsgs() {
         const prevH = timeline.scrollHeight, prevTop = timeline.scrollTop;
         prependOlderMsgs(add);
         paintOlderTop();
-        timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
+        if (pinned) chatPlace();
+        else timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
         cvRange("", s.msgs[0] ? s.msgs[0].ts : "");
         cvDrawn(chatSig(s));
       } else {
         renderAll(true);
-        const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
-        if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
-        else timeline.scrollTop = timeline.scrollHeight - ch;
+        if (pinned) chatPlace();
+        else {
+          const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
+          if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
+          else timeline.scrollTop = timeline.scrollHeight - ch;
+        }
       }
       putChatStick(timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40);
       $("#chat-jump").hidden = chatStick;
@@ -11553,10 +11566,11 @@ function chatFrom(s) {
 }
 // Every stored row, with the row at the top of the view staying where it is.
 function chatWiden() {
-  const s = ts(target), at = chatAnchor(), ch = timeline.scrollHeight - timeline.scrollTop;
+  const s = ts(target), pinned = CV.pin === "at" && CV.pinTs, at = chatAnchor(), ch = timeline.scrollHeight - timeline.scrollTop;
   s.whole = true;
-  chatUnpin();
+  if (!pinned) chatUnpin();
   renderAll(true);
+  if (pinned) { chatPlace(); return; }
   const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
   if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
   else timeline.scrollTop = timeline.scrollHeight - ch;
@@ -17562,50 +17576,77 @@ window.addEventListener("load", sharedIntake);
 // event) so a tap that lands while the page is still starting is not dropped
 // A tap the worker hands an open window says how it got here ({tap}: path, tag) and brings a port: the page answers on it that it got the tap (else sw.js opens the
 // address instead), and reports where it landed (POST /api/push/tap, one line in the gateway log).
-const pushTapGot = ev => { try { ev.ports[0].postMessage(1); } catch { /* no port (an older sw) or it stopped waiting: sw.js opens the address itself */ } };
+const pushTapGot = ev => { try { ev.ports[0].postMessage(1); } catch (err) { void err; } };
+function pushScreenId() {
+  if (current === "chat") return `chat:${target}`;
+  if (current === "space") {
+    const id = (typeof SP !== "undefined" && SP && SP.cur) || parseHash().t || "";
+    return id ? `space:${id}` : "space";
+  }
+  return current;
+}
 function pushTapReport(tap, reason) {
   if (!tap || !tap.path) return;
-  const screen = current === "chat" ? `chat:${target}` : current;
+  const screen = pushScreenId();
   fetch("/api/push/tap", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tag: tap.tag || "", path: tap.path, why: tap.why || "", screen, reason: typeof reason === "string" ? reason : "" }), keepalive: true }).catch(e => console.warn("push tap report", e));
 }
 function pushAddr(href, m = {}) {
-  const u = new URL(href, location.href), q = u.searchParams;
-  return { pc: q.get("pc") || "", hash: u.hash, at: m.ts || q.get("m") || "", nid: m.nid || q.get("i") || "", dec: m.notice || q.get("n") || "" };
+  const u = new URL(href, location.href), q = u.searchParams, sp = m.sp || q.get("sp") || "";
+  return { pc: q.get("pc") || "", hash: u.hash, at: m.ts || q.get("m") || "", nid: m.nid || q.get("i") || "", dec: m.notice || q.get("n") || "", ...(sp ? { sp } : {}) };
 }
 async function pushLand(addr, via = {}) {
+  const cur = (addr && (addr.at || addr.dec || addr.pc || addr.sp)) ? { ...addr } : null;
+  if (cur) pushPendingAddr = cur;
+  const done = () => { if (!cur || pushPendingAddr === cur) pushPendingAddr = null; };
   const report = landing => (via.tap ? Promise.resolve(landing).then(r => pushTapReport(via.tap, r), () => pushTapReport(via.tap, "error")) : via.cold ? pushTapCold(landing) : undefined);
   if (addr.pc && addr.pc !== location.origin) {
     const hop = await prHandOver(addr, !!via.pressed);
+    done();
     await report(hop.reason);
     if (hop.href) prGo(hop.href, !via.pressed);
     return hop.reason;
   }
   const landing = pushHere(addr, !!via.cold);
+  Promise.resolve(landing).finally(done);
   report(landing);
   return landing;
 }
 async function pushHere(addr, quiet) {
   if (!addr.hash && !addr.dec) return "no-address";
   if (!quiet) { ovCloseAll(); prFrameClose(false); }
-  if (addr.dec) return noticeOpenId(addr.dec, quiet, addr.hash, addr.at, addr.nid);
-  if (addr.at) return pushOpen(addr.hash, addr.at, addr.nid);
+  if (addr.dec) return noticeOpenId(addr.dec, quiet, addr.hash, addr.at, addr.nid, addr.sp);
+  if (addr.at) return pushOpen(addr.hash, addr.at, addr.nid, addr.sp);
   const p = parseHash(addr.hash);
   if (location.hash !== addr.hash || convListing() || (p.view && current !== p.view)) go(p.view, p.t);
+  if (addr.sp && p.view === "chat" && typeof spOpenBeside === "function") spOpenBeside(addr.sp);
   return "";
 }
-async function pushTapClaim() {
-  try {
-    const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
-    if (tap && !tap.used) await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
-  } catch (e) { console.warn("push tap claim", e); }
+const PUSH_TAP_SEEN = new Set(), PUSH_TAP_SEEN_MAX = 64;
+function pushTapRemember(tapId) {
+  if (!tapId || typeof tapId !== "string") return false;
+  if (PUSH_TAP_SEEN.has(tapId)) return false;
+  PUSH_TAP_SEEN.add(tapId);
+  if (PUSH_TAP_SEEN.size > PUSH_TAP_SEEN_MAX) PUSH_TAP_SEEN.delete(PUSH_TAP_SEEN.values().next().value);
+  return true;
+}
+function pushTapClaim(tapId) {
+  if (tapId && !pushTapRemember(tapId)) return false;
+  if (!("caches" in window)) return true;
+  caches.open("dotz-share").then(async c => {
+    const hit = await c.match("/push/tap"), tap = hit && await hit.json();
+    if (tap && !tap.used && (!tapId || !tap.tapId || tap.tapId === tapId)) {
+      await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
+    }
+  }).catch(e => console.warn("push tap claim", e));
+  return true;
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", ev => {
   const d = ev.data || {}, href = typeof d.follow === "string" ? d.follow : d.open;
   if (d.probe === "display-mode" && ev.ports[0]) { ev.ports[0].postMessage({ standalone: isStandalone() }); return; }
-  if (d.type === "push-tap-pending") { pushTapCheck(); return; }
+  if (d.type === "push-tap-pending") { if (!d.tapId || !PUSH_TAP_SEEN.has(d.tapId)) pushTapCheck(); return; }
   if (typeof href !== "string") return;
   pushTapGot(ev);
-  pushTapClaim();
+  if (!pushTapClaim(d.tapId)) return;
   pushLand(pushAddr(href, d), { tap: d.tap });
 });
 // A new shell version: sw.js refreshShell posts {type:"shell-updated"} when its background fetch brought a changed page, script or styles.
@@ -17622,7 +17663,9 @@ function shellApply() {
   shellPending = false;
   const s = { at: Date.now(), hash: location.hash, views: $("#views").scrollTop };
   if (current === "chat" && !convListing()) Object.assign(s, { key: target, stick: chatStick, anchor: chatAnchor() });
-  try { sessionStorage.setItem(SHELL_KEY, JSON.stringify(s)); } catch {}
+  if (typeof pushPendingAddr !== "undefined" && pushPendingAddr) s.push = pushPendingAddr;
+  if (typeof pushColdTap !== "undefined" && pushColdTap && !PUSH_REPORTED) s.pushTap = pushColdTap;
+  try { sessionStorage.setItem(SHELL_KEY, JSON.stringify(s)); } catch (err) { void err; }
   reloadPage();
 }
 function reloadPage() { location.reload(); }
@@ -17672,59 +17715,102 @@ async function webBuildCheck(b) {
 if (SHELL_RESTORE && !SHELL_RESTORE.key && SHELL_RESTORE.views) for (const ms of [300, 1200]) setTimeout(() => { const v = $("#views"); if (SHELL_RESTORE && current !== "home" && !v.scrollTop) v.scrollTop = SHELL_RESTORE.views; }, ms);
 // A tap that had to start the app carries the message as ?m=<ts>: 99-boot.js opens it once the state is in. A decision carries ?n=<id> (its sheet,
 // 30-notices.js), with ?m= only as the place to land when that decision is no longer listed.
-const pushQ = new URLSearchParams(location.search), PUSH_HREF = location.href;
-// The device id: every subscription this device makes, on any computer, carries it, so the computers know they are one device (hub/push.ts fanOut).
-// It is minted once here; opening another computer from this app (33-peers.js) hands it on as ?did=, and the page that arrives with one keeps that one.
+// A tap that had to start the app carries the message as ?m=<ts>: 99-boot.js opens it once the state is in. A decision carries ?n=<id> (its sheet,
+// 30-notices.js), with ?m= only as the place to land when that decision is no longer listed.
+const pushQ = new URLSearchParams(location.search);
+let PUSH_HREF = location.href;
 let DEVICE_ID = "";
 try {
   const incoming = pushQ.get("did") || "";
   if (/^[\w-]{8,64}$/.test(incoming)) localStorage.setItem("dotz-did", incoming);
   DEVICE_ID = localStorage.getItem("dotz-did") || "";
   if (!DEVICE_ID) localStorage.setItem("dotz-did", DEVICE_ID = crypto.randomUUID());
-} catch {}
+} catch (err) { void err; }
 const PUSH_HOP = pushQ.has("hop");
 if (pushQ.has("did") || PUSH_HOP) { pushQ.delete("did"); pushQ.delete("hop"); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
-// An address a tap already spent, come back with the app: its landing is over, and only the route stays.
 const PUSH_SPENT = "dotz-push-spent", PUSH_SPENT_MAX = 30;
 const pushSpent = () => { try { return JSON.parse(localStorage.getItem(PUSH_SPENT) || "[]"); } catch { return []; } };
-const PUSH_REPLAY = pushSpent().includes(PUSH_HREF);
-if (PUSH_REPLAY) { for (const k of ["m", "i", "n", "pc"]) pushQ.delete(k); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
-const PUSH_FOLLOW = pushQ.has("pc") ? location.href : "";
+let PUSH_REPLAY = pushSpent().includes(PUSH_HREF);
+if (PUSH_REPLAY) { for (const k of ["m", "i", "n", "pc", "sp"]) pushQ.delete(k); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
+let PUSH_FOLLOW = pushQ.has("pc") ? location.href : "";
 let pushOpenTs = pushQ.has("n") || PUSH_FOLLOW ? "" : pushQ.get("m") || "";
-const PUSH_ADDR = { pc: pushQ.get("pc") || "", hash: location.hash, at: pushQ.get("m") || "", nid: pushQ.get("i") || "", dec: pushQ.get("n") || "" };
-if (pushQ.has("m") && !PUSH_FOLLOW) { pushQ.delete("m"); pushQ.delete("i"); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
-// The tap that started the app wins over the address it started at (web/sw.js openAt: a phone may bring back an older one), and that address is then spent.
-// Runs on load and on coming back: a window that never opened leaves its tap to the page it brought forward.
+const PUSH_ADDR = { pc: pushQ.get("pc") || "", hash: location.hash, at: pushQ.get("m") || "", nid: pushQ.get("i") || "", dec: pushQ.get("n") || "", sp: pushQ.get("sp") || "" };
+if ((pushQ.has("m") || pushQ.has("sp")) && !PUSH_FOLLOW) { pushQ.delete("m"); pushQ.delete("i"); pushQ.delete("sp"); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
+let pushPendingAddr = (PUSH_ADDR.at || PUSH_ADDR.dec || PUSH_ADDR.pc || PUSH_ADDR.sp) ? { ...PUSH_ADDR } : null;
+let pushColdTap = null;
+if (!pushPendingAddr && typeof SHELL_RESTORE !== "undefined" && SHELL_RESTORE && SHELL_RESTORE.push) {
+  Object.assign(PUSH_ADDR, SHELL_RESTORE.push);
+  pushPendingAddr = { ...PUSH_ADDR };
+  if (PUSH_ADDR.pc) PUSH_FOLLOW = PUSH_HREF;
+  if (PUSH_ADDR.hash && location.hash !== PUSH_ADDR.hash) history.replaceState(history.state, "", location.pathname + location.search + PUSH_ADDR.hash);
+  if (SHELL_RESTORE.pushTap) pushColdTap = SHELL_RESTORE.pushTap;
+  PUSH_REPLAY = false;
+}
+function pushAddrSet(href) {
+  const a = pushAddr(href);
+  Object.assign(PUSH_ADDR, { sp: "" }, a);
+  PUSH_HREF = href;
+  PUSH_FOLLOW = a.pc ? href : "";
+  PUSH_REPLAY = false;
+  pushPendingAddr = (a.at || a.dec || a.pc || a.sp) ? { ...a } : null;
+  const u = new URL(href, location.href);
+  if (!a.pc) {
+    u.searchParams.delete("m");
+    u.searchParams.delete("i");
+    u.searchParams.delete("n");
+    u.searchParams.delete("sp");
+  }
+  const rest = u.searchParams.toString();
+  history.replaceState(history.state, "", u.pathname + (rest ? `?${rest}` : "") + u.hash);
+}
 const PUSH_TAP_MS = 60000;
-let pushBootChecked = false;
-async function pushTapCheck() {
-  const first = !pushBootChecked;
+let pushBootChecked = false, pushTapBusy = null, pushTapAgain = false;
+function pushTapCheck(isBoot = false) {
+  if (pushTapBusy) { pushTapAgain = true; return pushTapBusy; }
+  const run = async () => {
+    try { await pushTapCheckOnce(isBoot); }
+    finally {
+      pushTapBusy = null;
+      if (pushTapAgain) { pushTapAgain = false; pushTapCheck(false); }
+    }
+  };
+  return (pushTapBusy = run());
+}
+async function pushTapCheckOnce(isBoot) {
+  const first = isBoot || !pushBootChecked;
   pushBootChecked = true;
+  if (!("caches" in window)) return;
   try {
     const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
     if (!tap || tap.used || Date.now() - tap.at > PUSH_TAP_MS) return;
+    if (tap.tapId && !pushTapRemember(tap.tapId)) return;
+    await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
     const spent = pushSpent().filter(h => h !== tap.href);
-    if (first && tap.href === PUSH_HREF && !PUSH_REPLAY) {
-      await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
-      localStorage.setItem(PUSH_SPENT, JSON.stringify([...spent, tap.href].slice(-PUSH_SPENT_MAX)));
+    localStorage.setItem(PUSH_SPENT, JSON.stringify([...spent, tap.href].slice(-PUSH_SPENT_MAX)));
+    if (first) {
+      pushColdTap = tap;
+      if (tap.href !== PUSH_HREF || PUSH_REPLAY) pushAddrSet(tap.href);
       return;
     }
-    localStorage.setItem(PUSH_SPENT, JSON.stringify(spent));
-    history.replaceState(null, "", tap.href);
-    reloadPage();
+    await pushLand(pushAddr(tap.href), { tap });
   } catch (e) { console.warn("push tap", e); }
 }
-// The tap that started this page (its record in the cache, web/sw.js openAt) reports where the page landed, once; `landing`: the open's result, awaited.
 let PUSH_REPORTED = false;
 async function pushTapCold(landing) {
-  if (PUSH_REPORTED || PUSH_REPLAY) return;   // a spent address reloads at the real tap (pushTapCheck), and that page reports
+  if (PUSH_REPORTED || PUSH_REPLAY) return;
   PUSH_REPORTED = true;
   try {
-    const hit = await (await caches.open("dotz-share")).match("/push/tap"), kept = hit && await hit.json();
-    const own = kept && kept.href === PUSH_HREF && Date.now() - kept.at <= 5 * PUSH_TAP_MS;
-    const tap = own ? kept : PUSH_HOP ? { path: "open-window", tag: "", why: "follow" } : null;
+    let tap = pushColdTap;
+    pushColdTap = null;
+    if (!tap && "caches" in window) {
+      const hit = await (await caches.open("dotz-share")).match("/push/tap"), kept = hit && await hit.json();
+      if (kept && kept.href === PUSH_HREF && Date.now() - kept.at <= 5 * PUSH_TAP_MS) tap = kept;
+    }
+    if (!tap && PUSH_HOP) tap = { path: "open-window", tag: "", why: "follow" };
+    const reason = await landing;
+    pushPendingAddr = null;
     if (!tap) return;
-    pushTapReport(tap, await landing);
+    pushTapReport(tap, reason);
   } catch (e) { console.warn("push tap", e); }
 }
 async function pwaInit() {
@@ -17830,7 +17916,9 @@ function presence() {
   clearTimeout(presTimer);
   if (!PWA.sub) return;
   const active = document.visibilityState === "visible" && document.hasFocus();
-  fetch("/api/push/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: PWA.sub.endpoint, active, conv: current === "chat" ? target : "" }), keepalive: true }).catch(() => {});
+  const spId = current === "space" ? ((typeof SP !== "undefined" && SP && SP.cur) || parseHash().t || "") : "";
+  const conv = current === "chat" ? target : spId ? `space:${spId}` : "";
+  fetch("/api/push/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: PWA.sub.endpoint, active, conv }), keepalive: true }).catch(err => { void err; });
   if (active) presTimer = setTimeout(presence, 25000);
 }
 document.addEventListener("visibilitychange", presence);
@@ -30240,6 +30328,7 @@ async function ntLocate(at, not = "") {
 // Older messages, 300 at a time (up to four rounds), until the loaded history reaches back to `at`; a message further back comes in with the page around it
 // (GET /api/history?around=, joined by chatMerge as a quote's original is, rpJump). Only a message the gateway no longer holds is left to the caller's toast.
 async function ntReach(t, at) {
+  if (isRelayT(t)) return;
   const s = ts(t);
   for (let i = 0; i < 4 && s.msgs.length && s.msgs[0].ts > at; i++) {
     let r;
@@ -30288,12 +30377,14 @@ async function ntJump(n, quiet = false, via = "") {
   if (!via && ended()) { await refreshState(); if (seq !== ntJumpSeq) return; }
   // An ended session keeps its history at the gateway, and its report may have been posted to 작업 기록: open where the message is.
   if (!via && ended()) { const c = await ntLocate(at); if (seq !== ntJumpSeq) return; if (c) { open = c; located = true; } }
+  if (at) cvReserveJump(open, at);
   const t = ntGo(open, located);
+  cvReserveJump("", "");
   if (!t) return "no-conversation";
-  if (isLaneT(open) && t === MAIN) { toast(TX("conv.nt.session_gone")); return "session-gone"; }   // the main chat has no message of it: say so instead of landing on the nearest one
+  if (isLaneT(open) && t === MAIN) { toast(TX("conv.nt.session_gone")); return "session-gone"; }
   chatUnpin();
   ntKeep = isLaneT(t) ? t : "";
-  cvJump(at);   // set after ntGo (a new opening resets it): the opening's first draw lands on this message, not on the "새 메시지" divider (chatOpen)
+  cvJump(at);
   try {
     const s = ts(t), stored = s.msgs.some(e => e.ts === at);
     if (!(s.hLoaded && s.aLoaded)) { if (stored) loadTarget(t, true).catch(() => {}); else await loadTarget(t); }   // the message is here: land now, refresh behind it
@@ -30303,7 +30394,7 @@ async function ntJump(n, quiet = false, via = "") {
     if (seq !== ntJumpSeq || target !== t || current !== "chat") return "moved-on";
     chatShow(at);
     let m = ntFind(at), exact = !!m && m.dataset.ts === at;
-    if (!exact && !located) {   // not where the row said: the one place the page asks the gateway, so a tap that finds its message costs nothing extra
+    if (!exact && !located && !isRelayT(t)) {
       const c = await ntLocate(at, t);
       if (seq !== ntJumpSeq) return "moved-on";
       if (c) return ntJump(n, quiet, c);
@@ -30319,7 +30410,7 @@ async function ntJump(n, quiet = false, via = "") {
   } catch (e) { console.warn("notice jump", e); return "error"; }
 }
 // The conversation behind a sheet (a decision, an [ask], a failure): the same jump, without one for a question that has no conversation (a login request) or lives on another computer.
-const ntUnder = n => { if (!n.pc && !n.decision?.to?.startsWith("auth:") && validTarget(n.src || n.open || "")) ntJump(n, true); };
+const ntUnder = n => (!n.pc && !n.decision?.to?.startsWith("auth:") && validTarget(n.src || n.open || "") ? ntJump(n, true) : Promise.resolve(""));
 
 /* ---------- decisions and notices: the data behind 홈's 답변 필요 / 알림 / 작업내역 cards and the decision sheet ---------- */
 // Data: GET /api/notices, POST /api/notices/read, POST /api/notices/:id/answer; live frames {kind:"notice"} / {kind:"notice_read"} from the event stream
@@ -30459,19 +30550,25 @@ async function ntMarkRead(body) {
 }
 
 // A tapped push: open its notice, or its conversation at the message it is about (loaded first when the stream missed it).
-async function pushOpen(hash, at, nid) {
+async function pushOpen(hash, at, nid, sp = "") {
   const p = parseHash(hash), t = p.t || MAIN;
   if ((p.view === "settings" || p.view === "space") && nid) {
     if (!ntById(nid)) await loadNotices();
     const u = ntById(nid);
     if (u) return noticeOpen(u);
   }
-  if (!at || p.view !== "chat") { go(p.view, p.t); return ""; }
+  if (!at || p.view !== "chat") {
+    go(p.view, p.t);
+    if (sp && p.view === "chat" && typeof spOpenBeside === "function") spOpenBeside(sp);
+    return "";
+  }
   const find = () => (NT.loaded && ntById(nid)) || ntMsgFor(t, at);
-  if (!find()) await loadNotices();   // a cold start, or a page that slept through it: the notice decides where this lands (a monitor's row, a failure's sheet)
-  const n = find(), nAt = n ? { ...n, at } : null;
-  if (!n && t === "alert") { go("notices"); return "no-notice"; }   // no notice behind it: the 알림 screen, not the record conversation
-  return noticeOpen(nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n || { kind: "message", tone: "", src: t, open: t, at });
+  if (!find()) await loadNotices();
+  const n = find(), space = sp || (n && n.space) || "";
+  const nAt = n ? { ...n, at, ...(space ? { space } : {}) } : null;
+  if (!n && t === "alert") { go("notices"); return "no-notice"; }
+  const picked = nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n ? { ...n, ...(space ? { space } : {}) } : { kind: "message", tone: "", src: t, open: t, at, ...(space ? { space } : {}) };
+  return noticeOpen(picked);
 }
 
 function noticeKindAction(n) {
@@ -30497,8 +30594,10 @@ async function noticeOpen(n, here = false) {
   switch (a) {
     case "sheet": {
       const d = ntTapDec(n) || n;
-      if (!here) ntUnder(d);
-      return noticeSheetOpen(n.pc ? n : d.id);
+      const under = !here ? ntUnder(d) : "";
+      const sheet = await noticeSheetOpen(n.pc ? n : d.id);
+      const res = await under;
+      return res || sheet;
     }
     case "ask":
       if (!here) ntUnder(n);
@@ -30508,16 +30607,19 @@ async function noticeOpen(n, here = false) {
     case "monitor": return monOpen(n);
     case "space": return go("space", (n.src || n.open).slice(6));
     case "settings": return go("update");
-    default: return ntJump(n);
+    default: {
+      const res = await ntJump(n);
+      if (n.space && current === "chat" && typeof spOpenBeside === "function") spOpenBeside(n.space);
+      return res;
+    }
   }
 }
-// `quiet`: a page load, not a tap, asked (?n=): a stale link just stays on the route it loaded. `hash`, `at`: where its push pointed, the landing when the notice is gone.
-async function noticeOpenId(id, quiet, hash, at, nid = "") {
+async function noticeOpenId(id, quiet, hash, at, nid = "", sp = "") {
   let n = ntById(id);
   if (!n) { await loadNotices(); n = ntById(id); }
-  if (!n && at) return pushOpen(hash, at, nid);
+  if (!n && at) return pushOpen(hash, at, nid, sp);
   if (!n) { if (!quiet) toast(TX("conv.nt.handled")); return "notice-gone"; }
-  return noticeOpen(n);
+  return noticeOpen(sp && !n.space ? { ...n, space: sp } : n);
 }
 function ntRead(n) {
   if (!n.id || n.read || ntNeeds(n) || ntLaterTwin(n) || !ntById(n.id)) return;
@@ -31097,13 +31199,6 @@ function ntSheetShow(id, det, pn = null) {
   const h = fsOpen({ labelledby: "ds-t", onClose: () => { if (NS.h === h) { NS.h = NS.node = null; NS.id = ""; NS.det = null; NS.edit = null; NS.pn = null; NS.stash.clear(); } } });
   NS.h = h; NS.node = h.node;
   ntSheetPaint();   // fsOpen already put the focus on the sheet itself: no option shows a ring until the keyboard moves to it
-}
-
-if (PUSH_ADDR.dec && !PUSH_FOLLOW) {
-  const u = new URL(location.href);
-  u.searchParams.delete("n");
-  history.replaceState(history.state, "", u.pathname + u.search + u.hash);
-  setTimeout(() => pushLand(PUSH_ADDR, { cold: true }), 500);
 }
 
 ntPaint();
@@ -33679,7 +33774,7 @@ async function spHandleAskAgent(id, reqId, d, ctx) {
   const fullText = contextText ? `${prefix}${prompt}\n\n${contextText}` : `${prefix}${prompt}`;
   const sendTarget = ctx && ctx.side && current === "chat" ? target : MAIN;
   try {
-    await api("/api/message", "POST", { ...spMessageBody(fullText, sendTarget), refs: [{ kind: "space", id, label: title }] });
+    await api("/api/message", "POST", { ...spMessageBody(fullText, sendTarget), refs: [{ kind: "space", id, label: title }], activeSpace: { id, title, ...(ctx && ctx.side && SPS.subContext ? { subContext: SPS.subContext } : {}) } });
     toast(TX("spaces.ask_agent.sent"));
     spReplyFrame(id, reqId, { ok: true, result: { ok: true } }, frame);
   } catch (e) {
@@ -34149,6 +34244,8 @@ const SP = {
   detail: null,
   detailFail: false,
   loading: false,
+  loadId: "",
+  detailAt: 0,
   frame: null,
   frameId: "",
   frameRev: 0,
@@ -34677,12 +34774,15 @@ async function spDetailLoad(id, forceFrame = false) {
   if (!id) {
     SP.detail = null;
     SP.loading = false;
+    SP.loadId = "";
     SP.detailFail = false;
     if (current === "space") spRenderDetail();
     return;
   }
+  if (!forceFrame && SP.loading && SP.loadId === id) return;
   const hadDetail = !!(SP.detail && SP.detail.meta && SP.detail.meta.id === id);
   SP.loading = true;
+  SP.loadId = id;
   SP.detailFail = false;
   if (current === "space" && !hadDetail) {
     SP.detail = null;
@@ -34692,7 +34792,9 @@ async function spDetailLoad(id, forceFrame = false) {
     const r = await api(`/api/spaces/${enc(id)}`);
     if (SP.cur !== id) return;
     SP.detail = r;
+    SP.detailAt = Date.now();
     SP.loading = false;
+    SP.loadId = "";
     SP.detailFail = false;
     if (forceFrame) {
       SP.nonce++;
@@ -34702,6 +34804,7 @@ async function spDetailLoad(id, forceFrame = false) {
   } catch (e) {
     if (SP.cur !== id) return;
     SP.loading = false;
+    SP.loadId = "";
     SP.detailFail = e.status !== 404;
     if (e.status === 404) SP.detail = null;
     else if (hadDetail && current === "space") toast((e && e.message) || TX("spaces.sync_failed"), true);
@@ -34797,7 +34900,10 @@ function spDetailTitle() {
 
 function spDetailEnter(tgt) {
   const id = (typeof tgt === "string" && tgt.trim()) || SP.cur;
+  const sameLoaded = SP.detail && SP.detail.meta && SP.detail.meta.id === id && SP.frame && SP.frame.isConnected && SP.frameId === id && Date.now() - (SP.detailAt || 0) < 2000;
+  const already = id && ((SP.loading && SP.loadId === id) || sameLoaded);
   SP.cur = id;
+  if (already) return;
   spRenderDetail();
   spDetailLoad(id);
 }
@@ -35763,14 +35869,25 @@ function convOnRead(e) {
 /* ---- read position of the open conversation ---- */
 // Which conversation is on screen right now, and what was already read when it was opened: the "새 메시지" divider goes before the
 // first unread message of that moment and stays until the owner leaves. A mail without a divider opens at its top, not at the bottom. Opening again after reading shows no divider.
+let cvNextJump = null;
+function cvReserveJump(t, ts) { cvNextJump = t && ts ? { t, ts } : null; }
 function convSync() {
   const key = current === "chat" && !convListing() ? target : "";
-  if (key === CV.key) { crvSync(); return false; }
+  if (key === CV.key) {
+    if (key && cvNextJump && cvNextJump.t === key) {
+      CV.jump = cvNextJump.ts;
+      cvNextJump = null;
+    }
+    crvSync();
+    return false;
+  }
   chatUnpin(); clearTimeout(CV.gateT);
-  Object.assign(CV, { key, div: "", divNode: null, jump: "", seeded: false, captured: false, failed: false, placed: false, full: false, snap: null, openAt: performance.now() });
+  const jump = key && cvNextJump && cvNextJump.t === key ? cvNextJump.ts : "";
+  if (jump) cvNextJump = null;
+  Object.assign(CV, { key, div: "", divNode: null, jump, seeded: false, captured: false, failed: false, placed: false, full: false, snap: null, openAt: performance.now() });
   convCapture();
   crvSync();
-  return !!key;   // the caller draws the conversation: the divider is in it from the first paint
+  return !!key;
 }
 function convCapture() {
   if (!CV.key || CV.captured || !CV.loaded) return false;
@@ -35801,12 +35918,19 @@ function chatOpen() {
   CV.full = true;
   if (!CV.key) { scrollChat(true); return; }
   if (!CV.placed) {
-    CV.placed = true;
-    if (CV.jump) {   // a jump target wins over the divider (ntJump)
-      const m = ntFind(CV.jump);
-      if (m) { chatJump(m); if (m.dataset.ts === CV.jump) ntFlash(m); return; }
+    if (CV.jump) {
+      const m = ntFind(CV.jump), s = ts(CV.key);
+      if (m && (m.dataset.ts === CV.jump || s.hLoaded)) {
+        CV.placed = true;
+        chatJump(m);
+        if (m.dataset.ts === CV.jump) ntFlash(m);
+        return;
+      }
+      if (!s.hLoaded) return;
+      CV.placed = true;
       chatUnpin(); scrollChat(true); return;
     }
+    CV.placed = true;
     // reloaded onto a new shell (23-installable-app-web.js): the place the owner was at, unless they were at the bottom
     const r = SHELL_RESTORE;
     if (r && r.key === CV.key && !r.stick && r.anchor) { shellRestoreDone(); CV.pinTs = r.anchor.ts; CV.pinOff = r.anchor.off; chatPin("at"); return; }
@@ -35947,7 +36071,8 @@ function convReadSoon() {
 // Sent when it changes and every 20 s while it stays (the hub counts a report older than 60 s as gone). A report that failed is tried again after 10 s, then 20, 40, 60 (a changed view goes at once).
 const VIEW = { id: Math.random().toString(36).slice(2) + Date.now().toString(36), sent: "", at: 0, tried: "", fails: 0, retryAt: 0 };
 function viewReport(unload) {
-  const conv = !unload && document.visibilityState === "visible" && current === "chat" ? target : "";
+  const spId = current === "space" ? ((typeof SP !== "undefined" && SP && SP.cur) || parseHash().t || "") : "";
+  const conv = !unload && document.visibilityState === "visible" ? (current === "chat" ? target : spId ? `space:${spId}` : "") : "";
   if (!unload && conv === VIEW.tried && Date.now() < VIEW.retryAt) return;
   if (conv === VIEW.sent && (!conv || Date.now() - VIEW.at < 20000)) return;
   VIEW.sent = VIEW.tried = conv; VIEW.at = Date.now();
@@ -40788,7 +40913,8 @@ function rvMonitors(s) {
   const noCustom = () => { if (!window.dotzCustom && current === "cardform") go("home"); };
   const custom = () => document.body.append(Object.assign(document.createElement("script"), { src: "/demo/custom.js", onload: noCustom, onerror: noCustom }));
   if (document.readyState === "complete") custom(); else addEventListener("load", custom, { once: true });
-  pushTapCheck();
+  await pushTapCheck(true);
+  pushOpenTs = PUSH_ADDR.dec || PUSH_FOLLOW ? "" : PUSH_ADDR.at;
   await snapHomeSeed();
   let h = PUSH_FOLLOW ? { view: "home", t: "" } : parseHash();
   if (!PUSH_FOLLOW && h.view !== "network") {
@@ -40797,21 +40923,19 @@ function rvMonitors(s) {
       if (pend) h = { view: "network", t: `connect/${pend}` };
     } catch (err) { void err; }
   }
-  if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };   // #chat/alert is the 알림 screen: drawn first, then pushOpen lands on the item
+  if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };
   if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
+  const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
+  if (bootJump && h.view === "chat") cvReserveJump(h.t || target, bootJump);
   go(h.view || "home", h.t);
   if (PUSH_FOLLOW) pushLand(PUSH_ADDR, { cold: true });
-  const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
-  if (bootJump && h.view === "chat") cvJump(bootJump);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
-  // The first paint needs the history and the plan, not the state: ask for all of them at once instead of state first (the state
-  // is the biggest answer and nothing the conversation draws waits for it; a lane that is gone is switched away from inside refreshState).
+  if (bootJump && current === "chat") cvJump(bootJump);
   const state = refreshState();
-  // #notices needs the state and the notices (asked for in index.html), not the main chat: go() loads a conversation when it is first opened.
-  // Landing on 홈 (every computer switch from a conversation does) the hidden conversation waits for the state: its activity is the slowest answer on a busy gateway.
   const loadOpen = () => { snapSeed(target).then(seeded => loadTarget(target, seeded)); loadTodo(target); };
-  if (h.view === "notices") { /* its list is already on the way */ }
-  else if ((!h.view || h.view === "home") && !pushOpenTs) state.then(loadOpen);
-  else loadOpen();
+  if (h.view !== "notices" && h.view !== "space") {
+    if ((!h.view || h.view === "home") && !pushOpenTs) state.then(loadOpen);
+    else loadOpen();
+  }
   prjLoad().then(() => renderBars(), () => {});
   // 알림 and 작업내역 sit one tap away and their answers are small: read ahead once the page has settled, so their first opening has something to show.
   if (h.view !== "notices") setTimeout(() => { for (const t of ["worklog"]) if (t !== target && !ts(t).hLoaded) loadTarget(t, true).catch(() => {}); }, 1500);
@@ -40890,8 +41014,15 @@ function rvMonitors(s) {
   openStream();
   await state;
   paneRestore();
-  if (pushOpenTs) { pushOpenTs = ""; pushLand(PUSH_ADDR, { cold: true }); }
-  else if (!pushQ.has("n") && !PUSH_FOLLOW) pushTapCold();
+  if (pushOpenTs || (PUSH_ADDR.dec && !PUSH_FOLLOW)) {
+    if (PUSH_ADDR.dec) {
+      const u = new URL(location.href);
+      if (u.searchParams.has("n")) { u.searchParams.delete("n"); history.replaceState(history.state, "", u.pathname + u.search + u.hash); }
+    }
+    pushOpenTs = "";
+    pushLand(PUSH_ADDR, { cold: true });
+  }
+  else if (!PUSH_FOLLOW) pushTapCold();
   introStart();   // the screen tour (42-intro.js) asks the gateway after a pause; nothing here waits for it
   loadModels(true);
   loadProviderData().then(() => { if (current === "home") renderHome(); }, () => {});
