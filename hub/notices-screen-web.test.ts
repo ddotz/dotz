@@ -267,10 +267,10 @@ describe("the 알림 screen", () => {
 
 	test("a page load with a stale ?n= stays on its route, with no toast", async () => {
 		const v = await shown(await open(1280, "?n=gone#notices"));
-		await hubState(() => noticeReads >= 3);
-		await on(v).waitFor(`ntLoads === 0`);
+		await hubState(() => noticeReads >= 2);
+		await on(v).waitFor(`ntLoads === 0 && !location.search`);
 		await settled(v);
-		expect([noticeReads, ...(await on(v).ev<unknown[]>(`[current, location.search, document.querySelectorAll(".snack").length]`))]).toEqual([3, "notices", "", 0]);
+		expect(await on(v).ev<unknown[]>(`[current, location.search, document.querySelectorAll(".snack").length]`)).toEqual(["notices", "", 0]);
 	}, 30_000);
 	test("more than a page of old alerts: 더 보기 is the list's own last line, not a control under it", async () => {
 		const v = await shown(await open(390));

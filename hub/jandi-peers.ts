@@ -111,7 +111,15 @@ const chatAddr = (peer: SelfChatPeer, chat?: string) => `/#chat/relay:jandi:${en
 /** A peer's new reply (hub/jandi-selfchat.ts peerReply) as a phone notification: titled with the peer's name, the reply's first 120 characters as the body,
  *  a tap opens the peer's chat view. Its status marker picks the class the gateway's own answers get (hub/push.ts classify): [ask] needs an answer,
  *  [done] is a result, [fail] a warning, an unmarked reply a message; [run] progress never notifies. One notification per reply (the tag carries the line id). */
-export function peerReplyPush(peer: SelfChatPeer, text: string, id: number): AdapterPush | undefined {
+const isoStamp = (at?: number | string): string => {
+	if (typeof at === "number" && Number.isFinite(at) && at > 0) return new Date(at < 1e11 ? at * 1000 : at).toISOString();
+	if (typeof at === "string" && at) {
+		const ms = Date.parse(at);
+		if (Number.isFinite(ms)) return new Date(ms).toISOString();
+	}
+	return new Date().toISOString();
+};
+export function peerReplyPush(peer: SelfChatPeer, text: string, id: number, at?: number | string): AdapterPush | undefined {
 	const { tag: chat, text: said } = splitChatTag(text);
 	const { tone, text: rest } = parseTone(said.trim());
 	const cls = tone ? noticeClass({ kind: "result", tone }).cls : "conv";
@@ -119,7 +127,11 @@ export function peerReplyPush(peer: SelfChatPeer, text: string, id: number): Ada
 	const flat = scrub(rest).replace(/\s+/g, " ").trim() || (tone === "fail" ? TONE_EMOJI.fail : "");
 	if (!flat) return undefined;
 	const body = flat.length > PUSH_BODY ? `${flat.slice(0, PUSH_BODY - 1)}…` : flat;
-	return { kind: cls, title: peer.name, body, url: chatAddr(peer, chat), tag: `relay:jandi:${relayKey(peer, chat)}:${id}` };
+	const key = relayKey(peer, chat);
+	const tag = `relay:jandi:${key}:${id}`;
+	const ts = isoStamp(at);
+	const q = new URLSearchParams({ m: ts, i: tag });
+	return { kind: cls, title: peer.name, body, url: `/?${q}${chatAddr(peer, chat).slice(1)}`, tag, ts, nid: tag };
 }
 
 export function createPeerChats(deps: PeerChatDeps) {

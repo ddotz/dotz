@@ -31,7 +31,7 @@ import { callModel, lookupModel, withTurnLanguage } from "./outlang.ts";
 import { MAIL_TURN_MARK } from "./systemdeny.ts";
 import { channelContext, listSetups } from "./workchannels.ts";
 import { updateNow } from "./update-now.ts";
-import { askFollowup, deliver, awaiting, convOfTarget, lastOwner, refOf, newMid, laneFailed, out, expectReply, rateLimitNotice, setOwnerTurnHook, turnSource } from "./outbound.ts";
+import { askFollowup, deliver, deliverConvergeAlert, awaiting, convOfTarget, lastOwner, refOf, newMid, laneFailed, out, expectReply, rateLimitNotice, setOwnerTurnHook, turnSource } from "./outbound.ts";
 import { mailTarget, type MailRecord } from "./mail.ts";
 import { cardLine, ownerIntent, ownerPick } from "./reply-chat.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
@@ -431,7 +431,7 @@ function flushStagedOwnerAmbient(staged: StagedOwnerTurn): void {
 			contextMessages: staged.contextMessages,
 		},
 		broadcast,
-		onAlert: msgText => void out("alert", msgText, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`owner converge alert failed: ${err}`)),
+		onAlert: deliverConvergeAlert,
 		onLedgerAdded: item => void out("alert", `[할 일 자동 등록] ${item.what}${item.due ? ` (${item.due})` : ""}`, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`owner ledger alert failed: ${err}`)),
 		ledgerItems: () => ledger.list(),
 		addLedgerItem: item => ledger.add(item),

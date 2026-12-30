@@ -126,6 +126,7 @@ export function recordSpaceAlertNotice(alert: {
 	authorId: string;
 	authorName: string;
 	alertKey?: string;
+	watch?: string;
 }): Notice {
 	const key = alert.alertKey ? `space-alert:${alert.spaceId}:${alert.alertKey}` : `space-alert:${alert.spaceId}:${alert.opId}`;
 	const existing = items.find(n => n.key === key);
@@ -138,8 +139,9 @@ export function recordSpaceAlertNotice(alert: {
 		key,
 		by: alert.authorName || alert.authorId,
 		ref: alert.opId,
-		at: alert.at,
+		at: alert.at || now(),
 		nk: "space-alert",
+		...(alert.watch ? { watch: alert.watch } : {}),
 		unread: true,
 		...(existing ? { repeat: true } : {}),
 	});

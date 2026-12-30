@@ -31,6 +31,7 @@ export type SpaceAlertEvent = {
 	authorId: string;
 	authorName: string;
 	alertKey?: string;
+	watch?: string;
 };
 
 type PreparedSpaceAlert = {
@@ -247,6 +248,31 @@ export function handleSpaceAlert(
 		result: { ok: true, kind: "space_alert", spaceId, opId },
 		spaceAlert: { spaceId, sharedId, opId, title, body, at, authorId, authorName, ...(alertKey ? { alertKey } : {}) },
 	};
+}
+
+export function buildWatchSpaceAlerts(
+	dataDir: string,
+	spaceIds: readonly string[],
+	watchName: string,
+	body: string,
+	authorName: string,
+	at = new Date().toISOString(),
+): SpaceAlertEvent[] {
+	const trimmed = body.trim();
+	if (!trimmed || !spaceIds.length) return [];
+	const stamp = Date.now().toString(36);
+	return spaceIds.map((spaceId, i) => ({
+		spaceId,
+		sharedId: spaceId,
+		opId: `watch-${watchName}-${stamp}-${i}`,
+		title: getSpace(dataDir, spaceId)?.meta.title || spaceId,
+		body: trimmed,
+		at,
+		authorId: "gateway",
+		authorName,
+		alertKey: `watch:${watchName}`,
+		watch: watchName,
+	}));
 }
 
 export function broadcastWatchSpaceAlerts(

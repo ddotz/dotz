@@ -24,7 +24,7 @@ import { GENERIC_TITLES, channelLanes, channelTitle, laneExists, laneOfNotice, l
 import { snapshotResults } from "./files.ts";
 import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./result-refs.ts";
 import { broadcast, summary } from "./notices-read.ts";
-import { QUIET_MS, awaitingReply, isViewing, ownerWroteAt, quietReplies, viewers } from "./notices-viewing.ts";
+import { QUIET_MS, awaitingReply, isViewing, noteActiveSpace, ownerWroteAt, quietReplies, spaceOfReply, viewers } from "./notices-viewing.ts";
 import { clearHold, clearStaleJudging, decisionsOf, expiresAtOf, fixLegacySendCards, holds, cardKindOf, noteDroppedIds, plainCard, sending } from "./notices-decisions.ts";
 import { askedAgain, moreMatches, optionsOf, sameQuestion, withAskedLine } from "./notices-repeat.ts";
 import { worklogKind } from "./worklog-kind.ts";
@@ -81,7 +81,7 @@ function trim(): void {
 	if (drop.size) items = items.filter(i => !drop.has(i));
 }
 
-type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName; ledger?: LedgerNoticePayload; order?: PublicWebOrder };
+type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName; space?: string; ledger?: LedgerNoticePayload; order?: PublicWebOrder };
 // The row a monitor report joins: the watch's newest row when it is under a day old, has the same tone and no card on either side, and neither is a
 // report with nothing new (log). One pass over the list.
 function foldTarget(i: Input, at: string): Notice | undefined {
@@ -136,7 +136,7 @@ export function upsert(i: Input): Notice {
 		if (i.ref) old.ref = i.ref;
 		if (i.watch) old.watch = i.watch;
 		if (i.item) old.item = i.item;
-		if (i.ledger) old.ledger = i.ledger; if (i.order) old.order = i.order;
+		if (i.ledger) old.ledger = i.ledger; if (i.order) old.order = i.order; if (i.space) old.space = i.space; else delete old.space;
 		if (i.read) old.read = true;
 		else if (reopened || (folded && !closed)) {
 			old.read = false;
@@ -149,7 +149,7 @@ export function upsert(i: Input): Notice {
 		else if (!waits && old.handled === null) old.handled = at;
 		item = old;
 	} else {
-		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, ...(i.msg ? { msg: i.msg } : {}), ...(i.files ? { files: i.files } : {}), ...(i.links ? { links: i.links } : {}), ...(i.key ? { key: i.key } : {}), ...(i.watch ? { watch: i.watch } : {}), ...(i.by ? { by: i.by } : {}), ...(i.ref ? { ref: i.ref } : {}), ...(i.item ? { item: i.item } : {}), ...(i.ledger ? { ledger: i.ledger } : {}), ...(i.order ? { order: i.order } : {}), read: i.read === true };
+		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, ...(i.msg ? { msg: i.msg } : {}), ...(i.files ? { files: i.files } : {}), ...(i.links ? { links: i.links } : {}), ...(i.key ? { key: i.key } : {}), ...(i.watch ? { watch: i.watch } : {}), ...(i.by ? { by: i.by } : {}), ...(i.ref ? { ref: i.ref } : {}), ...(i.item ? { item: i.item } : {}), ...(i.space ? { space: i.space } : {}), ...(i.ledger ? { ledger: i.ledger } : {}), ...(i.order ? { order: i.order } : {}), read: i.read === true };
 		if (waitKind(item)) item.handled = null;
 		if (!quiet) {
 			items.push(item);
@@ -308,7 +308,7 @@ export function feed(e: HubEvent): void {
 			if (run) fromRunAnswer(e, run, ds.length > 0);
 			else if (!answerReply(e) && !ds.length) fromAnswer(e);
 		} else if (e.kind === "message" || e.kind === "lane_message") {
-			answerReply(e);
+			if (!replaying) noteActiveSpace(eventTarget(e) ?? "main", e.refs); answerReply(e);
 			ownerReplied(e);
 			// The owner answering from a messenger (Discord and the others report no read position) has seen what came before it in that room; a post
 			// from the web app reads nothing (the app has its own tap, ✕ and read-all).
@@ -368,8 +368,8 @@ function fromAnswer(e: HubEvent): void {
 	// A closing report (its session already exited) may update the text of a notice the owner has read, but not re-open it.
 	const owner = conv.startsWith("lane:") ? conv.slice(5) : conv.startsWith("ch:") ? channelLanes().get(conv) : undefined;
 	const closing = [owner, lane ? src.slice(5) : undefined].some(name => name !== undefined && stoppedSince(name) !== undefined);
-	const title = conv.startsWith("lane:") ? laneTitle(conv.slice(5)) : conv === "alert" ? "알림" : conv === "worklog" ? "작업내역" : channelTitle(conv);
-	upsert({ kind: "message", tone: "", title, text: preview.length > MESSAGE_PREVIEW ? `${preview.slice(0, MESSAGE_PREVIEW - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : preview, open: conv, key: `msg:${conv}`, unread: true, src: conv, at: e.ts, read: closing && items.find(n => n.key === `msg:${conv}`)?.read === true });
+	const sp = spaceOfReply(conv, e.text), title = conv.startsWith("lane:") ? laneTitle(conv.slice(5)) : conv === "alert" ? "알림" : conv === "worklog" ? "작업내역" : channelTitle(conv);
+	upsert({ kind: "message", tone: "", title, text: preview.length > MESSAGE_PREVIEW ? `${preview.slice(0, MESSAGE_PREVIEW - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : preview, open: conv, key: `msg:${conv}`, unread: true, src: conv, at: e.ts, ...(sp ? { space: sp } : {}), read: closing && items.find(n => n.key === `msg:${conv}`)?.read === true });
 }
 
 // A repeat of an ask that is already answered or ignored makes its twin item before putDecision sees it: that twin ends the same way.

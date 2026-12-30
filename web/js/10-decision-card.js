@@ -732,6 +732,7 @@ function dcShowDraft(dc) {
   requestAnimationFrame(() => {
     const m = dc.at && [...document.querySelectorAll("#timeline .bm[data-ts]")].find(x => x.dataset.ts === dc.at);
     if (!m || target !== dc.t) return;
+    if ((CV.pin === "at" && CV.pinTs !== dc.at) || (CV.jump && CV.jump !== dc.at)) return;
     const tb = timeline.getBoundingClientRect(), mb = m.getBoundingClientRect();
     if (mb.bottom <= tb.bottom && mb.bottom > tb.top) return;
     chatUnpin();

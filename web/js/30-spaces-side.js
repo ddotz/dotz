@@ -338,7 +338,7 @@ async function spHandleAskAgent(id, reqId, d, ctx) {
   const fullText = contextText ? `${prefix}${prompt}\n\n${contextText}` : `${prefix}${prompt}`;
   const sendTarget = ctx && ctx.side && current === "chat" ? target : MAIN;
   try {
-    await api("/api/message", "POST", { ...spMessageBody(fullText, sendTarget), refs: [{ kind: "space", id, label: title }] });
+    await api("/api/message", "POST", { ...spMessageBody(fullText, sendTarget), refs: [{ kind: "space", id, label: title }], activeSpace: { id, title, ...(ctx && ctx.side && SPS.subContext ? { subContext: SPS.subContext } : {}) } });
     toast(TX("spaces.ask_agent.sent"));
     spReplyFrame(id, reqId, { ok: true, result: { ok: true } }, frame);
   } catch (e) {

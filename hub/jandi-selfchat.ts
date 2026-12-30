@@ -34,7 +34,7 @@ export type SelfChatDeps = {
 	/** The peers as configured now (the web app's JANDI settings change them while this polls). */
 	peers?: () => readonly SelfChatPeer[] | undefined;
 	/** A new reply of a peer (a post by anyone but the owner that starts with its reply prefix), the prefix taken off; never for a peer with `notify: false` nor for a status snapshot line (hub/relay-snapshot.ts). */
-	peerReply?: (peer: SelfChatPeer, text: string, id: number) => void;
+	peerReply?: (peer: SelfChatPeer, text: string, id: number, at?: number) => void;
 	log: (msg: string) => void;
 	onError: (err: string | undefined) => void;
 	/** The owner's JANDI login ended (the token exchange was refused, or there is no session secret): the owner must log in again. */
@@ -131,7 +131,7 @@ export const bareKeyword = (body: string, keyword: string): boolean => new RegEx
 // A file in the JANDI room: either a text record's `attachments[]` entry ({ contentType: "file", content }) or a record of contentType "file" itself.
 type JandiFile = { name?: unknown; filename?: unknown; title?: unknown; type?: unknown; size?: unknown; fileUrl?: unknown; extraInfo?: { thumbnailUrl?: unknown } };
 export type Message_ = { contentType?: unknown; content?: { body?: unknown } & JandiFile; attachments?: unknown };
-type Record_ = { id: number; fromEntity: number; message?: Message_ };
+type Record_ = { id: number; time?: unknown; createdAt?: unknown; fromEntity: number; message?: Message_ };
 
 /** The files of a message that carry a URL, at most MAX_FILES. */
 export function filesOf(m: Message_ | undefined): JandiFile[] {
@@ -414,7 +414,11 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 			// A peer's reply may come from another member or, when that peer answers through its owner's session, from this owner: checked before the command.
 			const reply = typeof body === "string" ? peerReplyOf(body, deps.peers?.()) : undefined;
 			if (reply) {
-				if (reply.peer.notify !== false && !isRelayData(reply.text)) deps.peerReply?.(reply.peer, reply.text, r.id);
+				if (reply.peer.notify !== false && !isRelayData(reply.text)) {
+					const rawAt = r.time ?? r.createdAt;
+					const at = typeof rawAt === "number" ? (rawAt < 1e11 ? rawAt * 1000 : rawAt) : typeof rawAt === "string" ? Date.parse(rawAt) || 0 : 0;
+					deps.peerReply?.(reply.peer, reply.text, r.id, at || undefined);
+				}
 				continue;
 			}
 			if (r.fromEntity !== cfg.member_id) continue;

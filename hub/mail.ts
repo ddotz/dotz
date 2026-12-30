@@ -14,7 +14,7 @@ import { trackBox, type MailboxWhy, type Placed } from "./mailbox.ts";
 import { withSenderAddress } from "./reply-draft.ts";
 import { fillMailLines, mailCueText, mailLinesOf, mailLineText, parseMailLines, type DraftBrief } from "./mail-lines.ts";
 import { isFailedSummary, needsHubSummary, shownSummary } from "./mail-summary.ts";
-import { enqueueAmbientConversation } from "./ambient-intake.ts";
+import { enqueueAmbientConversation } from "./ambient-intake.ts"; import type { ConvergeHit } from "./spaces-converge.ts";
 
 /** One attached file of a mail. `file` is relative to the mail files folder (`<key>/<n>/<name>`); it never leaves that folder. */
 export type MailAttachment = { name: string; type: string; size: number; file: string; cid?: string; /** a picture the HTML body shows (cid:), not a file of the mail */ inline?: true };
@@ -57,7 +57,7 @@ export type MailDeps = {
 	summarize?: (key: string, hint: { body?: string }) => void;
 	onSummary?: (key: string) => void;
 	/** Where a new mail goes (hub/routes-mailbox.ts placeMail), asked once per new record; `quiet` / `mute` say which notices to hold back. */ placeMail?: (m: { key: string; source: string; id: string; account?: string; from?: string; to?: string; subject: string; summary?: string; body?: string }) => Placed;
-	/** Closes waiting reply drafts of an answered mail key and notifies after recording an outgoing mail. */ answerDrafts?: (key: string, opts?: { at?: string; how?: "external" | "new-mail" }) => unknown; onOutgoing?: (out: { key: string; source: string; id: string; subject: string; from: string; to?: string; cc?: string; at: string; account?: string; summary?: string; body?: string }, info: { repliedKeys: string[]; closedRefs: string[] }) => void; broadcast?: (ev: unknown) => void; onConvergeAlert?: (text: string) => void; convergeModel?: (system: string, text: string, opts?: { timeoutMs?: number }) => Promise<{ text?: string; error?: string }>;
+	/** Closes waiting reply drafts of an answered mail key and notifies after recording an outgoing mail. */ answerDrafts?: (key: string, opts?: { at?: string; how?: "external" | "new-mail" }) => unknown; onOutgoing?: (out: { key: string; source: string; id: string; subject: string; from: string; to?: string; cc?: string; at: string; account?: string; summary?: string; body?: string }, info: { repliedKeys: string[]; closedRefs: string[] }) => void; broadcast?: (ev: unknown) => void; onConvergeAlert?: (text: string, hit?: ConvergeHit) => void; convergeModel?: (system: string, text: string, opts?: { timeoutMs?: number }) => Promise<{ text?: string; error?: string }>;
 	now?: () => string;
 };
 

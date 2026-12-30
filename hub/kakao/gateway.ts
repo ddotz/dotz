@@ -12,7 +12,7 @@ import { broadcast, subscriberCount } from "../events.ts";
 import { ledger } from "../ledger.ts";
 import { resolveName } from "../machine-name.ts";
 import { settleSoon } from "../notices-drafts.ts";
-import { out } from "../outbound.ts";
+import { deliverConvergeAlert, out } from "../outbound.ts";
 import { peerHeaders, peerTokenFor } from "../peer-auth.ts";
 import { knownComputers } from "../peers.ts";
 import { claimLease, postLease } from "../send-lease.ts";
@@ -105,7 +105,7 @@ async function handleKakaoRoomAmbient(chatId: string, latestLogId: string): Prom
 				})),
 			},
 			broadcast,
-			onAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`kakao ambient alert failed: ${err}`)),
+			onAlert: deliverConvergeAlert,
 			...(allFromMe ? {
 				onLedgerAdded: item => void out("alert", `[할 일 자동 등록] ${item.what}${item.due ? ` (${item.due})` : ""}`, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`kakao ledger alert failed: ${err}`)),
 				ledgerItems: () => ledger.list(),

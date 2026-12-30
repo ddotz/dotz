@@ -39,50 +39,77 @@ window.addEventListener("load", sharedIntake);
 // event) so a tap that lands while the page is still starting is not dropped
 // A tap the worker hands an open window says how it got here ({tap}: path, tag) and brings a port: the page answers on it that it got the tap (else sw.js opens the
 // address instead), and reports where it landed (POST /api/push/tap, one line in the gateway log).
-const pushTapGot = ev => { try { ev.ports[0].postMessage(1); } catch { /* no port (an older sw) or it stopped waiting: sw.js opens the address itself */ } };
+const pushTapGot = ev => { try { ev.ports[0].postMessage(1); } catch (err) { void err; } };
+function pushScreenId() {
+  if (current === "chat") return `chat:${target}`;
+  if (current === "space") {
+    const id = (typeof SP !== "undefined" && SP && SP.cur) || parseHash().t || "";
+    return id ? `space:${id}` : "space";
+  }
+  return current;
+}
 function pushTapReport(tap, reason) {
   if (!tap || !tap.path) return;
-  const screen = current === "chat" ? `chat:${target}` : current;
+  const screen = pushScreenId();
   fetch("/api/push/tap", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tag: tap.tag || "", path: tap.path, why: tap.why || "", screen, reason: typeof reason === "string" ? reason : "" }), keepalive: true }).catch(e => console.warn("push tap report", e));
 }
 function pushAddr(href, m = {}) {
-  const u = new URL(href, location.href), q = u.searchParams;
-  return { pc: q.get("pc") || "", hash: u.hash, at: m.ts || q.get("m") || "", nid: m.nid || q.get("i") || "", dec: m.notice || q.get("n") || "" };
+  const u = new URL(href, location.href), q = u.searchParams, sp = m.sp || q.get("sp") || "";
+  return { pc: q.get("pc") || "", hash: u.hash, at: m.ts || q.get("m") || "", nid: m.nid || q.get("i") || "", dec: m.notice || q.get("n") || "", ...(sp ? { sp } : {}) };
 }
 async function pushLand(addr, via = {}) {
+  const cur = (addr && (addr.at || addr.dec || addr.pc || addr.sp)) ? { ...addr } : null;
+  if (cur) pushPendingAddr = cur;
+  const done = () => { if (!cur || pushPendingAddr === cur) pushPendingAddr = null; };
   const report = landing => (via.tap ? Promise.resolve(landing).then(r => pushTapReport(via.tap, r), () => pushTapReport(via.tap, "error")) : via.cold ? pushTapCold(landing) : undefined);
   if (addr.pc && addr.pc !== location.origin) {
     const hop = await prHandOver(addr, !!via.pressed);
+    done();
     await report(hop.reason);
     if (hop.href) prGo(hop.href, !via.pressed);
     return hop.reason;
   }
   const landing = pushHere(addr, !!via.cold);
+  Promise.resolve(landing).finally(done);
   report(landing);
   return landing;
 }
 async function pushHere(addr, quiet) {
   if (!addr.hash && !addr.dec) return "no-address";
   if (!quiet) { ovCloseAll(); prFrameClose(false); }
-  if (addr.dec) return noticeOpenId(addr.dec, quiet, addr.hash, addr.at, addr.nid);
-  if (addr.at) return pushOpen(addr.hash, addr.at, addr.nid);
+  if (addr.dec) return noticeOpenId(addr.dec, quiet, addr.hash, addr.at, addr.nid, addr.sp);
+  if (addr.at) return pushOpen(addr.hash, addr.at, addr.nid, addr.sp);
   const p = parseHash(addr.hash);
   if (location.hash !== addr.hash || convListing() || (p.view && current !== p.view)) go(p.view, p.t);
+  if (addr.sp && p.view === "chat" && typeof spOpenBeside === "function") spOpenBeside(addr.sp);
   return "";
 }
-async function pushTapClaim() {
-  try {
-    const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
-    if (tap && !tap.used) await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
-  } catch (e) { console.warn("push tap claim", e); }
+const PUSH_TAP_SEEN = new Set(), PUSH_TAP_SEEN_MAX = 64;
+function pushTapRemember(tapId) {
+  if (!tapId || typeof tapId !== "string") return false;
+  if (PUSH_TAP_SEEN.has(tapId)) return false;
+  PUSH_TAP_SEEN.add(tapId);
+  if (PUSH_TAP_SEEN.size > PUSH_TAP_SEEN_MAX) PUSH_TAP_SEEN.delete(PUSH_TAP_SEEN.values().next().value);
+  return true;
+}
+function pushTapClaim(tapId) {
+  if (tapId && !pushTapRemember(tapId)) return false;
+  if (!("caches" in window)) return true;
+  caches.open("dotz-share").then(async c => {
+    const hit = await c.match("/push/tap"), tap = hit && await hit.json();
+    if (tap && !tap.used && (!tapId || !tap.tapId || tap.tapId === tapId)) {
+      await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
+    }
+  }).catch(e => console.warn("push tap claim", e));
+  return true;
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", ev => {
   const d = ev.data || {}, href = typeof d.follow === "string" ? d.follow : d.open;
   if (d.probe === "display-mode" && ev.ports[0]) { ev.ports[0].postMessage({ standalone: isStandalone() }); return; }
-  if (d.type === "push-tap-pending") { pushTapCheck(); return; }
+  if (d.type === "push-tap-pending") { if (!d.tapId || !PUSH_TAP_SEEN.has(d.tapId)) pushTapCheck(); return; }
   if (typeof href !== "string") return;
   pushTapGot(ev);
-  pushTapClaim();
+  if (!pushTapClaim(d.tapId)) return;
   pushLand(pushAddr(href, d), { tap: d.tap });
 });
 // A new shell version: sw.js refreshShell posts {type:"shell-updated"} when its background fetch brought a changed page, script or styles.
@@ -99,7 +126,9 @@ function shellApply() {
   shellPending = false;
   const s = { at: Date.now(), hash: location.hash, views: $("#views").scrollTop };
   if (current === "chat" && !convListing()) Object.assign(s, { key: target, stick: chatStick, anchor: chatAnchor() });
-  try { sessionStorage.setItem(SHELL_KEY, JSON.stringify(s)); } catch {}
+  if (typeof pushPendingAddr !== "undefined" && pushPendingAddr) s.push = pushPendingAddr;
+  if (typeof pushColdTap !== "undefined" && pushColdTap && !PUSH_REPORTED) s.pushTap = pushColdTap;
+  try { sessionStorage.setItem(SHELL_KEY, JSON.stringify(s)); } catch (err) { void err; }
   reloadPage();
 }
 function reloadPage() { location.reload(); }
@@ -149,59 +178,102 @@ async function webBuildCheck(b) {
 if (SHELL_RESTORE && !SHELL_RESTORE.key && SHELL_RESTORE.views) for (const ms of [300, 1200]) setTimeout(() => { const v = $("#views"); if (SHELL_RESTORE && current !== "home" && !v.scrollTop) v.scrollTop = SHELL_RESTORE.views; }, ms);
 // A tap that had to start the app carries the message as ?m=<ts>: 99-boot.js opens it once the state is in. A decision carries ?n=<id> (its sheet,
 // 30-notices.js), with ?m= only as the place to land when that decision is no longer listed.
-const pushQ = new URLSearchParams(location.search), PUSH_HREF = location.href;
-// The device id: every subscription this device makes, on any computer, carries it, so the computers know they are one device (hub/push.ts fanOut).
-// It is minted once here; opening another computer from this app (33-peers.js) hands it on as ?did=, and the page that arrives with one keeps that one.
+// A tap that had to start the app carries the message as ?m=<ts>: 99-boot.js opens it once the state is in. A decision carries ?n=<id> (its sheet,
+// 30-notices.js), with ?m= only as the place to land when that decision is no longer listed.
+const pushQ = new URLSearchParams(location.search);
+let PUSH_HREF = location.href;
 let DEVICE_ID = "";
 try {
   const incoming = pushQ.get("did") || "";
   if (/^[\w-]{8,64}$/.test(incoming)) localStorage.setItem("dotz-did", incoming);
   DEVICE_ID = localStorage.getItem("dotz-did") || "";
   if (!DEVICE_ID) localStorage.setItem("dotz-did", DEVICE_ID = crypto.randomUUID());
-} catch {}
+} catch (err) { void err; }
 const PUSH_HOP = pushQ.has("hop");
 if (pushQ.has("did") || PUSH_HOP) { pushQ.delete("did"); pushQ.delete("hop"); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
-// An address a tap already spent, come back with the app: its landing is over, and only the route stays.
 const PUSH_SPENT = "dotz-push-spent", PUSH_SPENT_MAX = 30;
 const pushSpent = () => { try { return JSON.parse(localStorage.getItem(PUSH_SPENT) || "[]"); } catch { return []; } };
-const PUSH_REPLAY = pushSpent().includes(PUSH_HREF);
-if (PUSH_REPLAY) { for (const k of ["m", "i", "n", "pc"]) pushQ.delete(k); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
-const PUSH_FOLLOW = pushQ.has("pc") ? location.href : "";
+let PUSH_REPLAY = pushSpent().includes(PUSH_HREF);
+if (PUSH_REPLAY) { for (const k of ["m", "i", "n", "pc", "sp"]) pushQ.delete(k); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
+let PUSH_FOLLOW = pushQ.has("pc") ? location.href : "";
 let pushOpenTs = pushQ.has("n") || PUSH_FOLLOW ? "" : pushQ.get("m") || "";
-const PUSH_ADDR = { pc: pushQ.get("pc") || "", hash: location.hash, at: pushQ.get("m") || "", nid: pushQ.get("i") || "", dec: pushQ.get("n") || "" };
-if (pushQ.has("m") && !PUSH_FOLLOW) { pushQ.delete("m"); pushQ.delete("i"); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
-// The tap that started the app wins over the address it started at (web/sw.js openAt: a phone may bring back an older one), and that address is then spent.
-// Runs on load and on coming back: a window that never opened leaves its tap to the page it brought forward.
+const PUSH_ADDR = { pc: pushQ.get("pc") || "", hash: location.hash, at: pushQ.get("m") || "", nid: pushQ.get("i") || "", dec: pushQ.get("n") || "", sp: pushQ.get("sp") || "" };
+if ((pushQ.has("m") || pushQ.has("sp")) && !PUSH_FOLLOW) { pushQ.delete("m"); pushQ.delete("i"); pushQ.delete("sp"); const rest = pushQ.toString(); history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash); }
+let pushPendingAddr = (PUSH_ADDR.at || PUSH_ADDR.dec || PUSH_ADDR.pc || PUSH_ADDR.sp) ? { ...PUSH_ADDR } : null;
+let pushColdTap = null;
+if (!pushPendingAddr && typeof SHELL_RESTORE !== "undefined" && SHELL_RESTORE && SHELL_RESTORE.push) {
+  Object.assign(PUSH_ADDR, SHELL_RESTORE.push);
+  pushPendingAddr = { ...PUSH_ADDR };
+  if (PUSH_ADDR.pc) PUSH_FOLLOW = PUSH_HREF;
+  if (PUSH_ADDR.hash && location.hash !== PUSH_ADDR.hash) history.replaceState(history.state, "", location.pathname + location.search + PUSH_ADDR.hash);
+  if (SHELL_RESTORE.pushTap) pushColdTap = SHELL_RESTORE.pushTap;
+  PUSH_REPLAY = false;
+}
+function pushAddrSet(href) {
+  const a = pushAddr(href);
+  Object.assign(PUSH_ADDR, { sp: "" }, a);
+  PUSH_HREF = href;
+  PUSH_FOLLOW = a.pc ? href : "";
+  PUSH_REPLAY = false;
+  pushPendingAddr = (a.at || a.dec || a.pc || a.sp) ? { ...a } : null;
+  const u = new URL(href, location.href);
+  if (!a.pc) {
+    u.searchParams.delete("m");
+    u.searchParams.delete("i");
+    u.searchParams.delete("n");
+    u.searchParams.delete("sp");
+  }
+  const rest = u.searchParams.toString();
+  history.replaceState(history.state, "", u.pathname + (rest ? `?${rest}` : "") + u.hash);
+}
 const PUSH_TAP_MS = 60000;
-let pushBootChecked = false;
-async function pushTapCheck() {
-  const first = !pushBootChecked;
+let pushBootChecked = false, pushTapBusy = null, pushTapAgain = false;
+function pushTapCheck(isBoot = false) {
+  if (pushTapBusy) { pushTapAgain = true; return pushTapBusy; }
+  const run = async () => {
+    try { await pushTapCheckOnce(isBoot); }
+    finally {
+      pushTapBusy = null;
+      if (pushTapAgain) { pushTapAgain = false; pushTapCheck(false); }
+    }
+  };
+  return (pushTapBusy = run());
+}
+async function pushTapCheckOnce(isBoot) {
+  const first = isBoot || !pushBootChecked;
   pushBootChecked = true;
+  if (!("caches" in window)) return;
   try {
     const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
     if (!tap || tap.used || Date.now() - tap.at > PUSH_TAP_MS) return;
+    if (tap.tapId && !pushTapRemember(tap.tapId)) return;
+    await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
     const spent = pushSpent().filter(h => h !== tap.href);
-    if (first && tap.href === PUSH_HREF && !PUSH_REPLAY) {
-      await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
-      localStorage.setItem(PUSH_SPENT, JSON.stringify([...spent, tap.href].slice(-PUSH_SPENT_MAX)));
+    localStorage.setItem(PUSH_SPENT, JSON.stringify([...spent, tap.href].slice(-PUSH_SPENT_MAX)));
+    if (first) {
+      pushColdTap = tap;
+      if (tap.href !== PUSH_HREF || PUSH_REPLAY) pushAddrSet(tap.href);
       return;
     }
-    localStorage.setItem(PUSH_SPENT, JSON.stringify(spent));
-    history.replaceState(null, "", tap.href);
-    reloadPage();
+    await pushLand(pushAddr(tap.href), { tap });
   } catch (e) { console.warn("push tap", e); }
 }
-// The tap that started this page (its record in the cache, web/sw.js openAt) reports where the page landed, once; `landing`: the open's result, awaited.
 let PUSH_REPORTED = false;
 async function pushTapCold(landing) {
-  if (PUSH_REPORTED || PUSH_REPLAY) return;   // a spent address reloads at the real tap (pushTapCheck), and that page reports
+  if (PUSH_REPORTED || PUSH_REPLAY) return;
   PUSH_REPORTED = true;
   try {
-    const hit = await (await caches.open("dotz-share")).match("/push/tap"), kept = hit && await hit.json();
-    const own = kept && kept.href === PUSH_HREF && Date.now() - kept.at <= 5 * PUSH_TAP_MS;
-    const tap = own ? kept : PUSH_HOP ? { path: "open-window", tag: "", why: "follow" } : null;
+    let tap = pushColdTap;
+    pushColdTap = null;
+    if (!tap && "caches" in window) {
+      const hit = await (await caches.open("dotz-share")).match("/push/tap"), kept = hit && await hit.json();
+      if (kept && kept.href === PUSH_HREF && Date.now() - kept.at <= 5 * PUSH_TAP_MS) tap = kept;
+    }
+    if (!tap && PUSH_HOP) tap = { path: "open-window", tag: "", why: "follow" };
+    const reason = await landing;
+    pushPendingAddr = null;
     if (!tap) return;
-    pushTapReport(tap, await landing);
+    pushTapReport(tap, reason);
   } catch (e) { console.warn("push tap", e); }
 }
 async function pwaInit() {
@@ -307,7 +379,9 @@ function presence() {
   clearTimeout(presTimer);
   if (!PWA.sub) return;
   const active = document.visibilityState === "visible" && document.hasFocus();
-  fetch("/api/push/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: PWA.sub.endpoint, active, conv: current === "chat" ? target : "" }), keepalive: true }).catch(() => {});
+  const spId = current === "space" ? ((typeof SP !== "undefined" && SP && SP.cur) || parseHash().t || "") : "";
+  const conv = current === "chat" ? target : spId ? `space:${spId}` : "";
+  fetch("/api/push/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: PWA.sub.endpoint, active, conv }), keepalive: true }).catch(err => { void err; });
   if (active) presTimer = setTimeout(presence, 25000);
 }
 document.addEventListener("visibilitychange", presence);

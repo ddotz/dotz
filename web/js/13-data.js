@@ -69,7 +69,7 @@ async function loadTarget(t, quiet) {
   await latest(targetKey(t), () => targetRead(t, s));
   snapSoon(t);
   if (t !== target) return;
-  if (!quiet || s.settles !== settles || chatTail(s) !== before) renderAll();
+  if (!quiet || !CV.placed || s.settles !== settles || chatTail(s) !== before) renderAll();
   else if (CV.full) { if (s.msgs[0] && s.msgs[0].ts < CV.low) cvFrom(CV.low); cvDrawn(chatSig(s)); }
   if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(t);
 }
@@ -79,7 +79,7 @@ async function targetRead(t, s) {
   await Promise.all([
     api(`/api/history?target=${enc(t)}&limit=150`).then(r => {
       const got = r.events || [];
-      workRowsOf(got); settle("msgs", got); s.hmore = got.length >= 150;
+      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = got.length >= 150;
       // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
       const top = s.msgs.at(-1)?.ts;
       if (s.hmore && top && got[0].ts > top) s.gaps.add(top);
@@ -102,6 +102,7 @@ function resync() {
   tsStale(target);
   loadTarget(target, hasCached(ts(target))); loadSubs(); loadQueue(); convLoad();
   if (typeof spListLoad === "function" && current === "spaces") spListLoad();
+  if (typeof spDetailLoad === "function" && current === "space" && typeof SP !== "undefined" && SP && SP.cur) spDetailLoad(SP.cur);
   if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
 }
 // Older activity from the saved session transcript, 300 at a time, prepended while the scroll position stays put.
@@ -145,13 +146,15 @@ function prependOlderMsgs(add) {
   if (TL_TOP_NODE && TL_TOP_NODE.parentNode === tl) TL_TOP_NODE.after(frag);
   else tl.prepend(frag);
 }
-async function loadOlderMsgs() {
+async function loadOlderMsgs(auto = false) {
   const t = target, s = ts(t);
+  if (auto && t === target && CV.pin === "at") return;
   if (t === target && CV.from) chatWiden();
   if (!s.hmore || s.olderMsgs || !s.hLoaded || !s.msgs.length) return;
   s.olderMsgs = true;
   try {
-    if (t === target) chatUnpin();
+    const pinned = t === target && CV.pin === "at" && CV.pinTs;
+    if (t === target && !pinned) chatUnpin();
     const at = t === target ? chatAnchor() : null, ch = timeline.scrollHeight - timeline.scrollTop;
     const r = await api(`/api/history?target=${enc(t)}&limit=150&before=${enc(s.msgs[0].ts)}`);
     const add = (r.events || []).filter(e => !s.mk.has(msgKey(e)));
@@ -163,14 +166,18 @@ async function loadOlderMsgs() {
         const prevH = timeline.scrollHeight, prevTop = timeline.scrollTop;
         prependOlderMsgs(add);
         paintOlderTop();
-        timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
+        if (pinned) chatPlace();
+        else timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
         cvRange("", s.msgs[0] ? s.msgs[0].ts : "");
         cvDrawn(chatSig(s));
       } else {
         renderAll(true);
-        const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
-        if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
-        else timeline.scrollTop = timeline.scrollHeight - ch;
+        if (pinned) chatPlace();
+        else {
+          const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
+          if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
+          else timeline.scrollTop = timeline.scrollHeight - ch;
+        }
       }
       putChatStick(timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40);
       $("#chat-jump").hidden = chatStick;
@@ -203,10 +210,11 @@ function chatFrom(s) {
 }
 // Every stored row, with the row at the top of the view staying where it is.
 function chatWiden() {
-  const s = ts(target), at = chatAnchor(), ch = timeline.scrollHeight - timeline.scrollTop;
+  const s = ts(target), pinned = CV.pin === "at" && CV.pinTs, at = chatAnchor(), ch = timeline.scrollHeight - timeline.scrollTop;
   s.whole = true;
-  chatUnpin();
+  if (!pinned) chatUnpin();
   renderAll(true);
+  if (pinned) { chatPlace(); return; }
   const now = at && [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === at.ts);
   if (now) timeline.scrollTop += now.getBoundingClientRect().top - timeline.getBoundingClientRect().top - at.off;
   else timeline.scrollTop = timeline.scrollHeight - ch;

@@ -7,7 +7,7 @@ import { ledger, registerMailDeadline } from "./ledger.ts";
 import { mailByKey, mailRecords, mailTarget, setMailSummary, storedBodyText, type MailRecord } from "./mail.ts";
 import { replyExclusion, replyOf } from "./mail-state.ts";
 import { createMailSummarizer, needsHubSummary } from "./mail-summary.ts";
-import { out } from "./outbound.ts";
+import { deliverConvergeAlert, out } from "./outbound.ts";
 import { callModel, lookupModel } from "./outlang.ts";
 import { defaultForRole } from "./role-defaults.ts";
 
@@ -81,7 +81,7 @@ function triggerFullMailAmbient(r: MailRecord, summary: string, deadlineAlreadyA
 		},
 		attachments: (r.attachments ?? []).filter(a => !a.inline),
 		broadcast,
-		onAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`mail ambient alert failed: ${err}`)),
+		onAlert: deliverConvergeAlert,
 		onLedgerAdded: item => {
 			if (!item.id) return;
 			void out("alert", `[할 일 자동 등록] ${item.what}${item.due ? ` (${item.due})` : ""}`, undefined, { source: "gateway", nk: "alert" }).catch(err => log(`mail ambient ledger alert failed: ${err}`));

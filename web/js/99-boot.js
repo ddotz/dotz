@@ -8,7 +8,8 @@
   const noCustom = () => { if (!window.dotzCustom && current === "cardform") go("home"); };
   const custom = () => document.body.append(Object.assign(document.createElement("script"), { src: "/custom.js", onload: noCustom, onerror: noCustom }));
   if (document.readyState === "complete") custom(); else addEventListener("load", custom, { once: true });
-  pushTapCheck();
+  await pushTapCheck(true);
+  pushOpenTs = PUSH_ADDR.dec || PUSH_FOLLOW ? "" : PUSH_ADDR.at;
   await snapHomeSeed();
   let h = PUSH_FOLLOW ? { view: "home", t: "" } : parseHash();
   if (!PUSH_FOLLOW && h.view !== "network") {
@@ -17,21 +18,19 @@
       if (pend) h = { view: "network", t: `connect/${pend}` };
     } catch (err) { void err; }
   }
-  if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };   // #chat/alert is the 알림 screen: drawn first, then pushOpen lands on the item
+  if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };
   if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
+  const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
+  if (bootJump && h.view === "chat") cvReserveJump(h.t || target, bootJump);
   go(h.view || "home", h.t);
   if (PUSH_FOLLOW) pushLand(PUSH_ADDR, { cold: true });
-  const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
-  if (bootJump && h.view === "chat") cvJump(bootJump);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
-  // The first paint needs the history and the plan, not the state: ask for all of them at once instead of state first (the state
-  // is the biggest answer and nothing the conversation draws waits for it; a lane that is gone is switched away from inside refreshState).
+  if (bootJump && current === "chat") cvJump(bootJump);
   const state = refreshState();
-  // #notices needs the state and the notices (asked for in index.html), not the main chat: go() loads a conversation when it is first opened.
-  // Landing on 홈 (every computer switch from a conversation does) the hidden conversation waits for the state: its activity is the slowest answer on a busy gateway.
   const loadOpen = () => { snapSeed(target).then(seeded => loadTarget(target, seeded)); loadTodo(target); };
-  if (h.view === "notices") { /* its list is already on the way */ }
-  else if ((!h.view || h.view === "home") && !pushOpenTs) state.then(loadOpen);
-  else loadOpen();
+  if (h.view !== "notices" && h.view !== "space") {
+    if ((!h.view || h.view === "home") && !pushOpenTs) state.then(loadOpen);
+    else loadOpen();
+  }
   prjLoad().then(() => renderBars(), () => {});
   // 알림 and 작업내역 sit one tap away and their answers are small: read ahead once the page has settled, so their first opening has something to show.
   if (h.view !== "notices") setTimeout(() => { for (const t of ["worklog"]) if (t !== target && !ts(t).hLoaded) loadTarget(t, true).catch(() => {}); }, 1500);
@@ -110,8 +109,15 @@
   openStream();
   await state;
   paneRestore();
-  if (pushOpenTs) { pushOpenTs = ""; pushLand(PUSH_ADDR, { cold: true }); }
-  else if (!pushQ.has("n") && !PUSH_FOLLOW) pushTapCold();
+  if (pushOpenTs || (PUSH_ADDR.dec && !PUSH_FOLLOW)) {
+    if (PUSH_ADDR.dec) {
+      const u = new URL(location.href);
+      if (u.searchParams.has("n")) { u.searchParams.delete("n"); history.replaceState(history.state, "", u.pathname + u.search + u.hash); }
+    }
+    pushOpenTs = "";
+    pushLand(PUSH_ADDR, { cold: true });
+  }
+  else if (!PUSH_FOLLOW) pushTapCold();
   introStart();   // the screen tour (42-intro.js) asks the gateway after a pause; nothing here waits for it
   loadModels(true);
   loadProviderData().then(() => { if (current === "home") renderHome(); }, () => {});

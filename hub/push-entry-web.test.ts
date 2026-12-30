@@ -30,6 +30,7 @@ const LONG = Array.from({ length: 1800 }, (_, i) => ({ ts: ts(i), kind: "out", s
 const base = { read: false, tone: "", text: "내용" };
 const decision = { options: [{ n: 1, label: "네" }, { n: 2, label: "아니요" }], to: "main", reply_to: ASK_AT, group: 1, state: "open" };
 const report = (i: number) => ({ ...base, id: `w${i}`, kind: "watch", cls: "news", title: "디스크 감시", text: `사용량 ${i}%`, open: "alert", src: "alert", watch: "disk", ts: ts(200 + i), updated: ts(200 + i), at: ts(200 + i) });
+const SPACE_AT = ts(508);
 const notices = [
 	{ ...base, id: "ans", kind: "message", cls: "conv", title: "땃쥐", open: "main", src: "main", ts: ANS_AT, updated: ANS_AT, at: ANS_AT },
 	{ ...base, id: "oldans", kind: "message", cls: "conv", title: "땃쥐", open: "main", src: "main", ts: OLD_ANS_AT, updated: OLD_ANS_AT, at: OLD_ANS_AT },
@@ -41,6 +42,7 @@ const notices = [
 	{ ...base, id: "wls", kind: "result", tone: "done", cls: "result", title: "빌드 세션", open: "lane:a", src: "lane:a", key: "lane:a", msg: "worklog", ts: WORK2_AT, updated: WORK2_AT, at: WORK2_AT },
 	{ ...base, id: "prj", kind: "message", cls: "conv", title: "프로젝트", open: "ch:1", src: "ch:1", ts: PROJ_AT, updated: PROJ_AT, at: PROJ_AT },
 	{ ...base, id: "set", kind: "message", cls: "conv", title: "디스크 감시", open: "settings:disk", src: "settings:disk", ts: SET_AT, updated: SET_AT, at: SET_AT },
+	{ ...base, id: "sp1", kind: "watch", cls: "news", nk: "space-alert", title: "도쿄 여행", text: "일정 업데이트", open: "space:tokyo-trip", src: "space:tokyo-trip", key: "space:tokyo-trip", ts: SPACE_AT, updated: SPACE_AT, at: SPACE_AT },
 	...Array.from({ length: 40 }, (_, i) => report(i)),
 ];
 const monitor = { name: "디스크 감시", watch: "disk", kind: "watch", every: "1시간마다", last_result: "ok", last_run: ts(300), next_run: ts(900) };
@@ -48,16 +50,24 @@ const lanes = [{ name: "a", title: "빌드 세션", status: "idle", kind: "work"
 
 // The api of a gateway; `self` and `other` name the computers of /api/peers.
 const arrived = inbox<string>();
+const tapReports = inbox<Record<string, string>>();
 const held = new Map<string, Promise<void>>();
-// Holds the answers of one path back until the returned function is called: the order in which the page's requests are answered is the test's.
+let spaceDetailHits = 0;
 const hold = (path: string) => {
 	let open!: () => void;
 	held.set(path, new Promise<void>(r => (open = r)));
 	return () => { held.delete(path); open(); };
 };
-const api = (peers: () => object[]) => async (_req: Request, url: URL) => {
+const api = (peers: () => object[]) => async (req: Request, url: URL) => {
 	arrived.push(url.pathname);
 	await held.get(url.pathname);
+	if (url.pathname === "/api/push/tap") { tapReports.push(await req.json() as Record<string, string>); return json({ ok: true }); }
+	if (url.pathname === "/api/spaces") return json({ items: [{ id: "tokyo-trip", title: "도쿄 여행", uiRev: 1 }] });
+	if (url.pathname === "/api/spaces/tokyo-trip") {
+		spaceDetailHits++;
+		return json({ meta: { id: "tokyo-trip", title: "도쿄 여행", description: "여행", uiRev: 1 }, state: { items: [] } });
+	}
+	if (url.pathname === "/spaces/tokyo-trip/") return new Response("<!doctype html><html><body>space</body></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
 	if (url.pathname === "/api/history") {
 		const t = url.searchParams.get("target"), before = url.searchParams.get("before");
 		const all = t === "ch:2" ? LONG : t === "main" ? MAIN : t === "lane:a" ? LANE : t === "mail:abc" ? MAIL : t === "alert" ? ALERTS : t === "worklog" ? WORKLOG : t === "ch:1" ? PROJ : t === "settings:disk" ? SETTINGS : [];
@@ -310,5 +320,64 @@ describe.each([["phone", 390], ["wide window", WIDE]] as const)("worker tap, %s"
 		const view = await hub.view({ width, height: 844 }, sw.opened[0]!.slice(hub.origin.length));
 		await ready(view);
 		await expectLanded(view, { conv: "ch:2", at: LONG_AT, push: {} });
+	}, 20_000);
+
+	test("space push preserves #space/<id> hash and loads space detail once across cold and warm starts", async () => {
+		const push = { kind: "news", title: "도쿄 여행", body: "일정 업데이트", url: `/#space/tokyo-trip`, tag: "space:tokyo-trip", ts: SPACE_AT, nid: "sp1" };
+		const sw = swOf(hub.origin, []);
+		await sw.tap(push);
+		spaceDetailHits = 0;
+		tapReports.length = 0;
+		const path = sw.opened[0]!.slice(hub.origin.length);
+		const coldView = await hub.view({ width, height: 844 }, path);
+		await on(coldView).waitFor(`current === "space" && location.hash === "#space/tokyo-trip" && !!document.querySelector("#v-space iframe.sp-frame") && !document.querySelector("#v-space").hidden`);
+		await on(coldView).waitFor(`NT.loaded`);
+		expect(await on(coldView).ev(`[current, location.hash, SP.cur, $("#v-space").hidden]`)).toEqual(["space", "#space/tokyo-trip", "tokyo-trip", false]);
+		expect(spaceDetailHits).toBe(1);
+
+		const warmView = await hub.view({ width, height: 844 }, "/#home");
+		await on(warmView).waitFor(`NT.loaded && current === "home"`);
+		spaceDetailHits = 0;
+		tapReports.length = 0;
+		const posted: unknown[] = [];
+		await swOf(hub.origin, [{ url: `${hub.origin}/`, focus: async () => {}, postMessage: (m: unknown, ports?: MessagePort[]) => { posted.push(m); ports?.[0]?.postMessage(1); } }]).tap(push);
+		await on(warmView).run(`navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: ${JSON.stringify(posted[0])} }));`);
+		await on(warmView).waitFor(`current === "space" && location.hash === "#space/tokyo-trip" && !!document.querySelector("#v-space iframe.sp-frame")`);
+		await tapReports.until(r => r.length >= 1, 6000, "space tap report");
+		expect(spaceDetailHits).toBe(1);
+		expect(tapReports[0]).toMatchObject({ screen: "space:tokyo-trip" });
+	}, 20_000);
+
+	test("space side-chat push lands on the chat message and opens the space beside it", async () => {
+		const push = { kind: "result", title: "결과", body: "일정 반영했어요", url: `/?m=${encodeURIComponent(ANS_AT)}&sp=tokyo-trip#chat/main`, tag: "answer:main", ts: ANS_AT, sp: "tokyo-trip" };
+		const sw = swOf(hub.origin, []);
+		await sw.tap(push);
+		expect(sw.opened).toHaveLength(1);
+		const view = await hub.view({ width, height: 844 }, sw.opened[0]!.slice(hub.origin.length));
+		await ready(view);
+		await expectLanded(view, { conv: "main", at: ANS_AT, push: {} });
+		await on(view).waitFor(`!document.querySelector("#canvas").hidden && spSideMeta().id === "tokyo-trip"`);
+		expect(await on(view).ev(`[current, target, spSideMeta().id, !document.querySelector("#canvas").hidden]`)).toEqual(["chat", "main", "tokyo-trip", true]);
+	}, 20_000);
+});
+
+describe("shell reload preserves pending push", () => {
+	test("WEB_BUILD mismatch reload via shellApply keeps pending push target after ?m= was stripped", async () => {
+		const sw = swOf(hub.origin, []);
+		await sw.tap(pushOf("ans"));
+		const releaseHist = hold("/api/history");
+		try {
+			const view = await hub.view({ width: 390, height: 844 }, sw.opened[0]!.slice(hub.origin.length));
+			await on(view).waitFor(`typeof shellApply === "function" && location.search === "" && current === "chat"`);
+			await on(view).run(`window.__reloadedHref = ""; reloadPage = () => { window.__reloadedHref = location.href; }; shellApply();`);
+			const reloadedHref = await on(view).ev<string>(`window.__reloadedHref`);
+			expect(reloadedHref).toBe(`${hub.origin}/#chat/main`);
+			releaseHist();
+			await view.navigate("about:blank");
+			await view.navigate(reloadedHref);
+			await expectLanded(view, { conv: "main", at: ANS_AT, push: {} });
+		} finally {
+			releaseHist();
+		}
 	}, 20_000);
 });

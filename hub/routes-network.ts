@@ -36,6 +36,7 @@ import { body, BodyError, json } from "./routes-util.ts";
 import { loadSpaces, SpaceError } from "./spaces.ts";
 import { readSpaceSharing } from "./spaces-sync-core.ts";
 import { enqueueAmbientConversation, type AmbientLedgerAdder, type AmbientLedgerReader } from "./ambient-intake.ts";
+import type { ConvergeHit } from "./spaces-converge.ts";
 import { handleInboundSpaceEnvelope, type SpaceAlertEvent } from "./spaces-sync.ts";
 
 export type NetworkRouteDeps = {
@@ -52,7 +53,7 @@ export type NetworkRouteDeps = {
 	localPort?: number;
 	onRelayChanged?: () => void;
 	onSpaceAlert?: (alert: SpaceAlertEvent) => void | Promise<void>;
-	onConvergeAlert?: (text: string) => void; convergeModel?: NetModelCaller; ledgerItems?: AmbientLedgerReader; addLedgerItem?: AmbientLedgerAdder;
+	onConvergeAlert?: (text: string, hit?: ConvergeHit) => void; convergeModel?: NetModelCaller; ledgerItems?: AmbientLedgerReader; addLedgerItem?: AmbientLedgerAdder;
 	autoConnector?: (opts: { dataDir: string; localPort: number; entryCheckDisabled?: boolean }) => Promise<AutoConnectResult>;
 	inviteShortener?: InviteShortener;
 	relayProvisioner?: {

@@ -1,11 +1,7 @@
 // Outbound path of the hub: the owner's messages out (out, progress, alert), the send ledger, the prompt queue and the shared delivery state.
 // Split out of main.ts; it owns the one instance of that state and the other hub modules import it.
-import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts";
-import { openRefsOf, useReplies } from "./reply-actions.ts";
-import { existsSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts"; import { openRefsOf, useReplies } from "./reply-actions.ts"; import { existsSync } from "node:fs"; import { randomUUID } from "node:crypto";
+import { homedir } from "node:os"; import { dirname, join } from "node:path";
 import { createLedger } from "./open-ledger.ts";
 import { ledgerIn } from "./recall-parts.ts";
 import { boundedMap } from "./bounded.ts";
@@ -668,6 +664,10 @@ export function alert(text: string, kind: "alert" | "watch" = "alert"): void {
 export function deliverSpaceAlert(a: SpaceAlertEvent): void {
 	recordSpaceAlertNotice(a); const safe = scrubOutbound("alert", `[${a.title}] ${a.body}`.slice(0, 1900)), extra = { source: "gateway", nk: "space-alert", news: true };
 	if (route({ target: "alert", text: safe, extra }).messengers.discord) void send("alert", safe).catch(e => log(`space alert discord send failed: ${e}`)); fanoutSpaceAlert(a.spaceId, safe, extra);
+}
+export function deliverConvergeAlert(text: string, hit?: { spaceId?: string; title?: string; alert?: string; summary?: string }): void {
+	if (hit?.spaceId) return deliverSpaceAlert({ spaceId: hit.spaceId, sharedId: hit.spaceId, opId: `converge-${randomUUID()}`, title: hit.title || hit.spaceId, body: (hit.alert || hit.summary || text).trim() || text, at: now(), authorId: "gateway", authorName: NAME, alertKey: `converge:${hit.spaceId}` });
+	alert(text, "watch");
 }
 
 // Said once per conversation per pause (a pause is known by when it began being announced): the owner's 2nd and 3rd message

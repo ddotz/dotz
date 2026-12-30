@@ -134,7 +134,9 @@ function parseHash(hash = location.hash) {
 // #chat/alert is the 알림 screen now; only ntGo (a row's way to its source message) sets NSC.pass, which lets one go() open the record conversation.
 const alertAddr = (name, tgt) => (name === "chat" || name === "activity") && tgt === "alert" && !(NSC.pass > Date.now());
 const routeAlias = (name, tgt) => (alertAddr(name, tgt) ? ["notices", undefined] : name === "lanes" ? ["chat", "list"] : name === "providers" || name === "provider" ? ["accounts", tgt] : name === "settings" && tgt === "accounts" ? ["accounts", undefined] : name === "project" && tgt === "builtin:custom" ? ["custom", undefined] : [name, tgt]);
+let goSeq = 0;
 function go(name, tgt) {
+  const seq = ++goSeq;
   closeMenu(false);
   // A toast belongs to the screen it was raised on: moving on takes it down. One that offers 되돌리기 stays until its time is up, and so
   // does one raised together with the move ("프로젝트를 지웠어요" and then the list).
@@ -162,7 +164,8 @@ function go(name, tgt) {
   SCREEN_HOOKS[name]?.route?.(tgt);
   if (convSync()) renderAll();
   const tv = SCREENS[name].tab === "chat";
-  const hash = tv ? (chatList ? "chat/list" : mc ? `monitoring/c:${enc(target)}` : SCREEN_HOOKS[name]?.hash?.(tgt) || `${name}/${target}`) : SCREEN_HOOKS[name]?.hash?.(tgt) || name;
+  const keyedHash = SCREENS[name].keyed && tgt ? `${name}/${enc(tgt)}` : name;
+  const hash = tv ? (chatList ? "chat/list" : mc ? `monitoring/c:${enc(target)}` : SCREEN_HOOKS[name]?.hash?.(tgt) || `${name}/${target}`) : SCREEN_HOOKS[name]?.hash?.(tgt) || keyedHash;
   navSync(name, hash);
   const beside = SCREEN_HOOKS[name]?.beside?.() || "";   // a view shown beside this one (19-project-main.js projectBeside)
   for (const v of views) $(`#v-${v}`).hidden = v !== name && v !== beside;
@@ -182,13 +185,15 @@ function go(name, tgt) {
   const screenChunk = SCREENS[name].chunk;
   if (screenChunk && !APP_CHUNKS_READY.has(screenChunk)) {
     loadChunk(screenChunk).then(() => {
-      if (current !== name) return;
+      if (seq !== goSeq || current !== name) return;
       SCREEN_HOOKS[name]?.route?.(tgt);
       const h2 = SCREEN_HOOKS[name]?.hash?.(tgt);
       if (h2) navSync(name, h2);
+      const title = SCREEN_HOOKS[name]?.title?.();
+      if (title != null) $("#title").textContent = title;
       SCREEN_HOOKS[name]?.enter?.(tgt);
     }).catch(e => { toast(e.message, true); });
-  } else SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
+  } else SCREEN_HOOKS[name]?.enter?.(tgt);
   // No screen is empty on its first frame: one whose loader has not drawn yet (사용량, 컨텍스트, 구성 ...) says so, and the loader replaces this line.
   const body = $(`#v-${name} > #${name}`) || (screenChunk ? $(`#v-${name}`) : null);
   if (body && !body.firstChild) body.append(emptyNode(TX("common.loading")));

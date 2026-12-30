@@ -59,7 +59,7 @@ describe("the worker hands a tap to the app's own window", () => {
 		const only = worker([win(`${ORIGIN}/apps/todo/`, true).w]);
 		await only.tap(data);
 		expect(only.opened).toEqual([COLD]);
-		expect(only.kept[0]).toMatchObject({ href: COLD, path: "new-window", why: "no-window", tag: "answer" });
+		expect(only.kept.at(-1)).toMatchObject({ href: COLD, path: "new-window", why: "no-window", tag: "answer" });
 	});
 
 	test("a window that never answers is replaced by one opened at the item once the wait is over", async () => {
@@ -70,13 +70,13 @@ describe("the worker hands a tap to the app's own window", () => {
 			sw.fire();
 		});
 		expect(sw.opened).toEqual([COLD]);
-		expect(sw.kept[0]).toMatchObject({ path: "new-window", why: "no-ack" });
+		expect(sw.kept.at(-1)).toMatchObject({ path: "new-window", why: "no-ack" });
 	});
 
 	test("a window that refuses focus is replaced too, and says why", async () => {
 		const sw = worker([win(`${ORIGIN}/#home`, true, { focus: async () => { throw new TypeError("not allowed"); } }).w]);
 		await sw.tap(data);
-		expect(sw.kept[0]).toMatchObject({ path: "new-window", why: "focus-refused" });
+		expect(sw.kept.at(-1)).toMatchObject({ path: "new-window", why: "focus-refused" });
 	});
 
 	test("a tap goes to the installed app's window, not a browser tab listed before it", async () => {
@@ -122,6 +122,57 @@ describe("the worker hands a tap to the app's own window", () => {
 		expect(tab.got.filter(m => !m.probe)).toMatchObject([{ open: `${ORIGIN}/#chat/main`, nid: "n1" }]);
 		expect(sw.opened).toEqual([]);
 	});
+
+	test("a frozen background PWA that times out on probe is preferred over an unfocused browser tab that answers standalone:false", async () => {
+		let probed!: () => void;
+		const probeSent = new Promise<void>(r => (probed = r));
+		const tab = win(`${ORIGIN}/#home`, false, {
+			focused: false,
+			visibilityState: "hidden",
+			postMessage: (m, ports) => { tab.got.push(m); if (m.probe) ports?.[0]?.postMessage({ standalone: false }); else ports?.[0]?.postMessage(1); },
+		});
+		const frozenPwa = win(`${ORIGIN}/#chat/main`, false, {
+			focused: false,
+			visibilityState: "hidden",
+			postMessage: (m, ports) => {
+				frozenPwa.got.push(m);
+				if (m.probe) probed();
+				else ports?.[0]?.postMessage(1);
+			},
+		});
+		const sw = worker([tab.w, frozenPwa.w]);
+		await sw.tap(data, async () => {
+			await probeSent;
+			await Bun.sleep(0);
+			sw.fire();
+		});
+		expect(frozenPwa.got.filter(m => !m.probe)).toMatchObject([{ open: `${ORIGIN}/#chat/main`, nid: "n1" }]);
+		expect(tab.got.filter(m => !m.probe)).toEqual([]);
+	});
+
+	test("when all windows time out on probe, a window with a standalone URL hint is preferred over a plain tab", async () => {
+		let count = 0;
+		let bothProbed!: () => void;
+		const ready = new Promise<void>(r => (bothProbed = r));
+		const bump = () => { if (++count === 2) bothProbed(); };
+		const tab = win(`${ORIGIN}/#home`, false, {
+			focused: false,
+			visibilityState: "hidden",
+			postMessage: (m, ports) => { tab.got.push(m); if (m.probe) bump(); else ports?.[0]?.postMessage(1); },
+		});
+		const hintedPwa = win(`${ORIGIN}/?standalone=1#chat/main`, false, {
+			focused: false,
+			visibilityState: "hidden",
+			postMessage: (m, ports) => { hintedPwa.got.push(m); if (m.probe) bump(); else ports?.[0]?.postMessage(1); },
+		});
+		const sw = worker([tab.w, hintedPwa.w]);
+		await sw.tap(data, async () => {
+			await ready;
+			sw.fire();
+		});
+		expect(hintedPwa.got.filter(m => !m.probe)).toMatchObject([{ open: `${ORIGIN}/#chat/main`, nid: "n1" }]);
+		expect(tab.got.filter(m => !m.probe)).toEqual([]);
+	});
 });
 
 describe("the gateway log", () => {
@@ -164,9 +215,11 @@ describe("the gateway log", () => {
 });
 
 describe("the page", () => {
+	let stateHits = 0;
 	const reports = inbox<Record<string, string>>();
 	const hub = fakeHub({
 		api: async (req, url) => {
+			if (url.pathname === "/api/state") { stateHits++; return undefined; }
 			if (url.pathname === "/api/push/tap") { reports.push(await req.json()); return json({ ok: true }); }
 			if (url.pathname === "/api/history") return json({ target: "main", events: [] });
 		},
@@ -211,5 +264,53 @@ describe("the page", () => {
 			expect(reports[0]).toMatchObject({ tag: "answer", path: "new-window", why: "no-window" });
 			expect(reports[0]!.reason).toMatch(/message/);
 		}
+	});
+
+	test("same tapId arriving via push-tap-pending and delayed open message is processed once without reloading", async () => {
+		const view = await hub.view({ width: 390, height: 844 }, "/#home");
+		const { waitFor, run, ev } = on(view);
+		await waitFor(`typeof pushTapCheck === "function" && current === "home"`);
+		const targetHref = `${hub.origin}/#settings`;
+		reports.length = 0;
+		await run(`window.__reloads = 0; reloadPage = () => { window.__reloads++; };
+			caches.open("dotz-share").then(c => c.put("/push/tap", new Response(JSON.stringify({ tapId: "tap-dup-1", href: ${JSON.stringify(targetHref)}, at: Date.now(), path: "new-window", why: "no-ack", tag: "dup" })))).then(() => {
+				navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "push-tap-pending", tapId: "tap-dup-1" } }));
+				navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { open: ${JSON.stringify(targetHref)}, tapId: "tap-dup-1", tap: { path: "open-window", tag: "dup" } } }));
+			});`);
+		await waitFor(`current === "settings"`);
+		await reports.until(r => r.length >= 1, 10_000, "single landing report");
+		await waitFor(`true`);
+		expect(reports).toHaveLength(1);
+		expect(await ev<number>(`window.__reloads`)).toBe(0);
+	});
+
+	test("warm resume via pushTapCheck navigates in-app without calling reloadPage", async () => {
+		const view = await hub.view({ width: 390, height: 844 }, "/#home");
+		const { waitFor, run, ev } = on(view);
+		await waitFor(`typeof pushTapCheck === "function" && current === "home"`);
+		const targetHref = `${hub.origin}/#settings`;
+		reports.length = 0;
+		await run(`window.__reloads = 0; reloadPage = () => { window.__reloads++; };
+			caches.open("dotz-share").then(c => c.put("/push/tap", new Response(JSON.stringify({ tapId: "tap-warm-1", href: ${JSON.stringify(targetHref)}, at: Date.now(), path: "new-window", why: "no-ack", tag: "warm" })))).then(() => pushTapCheck());`);
+		await waitFor(`current === "settings"`);
+		await reports.until(r => r.length >= 1, 10_000, "warm resume report");
+		expect(await ev<number>(`window.__reloads`)).toBe(0);
+		expect(reports[0]).toMatchObject({ tag: "warm", path: "new-window", screen: "settings" });
+	});
+
+	test("cold start restored at start_url (/) applies pending /push/tap in-place without reloading", async () => {
+		const view = await hub.view({ width: 390, height: 844 }, "/#home");
+		const { waitFor, run, ev } = on(view);
+		await waitFor(`typeof pushTapCheck === "function"`);
+		const targetHref = `${hub.origin}/#settings`;
+		reports.length = 0;
+		await run(`caches.open("dotz-share").then(c => c.put("/push/tap", new Response(JSON.stringify({ tapId: "tap-cold-root", href: ${JSON.stringify(targetHref)}, at: Date.now(), path: "new-window", why: "no-window", tag: "cold-root" }))));`);
+		const statesBefore = stateHits;
+		await view.navigate(`${hub.origin}/`);
+		await waitFor(`current === "settings" && location.hash === "#settings"`);
+		await reports.until(r => r.length >= 1, 10_000, "cold root report");
+		expect(stateHits - statesBefore).toBe(1);
+		expect(reports[0]).toMatchObject({ tag: "cold-root", path: "new-window", screen: "settings" });
+		expect(await ev<string>(`location.search`)).toBe("");
 	});
 });

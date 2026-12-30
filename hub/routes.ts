@@ -74,7 +74,7 @@ import { handleLease, type LeaseReq } from "./send-lease.ts";
 import { cleanName, friendlyName, resolveName } from "./machine-name.ts";
 import { machineHost } from "./hostname.ts";
 import type { RestartBy } from "./restart.ts";
-import { queue, bgWork, workRows, out, fileRoots, deliverSpaceAlert } from "./outbound.ts";
+import { queue, bgWork, workRows, out, fileRoots, deliverSpaceAlert, deliverConvergeAlert } from "./outbound.ts";
 import { convs, maxLiveView } from "./convsessions.ts";
 import { QUICK } from "./session-key.ts";
 import { sendWeb } from "./intake.ts";
@@ -562,7 +562,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			cfHostname: webAccess.hostname(),
 			autoReply: netAutoReply,
 			onSpaceAlert: deliverSpaceAlert,
-			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`net converge alert failed: ${e}`)), convergeModel: spaceModelCall, ledgerItems: () => ledger.list(),
+			onConvergeAlert: deliverConvergeAlert, convergeModel: spaceModelCall, ledgerItems: () => ledger.list(),
 		});
 		if (netPub) return netPub;
 		const devices = webAccess.devices();
@@ -672,7 +672,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			addSchedule: item => addSchedule(item),
 			sendMessage: prompt => sendWeb({ channel: "web", text: prompt, mode: "default", login: callerLogin(req, peer) }),
 			deliverToPeer: o => deliverA2AProposalForSpace({ dataDir: DATA_DIR, defaultName: NAME, broadcast, ...o }),
-			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`space alert failed: ${e}`)),
+			onConvergeAlert: deliverConvergeAlert,
 			callModel: spaceModelCall, onAgentSpaceTouch: noteOrchestratorSpaceTouch,
 		});
 		if (spacesResponse) return spacesResponse;
@@ -680,7 +680,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		const orderRes = await routeOrders(req, url, { dataDir: DATA_DIR, broadcast, actor: callerLogin(req, peer), isAgent, emitCard: (order, text) => void out(order.target || "main", text, undefined, { source: "gateway", nk: "order", order }).catch(e => log(`order card failed: ${e}`)), syncNotice: upsertOrderNotice, sendMessage: prompt => sendWeb({ channel: "web", text: prompt, mode: "default", login: callerLogin(req, peer) }), addLedgerItem: item => ledger.add({ ...item, source: { kind: "conversation", ref: "main" } }) }); if (orderRes) return orderRes;
 		const netOwner = await routeNetworkOwner(req, url, {
 			dataDir: DATA_DIR, broadcast, defaultName: NAME, isAgent, localPort: srv?.port ?? PORT, onRelayChanged: onNetworkRelayChanged, autoReply: netAutoReply, onSpaceAlert: deliverSpaceAlert,
-			onConvergeAlert: text => void out("alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`net converge alert failed: ${e}`)), convergeModel: spaceModelCall, ledgerItems: () => ledger.list(), addLedgerItem: item => ledger.add(item),
+			onConvergeAlert: deliverConvergeAlert, convergeModel: spaceModelCall, ledgerItems: () => ledger.list(), addLedgerItem: item => ledger.add(item),
 		});
 		if (netOwner) return netOwner;
 		const noticesResponse = await routeNotices(req, url, agentCall(req, peer));

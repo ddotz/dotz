@@ -9,6 +9,8 @@ const SP = {
   detail: null,
   detailFail: false,
   loading: false,
+  loadId: "",
+  detailAt: 0,
   frame: null,
   frameId: "",
   frameRev: 0,
@@ -537,12 +539,15 @@ async function spDetailLoad(id, forceFrame = false) {
   if (!id) {
     SP.detail = null;
     SP.loading = false;
+    SP.loadId = "";
     SP.detailFail = false;
     if (current === "space") spRenderDetail();
     return;
   }
+  if (!forceFrame && SP.loading && SP.loadId === id) return;
   const hadDetail = !!(SP.detail && SP.detail.meta && SP.detail.meta.id === id);
   SP.loading = true;
+  SP.loadId = id;
   SP.detailFail = false;
   if (current === "space" && !hadDetail) {
     SP.detail = null;
@@ -552,7 +557,9 @@ async function spDetailLoad(id, forceFrame = false) {
     const r = await api(`/api/spaces/${enc(id)}`);
     if (SP.cur !== id) return;
     SP.detail = r;
+    SP.detailAt = Date.now();
     SP.loading = false;
+    SP.loadId = "";
     SP.detailFail = false;
     if (forceFrame) {
       SP.nonce++;
@@ -562,6 +569,7 @@ async function spDetailLoad(id, forceFrame = false) {
   } catch (e) {
     if (SP.cur !== id) return;
     SP.loading = false;
+    SP.loadId = "";
     SP.detailFail = e.status !== 404;
     if (e.status === 404) SP.detail = null;
     else if (hadDetail && current === "space") toast((e && e.message) || TX("spaces.sync_failed"), true);
@@ -657,7 +665,10 @@ function spDetailTitle() {
 
 function spDetailEnter(tgt) {
   const id = (typeof tgt === "string" && tgt.trim()) || SP.cur;
+  const sameLoaded = SP.detail && SP.detail.meta && SP.detail.meta.id === id && SP.frame && SP.frame.isConnected && SP.frameId === id && Date.now() - (SP.detailAt || 0) < 2000;
+  const already = id && ((SP.loading && SP.loadId === id) || sameLoaded);
   SP.cur = id;
+  if (already) return;
   spRenderDetail();
   spDetailLoad(id);
 }

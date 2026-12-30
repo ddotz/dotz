@@ -173,14 +173,25 @@ function convOnRead(e) {
 /* ---- read position of the open conversation ---- */
 // Which conversation is on screen right now, and what was already read when it was opened: the "새 메시지" divider goes before the
 // first unread message of that moment and stays until the owner leaves. A mail without a divider opens at its top, not at the bottom. Opening again after reading shows no divider.
+let cvNextJump = null;
+function cvReserveJump(t, ts) { cvNextJump = t && ts ? { t, ts } : null; }
 function convSync() {
   const key = current === "chat" && !convListing() ? target : "";
-  if (key === CV.key) { crvSync(); return false; }
+  if (key === CV.key) {
+    if (key && cvNextJump && cvNextJump.t === key) {
+      CV.jump = cvNextJump.ts;
+      cvNextJump = null;
+    }
+    crvSync();
+    return false;
+  }
   chatUnpin(); clearTimeout(CV.gateT);
-  Object.assign(CV, { key, div: "", divNode: null, jump: "", seeded: false, captured: false, failed: false, placed: false, full: false, snap: null, openAt: performance.now() });
+  const jump = key && cvNextJump && cvNextJump.t === key ? cvNextJump.ts : "";
+  if (jump) cvNextJump = null;
+  Object.assign(CV, { key, div: "", divNode: null, jump, seeded: false, captured: false, failed: false, placed: false, full: false, snap: null, openAt: performance.now() });
   convCapture();
   crvSync();
-  return !!key;   // the caller draws the conversation: the divider is in it from the first paint
+  return !!key;
 }
 function convCapture() {
   if (!CV.key || CV.captured || !CV.loaded) return false;
@@ -211,12 +222,19 @@ function chatOpen() {
   CV.full = true;
   if (!CV.key) { scrollChat(true); return; }
   if (!CV.placed) {
-    CV.placed = true;
-    if (CV.jump) {   // a jump target wins over the divider (ntJump)
-      const m = ntFind(CV.jump);
-      if (m) { chatJump(m); if (m.dataset.ts === CV.jump) ntFlash(m); return; }
+    if (CV.jump) {
+      const m = ntFind(CV.jump), s = ts(CV.key);
+      if (m && (m.dataset.ts === CV.jump || s.hLoaded)) {
+        CV.placed = true;
+        chatJump(m);
+        if (m.dataset.ts === CV.jump) ntFlash(m);
+        return;
+      }
+      if (!s.hLoaded) return;
+      CV.placed = true;
       chatUnpin(); scrollChat(true); return;
     }
+    CV.placed = true;
     // reloaded onto a new shell (23-installable-app-web.js): the place the owner was at, unless they were at the bottom
     const r = SHELL_RESTORE;
     if (r && r.key === CV.key && !r.stick && r.anchor) { shellRestoreDone(); CV.pinTs = r.anchor.ts; CV.pinOff = r.anchor.off; chatPin("at"); return; }
@@ -357,7 +375,8 @@ function convReadSoon() {
 // Sent when it changes and every 20 s while it stays (the hub counts a report older than 60 s as gone). A report that failed is tried again after 10 s, then 20, 40, 60 (a changed view goes at once).
 const VIEW = { id: Math.random().toString(36).slice(2) + Date.now().toString(36), sent: "", at: 0, tried: "", fails: 0, retryAt: 0 };
 function viewReport(unload) {
-  const conv = !unload && document.visibilityState === "visible" && current === "chat" ? target : "";
+  const spId = current === "space" ? ((typeof SP !== "undefined" && SP && SP.cur) || parseHash().t || "") : "";
+  const conv = !unload && document.visibilityState === "visible" ? (current === "chat" ? target : spId ? `space:${spId}` : "") : "";
   if (!unload && conv === VIEW.tried && Date.now() < VIEW.retryAt) return;
   if (conv === VIEW.sent && (!conv || Date.now() - VIEW.at < 20000)) return;
   VIEW.sent = VIEW.tried = conv; VIEW.at = Date.now();

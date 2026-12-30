@@ -11,7 +11,7 @@ export { repostNote, NOTICE_CAP, WATCH_KEEP, WATCH_DAYS, keepWatchNewest, needsA
 export type { Waits } from "./notices-rules.ts";
 export { laneNameKo, conversationTitle } from "./notices-lanes.ts";
 export { summary } from "./notices-read.ts";
-export { isViewing } from "./notices-viewing.ts";
+export { activeSpaces, extractSpaceLine, isValidSpaceId, isViewing, noteActiveSpace, spaceOfReply } from "./notices-viewing.ts";
 export { decisionsOf } from "./notices-decisions.ts";
 export { unreadCount, answerReply, orchestratorTurnStarted, backfillNotices, readConversationNotices, markNoticesRead, resetNoticesForTest, flushNotices } from "./notices-store.ts";
 export { openChoices, untouchedChoices, markJudging, keepOpen, JUDGING_MS } from "./notices-judging.ts";

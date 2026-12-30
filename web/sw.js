@@ -16,10 +16,22 @@ const SHARE = "dotz-share";
 // (a stale ?n= came back on the owner's Samsung Internet app, and every push landed on one old decision, 2026-11-05). The page reads it on load (23-installable-app-web.js pushTapCheck).
 const TAP = "/push/tap";
 // `how`: the tap's tag and why no open window took it, which the page reports to the gateway with where it landed (hub/push.ts POST /api/push/tap).
+const nextTapId = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+  ? crypto.randomUUID()
+  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+async function putTap(entry) {
+  try { await (await caches.open(SHARE)).put(TAP, new Response(JSON.stringify(entry))); } catch (e) { console.warn("push tap", e); }
+}
 async function openAt(href, how, wakeWin) {
-  try { await (await caches.open(SHARE)).put(TAP, new Response(JSON.stringify({ href, at: Date.now(), path: "new-window", ...how }))); } catch (e) { console.warn("push tap", e); }
-  if (wakeWin) { try { wakeWin.postMessage({ type: "push-tap-pending" }); } catch (e) { console.warn("push tap pending", e); } }
-  await self.clients.openWindow(href);
+  await putTap({ href, at: Date.now(), path: "new-window", ...how });
+  if (wakeWin) { try { wakeWin.postMessage({ type: "push-tap-pending", tapId: how && how.tapId ? how.tapId : "" }); } catch (e) { console.warn("push tap pending", e); } }
+  if (wakeWin && how && how.why === "no-ack" && typeof wakeWin.navigate === "function") {
+    try {
+      const nav = await wakeWin.navigate(href);
+      if (nav !== null && nav !== false) return;
+    } catch (e) { console.warn("push tap navigate", e); }
+  }
+  try { await self.clients.openWindow(href); } catch (e) { console.warn("push tap openWindow", e); }
 }
 // The app itself: a top-level window at the root. Other windows of this origin (a user app under /apps/<id>/, a screen share) have no receiver for a tap.
 const isAppWin = (w, origin) => { try { const u = new URL(w.url); return u.origin === origin && u.pathname === "/" && w.frameType !== "nested"; } catch { return false; } };
@@ -28,25 +40,59 @@ const ACK_MS = 2500;
 function tellWindow(win, msg) {
   return new Promise(res => {
     const ch = new MessageChannel();
-    const t = setTimeout(() => res(false), ACK_MS);
-    ch.port1.onmessage = () => { clearTimeout(t); res(true); };
-    try { win.postMessage(msg, [ch.port2]); } catch { clearTimeout(t); res(false); }
+    let t = 0;
+    const finish = ok => { clearTimeout(t); ch.port1.onmessage = null; try { ch.port1.close(); } catch {} res(ok); };
+    t = setTimeout(() => finish(false), ACK_MS);
+    ch.port1.onmessage = () => finish(true);
+    try { win.postMessage(msg, [ch.port2]); } catch { finish(false); }
   });
 }
 const PROBE_MS = 400;
+const STANDALONE_IDS = new Set();
+function rememberStandalone(id) {
+  if (!id) return;
+  STANDALONE_IDS.delete(id);
+  STANDALONE_IDS.add(id);
+  if (STANDALONE_IDS.size > 32) STANDALONE_IDS.delete(STANDALONE_IDS.values().next().value);
+}
+function isStandaloneHint(w) {
+  if (w && w.id && STANDALONE_IDS.has(w.id)) return true;
+  try {
+    const q = new URL(w.url).searchParams;
+    return q.get("standalone") === "1" || q.get("source") === "pwa";
+  } catch { return false; }
+}
 function probeInstalled(win) {
   return new Promise(res => {
     const ch = new MessageChannel();
-    const t = setTimeout(() => res(false), PROBE_MS);
-    ch.port1.onmessage = ev => { clearTimeout(t); res(!!ev.data && ev.data.standalone === true); };
-    try { win.postMessage({ probe: "display-mode" }, [ch.port2]); } catch { clearTimeout(t); res(false); }
+    let t = 0;
+    const finish = v => { clearTimeout(t); ch.port1.onmessage = null; try { ch.port1.close(); } catch {} res(v); };
+    t = setTimeout(() => finish("timeout"), PROBE_MS);
+    ch.port1.onmessage = ev => {
+      const yes = !!ev.data && ev.data.standalone === true;
+      if (yes && win.id) rememberStandalone(win.id);
+      finish(yes ? "yes" : "no");
+    };
+    try { win.postMessage({ probe: "display-mode" }, [ch.port2]); } catch { finish("timeout"); }
   });
 }
 async function pickAppWin(wins) {
   if (wins.length > 1) {
-    const installed = await Promise.all(wins.map(probeInstalled));
-    const apps = wins.filter((_, i) => installed[i]);
+    const probed = await Promise.all(wins.map(probeInstalled));
+    const apps = wins.filter((_, i) => probed[i] === "yes");
     if (apps.length) wins = apps;
+    else {
+      const hinted = wins.filter(isStandaloneHint);
+      if (hinted.length) wins = hinted;
+      else {
+        const focused = wins.find(w => w.focused);
+        if (focused) return focused;
+        const visible = wins.find(w => w.visibilityState === "visible");
+        if (visible) return visible;
+        const timedOut = wins.filter((_, i) => probed[i] === "timeout");
+        if (timedOut.length && timedOut.length < wins.length) wins = timedOut;
+      }
+    }
   }
   return wins.find(w => w.focused) || wins.find(w => w.visibilityState === "visible") || wins[0];
 }
@@ -119,13 +165,21 @@ self.addEventListener("fetch", ev => {
 // Whether a notification would only repeat what is on screen: an open window of this app that is visible and focused shows the same conversation
 // (#chat/<conv>) the notification opens, or the 알림 screen for #chat/alert. A notification for any other page or conversation still shows. Pure, so hub/push-sw-web.test.ts runs it.
 function pushSuppressed(wins, url, origin) {
+  const screenOf = h => {
+    const sp = /^#(?:space\/|chat\/space:)(.+)$/.exec(h);
+    if (sp) { try { return `space:${decodeURIComponent(sp[1])}`; } catch { return `space:${sp[1]}`; } }
+    const ch = /^#chat\/(.+)$/.exec(h);
+    if (ch) { try { return `chat:${decodeURIComponent(ch[1])}`; } catch { return `chat:${ch[1]}`; } }
+    return "";
+  };
   let want;
   try { want = new URL(url || "/", origin); } catch { return false; }
-  if (!/^#chat\/./.test(want.hash)) return false;
+  const wantScreen = screenOf(want.hash);
+  if (!wantScreen) return false;
   return wins.some(w => {
     try {
       const at = new URL(w.url);
-      return at.origin === want.origin && at.pathname === "/" && w.visibilityState === "visible" && w.focused === true && (at.hash === want.hash || (want.hash === "#chat/alert" && at.hash === "#notices"));
+      return at.origin === want.origin && at.pathname === "/" && w.visibilityState === "visible" && w.focused === true && (screenOf(at.hash) === wantScreen || (wantScreen === "chat:alert" && at.hash === "#notices"));
     } catch { return false; }
   });
 }
@@ -142,7 +196,7 @@ async function warmConv(url, nid) {
   if (!at || typeof indexedDB === "undefined") return;
   const t = decodeURIComponent(at[1]);
   if (t === "alert" && !nid) return;   // an alert push without a notice opens the 알림 screen, not this conversation
-  if (t.startsWith("mail:")) return;   // 13-snapshot.js snapOk: mail stays off the device
+  if (t.startsWith("mail:") || t.startsWith("relay:") || t.startsWith("space:")) return;
   const r = await fetch(`/api/history?target=${encodeURIComponent(t)}&limit=${WARM_MSGS}`, { cache: "no-store", signal: AbortSignal.timeout(4000) });
   if (r.status === 403 && r.headers.get("x-dotz-pair")) return new Promise(res => { const q = indexedDB.deleteDatabase("dotz-snap"); q.onsuccess = q.onerror = q.onblocked = res; });
   if (!r.ok) return;
@@ -187,7 +241,7 @@ self.addEventListener("push", ev => {
     icon: "/icons/icon-192.png",
     badge: "/icons/badge-96.png",   // Android draws it as a white mask: the dotz mark on a transparent background
     ...(actions.length ? { actions } : {}),
-    data: { url: m.url || "/", ts: m.ts || "", id: m.id || "", nid: m.nid || "", pc: m.pc || "" },
+    data: { url: m.url || "/", ts: m.ts || "", id: m.id || "", nid: m.nid || "", pc: m.pc || "", sp: m.sp || "" },
   });
   // The app is usually closed when a push lands: its conversation is read now, so the tap paints the very message without the network (web/js/13-snapshot.js).
   if (!m.pc && m.kind !== "test") ev.waitUntil(warmConv(m.url, m.nid).catch(() => {}));
@@ -227,27 +281,30 @@ self.addEventListener("notificationclick", ev => {
   const asked = new URL(data.url || "/", location.origin);
   const url = new URL(asked.origin === location.origin ? asked.pathname + asked.search + asked.hash : "/", location.origin).href;
   // The message the notification is about: the page makes sure it is loaded before it jumps to it (a cold start gets it as ?m=, its notice as ?i=).
-  const at = data.ts || "", id = data.id || "", nid = data.nid || "";
+  const at = data.ts || "", id = data.id || "", nid = data.nid || "", sp = data.sp || "";
   const tag = ev.notification.tag || "";
   const openApp = async () => {
+    const tapId = nextTapId();
+    const cold = new URL(url);
+    if (!data.pc) {
+      if (at) cold.searchParams.set("m", at);
+      if (nid) cold.searchParams.set("i", nid);
+      if (id) cold.searchParams.set("n", id);
+      if (sp) cold.searchParams.set("sp", sp);
+    }
+    const targetHref = data.pc ? url : cold.href;
+    await putTap({ tapId, href: targetHref, at: Date.now(), path: "new-window", tag });
     const wins = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter(w => isAppWin(w, location.origin));
     const win = await pickAppWin(wins);
-    // A window that refuses focus (a browser may) would change where nobody sees it, and one that does not answer has not got the tap: a new one opens at the item instead.
     let why = "no-window";
     if (win) {
       if (await win.focus().then(() => true, () => false)) {
         const tap = { path: "open-window", tag };
-        // A notice relayed from another computer: this app opens, then the page switches to that computer (33-peers.js prFollow), at the item.
-        if (await tellWindow(win, data.pc ? { follow: url, tap } : { open: url, ts: at, tap, ...(nid ? { nid } : {}), ...(id ? { notice: id } : {}) })) return;
+        if (await tellWindow(win, data.pc ? { follow: url, tap, tapId } : { open: url, ts: at, tap, tapId, ...(nid ? { nid } : {}), ...(id ? { notice: id } : {}), ...(sp ? { sp } : {}) })) return;
         why = "no-ack";
       } else why = "focus-refused";
     }
-    if (data.pc) { await openAt(url, { tag, why }, why === "no-ack" ? win : null); return; }
-    const cold = new URL(url);   // the conversation draws first; the page then lands on the message (a decision also opens its sheet over it)
-    if (at) cold.searchParams.set("m", at);
-    if (nid) cold.searchParams.set("i", nid);
-    if (id) cold.searchParams.set("n", id);
-    await openAt(cold.href, { tag, why }, why === "no-ack" ? win : null);
+    await openAt(targetHref, { tapId, tag, why }, why === "no-ack" || why === "focus-refused" ? win : null);
   };
   // An option button of a decision: the answer is posted from here, the app stays closed. If it could not be delivered the detail opens.
   if (id && /^opt:\d+$/.test(ev.action || "")) {

@@ -431,8 +431,8 @@ export function createJandiAdapter(dataDir: string = DATA_DIR, spec?: (body: str
 						selfChatTo(text, to => ctx?.receive({ adapter: "jandi", ...to, author: `jandi:${sc.member_id}`, ...(files.length ? { files } : {}) }), c.log, (tag, ask) => void sharer?.answer(tag, ask));
 					},
 					peers: () => loadJandiConfig(dataDir).self_chat?.peers,
-					peerReply: (peer, text, id) => {
-						const m = peerReplyPush(peer, text, id);
+					peerReply: (peer, text, id, at) => {
+						const m = peerReplyPush(peer, text, id, at);
 						if (m) ctx?.notify?.(m);
 					},
 					log: c.log,

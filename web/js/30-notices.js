@@ -136,19 +136,25 @@ async function ntMarkRead(body) {
 }
 
 // A tapped push: open its notice, or its conversation at the message it is about (loaded first when the stream missed it).
-async function pushOpen(hash, at, nid) {
+async function pushOpen(hash, at, nid, sp = "") {
   const p = parseHash(hash), t = p.t || MAIN;
   if ((p.view === "settings" || p.view === "space") && nid) {
     if (!ntById(nid)) await loadNotices();
     const u = ntById(nid);
     if (u) return noticeOpen(u);
   }
-  if (!at || p.view !== "chat") { go(p.view, p.t); return ""; }
+  if (!at || p.view !== "chat") {
+    go(p.view, p.t);
+    if (sp && p.view === "chat" && typeof spOpenBeside === "function") spOpenBeside(sp);
+    return "";
+  }
   const find = () => (NT.loaded && ntById(nid)) || ntMsgFor(t, at);
-  if (!find()) await loadNotices();   // a cold start, or a page that slept through it: the notice decides where this lands (a monitor's row, a failure's sheet)
-  const n = find(), nAt = n ? { ...n, at } : null;
-  if (!n && t === "alert") { go("notices"); return "no-notice"; }   // no notice behind it: the 알림 screen, not the record conversation
-  return noticeOpen(nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n || { kind: "message", tone: "", src: t, open: t, at });
+  if (!find()) await loadNotices();
+  const n = find(), space = sp || (n && n.space) || "";
+  const nAt = n ? { ...n, at, ...(space ? { space } : {}) } : null;
+  if (!n && t === "alert") { go("notices"); return "no-notice"; }
+  const picked = nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n ? { ...n, ...(space ? { space } : {}) } : { kind: "message", tone: "", src: t, open: t, at, ...(space ? { space } : {}) };
+  return noticeOpen(picked);
 }
 
 function noticeKindAction(n) {
@@ -174,8 +180,10 @@ async function noticeOpen(n, here = false) {
   switch (a) {
     case "sheet": {
       const d = ntTapDec(n) || n;
-      if (!here) ntUnder(d);
-      return noticeSheetOpen(n.pc ? n : d.id);
+      const under = !here ? ntUnder(d) : "";
+      const sheet = await noticeSheetOpen(n.pc ? n : d.id);
+      const res = await under;
+      return res || sheet;
     }
     case "ask":
       if (!here) ntUnder(n);
@@ -185,16 +193,19 @@ async function noticeOpen(n, here = false) {
     case "monitor": return monOpen(n);
     case "space": return go("space", (n.src || n.open).slice(6));
     case "settings": return go("update");
-    default: return ntJump(n);
+    default: {
+      const res = await ntJump(n);
+      if (n.space && current === "chat" && typeof spOpenBeside === "function") spOpenBeside(n.space);
+      return res;
+    }
   }
 }
-// `quiet`: a page load, not a tap, asked (?n=): a stale link just stays on the route it loaded. `hash`, `at`: where its push pointed, the landing when the notice is gone.
-async function noticeOpenId(id, quiet, hash, at, nid = "") {
+async function noticeOpenId(id, quiet, hash, at, nid = "", sp = "") {
   let n = ntById(id);
   if (!n) { await loadNotices(); n = ntById(id); }
-  if (!n && at) return pushOpen(hash, at, nid);
+  if (!n && at) return pushOpen(hash, at, nid, sp);
   if (!n) { if (!quiet) toast(TX("conv.nt.handled")); return "notice-gone"; }
-  return noticeOpen(n);
+  return noticeOpen(sp && !n.space ? { ...n, space: sp } : n);
 }
 function ntRead(n) {
   if (!n.id || n.read || ntNeeds(n) || ntLaterTwin(n) || !ntById(n.id)) return;
@@ -774,13 +785,6 @@ function ntSheetShow(id, det, pn = null) {
   const h = fsOpen({ labelledby: "ds-t", onClose: () => { if (NS.h === h) { NS.h = NS.node = null; NS.id = ""; NS.det = null; NS.edit = null; NS.pn = null; NS.stash.clear(); } } });
   NS.h = h; NS.node = h.node;
   ntSheetPaint();   // fsOpen already put the focus on the sheet itself: no option shows a ring until the keyboard moves to it
-}
-
-if (PUSH_ADDR.dec && !PUSH_FOLLOW) {
-  const u = new URL(location.href);
-  u.searchParams.delete("n");
-  history.replaceState(history.state, "", u.pathname + u.search + u.hash);
-  setTimeout(() => pushLand(PUSH_ADDR, { cold: true }), 500);
 }
 
 ntPaint();

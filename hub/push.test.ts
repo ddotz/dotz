@@ -6,8 +6,10 @@ import { cardBlock } from "./choices.ts";
 import { CONFIG_FILE, NAME, paths } from "./config.ts";
 import { DOCTOR_LOOK_EN, DOCTOR_LOOK_KO, doctorEn, doctorKo } from "./doctor-text.ts";
 import { emit, lastEventId, recentEvents, replayAfter } from "./events.ts";
-import { allNotices, dismissNotice, laterNotice, type Notice, onDecision, onNoticeUnread, setWatchLabelResolver, sweepQuestions } from "./notices.ts";
+import { activeSpaces, allNotices, dismissNotice, laterNotice, type Notice, noteActiveSpace, onDecision, onNoticeUnread, setWatchLabelResolver, sweepQuestions } from "./notices.ts";
 import { recordSpaceAlertNotice } from "./notices-signals.ts";
+import { deliverConvergeAlert } from "./outbound.ts";
+import { buildWatchSpaceAlerts } from "./spaces-sync-alert.ts";
 import { type RouteInput, route } from "./notify-route.ts";
 import { addrOf, answersReach, classify, convOfUrl, decisionPush, LONG_TURN_MS, notify, noticePush, pushRoute, relayedMessage, resetPushDedupeForTest, setRelayPeers, shouldNotify, startPush, withdraw } from "./push.ts";
 import { flush } from "./runtime/test-clock.ts";
@@ -419,7 +421,66 @@ test("space:<id> URL/hash mapping and space-alert noticePush fire on every new o
 		const nowMs = Date.now();
 		expect(shouldNotify(m1!, nowMs, () => false, () => true)).toBe(true);
 		expect(shouldNotify(m2!, nowMs + 1000, () => false, () => true)).toBe(true);
+		expect(m1?.ts).toBe(t1);
+		expect(m1?.nid).toBe(n1.id);
+		expect(m2?.ts).toBe(t2);
+		expect(m2?.nid).toBe(n2.id);
 		dismissNotice(n2.id);
+	} finally {
+		active = false;
+	}
+});
+
+test("space side-chat activeSpace and [space:<id>] reply carry sp param and relayedMessage preserves it", () => {
+	activeSpaces.clear();
+	noteActiveSpace("main", ['[active_space] id=tokyo-trip title="도쿄 여행"']);
+	const sidePush = classify(ev({ ts: "2026-12-30T01:00:00.000Z", target: "web", text: "[done] 2일차 일정을 반영했어요." }))!;
+	expect(sidePush.sp).toBe("tokyo-trip");
+	expect(sidePush.url).toBe("/?m=2026-12-30T01%3A00%3A00.000Z&sp=tokyo-trip#chat/main");
+
+	const relayed = relayedMessage(
+		{ name: "Peer", url: "https://peer.example.net" },
+		{ kind: "result", title: "결과", body: "반영했어요", url: sidePush.url, tag: sidePush.tag, ts: sidePush.ts, sp: sidePush.sp },
+	)!;
+	expect(relayed.sp).toBe("tokyo-trip");
+	expect(new URL(relayed.url, "http://x").searchParams.get("sp")).toBe("tokyo-trip");
+
+	noteActiveSpace("main", []);
+	const fencedOnly = classify(ev({ ts: "2026-12-30T01:01:00.000Z", target: "web", text: "[done] 예시\n```\n[space:inside-code]\n```" }))!;
+	expect(fencedOnly.sp).toBeUndefined();
+	const inlineSpace = classify(ev({ ts: "2026-12-30T01:02:00.000Z", target: "web", text: "[done] 새 스페이스\n[space:budget-2026]" }))!;
+	expect(inlineSpace.sp).toBe("budget-2026");
+	expect(inlineSpace.url).toContain("sp=budget-2026");
+	activeSpaces.clear();
+});
+
+test("deliverConvergeAlert routes hit.spaceId to space:<id> notice with ts/nid/url and buildWatchSpaceAlerts sets watch", () => {
+	resetPushDedupeForTest();
+	const spaceId = "converge-space-test";
+	const seen: Notice[] = [];
+	let active = true;
+	onNoticeUnread(n => {
+		if (active && n.nk === "space-alert" && n.open === `space:${spaceId}`) seen.push(n);
+	});
+	try {
+		deliverConvergeAlert("[스페이스 · 도쿄 여행] 호텔 체크인 변경", {
+			spaceId,
+			title: "도쿄 여행",
+			alert: "호텔 체크인 16시로 변경",
+			summary: "체크인 변경",
+		});
+		expect(seen).toHaveLength(1);
+		const p = noticePush(seen[0]!)!;
+		expect(p.ts).toBeTruthy();
+		expect(p.nid).toBe(seen[0]!.id);
+		expect(p.url).toContain(`#space/${spaceId}`);
+		expect(new URL(p.url, "http://x").searchParams.get("m")).toBe(p.ts!);
+		expect(new URL(p.url, "http://x").searchParams.get("i")).toBe(p.nid!);
+		dismissNotice(seen[0]!.id);
+
+		const watchAlerts = buildWatchSpaceAlerts("/nonexistent-dir", [spaceId], "flight-watch", "항공권 가격 하락", NAME, "2026-12-30T02:00:00.000Z");
+		expect(watchAlerts).toHaveLength(1);
+		expect(watchAlerts[0]).toMatchObject({ spaceId, watch: "flight-watch", alertKey: "watch:flight-watch", at: "2026-12-30T02:00:00.000Z" });
 	} finally {
 		active = false;
 	}

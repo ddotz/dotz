@@ -51,11 +51,13 @@ notices.push(
 );
 
 const taps = inbox<Record<string, string>>();
+let historyHold: Promise<void> | null = null;
 const hub = fakeHub({
 	state: () => ({ ...idleState(), lanes: lateKnown ? [lane, late] : [lane], notices_unread: notices.length }),
 	api: async (req, url) => {
 		if (url.pathname === "/api/push/tap") { taps.push(await req.json() as Record<string, string>); return json({ ok: true }); }
 		if (url.pathname === "/api/history") {
+			if (historyHold) await historyHold;
 			const at = url.searchParams.get("locate");
 			if (at) return json({ convs: CONVS.filter(([, l]) => l.some(e => e.ts === at)).map(([t]) => t) });   // hub/events.ts locateMessage
 			const t = url.searchParams.get("target"), before = url.searchParams.get("before");
@@ -195,7 +197,9 @@ describe.each([["phone", 390], ["desktop", 1280]] as const)("%s", (_name, width)
 	test("a push tapped with the app open lands on the message", async () => {
 		const view = await open(width), posted: unknown[] = [];
 		await swOf([OPEN_WINDOW(view, posted)]).tap(pushOf("rep"));
-		expect(posted).toEqual([{ open: `${hub.origin}/?m=${encodeURIComponent(LANE_AT)}&i=rep#chat/lane:a`, ts: LANE_AT, nid: "rep", tap: { path: "open-window", tag: "" } }]);
+		expect(posted).toHaveLength(1);
+		expect(posted[0]).toMatchObject({ open: `${hub.origin}/?m=${encodeURIComponent(LANE_AT)}&i=rep#chat/lane:a`, ts: LANE_AT, nid: "rep", tap: { path: "open-window", tag: "" } });
+		expect(typeof (posted[0] as { tapId?: string }).tapId).toBe("string");
 		await deliver(view, posted[0]);
 		expect(await landed(view)).toEqual({ t: "lane:a", at: LANE_AT, seen: true });
 	});
@@ -280,7 +284,7 @@ describe.each([["phone", 390], ["desktop", 1280]] as const)("%s", (_name, width)
 	test("a window that refuses focus is replaced by one opened at the item", async () => {
 		const posted: unknown[] = [], sw = swOf([{ url: `${hub.origin}/#home`, focus: async () => { throw new TypeError("not allowed"); }, postMessage: (m: unknown) => posted.push(m) }]);
 		await sw.tap(pushOf("rep"));
-		expect(posted).toEqual([]);
+		expect(posted.some(m => (m as { type?: string }).type === "push-tap-pending")).toBe(true);
 		expect(sw.opened).toEqual([`${hub.origin}/?m=${encodeURIComponent(LANE_AT)}&i=rep#chat/lane:a`]);
 	});
 
@@ -290,11 +294,10 @@ describe.each([["phone", 390], ["desktop", 1280]] as const)("%s", (_name, width)
 		await second.tap(pushOf("rep"));
 		const view = await open(width);
 		const { run, waitFor, ev } = on(view);
-		// The page's real cache gets what the worker kept; `at` is the page's own clock.
 		const keep = (kept: string) => view.evaluate(`caches.open("dotz-share").then(c => c.put("/push/tap", new Response(JSON.stringify({ ...${kept}, at: Date.now() }))))`);
 		try {
 			await run(`reloadPage = () => {};`);
-			await keep(first.kept[0]!);
+			await keep(first.kept.at(-1)!);
 			await view.navigate("about:blank");
 			await view.navigate(first.opened[0]!);
 			await waitFor(`localStorage.getItem("dotz-push-spent") && target === "main" && CV.jump === ${JSON.stringify(ASK_AT)}`);
@@ -302,10 +305,10 @@ describe.each([["phone", 390], ["desktop", 1280]] as const)("%s", (_name, width)
 			await view.navigate(first.opened[0]!);
 			await waitFor(`NT.loaded`);
 			expect(await ev(`[location.search, pushOpenTs, NS.h]`)).toEqual(["", "", null]);
-			await keep(second.kept[0]!);
-			await run(`reloadPage = () => { window.__reloadedAt = location.href; }; pushTapCheck();`);
-			await waitFor(`window.__reloadedAt`);
-			expect(await ev(`window.__reloadedAt`)).toBe(second.opened[0]!);
+			await keep(second.kept.at(-1)!);
+			await run(`window.__reloadedAt = ""; reloadPage = () => { window.__reloadedAt = location.href; }; pushTapCheck();`);
+			expect(await landed(view)).toEqual({ t: "lane:a", at: LANE_AT, seen: true });
+			expect(await ev(`window.__reloadedAt`)).toBe("");
 		} finally {
 			await view.evaluate(`caches.delete("dotz-share"), localStorage.removeItem("dotz-push-spent")`);
 		}
@@ -421,5 +424,61 @@ describe.each([["phone", 390], ["desktop", 1280]] as const)("%s", (_name, width)
 		await run(`document.querySelectorAll(".snack").forEach(n => n.remove()); noticeOpen({ id: "nope", kind: "watch", tone: "", title: "없는 감시", src: "alert", open: "alert", at: ${JSON.stringify(ts(1))} });`);
 		await waitFor(`$(".snack")`);
 		expect(await ev(`[current, $(".snack").textContent]`)).toEqual(["monitoring", "그 소식을 찾을 수 없어요"]);
+	});
+
+	test("stale dotz-snap with delayed network holds CV.placed until history loads and lands on the target message", async () => {
+		const view = await open(width);
+		const { waitFor, ev } = on(view);
+		const staleMsgs = MAIN.slice(0, 60);
+		await view.evaluate(`new Promise((res, rej) => {
+			const q = indexedDB.open("dotz-snap", 1);
+			q.onupgradeneeded = () => q.result.createObjectStore("conv");
+			q.onerror = () => rej(q.error);
+			q.onsuccess = () => {
+				const tx = q.result.transaction("conv", "readwrite");
+				tx.objectStore("conv").put({ v: 1, t: "main", at: Date.now(), msgs: ${JSON.stringify(staleMsgs)}, acts: [], hmore: true, amore: false, ahist: false, read: "" }, "main");
+				tx.oncomplete = () => { q.result.close(); res(true); };
+			};
+		})`);
+		let release!: () => void;
+		historyHold = new Promise<void>(r => (release = r));
+		try {
+			await view.navigate(`${hub.origin}/?m=${encodeURIComponent(ts(415))}&i=newest#chat/main`);
+			await waitFor(`CV.seeded && !ts("main").hLoaded && tl.querySelector("[data-ts]")`);
+			expect(await ev(`CV.placed`)).toBe(false);
+			release();
+			historyHold = null;
+			expect(await landed(view)).toEqual({ t: "main", at: ts(415), seen: true });
+		} finally {
+			historyHold = null;
+			release();
+			await view.evaluate(`indexedDB.deleteDatabase("dotz-snap")`);
+		}
+	});
+
+	test("jumping near #tl-top keeps CV.pin at the target message when auto-older load triggers", async () => {
+		const view = await open(width, "/#chat/main");
+		const { run, waitFor, ev } = on(view);
+		await waitFor(`ts("main").hLoaded && CV.placed`);
+		const topTarget = ts(275);
+		await run(`ntJump({ src: "main", open: "main", at: ${JSON.stringify(topTarget)} });`);
+		expect(await landed(view)).toEqual({ t: "main", at: topTarget, seen: true });
+		expect(await ev(`[CV.pin, CV.pinTs]`)).toEqual(["at", topTarget]);
+		await run(`loadOlderMsgs(true); timeline.dispatchEvent(new Event("scroll"));`);
+		await waitFor(`CV.pin === "at" && CV.pinTs === ${JSON.stringify(topTarget)}`);
+		expect(await ev(`[CV.pin, CV.pinTs]`)).toEqual(["at", topTarget]);
+	});
+
+	test("dcShowDraft does not overwrite an active jump pin to a different target message", async () => {
+		const view = await open(width, "/#chat/main");
+		const { run, ev } = on(view);
+		await run(`noticeOpenId("old");`);
+		expect(await landed(view)).toEqual({ t: "main", at: OLD_AT, seen: true });
+		const beforePin = await ev<[string, string]>(`[CV.pin, CV.pinTs]`);
+		expect(beforePin).toEqual(["at", OLD_AT]);
+		await view.evaluate(`new Promise(res => { dcShowDraft({ t: "main", at: ${JSON.stringify(ASK_AT)}, draft: true }); requestAnimationFrame(() => requestAnimationFrame(() => res(true))); })`);
+		expect(await ev<[string, string]>(`[CV.pin, CV.pinTs]`)).toEqual(["at", OLD_AT]);
+		const inView = await ev<boolean>(`(() => { const m = [...tl.querySelectorAll("[data-ts]")].find(x => x.dataset.ts === ${JSON.stringify(OLD_AT)}); const r = m.getBoundingClientRect(), a = timeline.getBoundingClientRect(); return r.bottom > a.top && r.top < a.bottom; })()`);
+		expect(inView).toBe(true);
 	});
 });

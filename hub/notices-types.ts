@@ -62,6 +62,7 @@ export type Notice = {
 	// kind "decision": a question that waits on the owner (title = the decision line, text = the whole asking message).
 	decision?: Decision;
 	nk?: NoticeKindName;
+	space?: string;
 	ledger?: LedgerNoticePayload;
 	order?: PublicWebOrder;
 };

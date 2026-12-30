@@ -16,7 +16,7 @@ import { pushClasses, route } from "./notify-route.ts";
 import { eventTarget, type HubEvent, onBroadcast, onEmit } from "./events.ts";
 import { dropForLine, orchestratorOnlyAsk } from "./forline.ts";
 import { quietAlert } from "./alert-gate.ts";
-import { answerReply, confirmGroup, conversationTitle, decisionsOf, isViewing, laneNameKo, type Notice, onDecision, onHalfTime, onNoticeUnread, openDecisionNotices, setViewing, unreadCount } from "./notices.ts";
+import { answerReply, confirmGroup, conversationTitle, decisionsOf, isValidSpaceId, isViewing, laneNameKo, type Notice, onDecision, onHalfTime, onNoticeUnread, openDecisionNotices, setViewing, spaceOfReply, unreadCount } from "./notices.ts";
 import { msg } from "./i18n.ts";
 import { DECISION_HEAD, decisionText } from "./choices.ts";
 import { doctorPreview } from "./doctor-text.ts";
@@ -50,7 +50,7 @@ type Stored = Subscription & { prefs: Prefs; ua?: string; at: string; app?: bool
 type PushAction = { action: string; title: string };
 // `pc`: a notice relayed from another computer (its origin); a tap opens the app, which switches to that computer (web/js/33-peers.js prFollow).
 // `withdraw`: tags of notifications already handled; the service worker closes them (a "withdraw" push carries nothing else).
-type PushMessage = { kind: PushKind | "test" | "withdraw"; title: string; body: string; url: string; tag?: string; app?: string; ts?: string; id?: string; nid?: string; actions?: PushAction[]; pc?: string; withdraw?: string[]; unread?: number };
+type PushMessage = { kind: PushKind | "test" | "withdraw"; title: string; body: string; url: string; tag?: string; app?: string; ts?: string; id?: string; nid?: string; sp?: string; actions?: PushAction[]; pc?: string; withdraw?: string[]; unread?: number };
 
 const KEY_FILE = join(DATA_DIR, "secrets", "vapid.json");
 const SUBS_FILE = join(DATA_DIR, "push.json");
@@ -112,7 +112,8 @@ export function classify(e: HubEvent, sinceOwner?: number): PushMessage | undefi
 	const m = classifyEvent(e, sinceOwner);
 	if (!m) return undefined;
 	const { conv, ...rest } = m;
-	return { ...rest, ...addrOf({ conv, at: e.ts }) };
+	const sp = !conv.startsWith("space:") ? spaceOfReply(conv, e.text) : undefined;
+	return { ...rest, ...addrOf({ conv, at: e.ts, ...(sp ? { sp } : {}) }) };
 }
 type Classified = Omit<PushMessage, "url"> & { conv: string };
 function made(nk: NoticeKindName, item: KindItem, body: string): Classified {
@@ -177,7 +178,7 @@ export function convOfUrl(url: string): string | undefined {
 		return undefined;
 	}
 }
-const hashOf = (conv: string) => (!conv ? "" : conv === "settings" || conv === "home" ? `#${conv}` : conv.startsWith("space:") ? `#space/${encodeURIComponent(conv.slice(6))}` : conv.startsWith("lane:") ? `#chat/lane:${encodeURIComponent(conv.slice(5))}` : `#chat/${conv}`);
+const hashOf = (conv: string) => (!conv ? "" : conv === "settings" || conv === "home" ? `#${conv}` : conv.startsWith("space:") ? `#space/${encodeURIComponent(conv.slice(6))}` : conv.startsWith("lane:") ? `#chat/lane:${encodeURIComponent(conv.slice(5))}` : conv.startsWith("relay:") ? `#chat/${conv.split(":").map((s, i) => (i >= 2 ? encodeURIComponent(s) : s)).join(":")}` : `#chat/${conv}`);
 const convOfHash = (hash: string): string => {
 	if (hash === "#settings" || hash === "#home") return hash.slice(1);
 	const sp = /^#space\/(.+)$/.exec(hash);
@@ -196,15 +197,16 @@ const convOfHash = (hash: string): string => {
 	}
 };
 /** The one address a push carries: `gw` the origin of the computer that owns the item (set only on a relayed copy), `conv` its conversation, `at` the message's time, `nid` the bell notice, `dec` the decision. */
-export type PushAddr = { gw?: string; conv: string; at?: string; nid?: string; dec?: string };
-/** The address as the push fields every receiver reads: the URL `/?m=<at>&i=<nid>&n=<dec>[&pc=<gw>]#chat/<conv>` and the same values as ts, nid, id, pc. */
-export function addrOf(a: PushAddr): Pick<PushMessage, "url" | "ts" | "nid" | "id" | "pc"> {
+export type PushAddr = { gw?: string; conv: string; at?: string; nid?: string; dec?: string; sp?: string };
+export function addrOf(a: PushAddr): Pick<PushMessage, "url" | "ts" | "nid" | "id" | "pc" | "sp"> {
 	const q = new URLSearchParams();
 	if (a.at) q.set("m", a.at);
 	if (a.nid) q.set("i", a.nid);
 	if (a.dec) q.set("n", a.dec);
+	const sp = a.sp && !a.conv.startsWith("space:") && isValidSpaceId(a.sp) ? a.sp : "";
+	if (sp) q.set("sp", sp);
 	if (a.gw) q.set("pc", a.gw);
-	return { url: `/${q.size ? `?${q}` : ""}${hashOf(a.conv)}`, ...(a.at ? { ts: a.at } : {}), ...(a.nid ? { nid: a.nid } : {}), ...(a.dec ? { id: a.dec } : {}), ...(a.gw ? { pc: a.gw } : {}) };
+	return { url: `/${q.size ? `?${q}` : ""}${hashOf(a.conv)}`, ...(a.at ? { ts: a.at } : {}), ...(a.nid ? { nid: a.nid } : {}), ...(a.dec ? { id: a.dec } : {}), ...(sp ? { sp } : {}), ...(a.gw ? { pc: a.gw } : {}) };
 }
 
 // A bell notice that just became unread (hub/notices.ts onNoticeUnread) as a notification: results, monitoring news, alerts, unread answers.
@@ -219,7 +221,7 @@ export function noticePush(n: Notice & { nk?: unknown }): PushMessage | undefine
 	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch)) || (k.nk === "answer" && (k.item.conv.startsWith("lane:") || parkedTone(statedTone(n.text).tone)))) return undefined;
 	const result = k.nk === "schedule", item = result ? { ...k.item, name: `${n.title} · ${plain(n.text)}` } : k.item;
 	const { conv: open, ...m } = made(k.nk, item, result ? "" : plain(doctorPreview(n.text)) || plain(n.title));
-	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id }), ...(k.cls === "news" && n.app ? { app: n.app } : {}) };
+	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id, ...(n.space ? { sp: n.space } : {}) }), ...(k.cls === "news" && n.app ? { app: n.app } : {}) };
 }
 
 const DECISION_ACTIONS = 2;
@@ -501,7 +503,7 @@ async function fanOut(m: PushMessage): Promise<void> {
 	const ask = async (via: "app" | "all") => {
 		for (const p of [...up]) {
 			const skip = [...done].filter(k => !k.startsWith("e:"));
-			const got = await relayTo(p.url, JSON.stringify({ from: me!.url, via, skip, kind: m.kind, title: m.title, body: m.body, url: m.url, tag: m.tag, ts: m.ts, id: m.id, nid: m.nid }));
+			const got = await relayTo(p.url, JSON.stringify({ from: me!.url, via, skip, kind: m.kind, title: m.title, body: m.body, url: m.url, tag: m.tag, ts: m.ts, id: m.id, nid: m.nid, ...(m.sp ? { sp: m.sp } : {}) }));
 			if (got) {
 				for (const k of got) done.add(k);
 				reached += got.filter(k => EP_KEY.test(k)).length;   // one ep: key per device the peer reached
@@ -572,13 +574,15 @@ export function relayedMessage(peer: { name: string; url: string }, p: Record<st
 	const id = typeof p.id === "string" && /^[\w.:-]{1,80}$/.test(p.id) ? p.id : "";
 	const ts = typeof p.ts === "string" && /^[\w.:+-]{1,40}$/.test(p.ts) ? p.ts : "";
 	const nid = typeof p.nid === "string" && /^[\w.:-]{1,80}$/.test(p.nid) ? p.nid : "";
-	let hash = "";
+	let hash = "", sp = isValidSpaceId(p.sp) ? p.sp : "";
 	try {
-		hash = new URL(typeof p.url === "string" ? p.url : "/", "http://x").hash;
+		const u = new URL(typeof p.url === "string" ? p.url : "/", "http://x");
+		hash = u.hash;
+		if (!sp && isValidSpaceId(u.searchParams.get("sp"))) sp = u.searchParams.get("sp")!;
 	} catch {}
 	if (!RELAY_HASH.test(hash)) hash = "";
 	const gw = new URL(peer.url).origin;
-	return { kind, title: `${peer.name} · ${plain(p.title, 80)}`, body: plain(p.body), tag: `${new URL(peer.url).host}:${typeof p.tag === "string" ? p.tag.slice(0, 80) : kind}`, ...addrOf({ gw, conv: convOfHash(hash), at: ts, nid, dec: id }) };
+	return { kind, title: `${peer.name} · ${plain(p.title, 80)}`, body: plain(p.body), tag: `${new URL(peer.url).host}:${typeof p.tag === "string" ? p.tag.slice(0, 80) : kind}`, ...addrOf({ gw, conv: convOfHash(hash), at: ts, nid, dec: id, ...(sp ? { sp } : {}) }) };
 }
 
 const recent = new Map<string, number>();

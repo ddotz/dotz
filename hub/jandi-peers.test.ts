@@ -424,7 +424,7 @@ describe("a peer's new reply as a notification", () => {
 	test("a credential-shaped word never reaches the payload, and the rest carries no room or member id", () => {
 		const m = peerReplyPush(peer, "키는 sk-abcdefghijklmnopqrstuvwxyz 예요", 9)!;
 		expect(JSON.stringify(m)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz");
-		expect(Object.keys(m).sort()).toEqual(["body", "kind", "tag", "title", "url"]);
+		expect(Object.keys(m).sort()).toEqual(["body", "kind", "nid", "tag", "title", "ts", "url"]);
 		expect(JSON.stringify(m)).not.toContain(String(cfg.room_id));
 	});
 	test("nothing goes out while that computer's chat is on a screen, and it notifies again once the page is gone", () => {
@@ -445,14 +445,36 @@ describe("a peer's new reply as a notification", () => {
 		expect(peerReplyPush(peer, "[ask]", 1)).toBeUndefined();
 	});
 
-	test("it is titled with the computer, opens its chat view, and carries one tag per reply", () => {
-		expect(peerReplyPush(peer, "빌드   끝났어요\n잘 됐어요", 7)).toEqual({ kind: "conv", title: "work", body: "빌드 끝났어요 잘 됐어요", url: "/#chat/relay:jandi:work", tag: "relay:jandi:work:7" });
-		expect(peerReplyPush(peer, "빌드 끝났어요", 8)!.tag).not.toBe(peerReplyPush(peer, "빌드 끝났어요", 7)!.tag);
-		expect(peerReplyPush({ ...peer, keyword: "집" }, "안녕", 1)!.url).toBe("/#chat/relay:jandi:%EC%A7%91");
+	test("it is titled with the computer, opens its chat view, and carries one tag per reply with ts and nid", () => {
+		const atMs = Date.parse("2026-12-29T12:00:00.000Z");
+		expect(peerReplyPush(peer, "빌드   끝났어요\n잘 됐어요", 7, atMs)).toEqual({
+			kind: "conv",
+			title: "work",
+			body: "빌드 끝났어요 잘 됐어요",
+			url: "/?m=2026-12-29T12%3A00%3A00.000Z&i=relay%3Ajandi%3Awork%3A7#chat/relay:jandi:work",
+			tag: "relay:jandi:work:7",
+			ts: "2026-12-29T12:00:00.000Z",
+			nid: "relay:jandi:work:7",
+		});
+		expect(peerReplyPush(peer, "빌드 끝났어요", 8, atMs)!.tag).not.toBe(peerReplyPush(peer, "빌드 끝났어요", 7, atMs)!.tag);
+		const ko = peerReplyPush({ ...peer, keyword: "집" }, "안녕", 1, Math.floor(atMs / 1000))!;
+		expect(ko.ts).toBe("2026-12-29T12:00:00.000Z");
+		expect(ko.nid).toBe("relay:jandi:집:1");
+		expect(ko.url).toEndWith("#chat/relay:jandi:%EC%A7%91");
+		expect(new URL(ko.url, "http://x").searchParams.get("m")).toBe("2026-12-29T12:00:00.000Z");
 	});
 
 	test("a project's reply opens that project's chat, its tag left out of the body and the marker still read", () => {
-		expect(peerReplyPush(peer, "#a1b2c3d4 [done] 정리했어요", 7)).toEqual({ kind: "result", title: "work", body: "정리했어요", url: "/#chat/relay:jandi:work%40a1b2c3d4", tag: "relay:jandi:work@a1b2c3d4:7" });
+		const atIso = "2026-12-29T12:05:00.000Z";
+		expect(peerReplyPush(peer, "#a1b2c3d4 [done] 정리했어요", 7, atIso)).toEqual({
+			kind: "result",
+			title: "work",
+			body: "정리했어요",
+			url: "/?m=2026-12-29T12%3A05%3A00.000Z&i=relay%3Ajandi%3Awork%40a1b2c3d4%3A7#chat/relay:jandi:work%40a1b2c3d4",
+			tag: "relay:jandi:work@a1b2c3d4:7",
+			ts: atIso,
+			nid: "relay:jandi:work@a1b2c3d4:7",
+		});
 	});
 
 	test("the body is cut at 120 characters", () => {

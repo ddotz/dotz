@@ -23,7 +23,7 @@
   const early = {};
   window.__early = early;
   const ask = p => { const r = fetch(p, { cache: "no-store" }); r.catch(() => {}); early[p] = r; };
-  const ok = x => x === "main" || x === "alert" || x === "worklog" || x === "quick" || /^ch:\d+$/.test(x) || (x.startsWith("lane:") && x.length > 5);
+  const ok = x => x === "main" || x === "alert" || x === "worklog" || x === "quick" || /^ch:\d+$/.test(x) || (x.startsWith("lane:") && x.length > 5) || (x.startsWith("mail:") && x.length > 5) || (x.startsWith("settings:") && x.length > 9) || (x.startsWith("relay:") && x.length > 6);
   let t = "main";
   try { const v = localStorage.getItem("dotz-target"); if (v && v !== "alert" && ok(v)) t = v; } catch {}
   const h = location.hash.slice(1), i = h.indexOf("/");
@@ -31,12 +31,12 @@
   const q = encodeURIComponent(t), v = h.split("/")[0];
   ask("/api/state?limit=0");
   if (v === "notices" || t === "alert") ask("/api/notices?limit=300");
-  else if (!v || v === "home") ask("/api/conversations");   // 홈 (where a computer switch lands) draws from the state: 99-boot.js reads the conversation after it
+  else if (!v || v === "home" || v === "space" || t.startsWith("relay:")) ask("/api/conversations");
   else {
   ask(`/api/history?target=${q}&limit=150`);
-  ask(`/api/todo?target=${q}`);
+  if (!t.startsWith("mail:") && t !== "alert" && t !== "worklog" && t !== "quick") ask(`/api/todo?target=${q}`);
   ask("/api/conversations");
-  if (t !== "alert" && t !== "worklog" && t !== "quick") ask(`/api/activity?source=${encodeURIComponent(t.startsWith("lane:") ? t : "orchestrator")}&limit=300`);
+  if (!t.startsWith("mail:") && t !== "alert" && t !== "worklog" && t !== "quick") ask(`/api/activity?source=${encodeURIComponent(t.startsWith("lane:") ? t : "orchestrator")}&limit=300`);
   }
   // The conversation and 홈 as last drawn on this device (web/js/13-snapshot.js), for a paint that does not wait for any of the above.
   let homeRec = () => {};

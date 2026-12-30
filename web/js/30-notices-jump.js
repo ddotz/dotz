@@ -32,6 +32,7 @@ async function ntLocate(at, not = "") {
 // Older messages, 300 at a time (up to four rounds), until the loaded history reaches back to `at`; a message further back comes in with the page around it
 // (GET /api/history?around=, joined by chatMerge as a quote's original is, rpJump). Only a message the gateway no longer holds is left to the caller's toast.
 async function ntReach(t, at) {
+  if (isRelayT(t)) return;
   const s = ts(t);
   for (let i = 0; i < 4 && s.msgs.length && s.msgs[0].ts > at; i++) {
     let r;
@@ -80,12 +81,14 @@ async function ntJump(n, quiet = false, via = "") {
   if (!via && ended()) { await refreshState(); if (seq !== ntJumpSeq) return; }
   // An ended session keeps its history at the gateway, and its report may have been posted to 작업 기록: open where the message is.
   if (!via && ended()) { const c = await ntLocate(at); if (seq !== ntJumpSeq) return; if (c) { open = c; located = true; } }
+  if (at) cvReserveJump(open, at);
   const t = ntGo(open, located);
+  cvReserveJump("", "");
   if (!t) return "no-conversation";
-  if (isLaneT(open) && t === MAIN) { toast(TX("conv.nt.session_gone")); return "session-gone"; }   // the main chat has no message of it: say so instead of landing on the nearest one
+  if (isLaneT(open) && t === MAIN) { toast(TX("conv.nt.session_gone")); return "session-gone"; }
   chatUnpin();
   ntKeep = isLaneT(t) ? t : "";
-  cvJump(at);   // set after ntGo (a new opening resets it): the opening's first draw lands on this message, not on the "새 메시지" divider (chatOpen)
+  cvJump(at);
   try {
     const s = ts(t), stored = s.msgs.some(e => e.ts === at);
     if (!(s.hLoaded && s.aLoaded)) { if (stored) loadTarget(t, true).catch(() => {}); else await loadTarget(t); }   // the message is here: land now, refresh behind it
@@ -95,7 +98,7 @@ async function ntJump(n, quiet = false, via = "") {
     if (seq !== ntJumpSeq || target !== t || current !== "chat") return "moved-on";
     chatShow(at);
     let m = ntFind(at), exact = !!m && m.dataset.ts === at;
-    if (!exact && !located) {   // not where the row said: the one place the page asks the gateway, so a tap that finds its message costs nothing extra
+    if (!exact && !located && !isRelayT(t)) {
       const c = await ntLocate(at, t);
       if (seq !== ntJumpSeq) return "moved-on";
       if (c) return ntJump(n, quiet, c);
@@ -111,4 +114,4 @@ async function ntJump(n, quiet = false, via = "") {
   } catch (e) { console.warn("notice jump", e); return "error"; }
 }
 // The conversation behind a sheet (a decision, an [ask], a failure): the same jump, without one for a question that has no conversation (a login request) or lives on another computer.
-const ntUnder = n => { if (!n.pc && !n.decision?.to?.startsWith("auth:") && validTarget(n.src || n.open || "")) ntJump(n, true); };
+const ntUnder = n => (!n.pc && !n.decision?.to?.startsWith("auth:") && validTarget(n.src || n.open || "") ? ntJump(n, true) : Promise.resolve(""));
