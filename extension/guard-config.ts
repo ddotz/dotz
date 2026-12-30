@@ -208,7 +208,9 @@ export function agentDir(pi: any): string {
 	try {
 		const dir = pi?.pi?.getAgentDir?.();
 		if (typeof dir === "string" && dir) return dir;
-	} catch {}
+	} catch (err) {
+		void err;
+	}
 	// Under OmO the omp directory holds originals OmO never loads, so they must not switch dotz's copies off.
 	if (process.env.DOTZ_RUNTIME === "omo") return process.env.OMO_CODING_AGENT_DIR || join(homedir(), ".omo", "agent");
 	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent");
@@ -243,7 +245,10 @@ export function installedOriginal(pi: any, name: string): string | undefined {
 	if (!file) return undefined;
 	try {
 		if (new RegExp(`extension-module:${name}\\b`).test(readFileSync(join(agentDir(pi), "config.yml"), "utf8"))) return undefined;
-	} catch {}
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") throw e;
+	}
 	return file;
 }
 
@@ -254,7 +259,9 @@ export function logOnce(pi: any, key: string, message: string): void {
 	logged.add(key);
 	try {
 		(pi?.logger?.warn ?? pi?.logger?.info)?.call(pi.logger, message);
-	} catch {}
+	} catch (err) {
+		void err;
+	}
 }
 
 type CompiledDeny = { re: RegExp; reason: string };

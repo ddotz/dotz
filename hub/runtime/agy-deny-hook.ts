@@ -35,7 +35,7 @@ const SUBAGENT_POLL_DENY = "서브에이전트가 끝나면 시스템이 자동�
 const TASK_POLL_DENY = "백그라운드 작업이 끝나면 시스템이 자동으로 깨워 줍니다. manage_task status로 반복 폴링하지 말고 턴을 끝내 대기하거나 NotificationTimeoutSeconds를 사용하세요.";
 const TASK_POLL_WINDOW_MS = 60_000;
 const TASK_POLL_TTL_MS = 5 * 60_000;
-const TASK_POLL_FILE = "agy-task-poll.json";
+const TASK_POLL_DIR = "agy-task-poll";
 const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
 const SUBAGENT_CTX_WARN_DIR = "agy-subagent-ctx-warn";
 const SUBAGENT_CTX_TAIL_BYTES = 32_768;
@@ -398,30 +398,70 @@ function subagentModelDenyReason(args?: Record<string, unknown>, allowedRaw = pr
 	return subagentModelDeny(value);
 }
 
+function pruneLockFiles(dir: string, ttlMs: number, now: number, minCount: number): void {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	if (names.length <= minCount) return;
+	for (const name of names) {
+		if (!name.endsWith(".lock")) continue;
+		const full = join(dir, name);
+		try {
+			const raw = readFileSync(full, "utf8").trim();
+			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
+			if (Number.isFinite(ts) && now - ts >= ttlMs) unlinkSync(full);
+		} catch {
+			continue;
+		}
+	}
+}
+
+function tryClaimTimedLock(dir: string, file: string, windowMs: number, ttlMs: number, now: number, minPrune: number, onReadFail: boolean): boolean {
+	try {
+		const fd = openSync(file, "wx");
+		try {
+			writeSync(fd, String(now));
+		} finally {
+			closeSync(fd);
+		}
+		pruneLockFiles(dir, ttlMs, now, minPrune);
+		return true;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
+	}
+	let prev = Number.NaN;
+	try {
+		const raw = readFileSync(file, "utf8").trim();
+		prev = raw ? Number(raw) : now;
+	} catch {
+		return onReadFail;
+	}
+	if (Number.isFinite(prev) && now - prev < windowMs) return false;
+	try {
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, String(now));
+		renameSync(tmp, file);
+	} catch {
+		return onReadFail;
+	}
+	return true;
+}
+
 function taskPollDenyReason(args: Record<string, unknown>, dataDir: string, now = Date.now()): string | undefined {
 	const action = String(args.Action ?? args.action ?? "").trim().toLowerCase();
 	if (action !== "status") return undefined;
 	const taskId = String(args.TaskId ?? args.taskId ?? "").trim() || "_";
-	const file = join(dataDir, "state", TASK_POLL_FILE);
-	let seen: Record<string, number> = {};
+	const dir = join(dataDir, "state", TASK_POLL_DIR);
+	const safe = taskId.replace(/[^A-Za-z0-9_.-]/g, "_");
 	try {
-		const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-		if (raw && typeof raw === "object") {
-			for (const [k, v] of Object.entries(raw)) {
-				if (typeof v === "number" && now - v < TASK_POLL_TTL_MS) seen[k] = v;
-			}
-		}
-	} catch {}
-	const prev = seen[taskId];
-	if (typeof prev === "number" && now - prev < TASK_POLL_WINDOW_MS) return TASK_POLL_DENY;
-	seen[taskId] = now;
-	try {
-		mkdirSync(dirname(file), { recursive: true });
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, JSON.stringify(seen));
-		renameSync(tmp, file);
-	} catch {}
-	return undefined;
+		mkdirSync(dir, { recursive: true });
+	} catch {
+		return undefined;
+	}
+	return tryClaimTimedLock(dir, join(dir, `${safe}.lock`), TASK_POLL_WINDOW_MS, TASK_POLL_TTL_MS, now, 16, true) ? undefined : TASK_POLL_DENY;
 }
 
 function subagentTranscriptPath(conversationId: string, dataDir: string, lane?: string, geminiDir?: string): string {
@@ -434,64 +474,15 @@ function subagentTranscriptPath(conversationId: string, dataDir: string, lane?: 
 	return join(process.env.AGY_GEMINI_DIR || join(homedir(), ".gemini"), rel);
 }
 
-function pruneWarnLocks(dir: string, now: number): void {
-	let names: string[];
-	try {
-		names = readdirSync(dir);
-	} catch {
-		return;
-	}
-	if (names.length <= 16) return;
-	for (const name of names) {
-		if (!name.endsWith(".lock")) continue;
-		const full = join(dir, name);
-		try {
-			const raw = readFileSync(full, "utf8").trim();
-			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
-			if (Number.isFinite(ts) && now - ts >= SUBAGENT_CTX_WARN_TTL_MS) unlinkSync(full);
-		} catch {
-			continue;
-		}
-	}
-}
-
 function claimSubagentCtxWarn(dataDir: string, conversationId: string, now: number): boolean {
 	const dir = join(dataDir, "state", SUBAGENT_CTX_WARN_DIR);
 	const safe = conversationId.replace(/[^A-Za-z0-9_.-]/g, "_");
-	const file = join(dir, `${safe}.lock`);
 	try {
 		mkdirSync(dir, { recursive: true });
 	} catch {
 		return true;
 	}
-	try {
-		const fd = openSync(file, "wx");
-		try {
-			writeSync(fd, String(now));
-		} finally {
-			closeSync(fd);
-		}
-		pruneWarnLocks(dir, now);
-		return true;
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
-	}
-	let prev = Number.NaN;
-	try {
-		const raw = readFileSync(file, "utf8").trim();
-		prev = raw ? Number(raw) : now;
-	} catch {
-		return false;
-	}
-	if (Number.isFinite(prev) && now - prev < SUBAGENT_CTX_WARN_TTL_MS) return false;
-	try {
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, String(now));
-		renameSync(tmp, file);
-	} catch {
-		return false;
-	}
-	return true;
+	return tryClaimTimedLock(dir, join(dir, `${safe}.lock`), SUBAGENT_CTX_WARN_TTL_MS, SUBAGENT_CTX_WARN_TTL_MS, now, 16, false);
 }
 
 function subagentCtxWarnReason(
@@ -525,58 +516,6 @@ function isParallelExemptSubagent(args?: Record<string, unknown>): boolean {
 	return PARALLEL_SUBAGENT_EXEMPT_TYPES.has(subagentTypeName(args));
 }
 
-function pruneBurstLocks(dir: string, now: number): void {
-	let names: string[];
-	try {
-		names = readdirSync(dir);
-	} catch {
-		return;
-	}
-	if (names.length <= 8) return;
-	for (const name of names) {
-		if (!name.endsWith(".lock")) continue;
-		const full = join(dir, name);
-		try {
-			const raw = readFileSync(full, "utf8").trim();
-			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
-			if (Number.isFinite(ts) && now - ts >= PARALLEL_SUBAGENT_TTL_MS) unlinkSync(full);
-		} catch {
-			continue;
-		}
-	}
-}
-
-function tryClaimBurstSlot(dir: string, file: string, now: number): boolean {
-	try {
-		const fd = openSync(file, "wx");
-		try {
-			writeSync(fd, String(now));
-		} finally {
-			closeSync(fd);
-		}
-		pruneBurstLocks(dir, now);
-		return true;
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
-	}
-	let prev = Number.NaN;
-	try {
-		const raw = readFileSync(file, "utf8").trim();
-		prev = raw ? Number(raw) : now;
-	} catch {
-		return true;
-	}
-	if (Number.isFinite(prev) && now - prev < PARALLEL_SUBAGENT_BURST_MS) return false;
-	try {
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, String(now));
-		renameSync(tmp, file);
-	} catch {
-		return true;
-	}
-	return true;
-}
-
 function claimParallelTurnBurst(dataDir: string, key: string, now: number, maxSlots: number): boolean {
 	if (maxSlots <= 0) return true;
 	const dir = join(dataDir, "state", PARALLEL_SUBAGENT_DIR);
@@ -587,7 +526,7 @@ function claimParallelTurnBurst(dataDir: string, key: string, now: number, maxSl
 		return false;
 	}
 	for (let slot = 0; slot < maxSlots; slot++) {
-		if (tryClaimBurstSlot(dir, join(dir, `${safe}.${slot}.lock`), now)) return false;
+		if (tryClaimTimedLock(dir, join(dir, `${safe}.${slot}.lock`), PARALLEL_SUBAGENT_BURST_MS, PARALLEL_SUBAGENT_TTL_MS, now, 8, true)) return false;
 	}
 	return true;
 }
@@ -714,6 +653,7 @@ export async function agyDenyReason(
 			: undefined;
 	if (name === "run_command") {
 		const command = String(args.CommandLine ?? "");
+		if ((isSubagent || isCrossWorker) && isOutboundZeleMutation(command)) return SUBAGENT_EXT_MUTATION_DENY;
 		const at = typeof args.Cwd === "string" ? resolve(cwd, args.Cwd) : cwd;
 		const [{ lockedCodeDir }, { prepareCommitIdentity, publicPostDeny, systemDeny }, { projectWriteBlock }, { blockedByFeatures }] = await Promise.all([
 			import("../selfupdate-local.ts"),
@@ -746,7 +686,6 @@ export async function agyDenyReason(
 		if (feature) return `Blocked by the owner's feature (${join(dataDir, "features", feature.id, "feature.md")}): ${feature.reason}. Do not work around it; report it if the task needs it.`;
 		const prepared = prepareCommitIdentity(command, dataDir, at);
 		if (prepared) return `Blocked by dotz: ${prepared}`;
-		if ((isSubagent || isCrossWorker) && isOutboundZeleMutation(command)) return SUBAGENT_EXT_MUTATION_DENY;
 		return agyCommandHygieneReason(command, isSubagent || isCrossWorker) ?? checkSubagentCtx();
 	}
 	if (!EDIT_TOOL_SET.has(name)) return undefined;

@@ -14,6 +14,7 @@ import { bareModel, type Covered, ownerCovered, readOwnerBasis } from "./owner-a
 import { type FixRow, type SessionUse, sharesOf, type UseShare } from "./usage-share.ts";
 import { expensiveMatch, loadGuardConfig } from "./lanegates.ts";
 import { addBigContext, addErrorTurn, addToolCalls, addTurn, addWake, collectSessions, eachSessionEvent, newStreaks, OMO_WAKE, projectLabel as labelOf, type Runtime, sessionIdOf, type Src } from "./session-sources.ts";
+import { agyAuditFindings, analyzeAgyEfficiency, formatAgyEfficiencySection } from "./token-audit-agy.ts";
 
 // OmO (senpi) trims the context of every request once the last usage reaches 50% of the window; the trim is not saved, so
 // requests alternate full/trimmed and the trimmed prefix misses the cache (measured on the earlier secretary, 2026-10-08).
@@ -66,7 +67,6 @@ const M = (n: number) => `${(n / 1e6).toFixed(1)}M`;
 const K = (n: number) => `${Math.round(n / 1e3)}K`;
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const tilde = (p: string) => p.replace(HOME, "~");
-type Json = Record<string, any>; // omp session lines are external jsonl; fields are read defensively
 
 // An Anthropic 429 blocks until its retry-after (5h when unknown, capped at 7 days): a fallback inside one is expected.
 type Exhaust = { from: number; to: number };
@@ -109,7 +109,9 @@ export function readDecisions(files = CONTINUITY_LOGS): Decisions {
 				const list = all.get(o.sessionId) ?? [];
 				list.push({ ts: Date.parse(o.ts), kind: o.kind, reason: o.reason });
 				all.set(o.sessionId, list);
-			} catch {}
+			} catch (e) {
+				if (!(e instanceof SyntaxError)) throw e;
+			}
 		}
 	}
 	return all;
@@ -118,7 +120,7 @@ export function readDecisions(files = CONTINUITY_LOGS): Decisions {
 const AGY_NON_WAKE = new Set(["agy:error", "agy:system"]);
 const BUST_HINTS = BUST_FIX.map(([re]) => re);
 
-export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisions: Decisions = new Map()): Stats {
+export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisions: Decisions = new Map(), guard: ReturnType<typeof loadGuardConfig> = loadGuardConfig(DATA_DIR)): Stats {
 	const s: Stats = {
 		src, intended: src.requested, fbSegs: [], shrinks: 0, turns: 0, tokens: 0, cost: 0, cw: 0, cr: 0, out: 0, maxCtx: 0, compactions: 0, busts: [], rebuilds: [], explained: {}, bigNew: 0, wakes: {}, warmings: 0, watchWakes: {},
 		errTurns: 0, maxErrStreak: 0, errCodes: {}, compactErr: 0, maxBigStreak: 0, bigTokens: 0, bigCost: 0, fbTurns: 0, fbTokens: 0, fbModels: new Set(), fbIntended: new Set(),
@@ -137,7 +139,6 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 	let errStreak = 0, readTok = 0, readCost = 0;
 	const run = newStreaks();
 	let level = "";
-	const guard = loadGuardConfig(DATA_DIR);
 	const dear = (v: string) => expensiveMatch(v, guard) !== undefined;
 	eachSessionEvent(src, ev => {
 		const ts = ev.ts;
@@ -448,8 +449,10 @@ const median = (xs: number[]) => {
 function readHistory(): Day[] {
 	try {
 		return JSON.parse(readFileSync(HISTORY, "utf8")).days ?? [];
-	} catch {
-		return [];
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || e instanceof SyntaxError) return [];
+		throw e;
 	}
 }
 
@@ -604,17 +607,19 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	const since = now - hours * 3600e3;
 	const exhaust: Exhaust[] = [];
 	const decisions = readDecisions();
+	const guard = loadGuardConfig(DATA_DIR);
 	const results = collect(since).flatMap(src => {
 		try {
-			const s = analyze(src, since, exhaust, decisions);
+			const s = analyze(src, since, exhaust, decisions, guard);
 			return s.turns + s.errTurns > 0 ? [s] : [];
 		} catch (error) {
 			console.error(`skip ${src.file}: ${error}`);
 			return [];
 		}
 	});
+	const agyEff = analyzeAgyEfficiency(results.map(r => r.src), since);
 	const asked = askedBy(results);
-	const findings = findingsOf(results, exhaust, asked);
+	const findings: Finding[] = [...findingsOf(results, exhaust, asked), ...agyAuditFindings(agyEff)];
 	const ownerUse = ownerUseOf(results, asked);
 	const byRt = (r: Runtime) => results.filter(s => s.src.runtime === r).length;
 	const total = results.reduce((a, s) => a + s.tokens, 0);
@@ -655,6 +660,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 		`기간: ${kst(since)} ~ ${kst(now)} KST (${hours}h) · 세션 ${results.length}개 (OmO ${byRt("omo")}, omp ${byRt("omp")}, agy ${byRt("agy")}, Claude ${byRt("claude")}) · 합계 ${M(total)} tok · ${usd(totalCost)} · 캐시 쓰기 ${M(totalCw)} · 분석 ${((Date.now() - t0) / 1000).toFixed(1)}s${opts.dry ? " · dry(기록 안 함)" : ""}`,
 		`7일 중앙값: ${usual ? `${M(usual.tokens)} tok / ${usd(usual.cost)} (${usual.days}일)` : "기록 없음"}`,
 		...(bigSubs.length ? [`서브에이전트 >${K(BIG_CTX)} (압축 0회): ${bigSubs.length}개, 초과 턴 ${M(bigSubTokens)} tok (전체의 ${total ? Math.round((bigSubTokens / total) * 100) : 0}%)`] : []),
+		...formatAgyEfficiencySection(agyEff),
 		"",
 		...(ownerUse.sessions ? [msg().doctor.ownerExpensive(ownerUse.sessions, usd(ownerUse.cost)), ""] : []),
 		"모든 항목은 보고만 해요. 자동 적용은 없어요. \"제안\"은 성능 트레이드오프가 없는 것만, 트레이드오프가 있는 후보는 \"보류\"로 따로 표시해요.",

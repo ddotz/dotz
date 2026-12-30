@@ -30,7 +30,9 @@ function worktreesOf(dir: string, cache: Map<string, string[]>): string[] {
 	try {
 		const out = execFileSync("git", ["-C", dir, "worktree", "list", "--porcelain"], { stdio: ["ignore", "pipe", "ignore"], timeout: 3_000, encoding: "utf8" });
 		found = out.split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice(9)).filter(path => existsSync(path));
-	} catch {}
+	} catch (err) {
+		void err;
+	}
 	cache.set(dir, found);
 	for (const path of found) if (!cache.has(path)) cache.set(path, found);
 	return found;

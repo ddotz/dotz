@@ -249,7 +249,10 @@ function auditLanguage(): "ko" | "en" {
 	try {
 		const code = JSON.parse(readFileSync(join(dataDir(), "config.json"), "utf8")).identity?.language;
 		if (typeof code === "string" && code.trim()) return baseLanguage(code) === "ko" ? "ko" : "en";
-	} catch {}
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code !== "ENOENT" && code !== "EACCES" && !(e instanceof SyntaxError)) throw e;
+	}
 	return systemLanguage() === "ko" ? "ko" : "en";
 }
 
