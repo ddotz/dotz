@@ -14,6 +14,7 @@ import { checkStatusRoomOf, createSelfChat, MAX_FILES, normalizeSelfChat, type S
 import { createSessionMark } from "./jandi-session.ts";
 import { dropIdNote } from "./notice.ts";
 import { isProjectText, parseProjectAsk, type ProjectAsk } from "./relay-project.ts";
+import { isListText, parseWatch, type Watch } from "./relay-list.ts";
 import { isSettingsText, parseSettingsLine, type SettingsAsk } from "./relay-settings.ts";
 import { chatTag, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { createSnapshotSender, snapshotFileStore } from "./relay-snapshot-send.ts";
@@ -341,9 +342,15 @@ const replyTagOf = (target: string): Promise<string | undefined> =>
 type StatusShare = ReturnType<typeof createSnapshotSender>;
 /** Where a self-chat command goes: `#<tag> <text>` (hub/relay-snapshot.ts) to the conversation of this computer's project with that tag, anything else to the main one.
  *  A request about one project (`#<tag> #dotz-project.v1 …`, hub/relay-project.ts) or for a new one (the same with no tag) goes to `project` and never into a
- *  conversation; a malformed one is dropped. So does one about this computer's settings (`#dotz-settings.v1 …`, hub/relay-settings.ts), to `settings`. */
+ *  conversation; a malformed one is dropped. So does one about this computer's settings (`#dotz-settings.v1 …`, hub/relay-settings.ts), to `settings`, and a reader's word that it is looking (hub/relay-list.ts), to `watch`. */
 // The projects are read only for a tagged line: the gateway's state modules are not this adapter's imports (see runSelfChat).
-export function selfChatTo(text: string, enter: (to: { target: string; text: string }) => void, log: (m: string) => void, project: (tag: string, ask: ProjectAsk) => void, settings: (id: string, ask: SettingsAsk | undefined) => void): void {
+export function selfChatTo(text: string, enter: (to: { target: string; text: string }) => void, log: (m: string) => void, project: (tag: string, ask: ProjectAsk) => void, settings: (id: string, ask: SettingsAsk | undefined) => void, watch: (w: Watch) => void): void {
+	if (isListText(text)) {
+		const w = parseWatch(text);
+		if (w) watch(w);
+		else log("jandi self-chat: a list request that is not one was dropped");
+		return;
+	}
 	if (isSettingsText(text)) {
 		const line = parseSettingsLine(text);
 		if (line) settings(line.id, line.ask);
@@ -377,6 +384,7 @@ function runSelfChat(dataDir: string, sc: SelfChatConfig, chat: SelfChat, log: (
 		write: async (tag, field, value) => (await import("./relay-snapshot-source.ts")).writeProject(tag, field, value),
 		create: async ask => (await import("./relay-snapshot-source.ts")).createProjectHere(ask),
 		remove: async (tag, archive) => (await import("./relay-snapshot-source.ts")).deleteProjectOf(tag, archive),
+		projects: async () => (await import("./relay-snapshot-source.ts")).allProjects(),
 		settings: async () => (await import("./relay-settings-source.ts")).settingsHere(),
 		change: async ask => (await import("./relay-settings-source.ts")).changeSetting(ask),
 		post: async (text, room) => {
@@ -437,7 +445,7 @@ export function createJandiAdapter(dataDir: string = DATA_DIR, spec?: (body: str
 					dataDir,
 					receive: (text, files) => {
 						mark("self_chat", { last_in: Date.now() });
-						selfChatTo(text, to => ctx?.receive({ adapter: "jandi", ...to, author: `jandi:${sc.member_id}`, ...(files.length ? { files } : {}) }), c.log, (tag, ask) => void sharer?.answer(tag, ask), (id, ask) => void sharer?.answerSettings(id, ask));
+						selfChatTo(text, to => ctx?.receive({ adapter: "jandi", ...to, author: `jandi:${sc.member_id}`, ...(files.length ? { files } : {}) }), c.log, (tag, ask) => void sharer?.answer(tag, ask), (id, ask) => void sharer?.answerSettings(id, ask), w => void sharer?.watch(w));
 					},
 					peers: () => loadJandiConfig(dataDir).self_chat?.peers,
 					peerReply: (peer, text, id, at) => {

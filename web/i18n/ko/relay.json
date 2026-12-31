@@ -30,7 +30,6 @@
   "relay.todo_more": "그 밖에 {n}개",
   "relay.no_todos": "열린 할 일이 없어요",
   "relay.notices": "최근 알림",
-  "relay.no_projects": "보낸 프로젝트가 없어요",
   "relay.live": "진행 중 {n}",
   "relay.no_monitors": "모니터링하는 것이 없어요",
   "relay.mon_last": "마지막 {when}",

@@ -440,7 +440,7 @@ function convCards(rows) {
   for (const r of rows) {
     if (r.read) { const b = convReadBtn(); if (b) nodes.push(b); continue; }
     if (r.split) { box = null; continue; }
-    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen()) }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
+    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen(isRelayT(String(r.add)) ? r.add : undefined)) }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
     if (!box) nodes.push(box = el("div", { class: "cv-card" }));
     box.append(convRow(r));
     if (r.more) box = null; // 더 보기 is its card's last line: rows after it start their own card

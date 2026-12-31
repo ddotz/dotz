@@ -49,7 +49,6 @@ export const en = {
 	// Owner-facing text of the slash-command cards (hub/control.ts runCommand); lane -> session, worker -> subagent.
 	// A computer with no address of its own, reached through a messenger: the app's computer list, its chat and the messenger's settings screen.
 	relay: {
-		note: "Talks through JANDI",
 		gone: "This computer is no longer on the list",
 		project_old: "This computer runs an older dotz that does not take project requests",
 		settings_old: "This computer runs an older dotz that does not take settings requests",

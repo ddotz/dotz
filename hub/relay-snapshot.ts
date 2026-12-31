@@ -43,6 +43,8 @@ export type Snapshot = {
 	manage?: true;
 	/** The sender shows and changes its settings on request (hub/relay-settings.ts); an older one would take the request for a chat line. */
 	settings?: true;
+	/** The sender sends every project, and its changes sooner, while a reader says it is looking (hub/relay-list.ts). */
+	list?: true;
 };
 
 // A project's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that project's conversation on the sender, and
@@ -91,14 +93,18 @@ const opt = <K extends string, V>(k: K, v: V | undefined): { [P in K]?: V } => (
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
 const oneOf = <T extends string>(v: unknown, list: readonly T[]): T | undefined => (list.includes(v as T) ? (v as T) : undefined);
 
+/** The project rows of a snapshot or a list part (hub/relay-list.ts), cleaned; a row with no key or name is dropped. */
+export const normalizeProjects = (raw: unknown): SnapProject[] =>
+	arr(raw)
+		.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("tag", isChatTag(p.tag) ? p.tag : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)), ...opt("from", oneOf(p.from, PROJECT_FROM)) }))
+		.filter(p => p.key && p.name);
+
 /** Any input shaped like a snapshot, made safe: unknown fields dropped, every string cleaned, lists cut to their limits. */
 export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 	const o = raw as Record<string, unknown> | null;
 	if (!o || typeof o !== "object" || o.v !== 1 || typeof o.at !== "number" || !Number.isFinite(o.at)) return undefined;
 	const t = (o.todos ?? {}) as Record<string, unknown>;
-	const projects = arr(o.projects)
-		.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("tag", isChatTag(p.tag) ? p.tag : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)), ...opt("from", oneOf(p.from, PROJECT_FROM)) }))
-		.filter(p => p.key && p.name);
+	const projects = normalizeProjects(o.projects);
 	const more = (typeof o.more === "number" && Number.isFinite(o.more) && o.more > 0 ? Math.floor(o.more) : 0) + Math.max(0, projects.length - LIMITS.projects);
 	const snap: Snapshot = {
 		v: 1,
@@ -132,6 +138,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 	if (o.detail === true) snap.detail = true;
 	if (o.manage === true) snap.manage = true;
 	if (o.settings === true) snap.settings = true;
+	if (o.list === true) snap.list = true;
 	return snap;
 }
 
@@ -192,6 +199,7 @@ const stable = (s: Snapshot) =>
 		detail: s.detail,
 		manage: s.manage,
 		settings: s.settings,
+		list: s.list,
 	});
 /** Whether `b` differs from `a` in what a reader would notice: the sender posts only when this is true (or the heartbeat is due). */
 export const snapshotChanged = (a: Snapshot | undefined, b: Snapshot): boolean => !a || stable(a) !== stable(b);

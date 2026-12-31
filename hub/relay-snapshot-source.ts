@@ -11,7 +11,7 @@ import { orch } from "./orchestrator.ts";
 import { deleteProject } from "./projectdelete.ts";
 import type { ProjectCreate, ProjectWrite } from "./relay-project.ts";
 import { chatTag, isProjectTag, replyTag, type Snapshot } from "./relay-snapshot.ts";
-import { buildSnapshot, type DetailSources } from "./relay-snapshot-send.ts";
+import { buildSnapshot, type DetailSources, projectRows } from "./relay-snapshot-send.ts";
 import { createDeps, createProject, saveProject } from "./projects.ts";
 import { readTodo } from "./todo.ts";
 
@@ -26,7 +26,7 @@ export const chatTargetOf = (tag: string): string | undefined => [...ownChats(de
 /** The tag a reply to `target` goes out behind (hub/relay-snapshot.ts replyTag): a thread's parent is the work channel it hangs from. */
 export const replyTagOf = (target: string): string | undefined => replyTag(target, [...ownChats(deps()).values(), ...sessionChats(false)], id => discord.threadInfo(id)?.parentTarget);
 
-const projectOf = (tag: string) => ownRows(deps()).rows.find(p => isProjectTag(tag, p.key, projectChat(p)));
+const projectOf = (tag: string) => ownRows(deps(), Infinity).rows.find(p => isProjectTag(tag, p.key, projectChat(p)));
 
 /** The screen of this computer's project with tag `tag` (its own or its conversation's) (hub/relay-project.ts), as its own project page reads it, or undefined. */
 export async function projectDetailOf(tag: string): Promise<DetailSources | undefined> {
@@ -65,11 +65,17 @@ export async function deleteProjectOf(tag: string, archive: boolean): Promise<vo
 	await deleteProject(`ch:${p.channel.id}`, { archive });
 }
 
+const listed = (d: ReturnType<typeof deps>, max?: number) => {
+	const chats = ownChats(d);
+	return ownProjects(d, max).projects.map(p => (chats.has(p.key) ? { ...p, target: chats.get(p.key) } : p));
+};
+/** Every project of this computer as a status row (hub/relay-list.ts). */
+export const allProjects = (): Snapshot["projects"] => projectRows(listed(deps(), Infinity));
+
 export function currentSnapshot(now: number): Snapshot {
 	const sessions = laneSummary().map(s => ({ ...s, lastReportAt: lanes.get(String(s.name))?.lastReportAt }));
 	const files = [orch.sessionFile, ...sessions.filter(s => s.live).map(s => lanes.get(String(s.name))?.sessionFile)];
 	const open = files.flatMap(f => readTodo(f).phases.flatMap(p => p.tasks)).filter(t => t.status === "pending" || t.status === "in_progress");
-	const d = deps(), chats = ownChats(d), { more } = ownRows(d);
-	const projects = ownProjects(d).projects.map(p => (chats.has(p.key) ? { ...p, target: chats.get(p.key) } : p));
+	const d = deps(), { more } = ownRows(d), projects = listed(d);
 	return buildSnapshot({ projects, ...(more ? { more } : {}), sessions, monitors: listMonitors(), todos: { open: open.length, items: open.slice(0, 5).map(t => t.content) }, notices: listNotices(5).items }, now);
 }

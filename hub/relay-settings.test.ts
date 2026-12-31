@@ -105,7 +105,7 @@ describe("over the room", () => {
 		const line = room.at(-1)!.body;
 		if (deaf || !line.startsWith("work ")) return;
 		const s = sender(), done: Promise<void>[] = [];
-		selfChatTo(line.slice("work ".length), to => chatted.push(to.text), () => {}, () => {}, (id, ask) => done.push(s.answerSettings(id, ask)));
+		selfChatTo(line.slice("work ".length), to => chatted.push(to.text), () => {}, () => {}, (id, ask) => done.push(s.answerSettings(id, ask)), () => {});
 		await Promise.all(done);
 	};
 	const call = async (method: "GET" | "POST", body?: unknown, o: { path?: string; headers?: Record<string, string> } = {}) => {

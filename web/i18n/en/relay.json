@@ -33,7 +33,6 @@
   "relay.todo_more": "{n} more",
   "relay.no_todos": "No open to-dos",
   "relay.notices": "Recent notices",
-  "relay.no_projects": "No projects sent",
   "relay.live": "{n} running",
   "relay.no_monitors": "Nothing is being monitored",
   "relay.mon_last": "Last {when}",

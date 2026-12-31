@@ -362,11 +362,12 @@ async function listAll(deps: CustomDeps) {
 }
 
 // What a peer reads (GET /api/peer/projects) and this computer's status snapshot (hub/relay-snapshot-source.ts): its own projects, by key, name, purpose, live sessions.
-export function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">) {
+// Cut to `max` for one answer or one line; a project is looked up by its tag among all of them.
+export function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">, max = 30) {
 	const name = deps.machine?.() ?? "";
 	const list = projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins: readPins({ sync: false }).pins, records: loadProjects(), computer: name }).map(withPurpose);
 	const mine = list.filter(p => p.computer === name);
-	return { name, rows: mine.slice(0, 30), more: Math.max(0, mine.length - 30) };
+	return { name, rows: mine.slice(0, max), more: Math.max(0, mine.length - max) };
 }
 /** Why a project is in the list, as its row says it (web/js/18-lanes.js prjSub): pinned by hand (pins.json or the project screen), else made from a work
  *  channel, else found from a session's working folder; a folder with no session is only there because it was pinned before. */
@@ -382,13 +383,13 @@ export function projectChat(p: Project): string | undefined {
 	return lane ? `lane:${lane.name}` : undefined;
 }
 const peerRow = (p: ReturnType<typeof ownRows>["rows"][number]): RemoteProject & { live?: number } => ({ key: p.key, name: p.name, ...(p.purpose || p.note ? { note: String(p.purpose || p.note).slice(0, 200) } : {}), ...(p.lanes.some(l => l.live) ? { live: p.lanes.filter(l => l.live).length } : {}), state: projectState(p), from: projectFrom(p) });
-export function ownProjects(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): { name: string; projects: Array<RemoteProject & { live?: number }> } {
-	const { name, rows } = ownRows(deps);
+export function ownProjects(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">, max?: number): { name: string; projects: Array<RemoteProject & { live?: number }> } {
+	const { name, rows } = ownRows(deps, max);
 	return { name, projects: rows.map(peerRow) };
 }
 /** This computer's projects that have a conversation, by key: its target (projectChat). The status snapshot tags them (hub/relay-snapshot.ts chatTag). */
 export const ownChats = (deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): Map<string, string> =>
-	new Map(ownRows(deps).rows.flatMap(p => { const t = projectChat(p); return t ? [[p.key, t] as const] : []; }));
+	new Map(ownRows(deps, Infinity).rows.flatMap(p => { const t = projectChat(p); return t ? [[p.key, t] as const] : []; }));
 // GET /api/peer/projects: the same list, each git folder with an origin carrying its normalized repo (hub/fleet-launch.ts normRepo), which is how another computer finds the same project.
 export async function ownProjectsWithRepo(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): Promise<ReturnType<typeof ownProjects>> {
 	const { name, rows } = ownRows(deps);

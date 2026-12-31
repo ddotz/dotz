@@ -224,8 +224,10 @@ function pjChipCounts(rows) {
   return { all: rows.length, need: rows.filter(r => r.st.k === "need").length, run: rows.filter(pjRuns).length };
 }
 // Pinned rows lead before the page is cut (PJ.more), so a pinned project with no recent activity never falls behind 더 보기.
+// The rows of the chosen computer: this one's projects, or a relayed one's as it sent them (44-relay-views.js rvProjRows).
+const pjAll = () => { const t = relayCur(); return t ? rvProjRows(t) : projRows((PRJ && PRJ.projects) || []); };
 function pjFiltered() {
-  const q = PJ.q.trim().toLowerCase(), all = projRows((PRJ && PRJ.projects) || []), rows = [...all.filter(r => r.p.pinned), ...all.filter(r => !r.p.pinned)];
+  const q = PJ.q.trim().toLowerCase(), all = pjAll(), rows = [...all.filter(r => r.p.pinned), ...all.filter(r => !r.p.pinned)];
   return rows.filter(r => (PJ.view === "all" || (PJ.view === "run" ? pjRuns(r) : r.st.k === PJ.view)) && (!q || `${prjTitle(r.p)} ${prjPurpose(r.p)}`.toLowerCase().includes(q)));
 }
 // Why a project is in the list (hub/custom.ts projectFrom), then its line: the quiet second line of every project row. An older computer sends no reason.
@@ -235,15 +237,15 @@ const prjSub = (from, line) => [PRJ_FROM[from], line].filter(Boolean).join(" · 
 function prjRow(r) {
   const { p, st } = r;
   const chat = prjChat(p), unread = chat ? ts(chat).unread : 0, at = prjLastAt(p), sel = current === "project" && ppCur === p.key;
-  const line = prjSub(p.from, prjBlurb(prjPurpose(p)) || (st.lane ? (st.lane.title || st.lane.name) : "")), full = [line, prjAgo(at)].filter(Boolean).join(" · ");
+  const line = prjSub(p.from, prjBlurb(prjPurpose(p)) || (st.lane ? (st.lane.title || st.lane.name) : "")), full = [line, p.relay ? "" : prjAgo(at)].filter(Boolean).join(" · ");
   const tone = st.tone === "att" ? "warn" : st.tone;
-  return el("button", { class: `pl-row${sel ? " on" : ""}${unread ? " unread" : ""}`, type: "button", "data-key": p.key, "aria-label": [prjTitle(p), full, TX("project.open")].join(" · "), onclick: () => go("project", p.key) },
+  return el("button", { class: `pl-row${sel ? " on" : ""}${unread ? " unread" : ""}`, type: "button", "data-key": p.key, "aria-label": [prjTitle(p), full, TX("project.open")].join(" · "), onclick: p.open || (() => go("project", p.key)) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" },
       el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: prjTitle(p) })),
       el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: line }))),
     el("span", { class: "li-end" }, unread ? el("span", { class: "pl-nb", "aria-label": TX("project.unread_n", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null,
-      el("span", { class: `tag ${tone}`, text: st.word })));
+      st.word ? el("span", { class: `tag ${tone}`, text: st.word }) : icon("chev", "chev")));
 }
 // The prototype's section headers: 고정 first, then 프로젝트 (not 전체: that is the filter chip's word), the same rows sorted by what needs the owner (projRows).
 const prjGroups = rows => [[TX("project.group.pinned"), rows.filter(r => r.p.pinned)], [TX("common.projects"), rows.filter(r => !r.p.pinned)]].filter(g => g[1].length);
@@ -311,7 +313,7 @@ function pjShell() {
 function pjPaintChips() {
   const box = $("#pl-chips");
   if (!box) return;
-  const counts = pjChipCounts(projRows((PRJ && PRJ.projects) || [])), had = $(".mr-f", box);
+  const counts = pjChipCounts(pjAll()), had = $(".mr-f", box);
   if (!had) { clear(box).append(pjChips(counts)); return; }
   // The chips stay put (a refresh never steals focus); only their state and counts follow the data.
   for (const b of box.querySelectorAll(".mr-f")) {
@@ -325,8 +327,8 @@ function pjPaintRows() {
   if (!box) return;
   const rows = pjFiltered(), page = rows.slice(0, PJ.more), rest = rows.length - page.length;
   const searching = !!PJ.q.trim();
-  const pcs = PRJ_PC && PRJ_PC.length > 1 ? PRJ_PC : null;
-  const sig = JSON.stringify([rows.map(r => [r.p.key, r.st.k, r.st.word, r.st.lane && r.st.lane.name, prjLastAt(r.p), prjChat(r.p) ? ts(prjChat(r.p)).unread : 0]), PJ.more, PJ.view, PJ.q, current === "project" ? ppCur : "", pcs, pcs ? [...PJ_FOLD] : 0]);
+  const t = relayCur(), pcs = !t && PRJ_PC && PRJ_PC.length > 1 ? PRJ_PC : null, left = t && PJ.view === "all" && !searching ? rvLeftOut(t) : 0;
+  const sig = JSON.stringify([t, left, rows.map(r => [r.p.key, r.st.k, r.st.word, r.st.lane && r.st.lane.name, prjLastAt(r.p), prjChat(r.p) ? ts(prjChat(r.p)).unread : 0, r.p.relay ? [r.p.name, r.p.note, r.p.from] : 0]), PJ.more, PJ.view, PJ.q, current === "project" ? ppCur : "", pcs, pcs ? [...PJ_FOLD] : 0]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   // Section headers and one card per group, as the prototype's 프로젝트 list; a group with no row after the filter is left out.
@@ -346,6 +348,7 @@ function pjPaintRows() {
       nodes.push(card = el("div", { class: "pl-list" }, ...group.map(prjRow)));
     }
   }
+  if (left && card) card.append(prjMore(left));
   if (rest > 0 && card) card.append(moreRow(TX("project.more_n", { n: rest }), () => { PJ.more += PJ_PAGE; pjPaintRows(); }));
   if (!rows.length && !(pcs && nodes.length)) nodes.push(emptyNode(searching ? TX("project.empty.search") : PJ.view === "need" ? TX("project.empty.need") : PJ.view === "run" ? TX("project.empty.run") : PJ.view === "done" ? TX("project.empty.done") : TX("project.empty.none")));
   clear(box).append(...nodes);
@@ -365,14 +368,16 @@ function projectsAim() {
 }
 screenHooks("projects", { enter: projectsEnter, aim: projectsAim });
 function renderProjects() {
-  if (rvDrawView("projects")) return;   // a messenger-only computer is chosen: its projects, read-only (44-relay-views.js)
-  const box = $("#v-projects");
-  if (!PRJ) { delete box.dataset.sig; clear(box).append(emptyNode(PRJ_FAIL ? TX("project.load_failed") : TX("common.loading"), PRJ_FAIL ? () => prjLoad() : null)); return; }
-  const list = (PRJ.projects || []).filter(p => !p.builtin);
-  if (!list.length && !(PRJ_PC && PRJ_PC.length > 1)) {
+  const box = $("#v-projects"), t = relayCur();
+  if (t) {   // a messenger-only computer is chosen: this same screen from what it sent (44-relay-views.js)
+    if (typeof rvProjRows !== "function") { rvEnsure(renderProjects); return; }
+    const why = rvNothing(t);
+    if (why) { delete box.dataset.sig; clear(box).append(why); return; }
+  } else if (!PRJ) { delete box.dataset.sig; clear(box).append(emptyNode(PRJ_FAIL ? TX("project.load_failed") : TX("common.loading"), PRJ_FAIL ? () => prjLoad() : null)); return; }
+  if (!pjAll().length && !(!t && PRJ_PC && PRJ_PC.length > 1)) {
     delete box.dataset.sig;
     const none = emptyNode(TX("project.empty.first"));
-    none.append(el("div", { class: "pl-empty-a" }, el("button", { class: "btn tonal sm", type: "button", "data-k": "chat", onclick: () => openTarget(MAIN, lastChatView()) }, TX("project.chat_open"))));
+    none.append(el("div", { class: "pl-empty-a" }, el("button", { class: "btn tonal sm", type: "button", "data-k": "chat", onclick: () => (t ? relayOpenChat(t) : openTarget(MAIN, lastChatView())) }, TX("project.chat_open"))));
     clear(box).append(none);
     return;
   }
