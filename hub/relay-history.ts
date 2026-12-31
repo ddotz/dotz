@@ -25,7 +25,7 @@ export function normalizeHistory(raw: unknown): History | undefined {
 	if (!o || typeof o !== "object" || o.v !== 1 || typeof o.at !== "number" || !Array.isArray(o.said)) return undefined;
 	const said = o.said.flatMap((x): Said[] => {
 		const m = x as Partial<Said> | null, text = lines(m?.text);
-		return text && typeof m?.at === "number" && m.at > 0 ? [{ at: m.at, me: m.me === true, text }] : [];
+		return text && typeof m?.at === "number" && m.at > 0 && m.at <= 8.64e15 ? [{ at: m.at, me: m.me === true, text }] : [];
 	});
 	return { v: 1, at: o.at, said: said.slice(-KEEP), ...(o.cut === true ? { cut: true as const } : {}) };
 }
@@ -49,8 +49,8 @@ export function decodeHistory(text: string): History | undefined {
 	}
 }
 
-// The room shows a status marker as its emoji and may cut a long text: the same message is known by its first words.
-const gist = (s: string): string => s.replace(/^\s*(?:\[\w+\]|[^\p{L}\p{N}\s])+\s*/u, "").replace(/\s+/g, " ").slice(0, 60);
+// The room shows a status marker as its emoji, may cut a long text and keeps the links a history leaves out: the same message is known by its first words, cleaned.
+const gist = (s: string): string => cleanText(s.replace(/^\s*(?:\[\w+\]|[^\p{L}\p{N}\s])+\s*/u, ""), TEXT_MAX).slice(0, 60);
 const SAME_MS = 3 * 60_000;
 /** The room's lines of a conversation with the messages of its history the room does not have, in time order. */
 export function withHistory<L extends { id: number; at: number; me: boolean; text: string }>(here: L[], h: History | undefined): Array<L | { id: number; at: number; me: boolean; text: string }> {

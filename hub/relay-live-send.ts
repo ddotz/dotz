@@ -59,6 +59,15 @@ export function createAllowance(now: () => number) {
 export type LiveSenderDeps = { live?: () => LiveNow | Promise<LiveNow>; notices?: () => Omit<RelayNotices, "v" | "at"> | Promise<Omit<RelayNotices, "v" | "at">>; act?: (act: Act) => Promise<void>; /** Without it the taken requests are only remembered while this runs. */ acts?: ActStore; now: () => number; log: (m: string) => void };
 export function createLiveSender(deps: LiveSenderDeps) {
 	const saved = deps.acts?.load() ?? { acts: [] };
+	const keep = (): boolean => {
+		try {
+			deps.acts?.save(saved);
+			return true;
+		} catch (e) {
+			deps.log(`jandi: the requests already taken could not be written down (${(e as Error)?.message || "error"})`);
+			return false;
+		}
+	};
 	const allowance = createAllowance(deps.now);
 	const done: Array<{ re: string; error?: string; at: number }> = [];
 	let sent: { at: number; urgent: string; plans: string; snap?: Snapshot } = { at: 0, urgent: "", plans: "" };
@@ -77,7 +86,7 @@ export function createLiveSender(deps: LiveSenderDeps) {
 			if (lacksNotices) told = undefined;
 			if (saved.reader) return;
 			saved.reader = true;
-			deps.acts?.save(saved);
+			keep();
 		},
 		allowance,
 
@@ -85,7 +94,7 @@ export function createLiveSender(deps: LiveSenderDeps) {
 		async take(id: string, act: Act | undefined): Promise<boolean> {
 			if (saved.acts.includes(id)) return false;
 			saved.acts = [...saved.acts, id].slice(-ACTS_KEPT);
-			deps.acts?.save(saved);
+			if (!keep()) return false;   // done now, it could be done again after a restart
 			let error: string | undefined;
 			try {
 				if (!act || !deps.act) throw new Error(msg().relay.act_refused);

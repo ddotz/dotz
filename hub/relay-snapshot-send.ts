@@ -11,7 +11,7 @@ import type { Act } from "./relay-live.ts";
 import { type ActStore, createLiveSender, type LiveNow, type LiveSenderDeps } from "./relay-live-send.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
 import { encodeSettings, type SettingsAsk, type SettingsSet, type SettingsValues } from "./relay-settings.ts";
-import { chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeProjects, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
+import { LINK_RE, chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeProjects, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
 // its status room (`status_room_id`, a private topic only the owner is in, out of the chat the owner reads; without one, the self chat as before) when it changed (at most every 30 minutes, and once in 6 hours even when it did not), so the computer that reads the room can show it.
@@ -57,8 +57,7 @@ export type DetailSources = {
 	threads: Array<{ name: string }>;
 };
 
-// A link can carry a signed query, so a shown line keeps no address (cleanText already drops tokens, home paths and mail addresses).
-const plain = (s: unknown): string | undefined => (typeof s === "string" ? s.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "…") : undefined);
+const plain = (s: unknown): string | undefined => (typeof s === "string" ? s.replace(LINK_RE, "…") : undefined);
 const text = (s: unknown): string | undefined => (typeof s === "string" && s ? s : undefined);
 
 export const projectRows = (list: SnapshotSources["projects"]): Snapshot["projects"] =>
