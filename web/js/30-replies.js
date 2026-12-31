@@ -52,7 +52,7 @@ function rqItemRow(i) {
 }
 // The one number: what waits on the owner (답 필요 + 실패 as the screen shows them), of every computer.
 const rqOwed = r => r.state !== "sent" && r.state !== "sending" && r.state !== "leaving" && !r.slow;
-const rqWaiting = () => rqRows().filter(rqOwed).length;
+const rqWaiting = () => NM.other ? 0 : rqRows().filter(rqOwed).length;
 const rqAskCount = () => rqRows().filter(r => r.state === "ask" && !r.slow).length;
 
 function rqMonItem() {

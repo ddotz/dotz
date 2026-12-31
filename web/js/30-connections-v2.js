@@ -5,6 +5,7 @@ const CN = { items: [], scheduled: false, fetchedMs: false, seq: 0 };
 
 const cnIsMobile = () => matchMedia("(max-width: 1099px)").matches;
 const cnSelfName = () => {
+  if (NM.other) return pqSelf();
   const s = typeof prSelf === "function" ? prSelf() : null;
   if (s && s.name) return s.name;
   if (typeof MN !== "undefined" && MN.info && MN.info.name) return MN.info.name;
@@ -174,12 +175,12 @@ function cnPaint(liveItems, targetSide) {
 
   const mob = cnIsMobile();
   const tab = typeof monTab === "function" ? monTab() : "channels";
-  const ms = cnMessengers();
+  const ms = NM.other ? [] : cnMessengers();
   const items = CN.items.length ? CN.items : (typeof monItems === "function" ? monItems() : []);
   const attn = cnAttentionItems(ms, items, tab);
 
   const top = el("div", { class: "cn-top", ...(isChatSide ? {} : { id: "cn-top" }) });
-  top.append(cnTabSwitcher(items, tab));
+  if (!NM.other) top.append(cnTabSwitcher(items, tab));
   if (attn.length) {
     for (const a of (mob ? attn.slice(0, 1) : attn)) top.append(cnAttentionCard(a));
   }

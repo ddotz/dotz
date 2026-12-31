@@ -62,6 +62,8 @@ export const en = {
 		act_here: "Sends, payments and logins are answered on that computer itself",
 		act_changed: "The options changed. Check them and choose again",
 		act_ended: "That work has already ended",
+		act_late: "The request arrived too late and was not done. Try again",
+		monitor_gone: "That computer has no such monitor. It may have been deleted",
 		project_unlisted: "That computer's last list does not have this project. It may be deleted or hidden there",
 		create_failed: (name: string, why: string) => `Could not make the project ${name}: ${why}`,
 		label: "Computers reached through JANDI",

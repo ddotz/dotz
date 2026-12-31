@@ -7,7 +7,7 @@
 // of: conversation target ("mail:<key>") -> {pc, key: the list item it sits under}; seen: the last unread/read pair taken from a snapshot.
 // PQ itself is declared in 08-home.js beside MAILS: api() (02) and the first monitoring paint (30) run before this file.
 
-const pqSelf = () => (prSelf() || {}).name || (MN.info || {}).name || "";
+const pqSelf = () => NM.other ? targetName(relayCur()) : (prSelf() || {}).name || (MN.info || {}).name || "";
 // The small muted machine name next to a detail title: the peer's for a peer item, this computer's otherwise.
 const pqLabel = it => { const n = it && it.pc ? it.pc.name : pqSelf(); return n ? el("span", { class: "mon-pc", text: n }) : null; };
 const pqSig = sel => [pqSelf(), sel.pc ? sel.pc.name : ""];

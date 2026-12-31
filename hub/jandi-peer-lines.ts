@@ -59,6 +59,12 @@ export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat
 	return out;
 }
 
+/** One peer's answers among the room's messages that `decode` reads, oldest first. */
+export const allOf = <V>(records: Rec[], peer: SelfChatPeer, decode: (text: string) => V | undefined): Array<{ id: number; value: V }> =>
+	records.flatMap(r => {
+		const body = bodyOf(r), value = startsWord(body, peer.reply_prefix) ? decode(body.slice(peer.reply_prefix.length)) : undefined;
+		return value ? [{ id: r.id, value }] : [];
+	}).sort((a, b) => a.id - b.id);
 /** The newest of one peer's answers among the room's messages that `decode` reads (its text behind the reply prefix), with its line's id and time. */
 export function newestOf<V>(records: Rec[], peer: SelfChatPeer, decode: (text: string) => V | undefined): { id: number; received_at: number; value: V } | undefined {
 	let best: { id: number; received_at: number; value: V } | undefined;

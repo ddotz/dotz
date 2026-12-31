@@ -30,10 +30,10 @@ describe("what may be asked over the room", () => {
 		expect(toAct({ action: "answer", card: "a1", c: "main", q: "질문", note: "이렇게 해 주세요" })).toEqual({ action: "answer", card: "a1", c: "main", q: "질문", note: "이렇게 해 주세요" });
 		expect(toAct({ action: "notice", c: "main", op: "read", ids: ["a", "b"], url: "x" })).toEqual({ action: "notice", c: "main", op: "read", ids: ["a", "b"] });
 		expect(toAct({ action: "notice", c: "main", op: "later", ids: ["a"], for: "hour" })).toEqual({ action: "notice", c: "main", op: "later", ids: ["a"], for: "hour" });
-		for (const bad of [{ ...answer, action: "send" }, { ...answer, card: "../x" }, { ...answer, n: 0 }, { ...answer, n: "1" }, { ...answer, label: "" }, { ...answer, note: "가".repeat(501) }, { ...answer, c: "lane:job" }, { action: "stop", c: "main" }, { action: "command", c: "main", text: "/restart" }, { ...answer, n: undefined, label: undefined }, { action: "notice", c: "main", op: "answer", ids: ["a"] }, { action: "notice", c: "main", op: "dismiss", ids: ["a", "b"] }, { action: "notice", c: "main", op: "later", ids: ["a"] }, { action: "notice", c: "main", op: "read", ids: [] }, null, "x"]) expect(toAct(bad)).toBeUndefined();
+		for (const bad of [{ ...answer, action: "send" }, { ...answer, card: "../x" }, { ...answer, n: 0 }, { ...answer, n: "1" }, { ...answer, label: "" }, { ...answer, note: "가".repeat(501) }, { ...answer, c: "lane:job" }, { action: "stop", c: "main" }, { action: "command", c: "main", text: "/login acme" }, { ...answer, n: undefined, label: undefined }, { action: "notice", c: "main", op: "answer", ids: ["a"] }, { action: "notice", c: "main", op: "dismiss", ids: ["a", "b"] }, { action: "notice", c: "main", op: "later", ids: ["a"] }, { action: "notice", c: "main", op: "read", ids: [] }, null, "x"]) expect(toAct(bad)).toBeUndefined();
 	});
 	test("a line whose request is not on the list still names its id, so it is answered as refused; one with no id is dropped", () => {
-		expect(parseActLine(`#dotz-act.v1 {"id":"0a0a0a0a","action":"command","c":"main","text":"/restart"}`)).toEqual({ id: "0a0a0a0a" });
+		expect(parseActLine(`#dotz-act.v1 {"id":"0a0a0a0a","action":"command","c":"main","text":"/login acme"}`)).toEqual({ id: "0a0a0a0a" });
 		expect(parseActLine(`#dotz-act.v1 {"action":"stop"}`)).toBeUndefined();
 	});
 });
@@ -80,20 +80,23 @@ describe("the notices line", () => {
 	});
 });
 
-type Hour = { projects: number; every: number; turns?: number; notices?: number };
+type Hour = { projects: number; every: number; turns?: number; notices?: number; monitoring?: true };
 /** One hour (`away`: the next one, nobody looking) of a computer whose screen is open on another one, by a fake clock: every line it and its reader put into the room. */
-async function hour({ projects, every, turns = 0, notices = 0 }: Hour) {
+async function hour({ projects, every, turns = 0, notices = 0, monitoring }: Hour) {
 	let now = 1_800_000_000_000, turn = 0;
 	const list = Array.from({ length: projects }, (_, i) => ({ key: `ch:${i}`, name: `프로젝트 ${i + 1}`, note: "무엇을 하는 프로젝트인지 적은 설명이에요", state: "idle" as "idle" | "run" }));
+	/** 24 monitors, each run every 5 minutes. */
+	const checks = () => Array.from({ length: 24 }, (_, i) => ({ name: `사이트 ${i + 1} 확인`, watch: `site-${i}`, kind: "watch" as const, last_result: "ok" as const, connection: "connected" as const, last_run: new Date(Math.floor(now / (5 * MIN)) * 5 * MIN).toISOString(), next_run: new Date((Math.floor(now / (5 * MIN)) + 1) * 5 * MIN).toISOString(), last_summary: "달라진 것이 없어요" }));
 	const lines: string[] = [];
 	const news: RelayNotice[] = [];
 	const state: LiveNow = { runs: [{ c: "main", kind: "idle" }], cards: [], plans: [] };
 	const sender = createSnapshotSender({
 		config: () => ({ enabled: true, team_id: 1, room_id: 2, member_id: 3, bot_id: 4, keyword: "pc", reply_prefix: "[pc]", session_secret: "s", interval_ms: 3000, share_status: true, status_room_id: 9 }) as SelfChatConfig,
-		build: () => buildSnapshot({ projects: list.slice(0, 30), ...(projects > 30 ? { more: projects - 30 } : {}), sessions: [], monitors: [], todos: { open: 0, items: [] }, notices: [] }, now),
+		build: () => buildSnapshot({ projects: list.slice(0, 30), ...(projects > 30 ? { more: projects - 30 } : {}), sessions: [], monitors: monitoring ? checks() : [], todos: { open: 0, items: [] }, notices: [] }, now),
 		projects: async () => projectRows(list),
 		live: () => state,
 		notices: () => ({ items: news.slice(-20).reverse() }),
+		act: async () => ({ monitors: [{ id: "check", kind: "watch", name: "점검" }] }),
 		post: async text => void lines.push(text),
 		now: () => now,
 		store: snapshotFileStore(join(dir, "snap.json")),
@@ -110,6 +113,10 @@ async function hour({ projects, every, turns = 0, notices = 0 }: Hour) {
 		if (s % 600 === 0) {
 			asked++;
 			await sender.watch({ list: s === 0 && projects > 30, live: true, ...(s === 0 ? { notices: true } : {}) });
+			if (monitoring) {
+				asked++;
+				await sender.act((0xa0000000 + s).toString(16), { action: "monitor", c: "main", op: "list" });
+			}
 		}
 		if (s && s % (every / 1000) === 0) {
 			const p = list[(s / (every / 1000)) % list.length]!;
@@ -136,6 +143,7 @@ describe("lines in the room in one hour with a screen open", () => {
 		["60 projects, one changes every minute", { projects: 60, every: MIN }, 56],
 		["60 projects, one changes every minute, a turn starts or ends every minute", { projects: 60, every: MIN, turns: 60 }, 56],
 		["60 projects, one changes every minute, with a turn and a new notice every minute", { projects: 60, every: MIN, turns: 60, notices: 60 }, 56],
+		["the same with 24 monitors and 모니터링 on the screen, which asks for them every 10 minutes", { projects: 60, every: MIN, turns: 60, notices: 60, monitoring: true }, 71],
 	] as Array<[string, Hour, number]>)
 		test(`${what}: at most ${most}, and the reader ends up with what is true`, async () => {
 			const { count, shown, list, away } = await hour(h);

@@ -122,6 +122,13 @@ describe("buildSnapshot", () => {
 		expect(decodeSnapshot(text.slice("[b] ".length))!.cut).toBe(true);
 	});
 
+	test("a monitor that fails is among the ones that are kept when there is no room for all", () => {
+		const long = "가".repeat(100), monitors = Array.from({ length: 40 }, (_, i) => ({ name: `monitor ${i} ${long}`, kind: "watch" as const, last_result: i === 39 ? "fail" as const : "ok" as const, last_summary: long }));
+		const back = decodeSnapshot(encodeSnapshot("", buildSnapshot(sources({ monitors }), 1))!)!;
+		expect(back.monitors.length).toBeLessThan(40);
+		expect(back.monitors[0]!.result).toBe("fail");
+	});
+
 	test("sessions, monitors and notices make room before a project goes: every project is still listed, with why it is in the list", () => {
 		const long = "가".repeat(70);
 		const snap = buildSnapshot(sources({
