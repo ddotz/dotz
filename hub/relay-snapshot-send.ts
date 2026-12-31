@@ -332,6 +332,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	async function history(tag: string): Promise<void> {
 		try {
 			const c = sharing(), now = deps.now();
+			for (const [k, at] of told) if (now - at >= DETAIL_GAP_MS) told.delete(k);
 			if (!c || now - (told.get(tag) ?? -Infinity) < DETAIL_GAP_MS) return;
 			const h = await deps.history?.(tag);
 			if (!h) return log("jandi: a conversation was asked for a tag of none here");

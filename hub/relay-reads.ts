@@ -9,6 +9,7 @@ import type { RelayConv, RelayLine } from "./messenger.ts";
 
 const UNREAD_KEEP = 99;
 const TEXT_KEEP = 300;
+const CONVS_KEEP = 200;
 /** `top`: the newest line seen; `unread`: the ids of that computer's lines the owner has not read. */
 type Seen = { top: number; unread: number[]; last?: { id: number; at: number; me: boolean; text: string } };
 /** `prefix`: the reply prefix it was read under (another one is another computer); `refused`: answers that computer did not take, which are no lines of the chat. */
@@ -60,6 +61,12 @@ export function createRelayReads(file: string | undefined, log: (m: string) => v
 				s.top = last.id;
 				s.last = { id: last.id, at: last.at, me: last.me, text: last.text.slice(0, TEXT_KEEP) };
 				moved = true;
+			}
+			const entries = Object.entries(p.convs);
+			if (entries.length > CONVS_KEEP) {
+				const keep = new Set(entries.filter(([c, s]) => c === "main" || s.unread.length > 0).map(([c]) => c));
+				for (const [c] of entries.filter(([k]) => !keep.has(k)).sort((a, b) => b[1].top - a[1].top).slice(0, CONVS_KEEP)) keep.add(c);
+				for (const [c] of entries) if (!keep.has(c)) { delete p.convs[c]; moved = true; }
 			}
 			if (moved) save();
 			return Object.entries(p.convs).map(([c, s]) => ({ c, unread: s.unread.length, ...(s.last ? { last: { at: s.last.at, me: s.last.me, text: s.last.text } } : {}) }));

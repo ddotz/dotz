@@ -43,7 +43,7 @@ let ntLoads = 0, ntWant = null, ntOther = false;   // reads on their way; the un
 // The chosen relayed computer's notices in the place of this computer's (44-relay-notices.js rvnShow), whose own stream changes nothing here meanwhile; null: this computer's, read again.
 function ntUse(items, more = 0, loaded = true) {
   if (!items && !ntOther) return;
-  ntOther = !!items; Object.assign(NT, { items: (items || []).map(ntClean), more, loaded: !!items && loaded, failed: false }); NT.unread = NT.items.filter(n => !n.read).length + more;
+  ntOther = !!items; Object.assign(NT, { items: (items || []).map(ntClean), more, loaded: !!items && loaded, failed: false }); NT.unread = NT.items.filter(n => !n.read && !n.dismissed).length + more;
   if (!items) return void loadNotices();
   ntPaint(); homeSoon(); ntSheetPaint(); if (current === "home") hubSync();
 }
@@ -55,12 +55,12 @@ async function loadNotices() {
     // reports out of 감시 소식 and the monitors' counts. The lists page what they draw, so the whole set is cheap to hold.
     const m = NT.mut;
     const r = await api("/api/notices?limit=300");
-    // A dismiss that landed while this list was on its way makes it stale (it would bring the alert back): read it again.
-    if (NT.mut !== m) return loadNotices();
+    if (ntOther) return; if (NT.mut !== m) return loadNotices();
     NT.items = (Array.isArray(r.items) ? r.items : []).map(ntClean);
     NT.unread = r.unread | 0; NT.loaded = true; NT.failed = false; NT.at = Date.now();
     if (Array.isArray(r.gone)) NT.gone = new Set(r.gone);
-  } catch { NT.failed = !NT.loaded; } finally { ntLoads--; }
+  } catch { if (!ntOther) NT.failed = !NT.loaded; } finally { ntLoads--; }
+  if (ntOther) return;
   // A read already out may have left before the count moved: when its answer still disagrees with the state's count, read again.
   if (!ntLoads && ntWant != null) { const want = ntWant; ntWant = null; if (want !== NT.unread) loadNotices(); }
   ntPaint();
@@ -362,7 +362,7 @@ function dkFollowOn(item) {
 function dkOpen(dc, draft, nid, ign) {
   dkClose(false);
   DK.nid = nid || "";
-  const waits = !!ign && !!ign.id && ntNeeds(ign) && !ntLoginCard(ign);
+  const waits = !!ign && !!ign.id && ntNeeds(ign) && !ntLoginCard(ign) && !(ign.decision && ign.decision.here);
   DK.ign = waits ? String(ign.id) : "";
   DK.dc = { ...dc, close: dkClose, draft: draft || null, ignore: waits ? () => ntIgnore(ign) : null };
   const h = fsOpen({ label: draft ? TX("conv.nt.check_send") : TX("decision.needs_decision"), cls: draft ? (draft.toLabel === "받는이" ? "mid rq-sheet" : "tall") : "", onClose: () => { if (DK.h === h) { DK.h = DK.node = DK.box = DK.dc = null; DK.nid = DK.ign = ""; } } });
@@ -509,7 +509,7 @@ async function ntUnignore(id, n) {
 }
 // The 44px x of a row. It stops the click and key events so the row behind it does not open.
 function ntIgnoreBtn(n) {
-  return ntLoginCard(n) ? null : el("button", { type: "button", class: "ib nt-x", title: TX("misc.ignore"), "aria-label": TX("conv.nt.ignore_aria", { title: ntPlain(n.title) || TX("misc.nsc.one") }),
+  return ntLoginCard(n) || (n && n.decision && n.decision.here) ? null : el("button", { type: "button", class: "ib nt-x", title: TX("misc.ignore"), "aria-label": TX("conv.nt.ignore_aria", { title: ntPlain(n.title) || TX("misc.nsc.one") }),
     onclick: ev => { ev.stopPropagation(); ntIgnore(n, ev.currentTarget); }, onkeydown: ev => ev.stopPropagation() }, icon("close"));
 }
 
@@ -728,7 +728,7 @@ function ntSheetPaint() {
   const fold = d.draft ? { head: parts.rest, rest: "" } : (d.options.length && ntEvFold(n, parts.rest)) || ntFold(d.options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest);
   const kids = [
     fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)],
-      { ignore: open && !ntLoginCard(n) ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
+      { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
     el("div", { class: "fs-body" },
       el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }),
       el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }),
@@ -750,7 +750,7 @@ function ntSheetPaint() {
       el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), el("span", { class: "ds-lt", safeHtml: choiceInline(o.label) })),
       o.desc ? el("span", { class: "ds-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
     if (askFixed(n)) foot.append(...askLines(n).map(t => el("div", { class: "ds-st", role: "status", text: t })), askBtns(n, "ds"));
-    else foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
+    else if (!d.here) foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
     const nx = ntNextOpen(n);
     if (nx) foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "next", disabled: NS.busy, onclick: () => ntSheetGo(nx.id), text: TX("conv.nt.next_q") }));
     if (NS.busy) foot.append(el("div", { class: "ds-st", role: "status", text: TX("decision.pending.send") }));

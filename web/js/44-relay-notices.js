@@ -4,8 +4,13 @@
 // sends next replaces it.
 const RVN_READ_MS = 2000;
 // patch: id -> { v: what was done here, at: that computer's clock when it said so (0: not yet) }; reads: ids waiting to go out together.
-const RVN = { patch: new Map(), reads: new Set(), timer: 0, sig: "" };
+const RVN = { patch: new Map(), gone: new Map(), reads: new Map(), sig: "" };
 const rvnTarget = (pc, c) => (c === "main" ? pc : c === "alert" || c === "worklog" ? c : `${pc}@${c}`);
+const rvnKey = (pc, id) => `${pc}\0${id}`;
+const rvnMerge = (n, v) => {
+  const { decision, ...rest } = v;
+  return { ...n, ...rest, ...(n.decision && decision ? { decision: { ...n.decision, ...decision } } : {}) };
+};
 // A question of the live line as a notice: its options are there, and one the list does not name yet shows all the same.
 function rvnCard(pc, c, n) {
   const t = rvnTarget(pc, c.c), there = c.here ? TX("relay.answer_there", { pc: targetName(pc) }) : "";
@@ -25,8 +30,8 @@ function rvnItems(pc) {
       ...(state ? { decision: { to: t, options: [], state, group: 1, reply_to: n.at, ...(n.answer ? { answer: n.answer } : {}) } } : {}) };
   });
   for (const [id, x] of cards) if (!named.has(id)) items.push(rvnCard(pc, x));
-  for (const [id, p] of RVN.patch) if (p.at && list.at > p.at) RVN.patch.delete(id);
-  return items.map(n => { const p = RVN.patch.get(n.id); return p ? { ...n, ...p.v, ...(p.v.decision ? { decision: { ...n.decision, ...p.v.decision } } : {}) } : n; });
+  for (const [k, p] of RVN.patch) if (k.startsWith(`${pc}\0`) && p.at && list.at > p.at) RVN.patch.delete(k);
+  return items.map(n => { const p = RVN.patch.get(rvnKey(pc, n.id)); return p ? rvnMerge(n, p.v) : n; });
 }
 // That computer's list on screen; before it is in, the places say they are loading.
 function rvnShow(pc) {
@@ -37,21 +42,23 @@ function rvnShow(pc) {
   ntUse(items || [], more, !!items);
 }
 function rvnStart(pc) { RVN.sig = ""; rvnShow(pc); rvFresh(pc); }
-const rvnPatch = (id, v) => { RVN.patch.set(id, { v, at: 0 }); };
+const rvnPatch = (pc, id, v) => { RVN.patch.set(rvnKey(pc, id), { v, at: 0 }); };
 async function rvnDo(pc, act, ids) {
   const at = await rvlTap(pc, { action: "notice", c: "main", ...act });
-  for (const id of ids) { const p = RVN.patch.get(id); if (p) p.at = at; }
+  for (const id of ids) { const p = RVN.patch.get(rvnKey(pc, id)); if (p) p.at = at; }
+  return at;
 }
-// Reads go out together a moment later: a tap on ten rows is one request, and nothing waits for its end.
 function rvnRead(pc, ids) {
-  for (const id of ids) { RVN.reads.add(id); rvnPatch(id, { read: true }); }
-  clearTimeout(RVN.timer);
-  RVN.timer = setTimeout(() => {
-    const all = [...RVN.reads];
-    RVN.reads.clear();
+  let q = RVN.reads.get(pc);
+  if (!q) { q = { ids: new Set(), timer: 0 }; RVN.reads.set(pc, q); }
+  for (const id of ids) { q.ids.add(id); rvnPatch(pc, id, { read: true }); }
+  clearTimeout(q.timer);
+  q.timer = setTimeout(() => {
+    const all = [...q.ids];
+    RVN.reads.delete(pc);
     for (let i = 0; i < all.length; i += 40) {
       const part = all.slice(i, i + 40);
-      rvnDo(pc, { op: "read", ids: part }, part).catch(e => { for (const id of part) RVN.patch.delete(id); toast(e.message, true); rvnShow(pc); });
+      rvnDo(pc, { op: "read", ids: part }, part).catch(e => { for (const id of part) RVN.patch.delete(rvnKey(pc, id)); toast(e.message, true); rvnShow(pc); });
     }
   }, RVN_READ_MS);
 }
@@ -66,11 +73,16 @@ async function rvnCall(tail, body) {
   if (tail === "seen") return { ok: true, read: true };
   if (tail === "read") { rvnRead(pc, (body.ids || []).map(String)); return { ok: true }; }
   if (!RVN_DONE[op]) throw new Error(TX("relay.set_there", { pc: targetName(pc) }));
-  const n = ntById(decodeURIComponent(id)), v = RVN_DONE[op](body);
-  await rvnDo(pc, { op, ids: [n.id], ...(op === "later" ? { for: body.for } : {}) }, []);
-  RVN.patch.set(n.id, { v, at: (rvlNow(pc) || {}).at || 0 });
+  const nid = decodeURIComponent(id), key = rvnKey(pc, nid), n = ntById(nid) || RVN.gone.get(key), v = RVN_DONE[op](body);
+  const at = await rvnDo(pc, { op, ids: [nid], ...(op === "later" ? { for: body.for } : {}) }, []);
+  if (op === "dismiss" && n) {
+    if (RVN.gone.size >= 32) RVN.gone.delete(RVN.gone.keys().next().value);
+    RVN.gone.set(key, n);
+  }
+  if (op === "undismiss") RVN.gone.delete(key);
+  RVN.patch.set(key, { v, at });
   RVN.sig = "";
-  return { ok: true, item: { ...n, ...v, ...(v.decision ? { decision: { ...n.decision, ...v.decision } } : {}) } };
+  return { ok: true, ...(n ? { item: rvnMerge(n, v) } : {}) };
 }
 // A tap on one of them that is no question: its conversation there, or the notice itself when it has none.
 function rvnOpen(n) {

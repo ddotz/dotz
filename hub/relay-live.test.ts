@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linesOf, type Rec } from "./jandi-peer-lines.ts";
@@ -209,5 +209,19 @@ describe("the reader's side", () => {
 		const said = [{ at: 1000, me: true, text: "정리해 주세요" }, { at: 2000, me: false, text: "✅ 다 했어요" }];
 		const h = decodeHistory(encodeHistory("", TAG, { v: 1, at: 1, said }).trim().slice(`#${TAG}`.length))!;
 		expect(withHistory([{ id: 7, at: 2500, me: false, text: "다 했어요" }], h).map(l => l.text)).toEqual(["정리해 주세요", "다 했어요"]);
+	});
+	test("saved read positions stay bounded while keeping main and every unread conversation", () => {
+		const file = join(dir, "reads-cap.json"), r = createRelayReads(file, () => {});
+		const initial = new Map<string, Array<{ id: number; at: number; me: boolean; text: string }>>();
+		initial.set("main", [{ id: 1, at: 1, me: false, text: "main" }]);
+		for (let i = 1; i <= 250; i++) initial.set(chatTag(`lane:old-${i}`), [{ id: i + 1, at: i + 1, me: false, text: `old ${i}` }]);
+		r.take("pc", "[pc]", initial);
+		const unreadTag = chatTag("lane:unread");
+		r.take("pc", "[pc]", new Map([[unreadTag, [{ id: 2, at: 2, me: false, text: "unread" }]]]));
+		const saved = JSON.parse(readFileSync(file, "utf8")) as Record<string, { convs: Record<string, unknown> }>;
+		const keys = Object.keys(saved.pc!.convs);
+		expect(keys.length).toBeLessThanOrEqual(202);
+		expect(keys).toContain("main");
+		expect(keys).toContain(unreadTag);
 	});
 });

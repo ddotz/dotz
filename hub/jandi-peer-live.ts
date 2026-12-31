@@ -18,6 +18,7 @@ const READS_FILE = "jandi-peer-reads.json";
 export const TAP_WAIT_MS = 2 * 60_000;
 /** A conversation's history is asked for again after this long. */
 const HISTORY_AGAIN_MS = 10 * 60_000;
+const HISTORIES_KEEP = 64;
 
 /** Every conversation of one peer that has a line in the room: `main`, or its tag. */
 function convsOf(records: Rec[], member: number, peer: SelfChatPeer, refused: ReadonlySet<string>): Map<string, Line[]> {
@@ -67,7 +68,10 @@ export function createPeerLive(deps: Deps) {
 				const s = splitChatTag(text);
 				return s.tag === chat ? decodeHistory(s.text) : undefined;
 			});
-			if (found && found.id > (histories.get(key)?.id ?? 0)) histories.set(key, found);
+			if (found && found.id > (histories.get(key)?.id ?? 0)) {
+				if (!histories.has(key) && histories.size >= HISTORIES_KEEP) histories.delete(histories.keys().next().value!);
+				histories.set(key, found);
+			}
 			return withHistory(here, histories.get(key)?.value);
 		},
 
@@ -79,10 +83,12 @@ export function createPeerLive(deps: Deps) {
 			const live = of(peer, recs)?.value, card = act.action === "answer" ? live?.cards.find(x => x.id === act.card) : undefined;
 			if (act.action === "answer" && !card) throw new RelayError(t.act_closed, 409);
 			if (card?.here) throw new RelayError(t.act_here, 409);
+			const now = deps.now();
+			for (const [k, v] of taps) if (now - v.at >= TAP_WAIT_MS) taps.delete(k);
 			const slot = `${peer.keyword} ${act.action === "answer" ? act.card : act.action === "notice" ? `${act.op} ${act.ids.join()}` : act.c}`, last = taps.get(slot);
-			if (last && deps.now() - last.at < TAP_WAIT_MS && !live?.done.some(d => d.re === last.id)) throw new RelayError(t.act_busy, 409);
+			if (last && now - last.at < TAP_WAIT_MS && !live?.done.some(d => d.re === last.id)) throw new RelayError(t.act_busy, 409);
 			const id = randomBytes(4).toString("hex");
-			taps.set(slot, { id, at: deps.now() });
+			taps.set(slot, { id, at: now });
 			try {
 				await deps.post(c, `${peer.keyword} ${actText(id, act.action === "stop" && live ? { ...act, seen: live.at } : act)}`);
 			} catch (e) {
@@ -96,6 +102,7 @@ export function createPeerLive(deps: Deps) {
 		/** Posts `<keyword> #<chat> #dotz-chat.v1 {"op":"get"}`, once in HISTORY_AGAIN_MS per conversation. */
 		async ask(c: SelfChatConfig, peer: SelfChatPeer, key: string, chat: string, snap: Snapshot | undefined): Promise<{ sent: boolean }> {
 			const t = deps.now();
+			for (const [k, at] of askedHistory) if (t - at >= HISTORY_AGAIN_MS) askedHistory.delete(k);
 			if (snap?.live !== true || t - (askedHistory.get(key) ?? -Infinity) < HISTORY_AGAIN_MS) return { sent: false };
 			askedHistory.set(key, t);
 			try {
