@@ -114,8 +114,8 @@ describe("every way into 설정 while another computer is chosen", () => {
 		await run(`location.hash = "#accounts"`);
 		await waitFor(`current === "settings"`);
 		await mine();
-		await run(`window.beforeReload = true; location.reload()`);
-		await waitFor(`!window.beforeReload && typeof rvsRead === "function" && current === "settings" && PR.list.length === 2 && ${box()}.querySelector("[data-role=lanes]")`);
+		await view.reload();
+		await waitFor(`typeof rvsRead === "function" && current === "settings" && PR.list.length === 2 && ${box()}.querySelector("[data-role=lanes]")`);
 		await mine();
 		expect(await ev<string>(`document.querySelector("#brand-name").textContent`)).toBe("컴퓨터A");
 		expect(writes).toEqual([]);
@@ -126,8 +126,8 @@ describe("every way into 설정 while another computer is chosen", () => {
 		await run(`document.querySelector('#v-settings [data-k="relay-leave"]').click()`);
 		await waitFor(`!relayCur() && ${box()}.textContent.includes(${JSON.stringify(OWN_MODEL)})`);
 		expect(await text()).not.toContain("컴퓨터A");
-		await run(`window.beforeReload = true; location.reload()`);
-		await waitFor(`!window.beforeReload && typeof PR === "object" && PR.list.length === 2 && current === "settings" && ${box()}.textContent.includes(${JSON.stringify(OWN_MODEL)})`);
+		await view.reload();
+		await waitFor(`typeof PR === "object" && PR.list.length === 2 && current === "settings" && ${box()}.textContent.includes(${JSON.stringify(OWN_MODEL)})`);
 		expect(await ev<string>(`relayCur()`)).toBe("");
 	});
 });
