@@ -54,13 +54,13 @@ async function loadNotices() {
     // The hub keeps 300 (hub/notices.ts NOTICE_CAP) and lists open decisions, then unread, then newest: reading only 100 left a busy day's
     // reports out of 감시 소식 and the monitors' counts. The lists page what they draw, so the whole set is cheap to hold.
     const m = NT.mut;
-    const r = await api("/api/notices?limit=300");
+    const r = await api("/api/notices?limit=300"); if (ntOther) return;   // another computer's are on screen by now
     // A dismiss that landed while this list was on its way makes it stale (it would bring the alert back): read it again.
     if (NT.mut !== m) return loadNotices();
     NT.items = (Array.isArray(r.items) ? r.items : []).map(ntClean);
     NT.unread = r.unread | 0; NT.loaded = true; NT.failed = false; NT.at = Date.now();
     if (Array.isArray(r.gone)) NT.gone = new Set(r.gone);
-  } catch { NT.failed = !NT.loaded; } finally { ntLoads--; }
+  } catch { if (!ntOther) NT.failed = !NT.loaded; } finally { ntLoads--; }
   // A read already out may have left before the count moved: when its answer still disagrees with the state's count, read again.
   if (!ntLoads && ntWant != null) { const want = ntWant; ntWant = null; if (want !== NT.unread) loadNotices(); }
   ntPaint();

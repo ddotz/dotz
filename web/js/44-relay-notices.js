@@ -3,8 +3,8 @@
 // sheet and 홈 draw them with the code they always use. What the owner does to one goes to that computer (ntCall -> rvnCall) and shows at once; the list it
 // sends next replaces it.
 const RVN_READ_MS = 2000;
-// patch: id -> { v: what was done here, at: that computer's clock when it said so (0: not yet) }; reads: ids waiting to go out together.
-const RVN = { patch: new Map(), reads: new Set(), timer: 0, sig: "" };
+// patch: id -> { v: what was done here, at: that computer's clock when it said so (0: not yet) }; reads: per computer, the ids waiting to go out together.
+const RVN = { patch: new Map(), reads: new Map(), timer: 0, sig: "" };
 const rvnTarget = (pc, c) => (c === "main" ? pc : c === "alert" || c === "worklog" ? c : `${pc}@${c}`);
 // A question of the live line as a notice: its options are there, and one the list does not name yet shows all the same.
 function rvnCard(pc, c, n) {
@@ -44,15 +44,13 @@ async function rvnDo(pc, act, ids) {
 }
 // Reads go out together a moment later: a tap on ten rows is one request, and nothing waits for its end.
 function rvnRead(pc, ids) {
-  for (const id of ids) { RVN.reads.add(id); rvnPatch(id, { read: true }); }
+  if (!RVN.reads.has(pc)) RVN.reads.set(pc, new Set());
+  for (const id of ids) { RVN.reads.get(pc).add(id); rvnPatch(id, { read: true }); }
   clearTimeout(RVN.timer);
   RVN.timer = setTimeout(() => {
-    const all = [...RVN.reads];
+    const out = [...RVN.reads].flatMap(([to, set]) => { const all = [...set]; return Array.from({ length: Math.ceil(all.length / 40) }, (_, i) => [to, all.slice(i * 40, i * 40 + 40)]); });
     RVN.reads.clear();
-    for (let i = 0; i < all.length; i += 40) {
-      const part = all.slice(i, i + 40);
-      rvnDo(pc, { op: "read", ids: part }, part).catch(e => { for (const id of part) RVN.patch.delete(id); toast(e.message, true); rvnShow(pc); });
-    }
+    for (const [to, part] of out) rvnDo(to, { op: "read", ids: part }, part).catch(e => { for (const id of part) RVN.patch.delete(id); toast(e.message, true); rvnShow(to); });
   }, RVN_READ_MS);
 }
 const RVN_DONE = {
