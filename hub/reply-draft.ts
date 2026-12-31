@@ -562,7 +562,7 @@ export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, o
 
 // The owner's own text (직접 수정): the same checks without the style's length, with the channel's hard limit instead. A file mismatch is never
 // among them: for his own words it is a note on the card, not a refusal.
-const OWNER_MAX: Record<ReplyKind, number> = { mail: 6000, comment: 2000, chat: 3000 };
+export const OWNER_MAX: Record<ReplyKind, number> = { mail: 6000, comment: 2000, chat: 3000 };
 export const ownerLint = (draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anyCc?: boolean; anySubject?: boolean } = {}): string[] => lintReply(draft, item, { ...style, maxChars: OWNER_MAX[item.kind] }, opts);
 
 // Findings a rewrite by the model can fix; the rest (a recipient the model cannot know, the user's own address) come back as warnings, never as a retry.

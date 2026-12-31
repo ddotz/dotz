@@ -132,7 +132,7 @@ export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Prom
 
 	const appAcct = appAccountOf(app, via.source);
 	const self = [...new Set([...ownAddressesFor(via.source), ...(i.account ? [i.account] : []), ...(appAcct ? [appAcct] : []), ...logins])].filter(Boolean);
-	const item = { kind: "mail" as const, app, from: to.join(", "), ...(self.length ? { self } : {}), text: body, ...(w?.instruction ? { instruction: w.instruction } : {}), ...(w?.configured ? { configured: w.configured } : {}), ...(w?.postTitle ? { context: w.postTitle } : {}) };
+	const item = { kind: "mail" as const, app, from: to.join(", "), ...(self.length ? { self } : {}), text: "", ...(w?.instruction ? { instruction: w.instruction } : {}), ...(w?.configured ? { configured: w.configured } : {}), ...(w?.postTitle ? { context: w.postTitle } : {}) };
 	const draft = { to: to.join(", "), subject, body };
 
 	const id = newId();

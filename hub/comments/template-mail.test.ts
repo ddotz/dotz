@@ -158,4 +158,68 @@ describe("a template-made draft and a model-made draft", () => {
 		expect(directJudge.calls).toHaveLength(1);
 		expect(getDraft(direct.id)!.check!.judged).toEqual([`말투 조건과 달라 보여요: ${rule}`]);
 	});
+
+	test("engine.addDraft with linked mail skips style-judge when no request is given while preserving deterministic checks", async () => {
+		const rule = "신분이 애매하면 중립형으로 쓴다";
+		for (const file of [toneFile({ app: "mail", room: "b-a" }), toneFile({ app: "mail" })]) {
+			writeFileSync(file, `## 말투\n\n- ${rule}\n\n## 예시\n\n- 네 보내드렸어요\n\n## 금지\n\n- 무조건\n`);
+		}
+		const judgeViolation = j({ violations: [{ rule: 1, quote: "선생님 안녕하세요:)", why: "중립형 아님" }] });
+		const judge = fakeModel([judgeViolation]);
+		const t = world(undefined, "자료 드려요", { judge });
+		await t.engine.collect({ force: true });
+		const comment = t.engine.store.comments()[0]!;
+		const clean = await t.engine.addDraft(comment.id, "메일로 보내드려요", undefined, { app: "mail", to: "a@example.com", subject: "곡A 자료", body: "선생님 안녕하세요:)\n\n곡A 자료 보내드려요" });
+		if (!clean.ok) throw new Error(clean.reason);
+		expect(judge.calls).toEqual([]);
+		const mailRec = getDraft(clean.draft.mail!)!;
+		expect(mailRec.item.text).toBe("");
+		expect(mailRec.check).toEqual({ refuse: [], warn: [], judged: [] });
+
+		const banned = await t.engine.addDraft(comment.id, "메일로 보내드려요", undefined, { app: "mail", to: "a@example.com", subject: "곡A 자료", body: "선생님 안녕하세요:)\n\n무조건 곡A 자료 보내드려요" });
+		if (!banned.ok) throw new Error(banned.reason);
+		expect(judge.calls).toEqual([]);
+		expect(getDraft(banned.draft.mail!)!.check).toEqual({ refuse: [], warn: ["it uses the forbidden expression '무조건'"], judged: [] });
+	});
+
+	test("a riding mail past 1200 chars blocks comment autoSend, warns on the card, and still sends via asIs", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "tpl-len-"));
+		dirs.push(dir);
+		const longBody = "가".repeat(1243);
+		const source: SourceConfig = { key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: ["*"], autoDraft: true, autoMail: true, mailApp: "mail", autoSend: { on: true, match: ["."], max_per_day: 5 }, template: { reply: "{author}님, 메일로 보내드릴게요", mail: longBody } };
+		writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: source } }));
+		let posted = 0;
+		const adapter: CommentAdapter = {
+			kind: "youtube",
+			list: async () => ({ comments: [{ native: "c1", thread: "p1", author: "팬", text: ASKS, postTitle: "글A", at: NOW - 1000 }], cursor: "1" }),
+			reply: async () => (++posted, { ok: true, ref: "r1" }),
+			posts: async () => [],
+		};
+		let mailed = 0;
+		const link = realMailLink({ send: async () => (++mailed, { ok: true, message: "메일을 보냈어요" }), run: async () => ({ code: 1, stdout: "", stderr: "" }) });
+		const engine = createEngine({ dir, now: () => NOW, collector: "mac-a", adapters: { youtube: adapter }, style: () => ({ rules: [], corrections: [], forbidden: [], samples: [] }), mail: link });
+		const out = await engine.collect({ force: true });
+		expect(out.sent).toEqual([]);
+		expect(posted).toBe(0);
+		expect(mailed).toBe(0);
+		const d = engine.store.drafts().find(x => x.status === "pending")!;
+		expect(d.clean).toBe(false);
+		expect(d.notes).toContain("확인: 본문이 1243자예요 (최대 1200자)");
+		expect(link.issues!(d.mail!)).toContain("본문이 1243자예요 (최대 1200자)");
+		expect(link.lint!(d.mail!)).toEqual([]);
+
+		const held = engine.send(d.code, { by: "owner" });
+		expect(held).toMatchObject({ ok: false, code: "attach_mismatch" });
+		expect(posted).toBe(0);
+
+		const sent = engine.send(d.code, { by: "owner", asIs: true });
+		expect(sent.ok).toBe(true);
+		if (sent.ok) {
+			const rep = await sent.done;
+			expect(rep.state).toBe("sent");
+			expect(rep.mail?.state).toBe("sent");
+		}
+		expect(posted).toBe(1);
+		expect(mailed).toBe(1);
+	});
 });

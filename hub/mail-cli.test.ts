@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { learningSettled, type FlowDeps } from "../features/reply-drafts/lib/flow.ts";
 import { draftRules } from "../features/reply-drafts/lib/draft-rules.ts";
-import { HEADINGS, paths, profileBullets } from "../features/reply-drafts/lib/settings.ts";
+import { HEADINGS, paths, profileBullets, toneFile } from "../features/reply-drafts/lib/settings.ts";
 import { addDraft, getDraft, listDrafts, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { stagedFiles, stagedRoot } from "../features/reply-drafts/lib/staged.ts";
 import { recordMail } from "./mail.ts";
@@ -122,4 +122,51 @@ test("composeMail --from-library does not auto-attach tied files across multiple
 	} finally {
 		rmSync(works, { recursive: true, force: true });
 	}
+});
+
+test("composeMail allows 1201..6000 char body as a warning and hard-refuses >6000 chars as too_long", async () => {
+	const ok1243 = await compose({ body: "가".repeat(1243) });
+	expect(ok1243.ok).toBe(true);
+	if (ok1243.ok) {
+		expect(ok1243.rec.check?.refuse).toEqual([]);
+		expect(ok1243.rec.check?.warn).toContain("the body is 1243 characters; the limit is 1200");
+		expect(ok1243.notes).toContain("확인: 본문이 1243자예요 (최대 1200자)");
+	}
+	const ok6000 = await compose({ body: "가".repeat(6000) });
+	expect(ok6000.ok).toBe(true);
+	if (ok6000.ok) expect(ok6000.rec.check?.refuse).toEqual([]);
+	const over = await compose({ body: "가".repeat(6001) });
+	expect(over).toMatchObject({ ok: false, code: 1, error: expect.stringContaining("the body is 6001 characters; the limit is 6000") });
+});
+
+test("composeMail without request keeps item.text empty and skips style-judge for standing/corrections rules while preserving deterministic bans and contentBans", async () => {
+	const tf = toneFile({ app: "mail" });
+	mkdirSync(join(dir, "custom", "reply-drafts", "tone"), { recursive: true });
+	writeFileSync(tf, "## 말투\n\n- 업체·기관 담당자에게는 격식체로 쓴다\n\n## 고친 점\n\n- 2030-03-01: 신분이 애매하면 중립형으로 쓴다\n\n## 금지\n\n- 무조건\n");
+	const judgeCalls: { system: string; user: string }[] = [];
+	const judge = async (system: string, user: string) => {
+		judgeCalls.push({ system, user });
+		return JSON.stringify({ violations: [{ rule: 1, about: "content", quote: "어디에 쓰실", why: "용도" }] });
+	};
+	const clean = await composeMail({ app: "mail", to: ["kim@example.com"], subject: "업무 안내", body: "안녕하세요. 업체A 담당자님께 업무 안내드립니다.", notify: false }, { judge });
+	expect(clean.ok).toBe(true);
+	if (clean.ok) {
+		expect(clean.rec.item.text).toBe("");
+		expect(clean.rec.check).toEqual({ refuse: [], warn: [], judged: [] });
+	}
+	expect(judgeCalls).toHaveLength(0);
+
+	const banned = await composeMail({ app: "mail", to: ["kim@example.com"], subject: "업무 안내", body: "무조건 내일까지 보내드립니다.", notify: false }, { judge });
+	expect(banned.ok).toBe(true);
+	if (banned.ok) expect(banned.rec.check).toEqual({ refuse: [], warn: ["it uses the forbidden expression '무조건'"], judged: [] });
+	expect(judgeCalls).toHaveLength(0);
+
+	writeFileSync(tf, "## 말투\n\n- 업체·기관 담당자에게는 격식체로 쓴다\n\n## 금지\n\n- 내용: 용도를 묻지 않기\n");
+	const contentHit = await composeMail({ app: "mail", to: ["kim@example.com"], subject: "업무 안내", body: "어디에 쓰실 예정인지 알려주세요.", notify: false }, { judge });
+	expect(contentHit.ok).toBe(true);
+	expect(judgeCalls).toHaveLength(1);
+	expect(judgeCalls[0]!.user).toContain("용도를 묻지 않기");
+	expect(judgeCalls[0]!.user).not.toContain("업체·기관 담당자");
+	expect(judgeCalls[0]!.user).toContain("<<<MESSAGE\n\nMESSAGE>>>");
+	if (contentHit.ok) expect(contentHit.rec.check?.judged).toEqual(["쓰지 않기로 한 내용이 들어 있어요: 용도를 묻지 않기"]);
 });

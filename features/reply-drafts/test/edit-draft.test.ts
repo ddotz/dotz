@@ -2,12 +2,14 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { draftAttachIssues, draftLintFailures, editDraft, reviseDraft, saveDraftBundle } from "../lib/flow.ts";
+import { askText, draftAttachIssues, draftLintFailures, editDraft, reviseDraft, saveDraftBundle, sendDraft } from "../lib/flow.ts";
+import { checkText } from "../lib/check-draft.ts";
+import { DRAFT_AS_IS } from "../../../hub/draft-approval.ts";
 import { addStagedBytes, stagedFiles } from "../lib/staged.ts";
 import { paths, toneFile } from "../lib/settings.ts";
 import * as store from "../lib/store.ts";
 import { addDraft, getDraft, type DraftRec } from "../lib/store.ts";
-import { fakeModel, goodReply, j, setupEnv } from "./helpers.ts";
+import { fakeModel, goodReply, j, pick, setupEnv } from "./helpers.ts";
 
 const env = setupEnv();
 afterAll(env.cleanup);
@@ -243,4 +245,51 @@ test("askText wires recipientCheck for native mail drafts while skipping ownerRe
 		item: { kind: "mail", from: "Reader <reader@gmail.com>", text: "reader@gmail.com 으로 부탁드려요", subject: "문의" },
 	});
 	expect(askText(ownerRec, [])).not.toContain("원문에 적힌 주소");
+});
+
+test("revise past default limit (1243 chars) warns on card and sends via 이대로 보내기, while >6000 chars hard-refuses as too_long", async () => {
+	const initial = "가".repeat(988);
+	const body1243 = "가".repeat(1243);
+	const body6001 = "가".repeat(6001);
+	addDraft(rec({ id: "RLEN1", body: initial }));
+	const m1 = fakeModel([j({ ...goodReply, body: body1243 }), j({ ...goodReply, body: body1243 })]);
+	const r1 = await reviseDraft("RLEN1", "4번 항목 추가해줘", { call: m1.call });
+	expect(r1.ok).toBe(true);
+	const d1 = getDraft(r1.id!)!;
+	expect(d1.check).toEqual({ refuse: [], warn: ["the body is 1243 characters; the limit is 1200"], judged: [] });
+	expect(draftAttachIssues(d1)).toEqual(["본문이 1243자예요 (최대 1200자)"]);
+	const card1 = askText(d1, []);
+	expect(card1).toContain("본문이 1243자예요 (최대 1200자)");
+	expect(card1).toContain(DRAFT_AS_IS);
+
+	let sends = 0;
+	pick(env, d1.id, 1);
+	const held = await sendDraft(d1.id, { send: async () => (++sends, { ok: true, message: "보냈어요" }) });
+	expect(held).toMatchObject({ ok: false, code: "attach_mismatch" });
+	expect(sends).toBe(0);
+
+	pick(env, d1.id, 4);
+	const sent = await sendDraft(d1.id, { send: async () => (++sends, { ok: true, message: "보냈어요" }) });
+	expect(sent.ok).toBe(true);
+	expect(sends).toBe(1);
+
+	addDraft(rec({ id: "RLEN2", body: initial }));
+	const m2 = fakeModel([j({ ...goodReply, body: body6001 }), j({ ...goodReply, body: body6001 })]);
+	const r2 = await reviseDraft("RLEN2", "아주 길게 써줘", { call: m2.call });
+	expect(r2.ok).toBe(true);
+	const d2 = getDraft(r2.id!)!;
+	expect(d2.check).toEqual({ refuse: ["the body is 6001 characters; the limit is 6000"], warn: [], judged: [] });
+	pick(env, d2.id, 4);
+	const refused = await sendDraft(d2.id, { send: async () => (++sends, { ok: true, message: "보냈어요" }) });
+	expect(refused).toMatchObject({ ok: false, code: "too_long" });
+	expect(sends).toBe(1);
+
+	const commentWarn = checkText(rec({ kind: "comment", body: "가".repeat(350), item: { kind: "comment", from: "viewer", text: "문의" } }), []);
+	expect(commentWarn).toEqual({ refuse: [], warn: ["the body is 350 characters; the limit is 300"], judged: [] });
+	const commentRefuse = checkText(rec({ kind: "comment", body: "가".repeat(2001), item: { kind: "comment", from: "viewer", text: "문의" } }), []);
+	expect(commentRefuse).toEqual({ refuse: ["the body is 2001 characters; the limit is 2000"], warn: [], judged: [] });
+	const chatWarn = checkText(rec({ kind: "chat", body: "가".repeat(350), item: { kind: "chat", from: "peer", text: "문의" } }), []);
+	expect(chatWarn).toEqual({ refuse: [], warn: ["the body is 350 characters; the limit is 300"], judged: [] });
+	const chatRefuse = checkText(rec({ kind: "chat", body: "가".repeat(3001), item: { kind: "chat", from: "peer", text: "문의" } }), []);
+	expect(chatRefuse).toEqual({ refuse: ["the body is 3001 characters; the limit is 3000"], warn: [], judged: [] });
 });
