@@ -16,7 +16,7 @@ const waitsOnOwner = r => r.kind === "waiting" && (r.reason === "ask" || r.reaso
 // A conversation waiting on work it handed off is progressing: blue on every row that shows it, like this line. One whose turn or whose
 // only worker is still queued has not started, so it is gray and counts as running nowhere; a session held by the limits is the same (S.lanes waiting).
 // A session is keyed by its primary target in /api/state runs (hub/convsessions.ts primaryTarget): the quick chat's is web:quick.
-const runOf = t => (S && S.runs && S.runs[t === MAIN ? "main" : isQuickT(t) ? "web:quick" : t]) || null;
+const runOf = t => isRelayT(t) ? relayRun(t) : (S && S.runs && S.runs[t === MAIN ? "main" : isQuickT(t) ? "web:quick" : t]) || null;
 const runQueued = r => !!r && r.kind === "waiting" && (!!r.queued || r.reason === "capacity");
 const laneQueued = t => ((S && S.lanes) || []).some(l => l.waiting && `lane:${l.name}` === t);
 const runBusy = t => { const r = runOf(t); return !!r && r.kind === "waiting" && !waitsOnOwner(r) && !runQueued(r); };
@@ -40,7 +40,8 @@ function runStatus(t, status, ask) {
 const targetState = t => { const i = targetInfo(t); return i.alive ? runStatus(t, i.status, i.ask) : [TX("common.status.ended"), ""]; };
 const RUN_MEMO = { sig: "" };
 const runStateOf = () => {
-  if (isFixedT(target) || isSettingsT(target) || isRelayT(target)) return null;
+  if (isRelayT(target)) return runOf(target);
+  if (isFixedT(target) || isSettingsT(target)) return null;
   const runs = (S && S.runs) || {};
   if (isQuickT(target)) return runOf(target);
   // A mail conversation's run state is the background worker its request was deferred to (hub/routes.ts stateRuns): this
@@ -79,7 +80,7 @@ function runText(r) {
 // that computer's to act on, so its line offers no button here.
 function runAction(r, t = target) {
   if (r.kind === "waiting" && r.reason === "ask") return { label: TX("misc.run.go_ask"), run: () => runAskGo() };
-  if (isFixedT(t)) return null;
+  if (isFixedT(t) || isRelayT(t)) return null;
   const peer = isMailT(t) && typeof pqPc === "function" && !!pqPc(t);
   if (r.work && !peer) {
     // 중단 is the send button itself while work runs (14-slash-commands.js renderWorking: send turns into stop), not a second button here.

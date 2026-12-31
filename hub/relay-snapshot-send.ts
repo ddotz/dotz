@@ -5,10 +5,13 @@ import { selfChatReady } from "./jandi-selfchat.ts";
 import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
-import { encodeList, type Watch } from "./relay-list.ts";
+import { encodeHistory, type History } from "./relay-history.ts";
+import { encodeList, type FullList, type Watch, withList } from "./relay-list.ts";
+import type { Act } from "./relay-live.ts";
+import { type ActStore, createLiveSender, type LiveNow } from "./relay-live-send.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
 import { encodeSettings, type SettingsAsk, type SettingsSet, type SettingsValues } from "./relay-settings.ts";
-import { chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
+import { chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeProjects, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
 // its status room (`status_room_id`, a private topic only the owner is in, out of the chat the owner reads; without one, the self chat as before) when it changed (at most every 30 minutes, and once in 6 hours even when it did not), so the computer that reads the room can show it.
@@ -19,7 +22,9 @@ export const HEARTBEAT_MS = 6 * 60 * 60_000;
 export const TICK_MS = 2 * 60_000;
 /** While a reader has a screen of this computer open (it said so within WATCH_MS), a change goes out this soon after the last post. */
 export const LIVE_GAP_MS = 60_000;
-export const LIVE_TICK_MS = 30_000;
+/** While one looks that knows the live line (hub/relay-live.ts), it counts as looking this long, and the ticks come this often. */
+export const LOOK_MS = 15 * 60_000;
+export const LIVE_TICK_MS = 10_000;
 export const FIRST_TICK_MS = 30_000;
 /** A project's detail is answered at most once a minute per project, unless the request is a write. */
 export const DETAIL_GAP_MS = 60_000;
@@ -93,6 +98,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 		manage: true,
 		settings: true,
 		list: true,
+		live: true,
 	};
 }
 
@@ -113,6 +119,7 @@ export function buildDetail(src: DetailSources, now: number): ProjectDetail {
 		blocked: lines(src.info?.blocked),
 		sessions: [...src.lanes].sort((a, b) => Number(live(b)) - Number(live(a))).map(l => ({
 			name: String(l.name ?? ""),
+			...(text(l.name) ? { chat: chatTag(`lane:${l.name}`) } : {}),
 			...(text(l.title) ? { title: plain(l.title) } : {}),
 			status: String(l.status ?? ""),
 			live: live(l),
@@ -165,6 +172,12 @@ export type SnapshotSenderDeps = {
 	settings?: () => Promise<SettingsValues>;
 	/** Makes one change of them through the settings screen's own check; throws its message (with `tokens` when it only needs the owner's yes) when refused. */
 	change?: (ask: SettingsSet) => Promise<void>;
+	/** What runs and what is asked here, and one tap of the owner done (hub/relay-live-source.ts). */
+	live?: () => LiveNow | Promise<LiveNow>;
+	act?: (act: Act) => Promise<void>;
+	acts?: ActStore;
+	/** What was said in the conversation with tag `tag`, or undefined for a tag of none. */
+	history?: (tag: string) => Promise<History | undefined>;
 	/** Posts `text` into JANDI room `room` (the status room, or the self chat when none is set). */
 	post: (text: string, room: number) => Promise<void>;
 	now: () => number;
@@ -186,6 +199,9 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	let listDue = false;
 	let asked = false;
 	let listSent = { at: 0, sig: "" };
+	let listHeld: FullList | undefined;   // the full list the reader was last sent
+	const told = new Map<string, number>();   // per conversation tag: when its history last went out
+	const taps = createLiveSender({ live: deps.live, act: deps.act, acts: deps.acts, now: deps.now, log });
 	const live = () => deps.now() < liveUntil;
 	const sharing = () => {
 		const c = deps.config();
@@ -296,10 +312,72 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	/** A reader has a screen of this computer open: what changed goes out now, and every project when it lacks some. Never throws. */
 	async function watch(w: Watch): Promise<void> {
 		if (!sharing()) return;
-		liveUntil = deps.now() + WATCH_MS;
+		if (w.live) taps.looks();
+		liveUntil = deps.now() + (w.live ? LOOK_MS : WATCH_MS);
 		listDue ||= w.list;
+		listChanged ||= !w.live;   // the live line says itself when it is due
+		await tick();
+	}
+
+	/** The owner's tap on the reader's screen (hub/relay-live.ts): done once, and how it ended goes out at once with what changed. Never throws. */
+	async function act(id: string, a: Act | undefined): Promise<void> {
+		if (!sharing() || !(await taps.take(id, a))) return;
+		taps.looks();
+		liveUntil = Math.max(liveUntil, deps.now() + WATCH_MS);
 		listChanged = true;
 		await tick();
+	}
+	/** What was said in one conversation, for a reader who opened it: at most once a minute each. Never throws. */
+	async function history(tag: string): Promise<void> {
+		try {
+			const c = sharing(), now = deps.now();
+			if (!c || now - (told.get(tag) ?? -Infinity) < DETAIL_GAP_MS) return;
+			const h = await deps.history?.(tag);
+			if (!h) return log("jandi: a conversation was asked for a tag of none here");
+			told.set(tag, now);
+			taps.allowance.take(true);
+			await deps.post(encodeHistory(c.reply_prefix, tag, h), c.status_room_id ?? c.room_id);
+		} catch (e) {
+			log(`jandi: conversation not sent (${(e as Error)?.message || "error"})`);
+		}
+	}
+
+	/** What the reader holds after the status line of `snap` and the last full list, or undefined when it lacks projects this computer cannot name. */
+	function held(c: SelfChatConfig, snap: Snapshot): Snapshot | undefined {
+		const line = encodeSnapshot(c.reply_prefix, snap), s = line && decodeSnapshot(line.slice(c.reply_prefix.length));
+		return s && ((!s.more && !s.cut) || listHeld || !deps.projects) ? withList(s, listHeld) : undefined;
+	}
+	async function sendList(c: SelfChatConfig, all: Snapshot["projects"]): Promise<void> {
+		const at = deps.now(), room = c.status_room_id ?? c.room_id;
+		for (const line of encodeList(c.reply_prefix, at, all)) {
+			taps.allowance.take(true);
+			await deps.post(line, room);
+		}
+		listHeld = { at, projects: all };
+		listDue = false;
+	}
+	/** While a reader that knows the live line looks: that one line when it is due, a new status line (and the full list, when it holds less) only when the reader
+	 *  has none, it is 6 hours old, or too much changed for one line. */
+	async function liveTick(c: SelfChatConfig, snap: Snapshot, forced: boolean): Promise<void> {
+		const room = c.status_room_id ?? c.room_id, last = deps.store.load(), all = deps.projects ? normalizeProjects(await deps.projects()) : snap.projects;
+		const here: Snapshot = { ...snap, projects: all, more: undefined };
+		if (listDue && last) await sendList(c, all);
+		const old = !last || deps.now() - last.sentAt >= HEARTBEAT_MS;
+		let base = old ? undefined : held(c, last.snap);
+		let line = base ? await taps.next(c.reply_prefix, base, here, forced) : "full";
+		if (line === "full") {
+			const body = encodeSnapshot(c.reply_prefix, snap);
+			if (!body || !taps.allowance.take(forced || !last)) return;
+			await deps.post(body, room);
+			deps.store.save({ sentAt: deps.now(), snap });
+			const s = decodeSnapshot(body.slice(c.reply_prefix.length));
+			if (s?.more || s?.cut) await sendList(c, all);
+			base = held(c, snap)!;
+			line = await taps.next(c.reply_prefix, base, here, true);
+		}
+		if (!line || line === "full") return;
+		await deps.post(line.text, room);
+		line.sent();
 	}
 	/** Every project over more lines, when the status line `body` leaves some or their notes out: once for a reader that lacks them, then when one changed (at once when the reader asked for the change). */
 	async function postList(c: SelfChatConfig, body: string): Promise<void> {
@@ -350,6 +428,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			// The cleaned, cut-to-limits form is what is compared and kept: a change past a list's limit is not a change the reader sees.
 			const snap = raw && normalizeSnapshot(raw);
 			if (!snap) return;
+			if (live() && taps.reader()) return await liveTick(c, snap, forced);
 			const now = deps.now();
 			const last = deps.store.load();
 			const since = last ? now - last.sentAt : Infinity;
@@ -375,7 +454,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		first = every = undefined;
 	}
 
-	/** The first tick comes after 30 seconds, then one every 2 minutes, every 30 seconds while a reader has a screen of this computer open. */
+	/** The first tick comes after 30 seconds, then one every 2 minutes, every 10 seconds while a reader has a screen of this computer open. */
 	function start(): void {
 		stop();
 		let n = 0;
@@ -387,5 +466,8 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		first.unref?.();
 	}
 
-	return { tick, answer, answerSettings, watch, start, stop };
+	/** The owner wrote to this computer: his turn's start and end may be told however many lines went out before. */
+	const heard = (): void => taps.allowance.add(2);
+
+	return { tick, answer, answerSettings, watch, act, history, heard, start, stop };
 }

@@ -207,7 +207,6 @@
   "misc.intro.prev": "이전",
   "misc.intro.start": "시작하기",
   "misc.intro.next": "다음",
-  "misc.rl.note": "{line}. 파일 첨부와 진행 표시는 쓸 수 없어요.",
   "misc.rl.ph": "{name}에게 보내요",
   "misc.rl.sending": "보내는 중…",
   "misc.rl.failed": "보내지 못했어요: {why}",

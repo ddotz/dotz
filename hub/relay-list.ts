@@ -10,8 +10,9 @@ export const LIST_MARK = "#dotz-list.v1";
 const MAX_PARTS = 12;
 export type ListPart = { v: 1; at: number; part: number; of: number; projects: SnapProject[] };
 
-export type Watch = { list: boolean };
-export const watchText = (w: Watch): string => `${LIST_MARK} ${JSON.stringify({ op: "watch", list: w.list })}`;
+/** `live`: the reader knows the live line (hub/relay-live.ts). */
+export type Watch = { list: boolean; live?: true };
+export const watchText = (w: Watch): string => `${LIST_MARK} ${JSON.stringify({ op: "watch", ...w })}`;
 export const isListText = (text: string): boolean => splitChatTag(text).text.trimStart().startsWith(LIST_MARK);
 const jsonBehind = (text: string): Record<string, unknown> | undefined => {
 	const t = text.trim();
@@ -25,7 +26,7 @@ const jsonBehind = (text: string): Record<string, unknown> | undefined => {
 /** The owner's line says a screen of this computer is open, or undefined when it says something else. */
 export function parseWatch(text: string): Watch | undefined {
 	const o = jsonBehind(text);
-	return o?.op === "watch" ? { list: o.list === true } : undefined;
+	return o?.op === "watch" ? { list: o.list === true, ...(o.live === true ? { live: true as const } : {}) } : undefined;
 }
 
 /** The lines that carry `raw`, each under MAX_SNAPSHOT_CHARS, in order. */

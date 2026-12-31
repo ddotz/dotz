@@ -240,7 +240,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 		const workers = live ? runningOmoWork(lane.sessionFile) : [];
 		lanesOut[source] = runState({
 			status: lane.status,
-			since: turnStart(source, lane.startedAt),
+			since: turnStart(source, lane.workingSince ? new Date(lane.workingSince).toISOString() : lane.startedAt),
 			intent: runIntent(items),
 			ask: lane.pendingAsk ? { text: lane.pendingAsk.text, at: lane.pendingAsk.at } : undefined,
 			work: workers,
@@ -793,7 +793,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 	};
 	// A body that is not JSON is refused here, whichever route read it (hub/routes-util.ts body).
 	const route = (req: Request, srv?: Server<unknown>): Promise<Response> => handle(req, srv).catch(error => { if (error instanceof BodyError) return json({ error: error.message }, 400); throw error; });
-	const peers = createPeerMonitor({ launch: fleetLaunch, name: () => resolveName(cfg.web?.machine_name, machineHost()), bot: () => NAME, local: route, localHeaders: { "x-dotz-token": HUB_TOKEN }, orchestrator: () => ({ status: orch.status, pauseKind: orch.pauseKind }), runs: () => Object.fromEntries(Object.entries(stateRuns()).filter(([k]) => k.startsWith("mail:"))) });
+	const peers = createPeerMonitor({ launch: fleetLaunch, name: () => resolveName(cfg.web?.machine_name, machineHost()), bot: () => NAME, local: route, localHeaders: { "x-dotz-token": HUB_TOKEN }, orchestrator: () => ({ status: orch.status, pauseKind: orch.pauseKind }), runs: () => stateRuns() });
 	activatePeerMonitor(peers);
 	return route;
 }

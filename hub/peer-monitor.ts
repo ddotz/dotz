@@ -16,6 +16,7 @@ import { knownComputers } from "./peers.ts";
 import { json } from "./routes-util.ts";
 import { ownerForward } from "./entry-check.ts";
 import type { FleetLaunch } from "./fleet-launch.ts";
+import type { RunState } from "./runstate.ts";
 
 export type Computer = { name: string; url: string; self: boolean };
 // `orchestrator`: that gateway's bot status ("rate-limited" = paused; pauseKind "owner" = login/billing), for the composer's status line.
@@ -33,7 +34,7 @@ export type MonitorDeps = {
 	local: (req: Request) => Promise<Response>;               // this gateway's own handler chain (the same one the web app talks to)
 	localHeaders?: Record<string, string>;                    // what makes a local request pass the owner check
 	orchestrator?: () => OrchestratorPause;                   // this gateway's orchestrator status, read when the snapshot is built
-	runs?: () => Record<string, unknown>;                     // the run state of this gateway's mail conversations, read when the snapshot is built
+	runs?: () => Record<string, RunState>;                    // the run state of this gateway's conversations; the snapshot carries its mail conversations'
 	computers?: () => Promise<Computer[]>;
 	fetch?: Fetcher;
 	now?: () => number;
@@ -60,6 +61,9 @@ export type PeerMonitor = {
 	invalidatePeer: (url: string) => void;
 	idle: () => Promise<void>;
 	route: (req: Request, url: URL) => Promise<Response | undefined>;
+	/** The owner's own act from his other computer, run through this gateway's handlers. */
+	ask: (method: string, path: string, data?: unknown) => Promise<Response>;
+	runs: () => Record<string, RunState>;
 };
 
 export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
@@ -91,7 +95,7 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 
 	const PARTS = ["/api/monitors", "/api/notices?limit=100", "/api/integrations", "/api/conversations?all=1"];
 	const build = (name: string, [m, n, i, c]: any[], bot?: string, reply?: { items: unknown[] }): Snapshot => {
-		const part = { name, ...(bot ? { bot } : {}), monitors: m?.items ?? [], notices: n?.items ?? [], integrations: i?.items ?? [], available: i?.available ?? [], conversations: (c?.items ?? []).filter(isConv), ...(deps.orchestrator ? { orchestrator: deps.orchestrator() } : {}), ...(deps.runs ? { runs: deps.runs() } : {}), ...(reply ? { reply } : {}) };
+		const part = { name, ...(bot ? { bot } : {}), monitors: m?.items ?? [], notices: n?.items ?? [], integrations: i?.items ?? [], available: i?.available ?? [], conversations: (c?.items ?? []).filter(isConv), ...(deps.orchestrator ? { orchestrator: deps.orchestrator() } : {}), ...(deps.runs ? { runs: Object.fromEntries(Object.entries(deps.runs()).filter(([k]) => k.startsWith("mail:"))) } : {}), ...(reply ? { reply } : {}) };
 		return { ...part, rev: createHash("sha1").update(JSON.stringify(part)).digest("hex").slice(0, 12) };
 	};
 	// The one reply queue (hub/reply-wire.ts GET /api/reply/queue) is optional: a handler without it (or one that fails) leaves `reply` out instead of failing the snapshot.
@@ -236,10 +240,15 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 		while (inflight.size || acks.size) await Promise.all([...inflight.values(), ...acks]);
 	}
 
-	return { snapshot, peerMonitoring, invalidatePeer, idle, route };
+	return { snapshot, peerMonitoring, invalidatePeer, idle, route, ask: (method, path, data) => ask(method, path, data), runs: () => deps.runs?.() ?? {} };
 }
 
 // The running gateway's monitor (set by routes.ts); hub/peer-stream.ts calls invalidatePeer when it forwards a peer's counts.
 let active: PeerMonitor | undefined;
 export const activatePeerMonitor = (m: PeerMonitor): void => { active = m; };
 export const invalidatePeer = (url: string): void => active?.invalidatePeer(url);
+/** This gateway's own handlers for the owner's act that came another way than HTTP (hub/relay-live-source.ts). */
+export function localPeer(): Pick<PeerMonitor, "ask" | "runs"> {
+	if (!active) throw new Error("the gateway has not started");
+	return active;
+}

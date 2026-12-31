@@ -105,7 +105,7 @@ function decisionGroup(t) {
   return { key: m ? `${t}|${hashOf(parseTone(noHandoff(String(m.text ?? ""))).text.trim())}` : `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone, question: mine.length === 1 ? ntPlain(mine[0].title) : "", blocks: mine.map(n => ({ title: ntPlain(n.title), ...(n.decision.evidence ? { evidence: n.decision.evidence } : {}), options: n.decision.options, nd: n })) };
 }
 function decisionOf(t) {
-  if (isRelayT(t)) return null;   // another computer's text never becomes a card to answer here
+  if (isRelayT(t)) return typeof rvlDecision === "function" ? rvlDecision(t) : null;   // only a card that computer says is open, never one read out of its text
   const one = decisionOne(t), grp = decisionGroup(t);
   if (!grp || !one) return grp || one;
   return grp.lone || msOf(one.at) > msOf(grp.at) ? one : grp;
@@ -649,10 +649,11 @@ function dcInline(e, body, pc) {
 const SEND_LABELS = /^보내기\|고치기\|보내지 않기/;
 // The draft a send approval block asks about (its question's trailing "(<ref>)"), or "" for any other block.
 const dcSendRef = b => ((SEND_LABELS.test(b.options.map(o => o.label).join("|")) && /\(([A-Za-z0-9][A-Za-z0-9_.:-]{1,63})\)\s*$/.exec(b.title || "")) || [])[1] || "";
+const dcRelayed = (i, live) => isRelayT(i.t) && live.blocks.some(b => i.blocks.some(x => x.title === b.title));   // the room gives its message another time than that computer did
 function inlineDc(i, live) {
   const sig = hashOf(i.body), at = i.e.ts, s = ts(i.t);
-  if (live && live.t === i.t && (live.sig === sig || live.at === at)) return live;
-  if (dcGone(i.t)) return null;
+  if (live && live.t === i.t && (live.sig === sig || live.at === at || dcRelayed(i, live))) return live;
+  if (dcGone(i.t) || isRelayT(i.t)) return null;
   if (s.msgs.some(e => ownerSaid(e) && msOf(e.ts) > msOf(at)) || dcSettledAt(i.t, at)) return null;
   // Only the newest question waits, and a send approval outside a session goes by its draft (the docked card or the notice), never by a bare answer.
   if (s.msgs.some(e => msOf(e.ts) > msOf(at) && (e.kind === "out" || e.kind === "lane_report") && !e.update_key && parseChoices(parseTone(noHandoff(String(e.text ?? ""))).text).blocks.some(b => b.options.length > 1))) return null;
@@ -666,7 +667,7 @@ function closedPicks(i) {
 }
 function paintInline(box, live) {
   const i = DCI.get(box), dc = inlineDc(i, live), picks = dc ? DC.picks[dc.key] || [] : closedPicks(i), st = dc ? DC.st[dc.key] || "" : "closed";
-  const docked = !!dc && dc === live && dc.at === i.e.ts && (!dcFolded(dc.t) || !!DC.edit[dc.key]), edit = dc && !docked ? DC.edit[dc.key] : null, sig = [dc ? dc.key : "", st, picks.map(p => (p ? p.n : 0)).join(), edit ? edit.opt.n : "", docked].join("|");
+  const docked = !!dc && dc === live && (dc.at === i.e.ts || isRelayT(dc.t)) && (!dcFolded(dc.t) || !!DC.edit[dc.key]), edit = dc && !docked ? DC.edit[dc.key] : null, sig = [dc ? dc.key : "", st, picks.map(p => (p ? p.n : 0)).join(), edit ? edit.opt.n : "", docked].join("|");
   if (box.dataset.sig === sig) return;
   // Answered: the owner's message is drawn as the record of it (dc-rec), options live only in the card.
   const hide = !dc && picks.some(Boolean), kids = [];
@@ -676,7 +677,7 @@ function paintInline(box, live) {
     if (docked) kids.push(...i.blocks.flatMap(b => [mdNode(draftQ(b.title), "md dc-q"), dcEvNode(b)].filter(Boolean)));
     else if (dc && i.blocks.length > 1) kids.push(...multiNodes(dc, picks, st));
     else for (const [bi, b] of i.blocks.entries()) kids.push(...[b.title ? mdNode(draftQ(b.title), "md dc-q") : null, dcEvNode(b), ...b.options.map(o => choiceRow(dc || { key: "" }, bi, o, picks, st))].filter(Boolean));
-    if (!dc && !picks.some(Boolean)) kids.push(el("div", { class: "dc-ds", text: TX("decision.past") }));
+    if (!dc && !picks.some(Boolean) && !(isRelayT(i.t) && !relayRun(i.t))) kids.push(el("div", { class: "dc-ds", text: TX("decision.past") }));
     // No docked card to type in (a session's mid-turn question): what to change is asked here. Its text outlives a repaint (DC.note).
     if (edit) {
       const go = () => (note.value.trim() || !dc.draft) && pickOption(dc, edit.bi, edit.opt, note.value.trim(), true);

@@ -43,5 +43,7 @@
   "relay.new_sent": "Asked {pc} to make '{name}'. It shows here once made",
   "relay.hide_sent": "Asked {pc} to hide {name}",
   "relay.del_there": "Deleted on {pc}, which decides what goes with it",
-  "relay.del_sent": "Asked {pc} to delete {name}"
+  "relay.del_sent": "Asked {pc} to delete {name}",
+  "relay.answer_there": "Sends, payments and logins are answered on {pc} itself",
+  "relay.tap_silent": "{pc} did not answer, so it is not known yet whether it was done"
 }

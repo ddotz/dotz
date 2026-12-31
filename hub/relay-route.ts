@@ -3,6 +3,7 @@ import { FileError, ownerFiles, type Upload } from "./files.ts";
 import { msg } from "./i18n.ts";
 import { adapters, get, RelayError, type RelayRow } from "./messenger.ts";
 import { isRelayAsk, toProjectAsk } from "./relay-project.ts";
+import { toAct } from "./relay-live.ts";
 import { toSettingsAsk } from "./relay-settings.ts";
 import { json as baseJson } from "./routes-util.ts";
 
@@ -16,12 +17,15 @@ import { json as baseJson } from "./routes-util.ts";
 //                                            -> { sent }   (asks that computer over the room; on the computer's own key, { op: "create", title, purpose? } makes a new project there)
 //   GET  /api/relay/<adapter>/<key>/settings -> { settings, received_at?, asked_at?, waiting?, supported, known } (that computer's settings, hub/relay-settings.ts)
 //   POST /api/relay/<adapter>/<key>/settings { op: "get" } | { op: "set", key: "model" | "media" | "notify" | "update", value } -> { sent, id? }   (a set: the owner only)
+//   POST /api/relay/<adapter>/<key>/act { action: "answer", … } | { action: "stop", … } -> { sent, id } (hub/relay-live.ts; the owner only)
+//   POST /api/relay/<adapter>/<key>/history -> { sent }   (the key names one conversation, hub/relay-history.ts)
+//   POST /api/relay/<adapter>/<key>/read { id } -> { ok }   (kept here, hub/relay-reads.ts)
 // and the old chat page's address, which now only leads to the app's chat view. hub/routes.ts calls this after the owner / device gate and only for a
 // request that is not a peer's; these paths are not in the peer path lists of hub/peer-auth.ts.
 
 const MAX_TEXT = 4000;
 const MAX_BODY = 64 * 1024;
-const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status|project|settings)$/;
+const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status|project|settings|act|history|read)$/;
 const OLD_PAGE_RE = /^\/jandi-peer\/([^/]+)\/?$/;
 
 const noStore = (v: unknown, status = 200) => baseJson(v, status, { "Cache-Control": "no-store" });
@@ -65,11 +69,26 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 	if (!relay || !key) return noStore({ error: "not found" }, 404);
 	const isSend = m[3] === "send";
 	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask)) || (m[3] === "settings" && (!relay.settings || !relay.askSettings))) return noStore({ error: "not found" }, 404);
+	const isTap = m[3] === "act" || m[3] === "history" || m[3] === "read";
+	if (isTap && !relay[m[3] as "act" | "history" | "read"]) return noStore({ error: "not found" }, 404);
 	const isWatch = m[3] === "status" && req.method === "POST" && !!relay.watch;
 	const isAsk = (m[3] === "project" || m[3] === "settings") && req.method === "POST";
-	if (req.method !== (isSend || isAsk || isWatch ? "POST" : "GET")) return noStore({ error: "method not allowed" }, 405);
+	if (req.method !== (isSend || isAsk || isWatch || isTap ? "POST" : "GET")) return noStore({ error: "method not allowed" }, 405);
 	try {
 		if (isWatch) return noStore(await relay.watch!(key));
+		if (m[3] === "history") return noStore(await relay.history!(key));
+		if (m[3] === "read") {
+			if (agentCall(req, "none")) return noStore({ error: "only the owner reads his chat" }, 403);
+			const id = (await askBody(req) as { id?: unknown } | undefined)?.id;
+			if (typeof id !== "number" || !Number.isFinite(id)) return noStore({ error: "id must be a number" }, 400);
+			relay.read!(key, id);
+			return noStore({ ok: true });
+		}
+		if (m[3] === "act") {
+			if (agentCall(req, "none")) return noStore({ error: "only the owner answers or stops another computer's work" }, 403);
+			const act = toAct(await askBody(req));
+			return act ? noStore(await relay.act!(key, act)) : noStore({ error: msg().relay.act_refused }, 400);
+		}
 		if (m[3] === "status") return noStore(await relay.status!(key));
 		if (m[3] === "project" && !isAsk) return noStore(await relay.project!(key));
 		if (m[3] === "settings" && !isAsk) return noStore(await relay.settings!(key));

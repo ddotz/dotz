@@ -53,14 +53,14 @@ const attnLabel = k => ({ ask: TX("common.needs_reply"), limit: TX("common.statu
 const chatUnreadCount = (targets, unreadOf) => targets.filter(t => unreadOf(t) > 0).length;
 function paintAttn() {
   const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
-  const n = !hu && S ? chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread) : 0, b = $("#nav-att");
+  const bot = relayBrand(), n = hu || !S ? 0 : relayCur() ? relayUnread() : chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread), b = $("#nav-att");
   const say = n ? TX("home.attn.unread_chats", { n }) : "", rise = n && b.hidden && b.dataset.seen;
   b.hidden = !n; b.title = say;
   if (n) rollCount(b, n > 99 ? "99+" : String(n)); else b.textContent = "";   // the digit that changed rolls; a hidden badge forgets, so it appears whole
   if (rise) motionPop(b);   // 0 -> n pops in; the first paint (before the state has loaded) only learns the number
   if (S) b.dataset.seen = "1";
   b.parentElement.setAttribute("aria-label", n ? TX("home.attn.chat_aria", { say }) : TX("common.chat"));
-  document.title = n ? `(${n}) ${botName}` : botName;
+  document.title = n ? `(${n}) ${bot}` : bot;
   paintBell();
   toastAttn();
   monAttnSoon();

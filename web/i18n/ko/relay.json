@@ -40,5 +40,7 @@
   "relay.new_sent": "{pc}에 '{name}' 프로젝트를 만들어 달라고 보냈어요. 만들면 목록에 나와요",
   "relay.hide_sent": "{pc}에 {name} 프로젝트를 숨겨 달라고 보냈어요",
   "relay.del_there": "{pc}에서 이 프로젝트를 지워요. 지우는 내용은 그 컴퓨터에서 정해요",
-  "relay.del_sent": "{pc}에 {name} 프로젝트를 지워 달라고 보냈어요"
+  "relay.del_sent": "{pc}에 {name} 프로젝트를 지워 달라고 보냈어요",
+  "relay.answer_there": "발송, 결제, 로그인은 {pc}에서 직접 답해요",
+  "relay.tap_silent": "{pc}에서 답이 없어서 처리됐는지 아직 알 수 없어요"
 }

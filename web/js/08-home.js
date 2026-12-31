@@ -491,7 +491,7 @@ function homeGreeting(h) {
 // While no model account is connected the bot cannot answer: one line and one button to the settings accounts screen, on 홈 and in the empty chat.
 // It waits for the first read of /api/providers (P), so it never flashes while the list loads.
 function acctConnectRow() {
-  if (!P || provConnected()) return null;
+  if (!P || provConnected() || relayCur()) return null;   // another computer's bot answers with its own accounts
   return el("div", { class: "li hstrip", "data-connect-account": "" },
     el("span", { class: "tx" }, el("span", { class: "hd", text: TX("home.connect.hint") })),
     liEnd(el("button", { class: "btn tonal inrow", type: "button", onclick: () => go("accounts") }, TX("home.connect.btn"))));
@@ -735,7 +735,7 @@ try { const v = localStorage.getItem(TARGET_KEY); if (v && v !== "alert" && vali
 const TURN = new Map();
 const turnStart = (t, at) => { TURN.set(t, at); }, turnEnd = t => { TURN.delete(t); };
 function targetInfo(t) {
-  if (isRelayT(t)) return { status: "", alive: true, known: true };
+  if (isRelayT(t)) return { status: relayStatus(t), alive: true, known: true };
   if (isSettingsT(t)) { const o = (S && S.orchestrator) || {}, busy = o.status === "working" || o.status === "starting"; return { status: busy && (!TURN.has(t) || PQ.of.has(t)) ? "idle" : o.status || "", alive: true, known: true }; }
   if (t === MAIN || isRowT(t) || isMailT(t)) { const o = (S && S.orchestrator) || {}; return { status: o.status || "", alive: true, known: true }; }
   if (isProjT(t)) {

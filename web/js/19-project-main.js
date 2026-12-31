@@ -443,7 +443,8 @@ function pmRoutine(x) {
 
 // The same session row as home (sessionRow, 18-lanes.js).
 // A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
-const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.D && PM.D.relay ? PM.D.relay.chat : PM.key)) : openTarget(`lane:${name}`, lastChatView());
+const pmRelayLane = name => { const D = PM.D || {}, l = (D.lanes || []).find(x => x.name === name); return l && l.chat ? relayProjT(D.relay.pc, { chat: l.chat, name: l.title }) : D.relay ? D.relay.chat : PM.key; };
+const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(pmRelayLane(name))) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {

@@ -21,10 +21,10 @@ import { readTodo } from "./todo.ts";
 const deps = () => ({ lanes: () => withHomes(laneSummary(), discord.channels), channels: () => discord.channels, machine: () => resolveName(cfg.web?.machine_name, machineHost()) });
 
 /** The conversation of this computer's project whose tag is `tag` (a line addressed to it, hub/messenger-jandi.ts), or undefined. */
-const sessionChats = (liveOnly: boolean) => laneSummary().filter(s => s.name && (!liveOnly || s.live)).map(s => `lane:${s.name}`);
-export const chatTargetOf = (tag: string): string | undefined => [...ownChats(deps()).values(), ...sessionChats(true)].find(t => chatTag(t) === tag);
+const sessionChats = () => laneSummary().filter(s => s.name).map(s => `lane:${s.name}`);
+export const chatTargetOf = (tag: string): string | undefined => [...ownChats(deps()).values(), ...sessionChats()].find(t => chatTag(t) === tag);
 /** The tag a reply to `target` goes out behind (hub/relay-snapshot.ts replyTag): a thread's parent is the work channel it hangs from. */
-export const replyTagOf = (target: string): string | undefined => replyTag(target, [...ownChats(deps()).values(), ...sessionChats(false)], id => discord.threadInfo(id)?.parentTarget);
+export const replyTagOf = (target: string): string | undefined => replyTag(target, [...ownChats(deps()).values(), ...sessionChats()], id => discord.threadInfo(id)?.parentTarget);
 
 const projectOf = (tag: string) => ownRows(deps(), Infinity).rows.find(p => isProjectTag(tag, p.key, projectChat(p)));
 

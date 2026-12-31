@@ -77,6 +77,5 @@
 .pr-frame-x { position: absolute; top: calc(env(safe-area-inset-top) + 4px); right: calc(env(safe-area-inset-right) + 4px); z-index: 1; border: 1px solid var(--line); border-radius: 50%; background: var(--bg); box-shadow: var(--shadow-menu); }
 
 /* a relayed computer's chat (42-relay-chat.js) */
-body.rl :is(#c-own, #c-model, #c-effort, #c-worker, #ctx-ring, #c-pc, #c-api, #c-fb, #working, #runline, #runstate, #pausenote, #dcard, #hints, #todo, #vtog, #cvmenu, #pjmenu) { display: none !important; }
-.relaynote { margin: 0 0 var(--sp-15); padding: 0 var(--sp-1); color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
+body.rl :is(#c-own, #c-model, #c-effort, #c-worker, #ctx-ring, #c-pc, #c-api, #c-fb, #pausenote, #hints, #vtog, #cvmenu, #pjmenu) { display: none !important; }
 .rl-pend { opacity: 0.6; }
