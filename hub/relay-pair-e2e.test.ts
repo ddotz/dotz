@@ -309,6 +309,22 @@ describe("컴퓨터A's home and alerts on 컴퓨터B", () => {
 	}, 180_000);
 });
 
+describe("leaving 컴퓨터A while something is on its way", () => {
+	test("컴퓨터B's own alerts that come late do not take the place of 컴퓨터A's", async () => {
+		await send(b, "/api/send", { target: "alert", text: "[fail] 늦게 온 컴퓨터B의 일이에요" });
+		await page.run(`relayShow(${JSON.stringify(T)}, "컴퓨터A", "notices")`);
+		await page.waitFor(`current === "notices" && NT.loaded && relayCur() === ${JSON.stringify(T)}`, 20_000);
+		const late = Promise.withResolvers<void>();
+		Object.assign(front.slow, { path: "/api/notices", until: late.promise });
+		await reload();
+		await page.waitFor(`typeof RVN === "object" && ntOther && NT.loaded && ntLoads > 0`, 20_000);
+		late.resolve();
+		front.slow.path = undefined;
+		await page.waitFor(`ntLoads === 0`, 10_000);
+		expect(await page.ev<string>(`JSON.stringify(NT.items)`)).not.toContain("늦게 온 컴퓨터B의 일이에요");
+	}, 90_000);
+});
+
 describe("a change made on 컴퓨터B", () => {
 	test("a description typed on the project screen is what 컴퓨터A then has, and the list shows it without waiting for the half-hourly status", async () => {
 		const p = own.find(x => x.key.includes("/pinned-"))!;
