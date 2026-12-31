@@ -9,6 +9,7 @@ import { postClass, route } from "./notify-route.ts";
 import { allNotices } from "./notices.ts";
 import type { Peer } from "./peers.ts";
 import type { Act, Live } from "./relay-live.ts";
+import type { RelayNotices } from "./relay-notices.ts";
 import type { ProjectAsk, ProjectDetail } from "./relay-project.ts";
 import type { SettingsAnswer, SettingsAsk } from "./relay-settings.ts";
 import type { Snapshot } from "./relay-snapshot.ts";
@@ -37,7 +38,7 @@ export type RelayConv = { c: string; unread: number; last?: { at: number; me: bo
 /** A row of the computer list (hub/peers.ts) reached through a messenger: `key` names it to the adapter, `note` is the adapter's one line about the transport. */
 export type RelayRow = Peer & { key: string; /** When the computer's last status snapshot reached the room (ms), when one is known. */ status_at?: number };
 /** The last status snapshot a relay computer posted into the room (hub/relay-snapshot.ts); `snapshot` is null while none has been seen. `received_at` is its line's time (ms). */
-export type RelayStatus = { snapshot: Snapshot | null; received_at?: number; /** What runs and is asked there (hub/relay-live.ts), and when that line reached the room. */ live?: Live; live_at?: number; convs?: RelayConv[] };
+export type RelayStatus = { snapshot: Snapshot | null; received_at?: number; /** What runs and is asked there (hub/relay-live.ts), and when that line reached the room. */ live?: Live; live_at?: number; convs?: RelayConv[]; notices?: RelayNotices };
 /** One project's last detail (hub/relay-project.ts; null before the first answer) with its line's time, when the owner last asked, whether that is still
  *  unanswered (`waiting`), and whether that computer answers such requests at all (its snapshot says so; an older one does not). */
 export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; waiting?: true; supported: boolean };

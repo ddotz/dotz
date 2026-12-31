@@ -3,7 +3,7 @@ import { isRealMessage } from "./conversations.ts";
 import { historyEvents } from "./events.ts";
 import { msg } from "./i18n.ts";
 import { laneSummary } from "./lanes.ts";
-import { allNotices, openDecisionNotices } from "./notices.ts";
+import { allNotices, listNotices, openDecisionNotices } from "./notices.ts";
 import { plainCard } from "./notices-decisions.ts";
 import { laterOn } from "./notices-rules.ts";
 import type { Notice } from "./notices-types.ts";
@@ -12,6 +12,7 @@ import { localPeer } from "./peer-monitor.ts";
 import { type History } from "./relay-history.ts";
 import { type Act, LABEL_MAX, type LiveCard, type LivePlan, type LiveRun } from "./relay-live.ts";
 import type { LiveNow } from "./relay-live-send.ts";
+import type { RelayNotice, RelayNotices } from "./relay-notices.ts";
 import { chatTag, cleanText } from "./relay-snapshot.ts";
 import { chatTargetOf } from "./relay-snapshot-source.ts";
 import { laneTodo, readTodo } from "./todo.ts";
@@ -49,6 +50,26 @@ export function liveNow(): LiveNow {
 	};
 }
 
+/** The conversation a notice belongs to; one the reader has no screen for (a mail, a space) counts as an alert. */
+const homeOf = (n: Notice): string => {
+	const t = n.decision?.to ?? n.src ?? n.open;
+	return t === "worklog" ? t : t === "main" || t.startsWith("auth:") || /^(?:ch|lane):/.test(t) ? refOf(t) : "alert";
+};
+const NOTICES = 40;
+/** This computer's notices as its own 알림 screen lists them (web/js/31-notices-screen.js nscListed), what waits first. */
+export function noticesNow(): Omit<RelayNotices, "v" | "at"> {
+	const all = (listNotices(300, true).items as Array<Notice & { cls?: string; waits?: "fail" | "login" }>).filter(n => n.cls !== "log" && !n.dismissed);
+	const more = all.slice(NOTICES).filter(n => !n.read).length;
+	return {
+		items: all.slice(0, NOTICES).map((n): RelayNotice => ({
+			id: n.id, kind: n.kind, at: n.updated || n.ts, title: n.title, c: homeOf(n), text: n.text,
+			...(n.cls ? { cls: n.cls } : {}), ...(n.tone ? { tone: n.tone } : {}), ...(n.read ? { read: true } : {}), ...(n.waits ? { waits: n.waits } : {}), ...(n.ignored ? { ignored: true } : {}),
+			...(n.decision ? { state: n.decision.state, ...(n.decision.answer ? { answer: n.decision.answer } : {}) } : {}), ...(n.wk ? { wk: n.wk } : {}), ...(n.wst ? { wst: n.wst } : {}),
+		})),
+		...(more ? { more } : {}),
+	};
+}
+
 /** A stop asked for on what this computer said longer ago than this is not taken. */
 const STOP_MS = 30 * 60_000;
 const targetOf = (ref: string): string | undefined => (ref === "main" ? "main" : chatTargetOf(ref));
@@ -65,11 +86,18 @@ export async function actHere(a: Act): Promise<void> {
 		const card = allNotices().find(n => n.id === a.card), d = card?.decision;
 		if (!d || d.state !== "open") throw new Error(t.act_closed);
 		if (!roomCard(card)) throw new Error(t.act_here);
-		const o = d.options.find(x => x.n === a.n);
-		if (!o || cleanText(o.label, LABEL_MAX) !== a.label) throw new Error(t.act_changed);
-		const r = await post(`/api/notices/${encodeURIComponent(card.id)}/answer`, { n: o.n, label: o.label, ...(a.note ? { note: a.note } : {}) });
+		const o = a.n === undefined ? undefined : d.options.find(x => x.n === a.n);
+		if (a.n !== undefined && (!o || cleanText(o.label, LABEL_MAX) !== a.label)) throw new Error(t.act_changed);
+		const r = await post(`/api/notices/${encodeURIComponent(card.id)}/answer`, { ...(o ? { n: o.n, label: o.label } : {}), ...(a.note ? { note: a.note } : {}) });
 		if (r.already) throw new Error(t.act_closed);
 		return;
+	}
+	if (a.action === "notice") {
+		if (a.op === "read") return void (await post("/api/notices/read", { ids: a.ids }));
+		const n = allNotices().find(x => x.id === a.ids[0]);
+		if (!n) throw new Error(t.act_closed);
+		if (n.decision && !roomCard(n)) throw new Error(t.act_here);
+		return void (await post(`/api/notices/${encodeURIComponent(n.id)}/${a.op}`, a.for ? { for: a.for } : {}));
 	}
 	const target = targetOf(a.c), run = target && localPeer().runs()[target];
 	// The turn the owner saw, by its start: a request that comes late never stops the next one.

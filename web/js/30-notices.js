@@ -39,9 +39,17 @@ function ntClean(n) {
   if (ntQuotes(n)) NT_QUOTED.add(n.title);
   return ntHoldView(n);
 }
-let ntLoads = 0, ntWant = null;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
+let ntLoads = 0, ntWant = null, ntOther = false;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
+// The chosen relayed computer's notices in the place of this computer's (44-relay-notices.js rvnShow), whose own stream changes nothing here meanwhile; null: this computer's, read again.
+function ntUse(items, more = 0, loaded = true) {
+  if (!items && !ntOther) return;
+  ntOther = !!items; Object.assign(NT, { items: (items || []).map(ntClean), more, loaded: !!items && loaded, failed: false }); NT.unread = NT.items.filter(n => !n.read).length + more;
+  if (!items) return void loadNotices();
+  ntPaint(); homeSoon(); ntSheetPaint(); if (current === "home") hubSync();
+}
+const ntCall = (tail, body = {}) => (ntOther ? rvnCall(tail, body) : api(`/api/notices/${tail}`, "POST", body));   // an act on a notice, on the computer that has it
 async function loadNotices() {
-  ntLoads++;
+  if (ntOther) return; ntLoads++;
   try {
     // The hub keeps 300 (hub/notices.ts NOTICE_CAP) and lists open decisions, then unread, then newest: reading only 100 left a busy day's
     // reports out of 감시 소식 and the monitors' counts. The lists page what they draw, so the whole set is cheap to hold.
@@ -68,7 +76,7 @@ const NOTICES_FRESH_MS = 60000;
 const noticesFresh = () => NT.loaded && Date.now() - NT.at < NOTICES_FRESH_MS;
 // /api/state carries notices_unread: a count that disagrees with ours means a frame was missed, so refetch.
 function ntSync(s) {
-  if (!s) return;
+  if (!s || ntOther) return;
   const lanes = (s.lanes || []).map(l => `${l.name}\t${laneProject(l)}`).join("\n");
   if (lanes !== NT.lanes) { NT.lanes = lanes; ntPaint(); ntSheetPaint(); }
   if (typeof s.notices_unread !== "number" || s.notices_unread === NT.unread) return;
@@ -87,7 +95,7 @@ function closePushTags(tags) {
   navigator.serviceWorker.ready.then(r => r.getNotifications()).then(ns => { for (const n of ns) if (tags.includes(n.tag)) n.close(); }).catch(e => console.warn(`notifications not closed: ${e.message}`));
 }
 function noticeLive(e) {
-  if (e.kind === "notice" && e.item && e.item.id != null) {
+  if (ntOther) return; else if (e.kind === "notice" && e.item && e.item.id != null) {
     ntClean(e.item);
     raCardNotice(e.item);
     const i = NT.items.findIndex(x => x.id === e.item.id), wasOpen = i >= 0 && ntOpenDec(NT.items[i]);
@@ -129,7 +137,7 @@ function noticeLive(e) {
 // Returns the hub's answer (an object), or null after showing the failure.
 async function ntMarkRead(body) {
   try {
-    const r = await api("/api/notices/read", "POST", body);
+    const r = await ntCall("read", body);
     if (r && typeof r.unread === "number") { NT.unread = r.unread; ntPaint(); }
     return r || {};
   } catch (err) { toast(err.message, true); loadNotices(); return null; }
@@ -175,7 +183,7 @@ function noticeKindAction(n) {
 }
 async function noticeOpen(n, here = false) {
   if (!n) return;
-  const a = noticeKindAction(n);
+  const a = noticeKindAction(n); if (n.relay && a !== "sheet") return rvnOpen(n);
   if (!["sheet", "ask", "worklog", "message"].includes(a)) ntRead(n);
   switch (a) {
     case "sheet": {
@@ -219,7 +227,7 @@ function ntSeen(n, t) {
   if (NT_SEEN_SENT.has(k)) return;
   NT_SEEN_SENT.add(k);
   n.read = true; ntReadDown(1); ntPaint(); homeSoon();
-  api("/api/notices/seen", "POST", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
+  ntCall("seen", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
 }
 // The unread count: k read here before the hub answers, k put back when that read failed, the hub's own count when its answer carries one.
 const ntReadDown = k => { NT.unread = Math.max(0, NT.unread - k); };
@@ -458,7 +466,7 @@ const NT_STALE = "카드 선택지가 바뀌었어요. 다시 확인하고 골�
 async function ntPost(n, num, note, files, label) {
   const o = (n.decision && n.decision.options || []).find(x => x.n === num) || {}, seen = label || o.label, hash = n.decision && n.decision.hash ? { hash: n.decision.hash } : {};
   try {
-    if (n.pc && n.pc.relay) return await rvlAnswer(n, num, seen, note);
+    if (n.relay) return await rvlAnswer(n, num, seen, note);
     if (n.pc) { await pqNotice(n, "answer", { id: String(n.id), n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...hash }); return; }   // a peer's question: answered on that computer (34-peer-monitoring.js)
     const r = await api(`/api/notices/${enc(n.id)}/answer`, "POST", { n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...(files && files.length ? { files } : {}), ...hash, ...(n.decision.draft || o.action || /^(?:auth|schedule):/.test(n.decision.to) ? {} : { hold: true }) });
     ntApply(r.item, r.unread);
@@ -481,7 +489,7 @@ async function ntIgnore(n, btn) {
   try {
     if (n.pc) await pqNotice(n, "notice", { op: "ignore", id });
     else {
-      const r = await api(`/api/notices/${enc(id)}/ignore`, "POST", {});
+      const r = await ntCall(`${enc(id)}/ignore`);
       await Promise.all([...document.querySelectorAll(`.hr[data-nid="${CSS.escape(id)}"]`)].map(row => motionGone(row)));
       ntApply(r.item, r.unread);
       if (r.ids && r.ids.length > 1) loadNotices();
@@ -495,7 +503,7 @@ async function ntIgnore(n, btn) {
 async function ntUnignore(id, n) {
   try {
     if (n && n.pc) { await pqNotice(n, "notice", { op: "unignore", id: String(id) }); if (n.decision) dcForget(n.decision.to, id); }
-    else { const r = await api(`/api/notices/${enc(id)}/unignore`, "POST", {}), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
+    else { const r = await ntCall(`${enc(id)}/unignore`), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
     toast(TX("conv.nt.unignored"));
   } catch (err) { toast(err.message, true); }
 }

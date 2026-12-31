@@ -4,7 +4,7 @@ function dcFoldSum(dc) {
   return `· ${dc.blocks.length > 1 ? TX("decision.fold_many", { n: dc.blocks.length }) : opts ? TX("decision.fold_pick", { n: opts }) : TX("decision.waiting_tag")}`;
 }
 const ASK = { later: "", busy: "" };
-const askFixed = n => !!n && ntIsDec(n) && n.decision.state === "open" && !n.pc && !n.decision.draft && !/^(?:auth|schedule):/.test(n.decision.to);
+const askFixed = n => !!n && ntIsDec(n) && n.decision.state === "open" && !n.pc && !n.decision.draft && !n.decision.here && !/^(?:auth|schedule):/.test(n.decision.to);
 const askNoticeOf = dc => { const n = dc.blocks.length === 1 ? (dc.each ? dc.blocks[0].nd : dcNoticeAt(dc.at)) : null; return askFixed(n) ? n : null; };
 function askLeft(n) {
   const ms = Date.parse(n.decision.expires_at) - Date.now();
@@ -17,7 +17,7 @@ async function askSend(n, tail, body) {
   if (ASK.busy) return;
   ASK.busy = String(n.id); ASK.later = ""; askRepaint();
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/${tail}`, "POST", body);
+    const r = await ntCall(`${enc(n.id)}/${tail}`, body);
     ntApply(r.item, r.unread);
     const at = tail === "later" && r.item && r.item.decision ? r.item.decision.later_until : "";
     if (at) toast(TX("decision.ask.later_at", { t: kstHM(at) }));

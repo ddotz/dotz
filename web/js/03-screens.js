@@ -34,7 +34,7 @@ const SCREENS = {
   space: { tab: "spaces", up: "spaces", title: TX("common.space"), ic: "spaces", html: true, palette: false, keyed: true, chunk: "spaces" },
   network: { tab: "spaces", up: "spaces", title: TX("common.network"), ic: "network", html: true, keyed: true, chunk: "network" },
   monitoring: { tab: "monitoring", nav: 4, title: TX("common.connections"), ic: "apps", html: true, relay: true },
-  notices: { up: "home", title: TX("common.alerts"), ic: "bell", html: true },
+  notices: { up: "home", title: TX("common.alerts"), ic: "bell", html: true, relay: true },
   cardform: { tab: "home", up: "home", title: TX("base.title.cardform"), palette: false, keyed: true },
   notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell", relay: true },
   display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings", relay: true },
