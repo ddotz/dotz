@@ -5,9 +5,10 @@ import { selfChatReady } from "./jandi-selfchat.ts";
 import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
+import { encodeList, type Watch } from "./relay-list.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
 import { encodeSettings, type SettingsAsk, type SettingsSet, type SettingsValues } from "./relay-settings.ts";
-import { chatTag, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
+import { chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
 // its status room (`status_room_id`, a private topic only the owner is in, out of the chat the owner reads; without one, the self chat as before) when it changed (at most every 30 minutes, and once in 6 hours even when it did not), so the computer that reads the room can show it.
@@ -16,6 +17,9 @@ import { chatTag, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectFro
 export const MIN_GAP_MS = 30 * 60_000;
 export const HEARTBEAT_MS = 6 * 60 * 60_000;
 export const TICK_MS = 2 * 60_000;
+/** While a reader has a screen of this computer open (it said so within WATCH_MS), a change goes out this soon after the last post. */
+export const LIVE_GAP_MS = 60_000;
+export const LIVE_TICK_MS = 30_000;
 export const FIRST_TICK_MS = 30_000;
 /** A project's detail is answered at most once a minute per project, unless the request is a write. */
 export const DETAIL_GAP_MS = 60_000;
@@ -52,6 +56,9 @@ export type DetailSources = {
 const plain = (s: unknown): string | undefined => (typeof s === "string" ? s.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "…") : undefined);
 const text = (s: unknown): string | undefined => (typeof s === "string" && s ? s : undefined);
 
+export const projectRows = (list: SnapshotSources["projects"]): Snapshot["projects"] =>
+	list.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), tag: projectTag(p.key), ...(p.state ? { state: p.state } : {}), ...(p.from ? { from: p.from } : {}) }));
+
 /** The raw snapshot of these sources; encodeSnapshot / normalizeSnapshot clean and cut it. No path, address, id of a channel or token field is copied. */
 export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 	const live = (s: Record<string, unknown>) => s.live === true;
@@ -59,7 +66,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 	return {
 		v: 1,
 		at: now,
-		projects: src.projects.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), tag: projectTag(p.key), ...(p.state ? { state: p.state } : {}), ...(p.from ? { from: p.from } : {}) })),
+		projects: projectRows(src.projects),
 		sessions: sessions.map(s => ({
 			name: String(s.name ?? ""),
 			...(text(s.title) ? { title: plain(s.title) } : {}),
@@ -85,6 +92,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 		detail: true,
 		manage: true,
 		settings: true,
+		list: true,
 	};
 }
 
@@ -151,6 +159,8 @@ export type SnapshotSenderDeps = {
 	create?: (ask: ProjectCreate) => unknown | Promise<unknown>;
 	/** Deletes the project with tag `tag` through DELETE /api/projects' own check (deleteProject); throws its message when refused. */
 	remove?: (tag: string, archive: boolean) => unknown | Promise<unknown>;
+	/** Every project of this computer as a status row, for a reader whose status line could not hold them (hub/relay-list.ts). */
+	projects?: () => Promise<Snapshot["projects"]>;
 	/** This computer's settings that may cross the room (hub/relay-settings-source.ts). */
 	settings?: () => Promise<SettingsValues>;
 	/** Makes one change of them through the settings screen's own check; throws its message (with `tokens` when it only needs the owner's yes) when refused. */
@@ -171,6 +181,12 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	let every: ReturnType<typeof setInterval> | undefined;
 	// Per project tag: when the reader last asked, when the detail last went out and the newest report it carried.
 	const watched = new Map<string, { askedAt: number; sentAt: number; report: number }>();
+	// Until when a reader is known to have a screen of this computer open; whether it lacks projects, or just changed one; and the list it was last sent.
+	let liveUntil = 0;
+	let listDue = false;
+	let asked = false;
+	let listSent = { at: 0, sig: "" };
+	const live = () => deps.now() < liveUntil;
 	const sharing = () => {
 		const c = deps.config();
 		return selfChatReady(c) && c.share_status && c.reply_prefix ? c : undefined;
@@ -193,7 +209,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 
 	/** The project list changed on request: posted now, the way the reader would see it on this computer's own screen. */
 	async function listNow(): Promise<void> {
-		listChanged = true;
+		listChanged = asked = true;
 		await tick();
 	}
 
@@ -277,6 +293,26 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		}
 	}
 
+	/** A reader has a screen of this computer open: what changed goes out now, and every project when it lacks some. Never throws. */
+	async function watch(w: Watch): Promise<void> {
+		if (!sharing()) return;
+		liveUntil = deps.now() + WATCH_MS;
+		listDue ||= w.list;
+		listChanged = true;
+		await tick();
+	}
+	/** Every project over more lines, when the status line `body` leaves some or their notes out: once for a reader that lacks them, then when one changed (at once when the reader asked for the change). */
+	async function postList(c: SelfChatConfig, body: string): Promise<void> {
+		const sent = decodeSnapshot(body.slice(c.reply_prefix.length));
+		if (!deps.projects || !live() || (!sent?.more && !sent?.cut)) return;
+		// A change of a project the status line does carry has gone out with it; only what it leaves out is worth the extra lines.
+		const at = deps.now(), all = await deps.projects(), here = new Set(sent.projects.map(p => p.key)), sig = JSON.stringify(all.filter(p => !here.has(p.key)));
+		if (!listDue && !asked && (sig === listSent.sig || at - listSent.at < LIVE_GAP_MS)) return;
+		listDue = asked = false;
+		listSent = { at, sig };
+		for (const line of encodeList(c.reply_prefix, at, all)) await deps.post(line, c.status_room_id ?? c.room_id);
+	}
+
 	/** The projects the reader has on screen whose newest report is newer than the one last posted: their detail once more. */
 	async function refreshWatched(c: SelfChatConfig): Promise<void> {
 		const now = deps.now();
@@ -298,7 +334,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		}
 	}
 
-	/** Posts when the switch is on and a snapshot changed (30 minutes after the last post at the earliest) or 6 hours passed, and re-posts the detail of a
+	/** Posts when the switch is on and a snapshot changed (30 minutes after the last post at the earliest, one minute while a reader looks) or 6 hours passed, and re-posts the detail of a
 	 *  project on the reader's screen whose session just reported. Never throws. */
 	async function tick(): Promise<void> {
 		if (busy) return;
@@ -317,12 +353,14 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			const now = deps.now();
 			const last = deps.store.load();
 			const since = last ? now - last.sentAt : Infinity;
-			if (last && since < MIN_GAP_MS && !forced) return;
-			if (last && since < HEARTBEAT_MS && !snapshotChanged(last.snap, snap)) return;
 			const body = encodeSnapshot(c.reply_prefix, snap);
 			if (!body) return;
-			await deps.post(body, c.status_room_id ?? c.room_id);
-			deps.store.save({ sentAt: now, snap });
+			const early = since < (live() ? LIVE_GAP_MS : MIN_GAP_MS) && !forced;
+			if (!last || (!early && (since >= HEARTBEAT_MS || snapshotChanged(last.snap, snap)))) {
+				await deps.post(body, c.status_room_id ?? c.room_id);
+				deps.store.save({ sentAt: now, snap });
+			}
+			await postList(c, body);
 		} catch (e) {
 			if (forced) listChanged = true;
 			log(`jandi: status snapshot not sent (${(e as Error)?.message || "error"})`);
@@ -337,16 +375,17 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		first = every = undefined;
 	}
 
-	/** The first tick comes after 30 seconds, then one every 2 minutes. */
+	/** The first tick comes after 30 seconds, then one every 2 minutes, every 30 seconds while a reader has a screen of this computer open. */
 	function start(): void {
 		stop();
+		let n = 0;
 		first = setTimeout(() => {
 			void tick();
-			every = setInterval(() => void tick(), TICK_MS);
+			every = setInterval(() => void (++n % (TICK_MS / LIVE_TICK_MS) === 0 || live() ? tick() : undefined), LIVE_TICK_MS);
 			every.unref?.();
 		}, FIRST_TICK_MS);
 		first.unref?.();
 	}
 
-	return { tick, answer, answerSettings, start, stop };
+	return { tick, answer, answerSettings, watch, start, stop };
 }

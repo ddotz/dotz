@@ -510,7 +510,7 @@ describe("self-chat keyword", () => {
 describe("a project request in the self chat", () => {
 	const route = (text: string) => {
 		const got: { entered: unknown[]; asked: unknown[]; logs: string[] } = { entered: [], asked: [], logs: [] };
-		selfChatTo(text, to => got.entered.push(to), m => got.logs.push(m), (tag, ask) => got.asked.push([tag, ask]), (id, ask) => got.asked.push([id, ask]));
+		selfChatTo(text, to => got.entered.push(to), m => got.logs.push(m), (tag, ask) => got.asked.push([tag, ask]), (id, ask) => got.asked.push([id, ask]), w => got.asked.push(["watch", w]));
 		return got;
 	};
 	test("a tagged request goes to the project answerer, never into a conversation", () => {

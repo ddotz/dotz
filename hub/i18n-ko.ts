@@ -48,7 +48,6 @@ export const ko: Catalog = {
 	...koLeads,
 
 	relay: {
-		note: "잔디로 주고받아요",
 		gone: "이 컴퓨터는 이제 목록에 없어요",
 		project_old: "이 컴퓨터의 dotz가 예전 버전이라 프로젝트 요청을 받지 않아요",
 		settings_old: "이 컴퓨터의 dotz가 예전 버전이라 설정 요청을 받지 않아요",

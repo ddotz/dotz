@@ -1,8 +1,15 @@
-const RV_POLL_MS = 30_000, RV_FRESH_MS = 10_000;
+const RV_POLL_MS = 10_000, RV_FRESH_MS = 8000, RV_SOON_MS = [4000, 9000];
 const RV = { by: {} };
 
+const rvOf = t => (RV.by[t] ||= { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
+// What is known of that computer now; a copy older than RV_FRESH_MS is read again behind it.
+function rvFresh(t) {
+  const c = rvOf(t);
+  if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  return c;
+}
 async function rvLoad(t, quiet) {
-  const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
+  const c = rvOf(t);
   if (c.flight) return c.flight;
   c.flight = (async () => {
     try {
@@ -14,9 +21,15 @@ async function rvLoad(t, quiet) {
       }
     } catch (e) { c.err = e.message; }
     c.loaded = true; c.at = Date.now();
+    if (c.snap && c.snap.list && relayCur() === t && !document.hidden) rvWatch(t);
   })().finally(() => { c.flight = null; });
   await c.flight;
   if (relayCur() === t) rvRefresh();
+}
+// Tells that computer a screen of it is open (hub/relay-list.ts; the gateway asks at most every few minutes): what changed, and the projects its last status
+// had no room for, come within seconds, so they are read again soon.
+function rvWatch(t) {
+  api(`${relayApi(t)}/status`, "POST", {}).then(r => { if (r.sent) for (const ms of RV_SOON_MS) setTimeout(() => { if (relayCur() === t) rvLoad(t, true); }, ms); }, () => { /* the next read says why the room cannot be reached */ });
 }
 function rvRefresh() {
   const draw = rvDraw()[current];
@@ -35,8 +48,7 @@ function rvPaint(name) {
     if (sec.classList.contains("rv-on")) { sec.classList.remove("rv-on"); const old = sec.querySelector(":scope > .rv"); if (old) old.remove(); }
     return false;
   }
-  const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
-  if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  const c = rvFresh(t);
   sec.classList.add("rv-on");
   let node = sec.querySelector(":scope > .rv");
   if (!node) { node = el("div", { class: "rv" }); sec.append(node); }
@@ -51,8 +63,7 @@ function rvPaint(name) {
 // like any other). Never this computer's conversations, not even before the snapshot is in.
 function rvSessChat(x) { return { chat: x.chat, name: x.title || x.name }; }
 function rvConvRows(t) {
-  const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
-  if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  const c = rvFresh(t);
   const who = targetName(t), show = view => () => relayShow(t, who, view);
   const rows = [{ t, name: who, hint: RELAY.note[t] || "", open: () => relayOpenChat(t) }];
   const s = c.snap;
@@ -60,7 +71,7 @@ function rvConvRows(t) {
   const av = ic => el("span", { class: "cv-av", "aria-hidden": "true" }, icon(ic));
   const live = s.sessions.filter(x => x.live);
   if (live.length) rows.push({ header: TX("home.sys.running"), sec: true }, ...live.map(x => ({ k: `rv:s:${x.name}`, ...(x.chat ? { t: relayProjT(t, rvSessChat(x)) } : {}), name: x.title || x.name, hint: x.waiting ? "" : x.status, last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: x.chat ? () => relayOpenProject(t, rvSessChat(x)) : show("home") })));
-  if (s.projects.length) rows.push({ header: TX("common.projects"), sec: true }, ...s.projects.map(p => ({ k: `rv:p:${p.key}`, ...(p.chat ? { t: relayProjT(t, p) } : {}), name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) })));
+  if (s.projects.length || s.manage) rows.push({ header: TX("common.projects"), sec: true, add: s.manage && t }, ...s.projects.map(p => ({ k: `rv:p:${p.key}`, ...(p.chat ? { t: relayProjT(t, p) } : {}), name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) })));
   if (!live.length && !s.projects.length) rows.push({ split: true }, { empty: TX("relay.no_sessions") });
   return rows;
 }
@@ -78,8 +89,8 @@ function relayProjectScreen(t, p) {
 
 /* ---------- one of its projects on the project screen (hub/relay-project.ts) ---------- */
 // GET .../project -> { detail, received_at?, asked_at?, waiting?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
-// screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 5 s until it is in.
-const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 5000, RVP_SILENT_MS = 2 * 60_000;
+// screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 2 s until it is in.
+const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 2000, RVP_SILENT_MS = 2 * 60_000;
 // RVP.wrote: a write went out and no newer answer is in yet, so what the screen shows may be the value before it.
 const RVP = { asked: {}, fail: {}, out: {}, wait: {}, wrote: {} };
 // One pending re-read per project, so repeated reads while waiting do not stack timers.
@@ -148,19 +159,18 @@ const rvDotTone = tone => (/^(ask|warn|need)/.test(tone) ? "warn" : /^(err|fail)
 
 function rvBody(name, t, c) {
   const who = targetName(t);
-  if (!c.loaded) return [emptyNode(TX("relay.loading"))];
-  if (c.err && !c.snap) return [emptyNode(TX("relay.failed"), () => rvLoad(t))];
-  if (!c.snap) return [emptyNode(TX("relay.none_title", { name: who }), null, { more: [el("div", { class: "sup", text: TX("relay.none_hint") })] }), rvFoot(t, null)];
+  const why = rvNothing(t);
+  if (why) return [why, ...(c.loaded && !c.err ? [rvFoot(t, null)] : [])];
   const s = c.snap;
   const head = el("div", { class: "rv-head" }, name === "home" ? null : el("span", { class: "rv-n", text: who }), el("span", { class: "sup", text: TX("relay.updated", { when: rvWhen(c) }) }));
-  const body = name === "projects" ? rvProjects(t, s) : name === "monitoring" ? rvMonitors(s) : rvHome(s);
-  return [head, ...body, rvFoot(t, s, name === "projects" && !!s.manage)];
+  const body = name === "monitoring" ? rvMonitors(s) : rvHome(s);
+  return [head, ...body, rvFoot(t, s)];
 }
 
-function rvFoot(t, s, editable) {
+function rvFoot(t, s) {
   return el("div", { class: "rv-foot" },
     s && s.cut ? el("div", { class: "sup", text: TX("relay.cut") }) : null,
-    editable ? null : el("div", { class: "sup", text: TX("relay.readonly") }),
+    el("div", { class: "sup", text: TX("relay.readonly") }),
     el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }));
 }
 
@@ -186,13 +196,22 @@ function rvHome(s) {
   }
   return nodes;
 }
-function rvProjects(t, s) {
-  const add = s.manage ? el("div", { class: "sec sec-act" }, el("span", { text: TX("common.projects") }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen(t)) }, icon("add"), TX("conv.pj.new"))) : null;
-  if (!s.projects.length) return [add, emptyNode(TX("relay.no_projects"))].filter(Boolean);
-  return [add, el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
-    el("span", { class: "ico" }, icon("projects")),
-    el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.from || p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: prjSub(p.from, p.note) })) : null),
-    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))), s.more ? prjMore(s.more) : null)].filter(Boolean);
+// Its projects as the rows of 프로젝트 (18-lanes.js pjAll): the state word it sent as this computer's own rows say it, what waits first, then what runs.
+const RV_WORD = { ask: ["need", "att", TX("project.word.asks")], run: ["run", ...SESSION_WORD.run.toReversed()], idle: ["idle", "", TX("home.word.resting")], none: ["idle", "", TX("project.word.no_sessions")], paused: ["paused", "", TX("project.paused")] };
+function rvProjRows(t) {
+  const s = rvFresh(t).snap;
+  return (s ? s.projects : []).map(p => {
+    const tag = p.tag || p.chat, [k, tone, word] = RV_WORD[p.state] || (p.live > 0 ? RV_WORD.run : ["idle", "", ""]);
+    return { p: { key: tag ? `${t}@${tag}` : `${t}#${p.key}`, name: p.name, note: p.note || "", from: p.from, pinned: p.from === "pin", lanes: [], relay: true, open: () => relayProjectScreen(t, p) }, st: { k, tone, word } };
+  }).sort((a, b) => prjRank(a.st) - prjRank(b.st));
+}
+/** How many of its projects it named only by number: more than even the longer list holds, or not in yet. */
+const rvLeftOut = t => (rvFresh(t).snap || {}).more || 0;
+// Why nothing of that computer can be drawn yet, or null.
+function rvNothing(t) {
+  const c = rvFresh(t), name = targetName(t);
+  return c.snap ? null : !c.loaded ? emptyNode(TX("relay.loading")) : c.err ? emptyNode(TX("relay.failed"), () => rvLoad(t))
+    : emptyNode(TX("relay.none_title", { name }), null, { more: [el("div", { class: "sup", text: TX("relay.none_hint") })] });
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");

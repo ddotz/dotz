@@ -10,6 +10,7 @@ import { json as baseJson } from "./routes-util.ts";
 //   GET  /api/relay/<adapter>/<key>/messages -> [{ id, at, me, text }]
 //   POST /api/relay/<adapter>/<key>/send     { text, files? } -> { ok: true }   (files: this computer's uploads, POST /api/upload; text may be empty with files)
 //   GET  /api/relay/<adapter>/<key>/status   -> { snapshot: Snapshot | null, received_at? } (the computer's last status snapshot, hub/relay-snapshot.ts)
+//   POST /api/relay/<adapter>/<key>/status   {} -> { sent }   (a screen of that computer is open: it sends its changes sooner, hub/relay-list.ts)
 //   GET  /api/relay/<adapter>/<key>/project  -> { detail, received_at?, asked_at?, waiting?, supported } (one project's last detail, hub/relay-project.ts; <key> names its chat)
 //   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose" | "pinned" | "next" | "hidden", value } | { op: "delete", archive? }
 //                                            -> { sent }   (asks that computer over the room; on the computer's own key, { op: "create", title, purpose? } makes a new project there)
@@ -64,9 +65,11 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 	if (!relay || !key) return noStore({ error: "not found" }, 404);
 	const isSend = m[3] === "send";
 	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask)) || (m[3] === "settings" && (!relay.settings || !relay.askSettings))) return noStore({ error: "not found" }, 404);
+	const isWatch = m[3] === "status" && req.method === "POST" && !!relay.watch;
 	const isAsk = (m[3] === "project" || m[3] === "settings") && req.method === "POST";
-	if (req.method !== (isSend || isAsk ? "POST" : "GET")) return noStore({ error: "method not allowed" }, 405);
+	if (req.method !== (isSend || isAsk || isWatch ? "POST" : "GET")) return noStore({ error: "method not allowed" }, 405);
 	try {
+		if (isWatch) return noStore(await relay.watch!(key));
 		if (m[3] === "status") return noStore(await relay.status!(key));
 		if (m[3] === "project" && !isAsk) return noStore(await relay.project!(key));
 		if (m[3] === "settings" && !isAsk) return noStore(await relay.settings!(key));

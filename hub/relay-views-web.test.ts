@@ -101,9 +101,12 @@ const relayOpen = async () => {
 };
 const show = async (name: string) => {
 	await run(`go(${JSON.stringify(name)})`);
-	await waitFor(`current === ${JSON.stringify(name)} && document.querySelector("#v-${name} > .rv") && RV.by[target]?.loaded`);
-	return ev<string>(`document.querySelector("#v-${name} > .rv").textContent`);
+	const box = name === "projects" ? "#v-projects" : `#v-${name} > .rv`;
+	await waitFor(`current === ${JSON.stringify(name)} && document.querySelector(${JSON.stringify(box)}) && RV.by[target]?.loaded`);
+	return ev<string>(`document.querySelector(${JSON.stringify(box)}).textContent`);
 };
+// A row of 프로젝트 by its name: the list is this app's own, whichever computer it is of.
+const rowOf = (name: string) => `[...document.querySelectorAll("#pl-list .pl-row")].find(r => r.querySelector(".pl-n").textContent === ${JSON.stringify(name)})`;
 // This computer's own markup of the screen stays in place but must not be drawn under the snapshot.
 const ownHidden = (name: string) => ev<boolean>(`[...document.querySelectorAll("#v-${name} > :not(.rv)")].every(n => getComputedStyle(n).display === "none") && getComputedStyle(document.querySelector("#v-${name} > .rv")).display !== "none"`);
 // That project's chat is open: its own lines, its name as the title, the computer still the chosen one, no dialog over it.
@@ -127,11 +130,11 @@ describe("a relayed computer that takes project changes", () => {
 	};
 	const pick = (label: string) => run(`[...document.querySelectorAll(".menu .mi")].find(m => m.textContent.trim() === ${JSON.stringify(label)}).click()`);
 
-	test("프로젝트 offers 새 프로젝트, and the name and purpose typed go to that computer as a create on its own key", async () => {
+	test("the chat list offers 새 프로젝트 where this computer's own does, and the name and purpose typed go to that computer as a create on its own key", async () => {
 		await relayOpen();
-		await show("projects");
-		expect(await ev<string[]>(`[...document.querySelectorAll("#v-projects > .rv button:not(.pl-row)")].map(b => b.dataset.k)`)).toEqual(["new-project", "relay-chat"]);
-		await run(`document.querySelector('#v-projects > .rv [data-k="new-project"]').click()`);
+		await run(`go("chat", "list")`);
+		await waitFor(`chatList && document.querySelector('#chat-convo [data-k="new-project"]')`);
+		await run(`document.querySelector('#chat-convo [data-k="new-project"]').click()`);
 		await waitFor(`document.querySelector("[data-np=name]")`);
 		expect(await ev(`!!document.querySelector(".np .sel, .np select")`)).toBe(false);   // no model of this computer's to pick for that one
 		await run(`(() => { document.querySelector("[data-np=name]").value = "프로젝트A"; document.querySelector("[data-np=purpose]").value = "정리"; document.querySelector("dialog[open] .dact .btn.pri").click(); })()`);
@@ -198,20 +201,20 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(await ownHidden("home")).toBe(true);
 	});
 
-	test("프로젝트 lists its projects, not this computer's, without create or edit controls", async () => {
+	test("프로젝트 lists its projects, not this computer's, in this app's own list: its search and filters, no note and no button of its own", async () => {
 		await relayOpen();
 		const text = await show("projects");
 		expect(await ev(`target`)).toBe("relay:jandi:work");
 		expect(text).toContain("회사 사이트");
 		expect(text).toContain("홈페이지를 고쳐요");
 		expect(text).not.toContain(OWN);
-		expect(await ev<string[]>(`[...document.querySelectorAll("#v-projects > .rv button:not(.pl-row)")].map(b => b.dataset.k)`)).toEqual(["relay-chat"]);   // its rows open a project, read-only
+		expect(await ev(`!!document.querySelector("#pl-q") && document.querySelectorAll("#pl-chips [data-view]").length === 3 && !document.querySelector("#v-projects .rv, #v-projects .rv-foot")`)).toBe(true);
 	});
 
 	test("a tap on one of its projects opens the same project screen, marked with that computer, drawn from what that computer answers", async () => {
 		await relayOpen();
 		await show("projects");
-		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await run(`${rowOf("회사 사이트")}.click()`);
 		await waitFor(onScreen("메인 페이지 개편 중"));
 		const text = await ev<string>(`document.querySelector("#v-project").textContent`);
 		for (const s of ["회사 사이트", "홈페이지를 고쳐요", "배너 교체", "디자인 시안 대기", "빌드 세션", "배포할까요?", "정리 끝", "배포 논의"]) expect(text).toContain(s);
@@ -330,7 +333,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		detail = null;
 		await relayOpen();
 		await show("projects");
-		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await run(`${rowOf("회사 사이트")}.click()`);
 		await waitFor(`current === "project" && document.querySelector("#v-project").textContent.includes(TX("relay.project_old"))`);
 		expect(await ev(`document.querySelector("#v-project .pmv-title")?.textContent || document.querySelector("#title").textContent`)).toContain("회사 사이트");
 		expect(asks).toEqual([]);
@@ -343,7 +346,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		snap = { ...snapshot(), projects: [{ key: "dir:~/Code/site", name: "회사 사이트" }] };
 		await relayOpen();
 		await show("projects");
-		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await run(`${rowOf("회사 사이트")}.click()`);
 		await waitFor(`current === "chat" && target === "relay:jandi:work" && !document.querySelector("dialog[open]")`);
 	});
 
@@ -351,7 +354,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		snap = { ...snapshot(), projects: [{ key: "dir:~/Code/site", name: "회사 사이트", tag: PTAG }] };
 		await relayOpen();
 		await show("projects");
-		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await run(`${rowOf("회사 사이트")}.click()`);
 		await waitFor(`current === "project" && PM.key === ${JSON.stringify(PTAG_T)} && document.querySelector("#v-project").textContent.includes("메인 페이지 개편 중")`);
 		expect(asks).toEqual([{ tag: PTAG, op: "get" }]);
 		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
@@ -468,7 +471,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(await end("dir:~/Code/old")).toEqual(["", "", true]);
 		await relayOpen();
 		await show("projects");
-		expect(await ev<string[]>(`[...document.querySelectorAll('#v-projects > .rv .pl-row .tag')].map(t => t.className + "|" + t.textContent)`)).toEqual([`tag pri|${await ev<string>(`SESSION_WORD.run[0]`)}`]);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-projects .pl-row .tag')].map(t => t.className + "|" + t.textContent)`)).toEqual([`tag pri|${await ev<string>(`SESSION_WORD.run[0]`)}`]);
 	});
 });
 

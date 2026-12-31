@@ -9,6 +9,7 @@ import { bareKeyword, checkStatusRoomOf, commandOf, filesOf, type Message_, Self
 import { type AdapterPush, RelayError, type RelayLine, type RelayProject, type RelayRow, type RelaySettings, type RelayStatus } from "./messenger.ts";
 import { noticeClass } from "./notice-class.ts";
 import { decodeDetail, isRelayAsk, isRelayData, type ProjectAsk, type ProjectDetail, projectAskText } from "./relay-project.ts";
+import { decodeListPart, type FullList, type ListPart, watchText, wholeList, withList } from "./relay-list.ts";
 import { decodeSettings, type SettingsAnswer, type SettingsAsk, settingsAskText } from "./relay-settings.ts";
 import { decodeSnapshot, isSnapshotText, type Snapshot, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { parseTone, TONE_EMOJI } from "./tone.ts";
@@ -98,6 +99,15 @@ export function settingsOf(records: Rec[], peer: SelfChatPeer): KeptSettings | u
 /** A change with no answer for this long is given up on; until then another one waits, so no answer is mistaken for another change's. */
 export const WRITE_WAIT_MS = 2 * 60_000;
 
+/** That computer's own word for how long it counts as watched is longer (WATCH_MS): this renews it in time. A reader that lacks projects asks again sooner. */
+export const WATCH_AGAIN_MS = 5 * 60_000;
+/** The newest complete list of one peer's projects among the room's messages, or undefined. */
+const listOf = (records: Rec[], peer: SelfChatPeer): FullList | undefined =>
+	wholeList(records.flatMap((r): ListPart[] => {
+		const body = bodyOf(r), part = startsWord(body, peer.reply_prefix) ? decodeListPart(body.slice(peer.reply_prefix.length)) : undefined;
+		return part ? [part] : [];
+	}));
+
 type Kept = { id: number; reply_prefix: string; received_at: number; snapshot: Snapshot };
 export const STATUS_FILE = "jandi-peer-status.json";
 
@@ -163,6 +173,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 	const details = new Map<string, KeptDetail>();   // the last answer per project key (`<keyword>@<chat>`)
 	// When the owner last asked about it, and the line id of the answer known then: a newer answer ends the wait, whatever the two clocks say.
 	const askedAt = new Map<string, { at: number; seen: number }>();
+	const lists = new Map<string, FullList>();   // every project of a peer whose status line could not hold them, per keyword
+	const watchedAt = new Map<string, number>();
 	const settings = new Map<string, KeptSettings>();   // the last answer about its settings per peer keyword
 	const askedSettings = new Map<string, { id: string; at: number; write: boolean }>();
 
@@ -194,6 +206,14 @@ export function createPeerChats(deps: PeerChatDeps) {
 			say(`jandi peer ${peer.keyword}: could not save the snapshot (${e instanceof Error ? e.message : e})`);
 		}
 		return found;
+	}
+
+	/** The peer's snapshot with every project it sent. */
+	function snapshotNow(peer: SelfChatPeer, peers: readonly SelfChatPeer[], recs: Rec[] | undefined): Snapshot | undefined {
+		const found = recs && listOf(recs, peer);
+		if (found && found.at > (lists.get(peer.keyword)?.at ?? 0)) lists.set(peer.keyword, found);
+		const s = statusOf(peer, peers, recs)?.snapshot;
+		return s && withList(s, lists.get(peer.keyword));
 	}
 
 	/** The newest answer about one project: the one among `recs`, else the kept one. */
@@ -280,7 +300,7 @@ export function createPeerChats(deps: PeerChatDeps) {
 			clearTimeout(timer);
 			return a.peers.map(p => {
 				const at = statusOf(p, a.peers, recs)?.received_at;
-				return { name: p.name, url: chatAddr(p), self: false, online: !!recs && isOnline(linesOf(recs, a.c.member_id, p, null), now()), via: "jandi" as const, key: p.keyword, note: msg().relay.note, ...(at ? { status_at: at } : {}) };
+				return { name: p.name, url: chatAddr(p), self: false, online: !!recs && isOnline(linesOf(recs, a.c.member_id, p, null), now()), via: "jandi" as const, key: p.keyword, ...(at ? { status_at: at } : {}) };
 			});
 		},
 
@@ -307,7 +327,26 @@ export function createPeerChats(deps: PeerChatDeps) {
 				if (!statusOf(peer, c.peers!, undefined)) return fail(peer, e);
 			}
 			const k = statusOf(peer, c.peers!, recs);
-			return k ? { snapshot: k.snapshot, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null };
+			return k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null };
+		},
+
+		/** Posts `<keyword> #dotz-list.v1 {"op":"watch"}` as the owner, once in WATCH_AGAIN_MS (ASK_GAP_MS while projects are missing), to a computer whose
+		 *  snapshot says it understands it. */
+		async watch(key: string): Promise<{ sent: boolean }> {
+			const { c, peer } = await lookup(key);
+			const since = now() - (watchedAt.get(peer.keyword) ?? -Infinity);
+			if (since < ASK_GAP_MS) return { sent: false };
+			try {
+				const snap = snapshotNow(peer, c.peers!, await records(c));
+				const list = !!snap?.more || (!!snap?.cut && !lists.has(peer.keyword));
+				if (!snap?.list || (since < WATCH_AGAIN_MS && !list)) return { sent: false };
+				watchedAt.set(peer.keyword, now());
+				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${watchText({ list })}`));
+				cache = undefined;
+				return { sent: true };
+			} catch (e) {
+				return fail(peer, e);
+			}
 		},
 
 		/** Posts `<keyword> <text>` (`<keyword> #<chat> <text>` to one of its projects) to the room as the owner, then each file captioned the same way
@@ -356,7 +395,7 @@ export function createPeerChats(deps: PeerChatDeps) {
 			} catch (e) {
 				return fail(peer, e);
 			}
-			const snap = statusOf(peer, c.peers!, recs)?.snapshot;
+			const snap = snapshotNow(peer, c.peers!, recs);
 			const manages = ask.op === "create" || ask.op === "delete" || (ask.op === "set" && ask.field === "hidden");
 			if (snap?.detail !== true || (manages && snap.manage !== true)) throw new RelayError(msg().relay.project_old, 409);
 			if (chat && !snap.projects.some(p => p.tag === chat || p.chat === chat)) throw new RelayError(msg().relay.project_unlisted, 409);

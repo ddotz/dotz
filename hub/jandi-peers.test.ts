@@ -78,7 +78,7 @@ function chats(config: SelfChatConfig | null = cfg, withClient = true) {
 	const logs: string[] = [];
 	return { logs, chat: createPeerChats({ config: () => config ?? undefined, client: () => (withClient ? client : undefined), now: () => NOW, log: m => logs.push(m), dataDir: dir }) };
 }
-const ROW = { name: "work", url: "/#chat/relay:jandi:work", self: false, online: true, via: "jandi", key: "work", note: msg().relay.note };
+const ROW = { name: "work", url: "/#chat/relay:jandi:work", self: false, online: true, via: "jandi", key: "work" };
 // The relay endpoints as the web app calls them, through the messenger registry like hub/routes.ts does.
 const call = (chat: ReturnType<typeof chats>["chat"], path: string, init?: RequestInit) => {
 	register({ id: "jandi", relay: chat } as never);
@@ -559,7 +559,7 @@ describe("status snapshots", () => {
 		const ok = await call(chat, STATUS);
 		expect(ok!.status).toBe(200);
 		expect(await ok!.json()).toEqual({ snapshot: snap(5, "a"), received_at: NOW - HOUR });
-		expect((await call(chat, STATUS, { method: "POST" }))!.status).toBe(405);
+		expect((await call(chat, STATUS, { method: "PUT" }))!.status).toBe(405);
 		expect((await call(chat, "/api/relay/jandi/nobody/status"))!.status).toBe(404);
 		expect((await call(chat, "/api/relay/nope/work/status"))!.status).toBe(404);
 		const { status: _s, ...noStatus } = chat;
