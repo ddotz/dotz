@@ -21,15 +21,16 @@ function rvlDecision(t) {
   return { key: `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone: mine.length === 1, question: mine.length === 1 ? mine[0].title : "",
     blocks: mine.map(c => ({ title: c.title, evidence: [...(c.evidence || []), ...(c.here ? [there] : [])], options: c.here ? [] : c.options, nd: rvlNotice(t, c, mine.length) })) };
 }
-// One request and its end: resolves with that computer's time when it did it, throws its reason when it did not, or that no answer came.
+// One request and its end: resolves with that computer's answer (hub/relay-reply.ts) or, without one of its own, its time when it did it; throws its reason when
+// it did not, or that no answer came.
 async function rvlTap(pc, act) {
   const { id } = await api(`${relayApi(pc)}/act`, "POST", act), from = Date.now();
   for (;;) {
     await new Promise(r => setTimeout(r, RVL_POLL_MS));
     await rvLoad(pc, true);
-    const l = RV.by[pc].live, d = l && l.done.find(x => x.re === id);
+    const l = RV.by[pc].live, r = RV.by[pc].replies.find(x => x.re === id), d = r || (l && l.done.find(x => x.re === id));
     if (d && d.error) throw new Error(d.error);
-    if (d) return l.at;
+    if (d) return r || l.at;
     if (Date.now() - from > RVL_SILENT_MS) throw new Error(TX("relay.tap_silent", { pc: targetName(pc) }));
   }
 }

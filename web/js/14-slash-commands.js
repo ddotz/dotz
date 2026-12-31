@@ -1,11 +1,14 @@
 /* ---------- slash commands: Discord-style menu above the composer (hub/control.ts COMMANDS) ---------- */
 // Each arg: n = placeholder, opts() = [value, label?] choices from live state, opt = may be left out, free = any text.
 const SL_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"];
-const slLanes = () => ((S && S.lanes) || []).filter(laneAlive).map(l => [l.name, TX("chat.sl.lane_sub", { status: statusKo(l.status) })]);
-const slProcs = () => [["orchestrator", botName], ...slLanes()];
-const slModelTargets = () => [["orchestrator", botName], ["lanes", TX("chat.sl.session_default")], ["workers", TX("common.subagent")], ...slLanes()];
+// While a relayed computer is the chosen one the choices are its sessions and models (44-relay-commands.js).
+const slThere = () => !!relayCur() && typeof rvcSessions === "function";
+const slBot = () => (relayCur() ? targetName(relayCur()) : botName);
+const slLanes = () => slThere() ? rvcSessions().map(s => [s.name, s.title || ""]) : ((S && S.lanes) || []).filter(laneAlive).map(l => [l.name, TX("chat.sl.lane_sub", { status: statusKo(l.status) })]);
+const slProcs = () => [["orchestrator", slBot()], ...slLanes()];
+const slModelTargets = () => [["orchestrator", slBot()], ["lanes", TX("chat.sl.session_default")], ["workers", TX("common.subagent")], ...slLanes()];
 // Every connected model except dated snapshots; newest versions first.
-const slModels = () => ((M && M.available) || []).filter(m => !/-\d{8}$/.test(m.selector)).sort((a, b) => b.selector.localeCompare(a.selector, "en", { numeric: true })).map(m => [m.selector, m.name || ""]);
+const slModels = () => slThere() ? rvcModels() : ((M && M.available) || []).filter(m => !/-\d{8}$/.test(m.selector)).sort((a, b) => b.selector.localeCompare(a.selector, "en", { numeric: true })).map(m => [m.selector, m.name || ""]);
 const slProviders = () => ((P && P.providers) || []).map(p => [p.id, p.name || ""]);
 const slAccounts = () => [["auto", TX("chat.sl.auto")], ...((ACC && ACC.accounts) || []).map(a => [a.name, a.label || a.alias || ""])];
 // dup: a 도구 row of the palette does the same job, so the palette shows this one only after "/" (one row per job); the composer always lists it.
@@ -16,7 +19,7 @@ const CMDS = [
   { c: "/lanes", d: TX("chat.cmd.lanes") },
   { c: "/model", d: TX("chat.cmd.model"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets, opt: true }, { n: TX("common.model"), opts: slModels, opt: true }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]), opt: true }] },
   { c: "/effort", d: TX("chat.cmd.effort"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]) }] },
-  { c: "/restart", d: TX("chat.cmd.restart"), args: [{ n: TX("chat.arg.target"), opts: () => [["orchestrator", botName], ["gateway", TX("chat.sl.gateway_all")], ...slLanes()] }] },
+  { c: "/restart", d: TX("chat.cmd.restart"), args: [{ n: TX("chat.arg.target"), opts: () => [["orchestrator", slBot()], ["gateway", TX("chat.sl.gateway_all")], ...slLanes()] }] },
   { c: "/stop", d: TX("chat.cmd.stop"), args: [{ n: TX("common.session"), opts: slLanes }] },
   { c: "/resume", d: TX("chat.cmd.resume"), args: [{ n: TX("common.session"), opts: slLanes }, { n: TX("chat.arg.text"), free: true, opt: true }] },
   { c: "/abort", d: TX("chat.cmd.abort"), args: [{ n: TX("chat.arg.target"), opts: slProcs, opt: true }] },

@@ -3,6 +3,7 @@ import { writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
 import { type Act, deltaOf, encodeLive, type Live, type LiveCard, type LivePlan, type LiveRun } from "./relay-live.ts";
 import { encodeNotices, type RelayNotices } from "./relay-notices.ts";
+import { encodeReply, type ReplyBody } from "./relay-reply.ts";
 import { type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-live.ts, used by the status sender (hub/relay-snapshot-send.ts) while a reader that knows the live line has a screen of this
@@ -56,7 +57,7 @@ export function createAllowance(now: () => number) {
 	};
 }
 
-export type LiveSenderDeps = { live?: () => LiveNow | Promise<LiveNow>; notices?: () => Omit<RelayNotices, "v" | "at"> | Promise<Omit<RelayNotices, "v" | "at">>; act?: (act: Act) => Promise<void>; /** Without it the taken requests are only remembered while this runs. */ acts?: ActStore; now: () => number; log: (m: string) => void };
+export type LiveSenderDeps = { live?: () => LiveNow | Promise<LiveNow>; notices?: () => Omit<RelayNotices, "v" | "at"> | Promise<Omit<RelayNotices, "v" | "at">>; act?: (act: Act) => Promise<ReplyBody | void>; /** Without it the taken requests are only remembered while this runs. */ acts?: ActStore; now: () => number; log: (m: string) => void };
 export function createLiveSender(deps: LiveSenderDeps) {
 	const saved = deps.acts?.load() ?? { acts: [] };
 	const keep = (): boolean => {
@@ -90,20 +91,22 @@ export function createLiveSender(deps: LiveSenderDeps) {
 		},
 		allowance,
 
-		/** One request of the owner, once: its id is kept before it is done, so a line read twice, or read again after a restart, does nothing. */
-		async take(id: string, act: Act | undefined): Promise<boolean> {
-			if (saved.acts.includes(id)) return false;
+		/** One request of the owner, once: its id is kept before it is done, so a line read twice, or read again after a restart, does nothing. The lines that
+		 *  answer it when it asked for something to see, none when the live line says how it ended; undefined when it was taken before. */
+		async take(prefix: string, id: string, act: Act | undefined): Promise<string[] | undefined> {
+			if (saved.acts.includes(id)) return undefined;
 			saved.acts = [...saved.acts, id].slice(-ACTS_KEPT);
-			if (!keep()) return false;   // done now, it could be done again after a restart
-			let error: string | undefined;
+			if (!keep()) return undefined;   // done now, it could be done again after a restart
+			let error: string | undefined, body: ReplyBody | void = undefined;
 			try {
 				if (!act || !deps.act) throw new Error(msg().relay.act_refused);
-				await deps.act(act);
+				body = await deps.act(act);
 			} catch (e) {
 				error = (e as Error)?.message || msg().relay.act_refused;
 			}
+			if (act?.action === "monitor" || act?.action === "command") return encodeReply(prefix, { v: 1, at: deps.now(), re: id, ...body, ...(error ? { error } : {}) });
 			done.push({ re: id, ...(error ? { error } : {}), at: deps.now() });
-			return true;
+			return [];
 		},
 
 		/** The notices when the reader has none, or they changed and the last ones are a minute old. `first`: asked before the live line, whose turn it is not. */

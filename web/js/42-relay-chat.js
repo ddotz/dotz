@@ -87,12 +87,12 @@ function relayPaint() {
   if (on) { ta.placeholder = DC.cur ? TX("chat.ph.pick_number") : TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
   if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { if (RELAY.cur !== RELAY.drawn) relayNotices(); RELAY.on = on; RELAY.drawn = RELAY.cur; relayKeep(); prPaint(); }
 }
-// The bell, 알림 and 홈 list the chosen computer's notices (44-relay-notices.js), or this computer's again.
+// The bell, 알림, 홈 and 모니터링 list what the chosen computer has (44-relay-notices.js, 44-relay-monitors.js), or this computer's again.
 function relayNotices() {
   const pc = RELAY.cur;
-  if (!pc) return ntUse(null);
-  ntUse([], 0, false);
-  rvEnsure(() => { if (relayCur() === pc) rvnStart(pc); });
+  if (!pc) { monUse(null); return ntUse(null); }
+  ntUse([], 0, false); monUse([], false);
+  rvEnsure(() => { if (relayCur() === pc) { rvmStart(pc); rvnStart(pc); } });
 }
 function relayEnter(p) {
   const t = relayTargetOf(p);

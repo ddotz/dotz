@@ -45,5 +45,7 @@
   "relay.del_there": "Deleted on {pc}, which decides what goes with it",
   "relay.del_sent": "Asked {pc} to delete {name}",
   "relay.answer_there": "Sends, payments and logins are answered on {pc} itself",
-  "relay.tap_silent": "{pc} did not answer, so it is not known yet whether it was done"
+  "relay.tap_silent": "{pc} did not answer, so it is not known yet whether it was done",
+  "relay.cmd_there": "Run this command on {pc} itself",
+  "relay.mon_talk": "{name} monitor: "
 }

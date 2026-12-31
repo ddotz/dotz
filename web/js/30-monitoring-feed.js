@@ -162,7 +162,7 @@ function monTopNodes(it) {
 function monConvBtn(it) {
   const app = monSettingsApp(it);
   if (!app || monMailList(it) || kkItem(it)) return null;
-  return el("button", { class: "btn tonal sm mon-continue", type: "button", "data-k": "continue", title: TX("mon.conv.title"), text: TX("mon.conv.btn"), onclick: () => go("monitoring", `c:${asConv(app)}`) });
+  return el("button", { class: "btn tonal sm mon-continue", type: "button", "data-k": "continue", title: TX("mon.conv.title"), text: TX("mon.conv.btn"), onclick: () => (NM.other ? rvmTalk(app) : go("monitoring", `c:${asConv(app)}`)) });
 }
 const monOvLine = m => { const t = m.connection === "disconnected" ? monConnLine(m) : monClean(m.last_summary || ""); return t ? el("span", { class: "mon-ov-s", text: t }) : null; };
 function monOverview(it) {

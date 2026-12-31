@@ -22,7 +22,7 @@ function monFineSum(calm, now) {
 }
 function monFoldSet(g, on) { if (on) MONL.fold.add(g); else MONL.fold.delete(g); monDirty(true); }
 
-const monTab = () => MONL.tab;
+const monTab = () => NM.other ? "monitors" : MONL.tab;   // a relayed computer's apps and messengers stay on it: it has the monitors only
 function monTabSet(tab) {
   const next = tab === "monitors" ? "monitors" : "channels";
   if (MONL.tab === next) return;
@@ -93,7 +93,7 @@ function monRows(items, sel) {
     };
     return base;
   };
-  if (MONL.tab === "monitors") {
+  if (monTab() === "monitors") {
     const feed = items.find(i => i.key === "notice"), mons = items.filter(i => i.mon || i.off);
     const pcOf = i => (i.pc ? i.pc.url : "");
     const group = g => {
@@ -128,7 +128,7 @@ function monAccSig(acc) {
 }
 function monSideSig(rows, hu, items) {
   const cnSig = typeof cnSideSig === "function" ? cnSideSig(items) : 0;
-  return JSON.stringify([hu, MONL.tab, monWideAcc(), cnSig, rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, !!r.draftBadge, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig, r.fold ? !!r.expanded : 0, r.acc ? [r.acc.expanded, MONL.showAll.has(r.k), monAccSig(r.acc)] : 0])]);
+  return JSON.stringify([hu, monTab(), monWideAcc(), cnSig, rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, !!r.draftBadge, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig, r.fold ? !!r.expanded : 0, r.acc ? [r.acc.expanded, MONL.showAll.has(r.k), monAccSig(r.acc)] : 0])]);
 }
 function monAccBodyNode(acc) {
   if (!acc || !acc.expanded) return null;
@@ -150,7 +150,7 @@ function monSideNodes(rows) {
   for (const r of rows) {
     if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
     if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
-    if (!list || r.split) { list = el("div", { class: MONL.tab === "monitors" ? "mon-grp mon-monitors" : "mon-grp" }); out.push(list); }
+    if (!list || r.split) { list = el("div", { class: monTab() === "monitors" ? "mon-grp mon-monitors" : "mon-grp" }); out.push(list); }
     const rowNode = convRow(r);
     if (r.acc) {
       rowNode.classList.add("mon-acc-hd");
@@ -163,7 +163,7 @@ function monSideNodes(rows) {
         "aria-label": TX(r.acc.expanded ? "mon.acc.collapse" : "mon.acc.expand", { name: r.name }),
         onclick: ev => { ev.stopPropagation(); r.acc.onChev(); },
       }, icon("chev", "chev")));
-    } else if (!r.fold && MONL.tab === "channels") {
+    } else if (!r.fold && monTab() === "channels") {
       rowNode.classList.add("mon-row-go");
       rowNode.append(el("span", { class: "mon-row-chev", "aria-hidden": "true" }, icon("chev", "chev")));
     }

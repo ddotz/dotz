@@ -5,7 +5,7 @@ const schedDay = t => kstDay(t) === kstDay(Date.now()) ? kstHM(t) : new Date(t).
 const schedStarts = m => TX("sched.starts", { d: schedDay(m.next_run) });
 const schedRunLine = m => !m.last_run ? (m.next_run ? schedStarts(m) : TX("mon.run.unchecked")) : [TX("sched.last", { t: monTime(m.last_run) }), SCHED_RUN[m.run_state] || ""].filter(Boolean).join(" · ");
 const schedRunNow = (btn, m) => busy(btn, async () => {
-  await api(`/api/schedules/${enc(m.schedule)}/run`, "POST", {});
+  await monApi(`/api/schedules/${enc(m.schedule)}/run`, "POST", {});
   await loadMonitors();
   toast(TX("sched.ran_now", { name: monTitle(m) }));
 });

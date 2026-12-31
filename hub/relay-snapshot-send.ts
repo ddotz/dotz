@@ -10,6 +10,7 @@ import { encodeList, type FullList, type Watch, withList } from "./relay-list.ts
 import type { Act } from "./relay-live.ts";
 import { type ActStore, createLiveSender, type LiveNow, type LiveSenderDeps } from "./relay-live-send.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
+import { commandName, READING_COMMANDS } from "./relay-reply.ts";
 import { encodeSettings, type SettingsAsk, type SettingsSet, type SettingsValues } from "./relay-settings.ts";
 import { LINK_RE, chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeProjects, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
@@ -63,6 +64,8 @@ const text = (s: unknown): string | undefined => (typeof s === "string" && s ? s
 export const projectRows = (list: SnapshotSources["projects"]): Snapshot["projects"] =>
 	list.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), tag: projectTag(p.key), ...(p.state ? { state: p.state } : {}), ...(p.from ? { from: p.from } : {}) }));
 
+/** The ones the owner has to know of come first: a long list is cut from its end. */
+const failing = (m: Monitor): boolean => m.last_result === "fail" || m.connection === "disconnected";
 /** The raw snapshot of these sources; encodeSnapshot / normalizeSnapshot clean and cut it. No path, address, id of a channel or token field is copied. */
 export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 	const live = (s: Record<string, unknown>) => s.live === true;
@@ -80,7 +83,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 			...(text(s.lastReportAt) ?? text(s.startedAt) ? { at: text(s.lastReportAt) ?? text(s.startedAt) } : {}),
 			...(live(s) && text(s.name) ? { chat: chatTag(`lane:${s.name}`) } : {}),
 		})),
-		monitors: src.monitors.map(m => ({
+		monitors: [...src.monitors].sort((a, b) => Number(failing(b)) - Number(failing(a))).map(m => ({
 			name: plain(m.name) ?? "",
 			kind: m.kind,
 			...(m.last_result ? { result: m.last_result } : {}),
@@ -174,7 +177,7 @@ export type SnapshotSenderDeps = {
 	/** What runs and what is asked here, and one tap of the owner done (hub/relay-live-source.ts). */
 	live?: () => LiveNow | Promise<LiveNow>;
 	notices?: LiveSenderDeps["notices"];
-	act?: (act: Act) => Promise<void>;
+	act?: LiveSenderDeps["act"];
 	acts?: ActStore;
 	/** What was said in the conversation with tag `tag`, or undefined for a tag of none. */
 	history?: (tag: string) => Promise<History | undefined>;
@@ -319,12 +322,14 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		await tick();
 	}
 
-	/** The owner's tap on the reader's screen (hub/relay-live.ts): done once, and how it ended goes out at once with what changed. Never throws. */
+	/** The owner's tap on the reader's screen (hub/relay-live.ts): done once, and how it ended goes out at once, with what changed unless it only asked for something to see. Never throws. */
 	async function act(id: string, a: Act | undefined): Promise<void> {
-		if (!sharing() || !(await taps.take(id, a))) return;
+		const c = sharing(), said = c && (await taps.take(c.reply_prefix, id, a));
+		if (!c || !said) return;
+		for (const line of said) await deps.post(line, c.status_room_id ?? c.room_id).catch(e => log(`jandi: the answer to a request was not sent (${(e as Error)?.message || "error"})`));
 		taps.looks();
 		liveUntil = Math.max(liveUntil, deps.now() + WATCH_MS);
-		listChanged = true;
+		listChanged ||= !said.length || (a?.action === "command" && !READING_COMMANDS.includes(commandName(a.text) ?? ""));
 		await tick();
 	}
 	/** What was said in one conversation, for a reader who opened it: at most once a minute each. Never throws. */
