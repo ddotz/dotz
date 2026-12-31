@@ -5,7 +5,9 @@ import { fakeHub, json, on } from "./test-web.ts";
 // answers the relay's /status with a snapshot (or none) and the gateway's own routes with data that must never show while that computer is chosen.
 const SELF = { name: "맥미니", self: true, online: true };
 const WORK = { name: "work", url: "/#chat/relay:jandi:work", self: false, online: true, via: "jandi", key: "work", note: "잔디로 주고받아요" };
+const LAB = { name: "lab", url: "/#chat/relay:jandi:lab", self: false, online: true, via: "jandi", key: "lab", note: "잔디로 주고받아요" };
 const RELAY = "/api/relay/jandi/work";
+const LAB_RELAY = "/api/relay/jandi/lab";
 const OWN = "내 프로젝트";
 const OWN_MON = "내 모니터";
 // The project's chat tag (hub/relay-snapshot.ts chatTag) and the web target of that project's chat on that computer.
@@ -48,9 +50,30 @@ let made: unknown[] = [];
 let askedAt = 0;
 let waiting = false;   // the hub's word that the last request has no newer answer yet
 let askError = "";
+let relayLive: Record<string, Record<string, unknown> | undefined> = {};
+let relayNotices: Record<string, Record<string, unknown> | undefined> = {};
+let relayActs: Array<{ pc: string; body: Record<string, unknown> }> = [];
+let relayActWaiters: Array<() => void> = [];
+let relayActSeq = 0;
+let localNoticesGate: Promise<void> | null = null;
+let localNoticesItems: unknown[] = [];
 const hub = fakeHub({
 	api: async (req, url) => {
 		const p = url.pathname;
+		if (p === "/api/notices" && localNoticesGate) {
+			await localNoticesGate;
+			return json({ items: localNoticesItems, unread: localNoticesItems.filter((x: any) => !x.read).length });
+		}
+		if ((p === `${RELAY}/act` || p === `${LAB_RELAY}/act`) && req.method === "POST") {
+			const pc = p === `${RELAY}/act` ? "work" : "lab";
+			const body = (await req.json()) as Record<string, unknown>;
+			const id = (++relayActSeq).toString(16).padStart(8, "0");
+			relayActs.push({ pc, body });
+			for (const w of relayActWaiters.splice(0)) w();
+			const cur = (relayLive[pc] || { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] }) as { done?: unknown[] };
+			relayLive[pc] = { ...cur, at: Date.now(), done: [...(cur.done || []), { re: id }] };
+			return json({ sent: true, id });
+		}
 		if (p === `${RELAY}/project` && req.method === "POST") { made.push(await req.json()); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project` && req.method === "POST") { if (askError) return json({ error: askError }, 409); asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
 		if (p === `${PTAG_API}/project` && req.method === "POST") { asks.push({ tag: PTAG, ...(await req.json()) }); askedAt = Date.now(); return json({ sent: true }); }
@@ -58,9 +81,10 @@ const hub = fakeHub({
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
 		if (p === `${SESS_API}/messages`) return json([{ id: 2, at: Date.now() - 60_000, me: false, text: "[done] 빌드가 끝났어요" }]);
 		if (p.endsWith("/send") && req.method === "POST") { sent.push({ path: p, text: ((await req.json()) as { text: string }).text }); return json({ ok: true }); }
-		if (p === "/api/peers") return json([{ ...SELF, url: hub.origin }, WORK]);
-		if (p === `${RELAY}/status`) { statusHits++; return json(snap ? { snapshot: snap, received_at: Date.now() - 60_000 } : { snapshot: null }); }
-		if (p === `${RELAY}/messages`) return json([]);
+		if (p === "/api/peers") return json([{ ...SELF, url: hub.origin }, WORK, ...(relayNotices.lab ? [LAB] : [])]);
+		if (p === `${RELAY}/status`) { statusHits++; return json(snap ? { snapshot: snap, received_at: Date.now() - 60_000, ...(relayLive.work ? { live: relayLive.work, live_at: Date.now() } : {}), ...(relayNotices.work ? { notices: relayNotices.work } : {}) } : { snapshot: null }); }
+		if (p === `${LAB_RELAY}/status`) return json({ snapshot: snap, received_at: Date.now() - 60_000, ...(relayLive.lab ? { live: relayLive.lab, live_at: Date.now() } : {}), ...(relayNotices.lab ? { notices: relayNotices.lab } : {}) });
+		if (p === `${RELAY}/messages` || p === `${LAB_RELAY}/messages`) return json([]);
 		if (p === "/api/custom") return json({ dir: "~/.dotz/custom", cards: [], routines: [], links: [], projects: [{ key: "dir:~/Code/own", name: OWN, pinned: true, lanes: [], record: { title: OWN, purpose: OWN, updated: "2026-10-25T09:00:00.000Z" } }] });
 		if (p === "/api/custom/computers") return json(groups);
 		if (p === "/api/monitors") return json({ items: [{ name: OWN_MON, watch: "own", kind: "web", last_run: new Date().toISOString(), last_result: "ok" }] });
@@ -79,6 +103,13 @@ beforeEach(() => {
 	askedAt = 0;
 	waiting = false;
 	askError = "";
+	relayLive = {};
+	relayNotices = {};
+	relayActs = [];
+	relayActWaiters = [];
+	relayActSeq = 0;
+	localNoticesGate = null;
+	localNoticesItems = [];
 	sent = [];
 	groups = [{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] }];
 });
@@ -184,7 +215,7 @@ describe("a relayed computer that takes project changes", () => {
 
 describe("a relayed computer chosen, read-only screens", () => {
 	test("the screens that read the snapshot again (채팅, the four tabs and the settings pages it has data for) are named by the relay column of the SCREENS table", async () => {
-		const want = ["chat", "display", "home", "monitoring", "notifications", "projects", "settings", "update"];
+		const want = ["chat", "display", "home", "monitoring", "notices", "notifications", "projects", "settings", "update"];
 		await open();
 		await waitFor(`typeof SCREENS === "object" && RELAY_VIEWS.size > 0`);
 		expect((await ev<string[]>(`Object.keys(SCREENS).filter(id => SCREENS[id].relay).sort()`))).toEqual(want);
@@ -583,5 +614,90 @@ describe("a relayed computer chosen, the chat list", () => {
 		await run(`go("chat", "list")`);
 		await waitFor(`chatList && document.querySelector('#chat-convo .cv-row[data-t="main"]')`);
 		expect(await ev(`!!document.querySelector('#chat-convo .cv-row[data-t^="relay:"]')`)).toBe(false);
+	});
+});
+
+describe("relayed notices edge cases", () => {
+	const at = "2026-10-25T09:00:00.000Z";
+
+	test("an in-flight local loadNotices never overwrites the chosen relayed computer's notices", async () => {
+		snap = { ...snapshot(), live: true };
+		relayNotices.work = { v: 1, at: Date.now(), items: [{ id: "rn1", kind: "alert", cls: "alert", at, title: "원격 알림이에요", c: "alert", text: "원격 내용" }] };
+		localNoticesItems = [{ id: "loc1", kind: "alert", cls: "alert", ts: at, at, title: "로컬 알림이에요", text: "로컬 내용", read: false }];
+		let release!: () => void;
+		localNoticesGate = new Promise<void>(r => { release = r; });
+		await open();
+		await waitFor(`PR.list.length === 2`);
+		await run(`loadNotices()`);
+		await pickRow("work");
+		await run(`go("notices")`);
+		await waitFor(`current === "notices" && document.querySelector("#v-notices").textContent.includes("원격 알림이에요")`);
+		release();
+		await waitFor(`ntLoads === 0`);
+		expect(await ev<string>(`document.querySelector("#v-notices").textContent`)).toContain("원격 알림이에요");
+		expect(await ev<string>(`document.querySelector("#v-notices").textContent`)).not.toContain("로컬 알림이에요");
+		expect(await ev<string[]>(`NT.items.map(n => n.id)`)).toEqual(["rn1"]);
+	});
+
+	test("dismissing a past relayed notice and clicking undo restores it without crashing", async () => {
+		snap = { ...snapshot(), live: true };
+		relayLive.work = { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] };
+		relayNotices.work = { v: 1, at: Date.now(), items: [{ id: "old1", kind: "alert", cls: "alert", at, title: "지난 알림이에요", c: "alert", text: "지울 알림", read: true }] };
+		await relayOpen();
+		await run(`go("notices")`);
+		await waitFor(`current === "notices" && document.querySelector('#v-notices .nsc-r[data-nid="old1"]')`);
+		await run(`document.querySelector('#v-notices .nsc-r[data-nid="old1"] .nsc-x').click()`);
+		await waitFor(`!document.querySelector('#v-notices .nsc-r[data-nid="old1"]') && !!document.querySelector(".snack button")`, 10_000);
+		await run(`document.querySelector(".snack button").click()`);
+		await waitFor(`!!document.querySelector('#v-notices .nsc-r[data-nid="old1"]')`, 10_000);
+		expect(relayActs.map(a => a.body)).toEqual([
+			{ action: "notice", c: "main", op: "dismiss", ids: ["old1"] },
+			{ action: "notice", c: "main", op: "undismiss", ids: ["old1"] },
+		]);
+	}, 20_000);
+
+	test("ignoring a non-decision ask notice does not attach a malformed decision object", async () => {
+		snap = { ...snapshot(), live: true };
+		relayLive.work = { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] };
+		relayNotices.work = { v: 1, at: Date.now(), items: [{ id: "ask1", kind: "alert", cls: "ask", tone: "ask", at, title: "확인해 주세요", c: "alert", text: "간단한 질문" }] };
+		await relayOpen();
+		await run(`go("notices")`);
+		await waitFor(`NT.items.some(n => n.id === "ask1")`);
+		await run(`window.__ign = null; ntCall("ask1/ignore").then(r => { window.__ign = r.item; })`);
+		await waitFor(`!!window.__ign`, 10_000);
+		expect(await ev<boolean>(`"decision" in window.__ign`)).toBe(false);
+		expect(await ev<boolean>(`"decision" in rvnItems("relay:jandi:work").find(n => n.id === "ask1")`)).toBe(false);
+	}, 15_000);
+
+	test("read batches stay isolated per relayed computer when switching within the debounce window", async () => {
+		snap = { ...snapshot(), live: true };
+		relayLive.work = { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] };
+		relayLive.lab = { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] };
+		relayNotices.work = { v: 1, at: Date.now(), items: [{ id: "w1", kind: "alert", cls: "alert", at, title: "work 알림", c: "alert", text: "w" }] };
+		relayNotices.lab = { v: 1, at: Date.now(), items: [{ id: "l1", kind: "alert", cls: "alert", at, title: "lab 알림", c: "alert", text: "l" }] };
+		await open();
+		await waitFor(`PR.list.length === 3`);
+		await run(`relayShow("relay:jandi:work", "work", "notices")`);
+		await waitFor(`current === "notices" && NT.items.some(n => n.id === "w1")`);
+		await run(`ntCall("read", { ids: ["w1"] })`);
+		await run(`relayShow("relay:jandi:lab", "lab", "notices")`);
+		await waitFor(`NT.items.some(n => n.id === "l1")`);
+		await run(`ntCall("read", { ids: ["l1"] })`);
+		while (relayActs.length < 2) await new Promise<void>(r => relayActWaiters.push(r));
+		expect(relayActs).toContainEqual({ pc: "work", body: { action: "notice", c: "main", op: "read", ids: ["w1"] } });
+		expect(relayActs).toContainEqual({ pc: "lab", body: { action: "notice", c: "main", op: "read", ids: ["l1"] } });
+	}, 15_000);
+
+	test("a remote here-only sensitive decision card offers no ignore or direct-answer button in home or the decision sheet", async () => {
+		snap = { ...snapshot(), live: true };
+		relayLive.work = { v: 1, at: Date.now(), runs: [], cards: [{ id: "send1", c: "main", at, title: "이 답장을 보낼까요? (mail-1)", options: [{ n: 1, label: "보내기" }], here: true }], plans: [], done: [] };
+		relayNotices.work = { v: 1, at: Date.now(), items: [{ id: "send1", kind: "decision", cls: "ask", tone: "ask", at, title: "이 답장을 보낼까요? (mail-1)", c: "main", state: "open", text: "초안" }] };
+		await relayOpen();
+		await run(`go("home")`);
+		await waitFor(`current === "home" && document.querySelector('.hneeds')?.textContent.includes("이 답장을 보낼까요?")`);
+		expect(await ev<number>(`document.querySelectorAll('.hneeds .nt-x').length`)).toBe(0);
+		await run(`noticeSheetOpen("send1")`);
+		await waitFor(`!!document.querySelector(".fs-body #ds-t")`);
+		expect(await ev<number>(`document.querySelectorAll('.fs-hd [aria-label*="무시"], .fs-ft [data-k="direct"]').length`)).toBe(0);
 	});
 });

@@ -34,7 +34,7 @@ function hubAttsOf(item, mailObj, localForce) {
 }
 
 function hubCollectApprovals() {
-  const out = [], seen = new Set();
+  const out = [], seen = new Set(); if (relayCur()) return out;   // a relayed computer's drafts stay there; its send approvals come as questions that say so
   const push = it => {
     if (!it || !it.ref || !it.draft) return;
     const st = it.send && it.send.state, slow = !!(it.send && it.send.slow);
@@ -637,7 +637,7 @@ function hubDetailQuestion(entry, idx, total, nav) {
         el("button", { class: "btn text tap-btn", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldQuestion(entry) }),
         el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: entry.subkind === "login" ? TX("home.ny.relogin") : TX("decision.open"), onclick: () => hubSubmitQuestion(entry) })));
   }
-
+  if (entry.notice && entry.notice.decision && entry.notice.decision.here) return el("section", { class: "hub-detail card card-swap", "data-kind": "question", "data-id": entry.id }, head, ctxBlock);
   const pickRow = o => {
     const on = HUB.pickedOpt === o.n, needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
     const descText = o.rec && o.desc && /^\s*[-*•]\s+/.test(o.desc) ? `${TX("home.hub.rec")}\n${o.desc}` : [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
@@ -771,9 +771,9 @@ function hubComputeSig(q, v, undos, netPend, followups) {
 }
 function hubBuildChildren() {
   const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
-  const undos = typeof raItems === "function" ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
-  const netPend = S && Number(S.networkPending) > 0 ? Number(S.networkPending) : 0;
-  const followups = typeof spFollowupsGet === "function" ? spFollowupsGet() : [];
+  const undos = typeof raItems === "function" && !relayCur() ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
+  const netPend = S && !relayCur() && Number(S.networkPending) > 0 ? Number(S.networkPending) : 0;
+  const followups = typeof spFollowupsGet === "function" && !relayCur() ? spFollowupsGet() : [];
   const sig = hubComputeSig(q, v, undos, netPend, followups);
   const undoBar = typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "hub-undo") : null;
   const nav = { pos: v.active ? Math.max(0, v.list.findIndex(e => e.id === v.active.id)) + 1 : 0, total: v.list.length };

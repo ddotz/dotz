@@ -8,7 +8,7 @@ import { msg } from "./i18n.ts";
 import { encodeHistory, type History } from "./relay-history.ts";
 import { encodeList, type FullList, type Watch, withList } from "./relay-list.ts";
 import type { Act } from "./relay-live.ts";
-import { type ActStore, createLiveSender, type LiveNow } from "./relay-live-send.ts";
+import { type ActStore, createLiveSender, type LiveNow, type LiveSenderDeps } from "./relay-live-send.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
 import { encodeSettings, type SettingsAsk, type SettingsSet, type SettingsValues } from "./relay-settings.ts";
 import { LINK_RE, chatTag, decodeSnapshot, encodeSnapshot, projectTag, normalizeProjects, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
@@ -173,6 +173,7 @@ export type SnapshotSenderDeps = {
 	change?: (ask: SettingsSet) => Promise<void>;
 	/** What runs and what is asked here, and one tap of the owner done (hub/relay-live-source.ts). */
 	live?: () => LiveNow | Promise<LiveNow>;
+	notices?: LiveSenderDeps["notices"];
 	act?: (act: Act) => Promise<void>;
 	acts?: ActStore;
 	/** What was said in the conversation with tag `tag`, or undefined for a tag of none. */
@@ -200,7 +201,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	let listSent = { at: 0, sig: "" };
 	let listHeld: FullList | undefined;   // the full list the reader was last sent
 	const told = new Map<string, number>();   // per conversation tag: when its history last went out
-	const taps = createLiveSender({ live: deps.live, act: deps.act, acts: deps.acts, now: deps.now, log });
+	const taps = createLiveSender({ live: deps.live, notices: deps.notices, act: deps.act, acts: deps.acts, now: deps.now, log });
 	const live = () => deps.now() < liveUntil;
 	const sharing = () => {
 		const c = deps.config();
@@ -311,7 +312,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	/** A reader has a screen of this computer open: what changed goes out now, and every project when it lacks some. Never throws. */
 	async function watch(w: Watch): Promise<void> {
 		if (!sharing()) return;
-		if (w.live) taps.looks();
+		if (w.live) taps.looks(w.notices);
 		liveUntil = deps.now() + (w.live ? LOOK_MS : WATCH_MS);
 		listDue ||= w.list;
 		listChanged ||= !w.live;   // the live line says itself when it is due
@@ -330,11 +331,11 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	async function history(tag: string): Promise<void> {
 		try {
 			const c = sharing(), now = deps.now();
+			for (const [k, at] of told) if (now - at >= DETAIL_GAP_MS) told.delete(k);
 			if (!c || now - (told.get(tag) ?? -Infinity) < DETAIL_GAP_MS) return;
 			const h = await deps.history?.(tag);
 			if (!h) return log("jandi: a conversation was asked for a tag of none here");
 			told.set(tag, now);
-			taps.allowance.take(true);
 			await deps.post(encodeHistory(c.reply_prefix, tag, h), c.status_room_id ?? c.room_id);
 		} catch (e) {
 			log(`jandi: conversation not sent (${(e as Error)?.message || "error"})`);
@@ -360,7 +361,14 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	async function liveTick(c: SelfChatConfig, snap: Snapshot, forced: boolean): Promise<void> {
 		const room = c.status_room_id ?? c.room_id, last = deps.store.load(), all = deps.projects ? normalizeProjects(await deps.projects()) : snap.projects;
 		const here: Snapshot = { ...snap, projects: all, more: undefined };
+		const postNotices = async (first: boolean): Promise<void> => {
+			const notices = await taps.notices(c.reply_prefix, first);
+			if (!notices) return;
+			await deps.post(notices.text, room);
+			notices.sent();
+		};
 		if (listDue && last) await sendList(c, all);
+		if (!forced) await postNotices(true);
 		const old = !last || deps.now() - last.sentAt >= HEARTBEAT_MS;
 		let base = old ? undefined : held(c, last.snap);
 		let line = base ? await taps.next(c.reply_prefix, base, here, forced) : "full";
@@ -374,9 +382,11 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			base = held(c, snap)!;
 			line = await taps.next(c.reply_prefix, base, here, true);
 		}
-		if (!line || line === "full") return;
-		await deps.post(line.text, room);
-		line.sent();
+		if (line && line !== "full") {
+			await deps.post(line.text, room);
+			line.sent();
+		}
+		await postNotices(false);
 	}
 	/** Every project over more lines, when the status line `body` leaves some or their notes out: once for a reader that lacks them, then when one changed (at once when the reader asked for the change). */
 	async function postList(c: SelfChatConfig, body: string): Promise<void> {

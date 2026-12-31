@@ -2,6 +2,7 @@ import { MAX as INFO_MAX } from "./projectinfo.ts";
 import { isListText } from "./relay-list.ts";
 import { isHistoryText } from "./relay-history.ts";
 import { isLiveText } from "./relay-live.ts";
+import { isNoticesText } from "./relay-notices.ts";
 import { isSettingsText } from "./relay-settings.ts";
 import { cleanText, isChatTag, isSnapshotText, MAX_SNAPSHOT_CHARS, PROJECT_STATES, type ProjectState, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 
@@ -75,8 +76,8 @@ export const projectAskText = (chat: string | undefined, ask: ProjectAsk): strin
 /** A line's text (behind the keyword or the reply prefix, its tag included) is a request or a detail: never a chat line. */
 export const isProjectText = (text: string): boolean => splitChatTag(text).text.startsWith(PROJECT_MARK);
 /** An owner's line that asks for data or a change (a project's, the settings', the project list's, a conversation's, an answer or a stop), not a chat line. */
-export const isRelayAsk = (text: string): boolean => isProjectText(text) || isSettingsText(text) || isListText(text) || isLiveText(text) || isHistoryText(text);
-/** A reply's text that carries data for the reader's screens (a snapshot, a project detail, the settings, a part of the project list, what runs and asks, a conversation), not something to show or notify. */
+export const isRelayAsk = (text: string): boolean => isProjectText(text) || isSettingsText(text) || isListText(text) || isLiveText(text) || isHistoryText(text) || isNoticesText(text);
+/** A reply's text that carries data for the reader's screens (a snapshot, a project detail, the settings, a part of the project list, what runs and asks, a conversation, the notices), not something to show or notify. */
 export const isRelayData = (text: string): boolean => isSnapshotText(text) || isRelayAsk(text);
 
 /** `chat`: the session's conversation tag (an older sender leaves it out). */

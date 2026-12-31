@@ -2,12 +2,13 @@ import { readFileSync } from "node:fs";
 import { writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
 import { type Act, deltaOf, encodeLive, type Live, type LiveCard, type LivePlan, type LiveRun } from "./relay-live.ts";
+import { encodeNotices, type RelayNotices } from "./relay-notices.ts";
 import { type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-live.ts, used by the status sender (hub/relay-snapshot-send.ts) while a reader that knows the live line has a screen of this
 // computer open. Every line is a message in the owner's room, so they are counted: a turn that starts or ends and a question go out at once, everything
 // else at most once a minute, and all of them share one allowance (BURST at once, then one each REFILL_MS; a message of the owner adds the two lines of the turn
-// it starts). What had to wait goes out in the next line, whole.
+// it starts, and the answer to something he did is not counted: he paces those). What had to wait goes out in the next line, whole.
 
 export const BURST = 6;
 export const REFILL_MS = 90_000;
@@ -55,7 +56,7 @@ export function createAllowance(now: () => number) {
 	};
 }
 
-export type LiveSenderDeps = { live?: () => LiveNow | Promise<LiveNow>; act?: (act: Act) => Promise<void>; /** Without it the taken requests are only remembered while this runs. */ acts?: ActStore; now: () => number; log: (m: string) => void };
+export type LiveSenderDeps = { live?: () => LiveNow | Promise<LiveNow>; notices?: () => Omit<RelayNotices, "v" | "at"> | Promise<Omit<RelayNotices, "v" | "at">>; act?: (act: Act) => Promise<void>; /** Without it the taken requests are only remembered while this runs. */ acts?: ActStore; now: () => number; log: (m: string) => void };
 export function createLiveSender(deps: LiveSenderDeps) {
 	const saved = deps.acts?.load() ?? { acts: [] };
 	const keep = (): boolean => {
@@ -71,6 +72,8 @@ export function createLiveSender(deps: LiveSenderDeps) {
 	const done: Array<{ re: string; error?: string; at: number }> = [];
 	let sent: { at: number; urgent: string; plans: string; snap?: Snapshot } = { at: 0, urgent: "", plans: "" };
 	let looked = false;
+	let told: { at: number; sig: string } | undefined;   // the notices as the reader was last sent them
+	let last: "live" | "notices" = "notices";   // the kind of the last line: when both are due and only one may go, they take turns
 
 	// What the owner waits for: a turn that starts, ends or is held, a question, how his request ended. What a turn is doing moves with every step and does not count.
 	const urgentOf = (n: LiveNow) => JSON.stringify([n.runs.map(r => [r.c, r.kind, r.reason, r.since]), n.cards.map(c => [c.id, c.title, c.options.map(o => o.label)]), done.map(d => d.re)]);
@@ -78,8 +81,9 @@ export function createLiveSender(deps: LiveSenderDeps) {
 	return {
 		/** The reader knows the live line (it said so), so its screens are fed by it. */
 		reader: (): boolean => saved.reader === true,
-		looks(): void {
+		looks(lacksNotices = false): void {
 			looked = true;
+			if (lacksNotices) told = undefined;
 			if (saved.reader) return;
 			saved.reader = true;
 			keep();
@@ -102,6 +106,14 @@ export function createLiveSender(deps: LiveSenderDeps) {
 			return true;
 		},
 
+		/** The notices when the reader has none, or they changed and the last ones are a minute old. `first`: asked before the live line, whose turn it is not. */
+		async notices(prefix: string, first: boolean): Promise<{ text: string; sent: () => void } | undefined> {
+			if (first && last === "notices") return undefined;
+			const now = deps.now(), n = await deps.notices?.(), sig = JSON.stringify(n);
+			if (!n || (told && (told.sig === sig || now - told.at < REST_GAP_MS)) || (told && !allowance.take())) return undefined;
+			return { text: encodeNotices(prefix, { v: 1, at: now, ...n }), sent: () => void ((told = { at: now, sig }), (last = "notices")) };
+		},
+
 		/** The line due now, or undefined: `base` is what the reader holds, `snap` what this computer looks like. `full` when the change is too big for one
 		 *  line, so the caller sends a new status line first. */
 		async next(prefix: string, base: Snapshot, snap: Snapshot, forced: boolean): Promise<{ text: string; sent: () => void } | "full" | undefined> {
@@ -114,12 +126,13 @@ export function createLiveSender(deps: LiveSenderDeps) {
 			const line: Live = { v: 1, at: now, base: base.at, ...(d ? { d } : {}), ...state, done: done.slice(-8).map(({ re, error }) => ({ re, ...(error ? { error } : {}) })) };
 			const text = encodeLive(prefix, line);
 			if (!text) return d ? "full" : undefined;
-			if (!allowance.take(forced)) return undefined;
+			if (!forced && !allowance.take()) return undefined;
 			return {
 				text,
 				sent: () => {
 					sent = { at: now, urgent, plans, snap };
 					looked = false;
+					last = "live";
 				},
 			};
 		},

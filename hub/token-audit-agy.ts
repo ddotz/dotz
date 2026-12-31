@@ -17,6 +17,8 @@ export type AgyEfficiencySummary = {
 	groups: Record<AgyGroupKey, AgyGroupMetrics>;
 	hookDenials: number;
 	hookDenialReasons: Record<string, number>;
+	hookSoftWarns: number;
+	hookSoftWarnReasons: Record<string, number>;
 	workerSingleTurns: number;
 	workerMultiTurns: number;
 	workerTotalReads: number;
@@ -54,14 +56,19 @@ const median = (xs: readonly number[]): number => {
 	return a.length % 2 ? a[mid]! : Math.round((a[mid - 1]! + a[mid]!) / 2);
 };
 
+const SOFT_WARN_REASONS = new Set(["워커 컨텍스트 경고 상한", "워커 턴 경고 상한"]);
+
 const normalizeDenyReason = (raw: string): string => {
 	const cleaned = raw.replace(/\s+/g, " ").trim();
 	if (/단독 셸.*dotz_find/i.test(cleaned)) return "단독 셸 목록(ls/find) -> dotz_find";
 	if (/단독 셸.*dotz_search/i.test(cleaned)) return "단독 셸 검색(rg/grep) -> dotz_search";
 	if (/manage_subagents|list로 폴링/i.test(cleaned)) return "manage_subagents list 폴링";
 	if (/manage_task status/i.test(cleaned)) return "manage_task status 반복 폴링";
+	if (/서브에이전트.*경고 이후 신규 탐색/i.test(cleaned)) return "워커 경고 후 탐색 차단";
 	if (/서브에이전트 컨텍스트가.*강제 상한/i.test(cleaned)) return "워커 컨텍스트 강제 상한";
 	if (/서브에이전트 컨텍스트가.*상한/i.test(cleaned)) return "워커 컨텍스트 경고 상한";
+	if (/서브에이전트 턴 수가.*강제 상한/i.test(cleaned)) return "워커 턴 강제 상한";
+	if (/서브에이전트 턴 수가.*경고 상한/i.test(cleaned)) return "워커 턴 경고 상한";
 	if (/invoke_subagent의 Model/i.test(cleaned)) return "invoke_subagent Model 제한";
 	if (/dotz 코드는 고치지/i.test(cleaned)) return "잠긴 dotz 코드 폴더 수정";
 	if (/--max-time/i.test(cleaned)) return "curl --max-time 누락";
@@ -119,6 +126,8 @@ export function analyzeAgyEfficiency(srcs: readonly Src[], since: number): AgyEf
 		},
 		hookDenials: 0,
 		hookDenialReasons: {},
+		hookSoftWarns: 0,
+		hookSoftWarnReasons: {},
 		workerSingleTurns: 0,
 		workerMultiTurns: 0,
 		workerTotalReads: 0,
@@ -215,9 +224,14 @@ export function analyzeAgyEfficiency(srcs: readonly Src[], since: number): AgyEf
 			} else if (inWindow && isDotz && (step.status === "ERROR" || step.status === "FAILED")) {
 				const m = HOOK_DENY_RE.exec(String(step.content ?? ""));
 				if (m) {
-					out.hookDenials++;
 					const reason = normalizeDenyReason(m[1]!);
-					out.hookDenialReasons[reason] = (out.hookDenialReasons[reason] ?? 0) + 1;
+					if (SOFT_WARN_REASONS.has(reason)) {
+						out.hookSoftWarns++;
+						out.hookSoftWarnReasons[reason] = (out.hookSoftWarnReasons[reason] ?? 0) + 1;
+					} else {
+						out.hookDenials++;
+						out.hookDenialReasons[reason] = (out.hookDenialReasons[reason] ?? 0) + 1;
+					}
 				}
 			}
 		}
@@ -316,6 +330,14 @@ export function formatAgyEfficiencySection(summary: AgyEfficiencySummary | undef
 			.map(([k, v]) => `${k} x${v}`)
 			.join(", ");
 		notes.push(`- 훅 거부: ${summary.hookDenials}회 (${top})`);
+	}
+	if (summary.hookSoftWarns > 0) {
+		const top = Object.entries(summary.hookSoftWarnReasons)
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 3)
+			.map(([k, v]) => `${k} x${v}`)
+			.join(", ");
+		notes.push(`- 워커 상한 1회 경고: ${summary.hookSoftWarns}회 (${top})`);
 	}
 	const workerToolTurns = summary.workerSingleTurns + summary.workerMultiTurns;
 	if (workerToolTurns > 0) {

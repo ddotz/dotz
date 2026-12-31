@@ -39,20 +39,28 @@ function ntClean(n) {
   if (ntQuotes(n)) NT_QUOTED.add(n.title);
   return ntHoldView(n);
 }
-let ntLoads = 0, ntWant = null;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
+let ntLoads = 0, ntWant = null, ntOther = false;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
+// The chosen relayed computer's notices in the place of this computer's (44-relay-notices.js rvnShow), whose own stream changes nothing here meanwhile; null: this computer's, read again.
+function ntUse(items, more = 0, loaded = true) {
+  if (!items && !ntOther) return;
+  ntOther = !!items; Object.assign(NT, { items: (items || []).map(ntClean), more, loaded: !!items && loaded, failed: false }); NT.unread = NT.items.filter(n => !n.read && !n.dismissed).length + more;
+  if (!items) return void loadNotices();
+  ntPaint(); homeSoon(); ntSheetPaint(); if (current === "home") hubSync();
+}
+const ntCall = (tail, body = {}) => (ntOther ? rvnCall(tail, body) : api(`/api/notices/${tail}`, "POST", body));   // an act on a notice, on the computer that has it
 async function loadNotices() {
-  ntLoads++;
+  if (ntOther) return; ntLoads++;
   try {
     // The hub keeps 300 (hub/notices.ts NOTICE_CAP) and lists open decisions, then unread, then newest: reading only 100 left a busy day's
     // reports out of 감시 소식 and the monitors' counts. The lists page what they draw, so the whole set is cheap to hold.
     const m = NT.mut;
     const r = await api("/api/notices?limit=300");
-    // A dismiss that landed while this list was on its way makes it stale (it would bring the alert back): read it again.
-    if (NT.mut !== m) return loadNotices();
+    if (ntOther) return; if (NT.mut !== m) return loadNotices();
     NT.items = (Array.isArray(r.items) ? r.items : []).map(ntClean);
     NT.unread = r.unread | 0; NT.loaded = true; NT.failed = false; NT.at = Date.now();
     if (Array.isArray(r.gone)) NT.gone = new Set(r.gone);
-  } catch { NT.failed = !NT.loaded; } finally { ntLoads--; }
+  } catch { if (!ntOther) NT.failed = !NT.loaded; } finally { ntLoads--; }
+  if (ntOther) return;
   // A read already out may have left before the count moved: when its answer still disagrees with the state's count, read again.
   if (!ntLoads && ntWant != null) { const want = ntWant; ntWant = null; if (want !== NT.unread) loadNotices(); }
   ntPaint();
@@ -68,7 +76,7 @@ const NOTICES_FRESH_MS = 60000;
 const noticesFresh = () => NT.loaded && Date.now() - NT.at < NOTICES_FRESH_MS;
 // /api/state carries notices_unread: a count that disagrees with ours means a frame was missed, so refetch.
 function ntSync(s) {
-  if (!s) return;
+  if (!s || ntOther) return;
   const lanes = (s.lanes || []).map(l => `${l.name}\t${laneProject(l)}`).join("\n");
   if (lanes !== NT.lanes) { NT.lanes = lanes; ntPaint(); ntSheetPaint(); }
   if (typeof s.notices_unread !== "number" || s.notices_unread === NT.unread) return;
@@ -87,7 +95,7 @@ function closePushTags(tags) {
   navigator.serviceWorker.ready.then(r => r.getNotifications()).then(ns => { for (const n of ns) if (tags.includes(n.tag)) n.close(); }).catch(e => console.warn(`notifications not closed: ${e.message}`));
 }
 function noticeLive(e) {
-  if (e.kind === "notice" && e.item && e.item.id != null) {
+  if (ntOther) return; else if (e.kind === "notice" && e.item && e.item.id != null) {
     ntClean(e.item);
     raCardNotice(e.item);
     const i = NT.items.findIndex(x => x.id === e.item.id), wasOpen = i >= 0 && ntOpenDec(NT.items[i]);
@@ -129,7 +137,7 @@ function noticeLive(e) {
 // Returns the hub's answer (an object), or null after showing the failure.
 async function ntMarkRead(body) {
   try {
-    const r = await api("/api/notices/read", "POST", body);
+    const r = await ntCall("read", body);
     if (r && typeof r.unread === "number") { NT.unread = r.unread; ntPaint(); }
     return r || {};
   } catch (err) { toast(err.message, true); loadNotices(); return null; }
@@ -175,7 +183,7 @@ function noticeKindAction(n) {
 }
 async function noticeOpen(n, here = false) {
   if (!n) return;
-  const a = noticeKindAction(n);
+  const a = noticeKindAction(n); if (n.relay && a !== "sheet") return rvnOpen(n);
   if (!["sheet", "ask", "worklog", "message"].includes(a)) ntRead(n);
   switch (a) {
     case "sheet": {
@@ -219,7 +227,7 @@ function ntSeen(n, t) {
   if (NT_SEEN_SENT.has(k)) return;
   NT_SEEN_SENT.add(k);
   n.read = true; ntReadDown(1); ntPaint(); homeSoon();
-  api("/api/notices/seen", "POST", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
+  ntCall("seen", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
 }
 // The unread count: k read here before the hub answers, k put back when that read failed, the hub's own count when its answer carries one.
 const ntReadDown = k => { NT.unread = Math.max(0, NT.unread - k); };
@@ -354,7 +362,7 @@ function dkFollowOn(item) {
 function dkOpen(dc, draft, nid, ign) {
   dkClose(false);
   DK.nid = nid || "";
-  const waits = !!ign && !!ign.id && ntNeeds(ign) && !ntLoginCard(ign);
+  const waits = !!ign && !!ign.id && ntNeeds(ign) && !ntLoginCard(ign) && !(ign.decision && ign.decision.here);
   DK.ign = waits ? String(ign.id) : "";
   DK.dc = { ...dc, close: dkClose, draft: draft || null, ignore: waits ? () => ntIgnore(ign) : null };
   const h = fsOpen({ label: draft ? TX("conv.nt.check_send") : TX("decision.needs_decision"), cls: draft ? (draft.toLabel === "받는이" ? "mid rq-sheet" : "tall") : "", onClose: () => { if (DK.h === h) { DK.h = DK.node = DK.box = DK.dc = null; DK.nid = DK.ign = ""; } } });
@@ -458,7 +466,7 @@ const NT_STALE = "카드 선택지가 바뀌었어요. 다시 확인하고 골�
 async function ntPost(n, num, note, files, label) {
   const o = (n.decision && n.decision.options || []).find(x => x.n === num) || {}, seen = label || o.label, hash = n.decision && n.decision.hash ? { hash: n.decision.hash } : {};
   try {
-    if (n.pc && n.pc.relay) return await rvlAnswer(n, num, seen, note);
+    if (n.relay) return await rvlAnswer(n, num, seen, note);
     if (n.pc) { await pqNotice(n, "answer", { id: String(n.id), n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...hash }); return; }   // a peer's question: answered on that computer (34-peer-monitoring.js)
     const r = await api(`/api/notices/${enc(n.id)}/answer`, "POST", { n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...(files && files.length ? { files } : {}), ...hash, ...(n.decision.draft || o.action || /^(?:auth|schedule):/.test(n.decision.to) ? {} : { hold: true }) });
     ntApply(r.item, r.unread);
@@ -481,7 +489,7 @@ async function ntIgnore(n, btn) {
   try {
     if (n.pc) await pqNotice(n, "notice", { op: "ignore", id });
     else {
-      const r = await api(`/api/notices/${enc(id)}/ignore`, "POST", {});
+      const r = await ntCall(`${enc(id)}/ignore`);
       await Promise.all([...document.querySelectorAll(`.hr[data-nid="${CSS.escape(id)}"]`)].map(row => motionGone(row)));
       ntApply(r.item, r.unread);
       if (r.ids && r.ids.length > 1) loadNotices();
@@ -495,13 +503,13 @@ async function ntIgnore(n, btn) {
 async function ntUnignore(id, n) {
   try {
     if (n && n.pc) { await pqNotice(n, "notice", { op: "unignore", id: String(id) }); if (n.decision) dcForget(n.decision.to, id); }
-    else { const r = await api(`/api/notices/${enc(id)}/unignore`, "POST", {}), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
+    else { const r = await ntCall(`${enc(id)}/unignore`), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
     toast(TX("conv.nt.unignored"));
   } catch (err) { toast(err.message, true); }
 }
 // The 44px x of a row. It stops the click and key events so the row behind it does not open.
 function ntIgnoreBtn(n) {
-  return ntLoginCard(n) ? null : el("button", { type: "button", class: "ib nt-x", title: TX("misc.ignore"), "aria-label": TX("conv.nt.ignore_aria", { title: ntPlain(n.title) || TX("misc.nsc.one") }),
+  return ntLoginCard(n) || (n && n.decision && n.decision.here) ? null : el("button", { type: "button", class: "ib nt-x", title: TX("misc.ignore"), "aria-label": TX("conv.nt.ignore_aria", { title: ntPlain(n.title) || TX("misc.nsc.one") }),
     onclick: ev => { ev.stopPropagation(); ntIgnore(n, ev.currentTarget); }, onkeydown: ev => ev.stopPropagation() }, icon("close"));
 }
 
@@ -720,7 +728,7 @@ function ntSheetPaint() {
   const fold = d.draft ? { head: parts.rest, rest: "" } : (d.options.length && ntEvFold(n, parts.rest)) || ntFold(d.options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest);
   const kids = [
     fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)],
-      { ignore: open && !ntLoginCard(n) ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
+      { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
     el("div", { class: "fs-body" },
       el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }),
       el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }),
@@ -742,7 +750,7 @@ function ntSheetPaint() {
       el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), el("span", { class: "ds-lt", safeHtml: choiceInline(o.label) })),
       o.desc ? el("span", { class: "ds-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
     if (askFixed(n)) foot.append(...askLines(n).map(t => el("div", { class: "ds-st", role: "status", text: t })), askBtns(n, "ds"));
-    else foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
+    else if (!d.here) foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
     const nx = ntNextOpen(n);
     if (nx) foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "next", disabled: NS.busy, onclick: () => ntSheetGo(nx.id), text: TX("conv.nt.next_q") }));
     if (NS.busy) foot.append(el("div", { class: "ds-st", role: "status", text: TX("decision.pending.send") }));

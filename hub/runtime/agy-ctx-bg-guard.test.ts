@@ -170,7 +170,7 @@ const mkTranscript = (id: string) => {
 test("main rotate_tokens stays 400K while agy subagent context tracking flags soft cap without killing workers", () => {
 	expect(DEFAULTS.rotate_tokens).toBe(400_000);
 	expect(AGY_SUBAGENT_CTX_WARN_TOKENS).toBe(260_000);
-	expect(AGY_SUBAGENT_CTX_HARD_TOKENS).toBe(380_000);
+	expect(AGY_SUBAGENT_CTX_HARD_TOKENS).toBe(320_000);
 
 	const dir = mkdtempSync(join(tmpdir(), "agy-sub-ctx-"));
 	const parentFile = join(dir, "parent.jsonl");

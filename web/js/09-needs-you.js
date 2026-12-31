@@ -171,6 +171,7 @@ const NY_FAILS = 3;
 const nyMonSeen = m => { const from = Date.parse(m.since || m.last_ok || "") || 0; return NT.items.some(n => n.kind === "watch" && n.watch === m.watch && ntAt(n) >= from && (n.read || n.dismissed || n.ignored)); };
 function nyMonFails() {
   const out = [];
+  if (relayCur()) return out;
   for (const i of monItems()) if (!i.pc) for (const m of i.mon ? [i.mon] : i.owned || [])
     if (!m.paused && (m.fails | 0) >= NY_FAILS && !nyMonSeen(m)) out.push({ m, key: i.key, pc: i.pc || null, rank: 2, crit: false, act: TX("home.attn.check"), at: m.last_run || "" });
   return out;
@@ -189,7 +190,7 @@ function nyAskSettled(t) {
   return ntLaterAt(t, at) || (typeof dcSettledAt === "function" && dcSettledAt(t, at));
 }
 function nyList() {
-  const lanes = ((S && S.lanes) || []).filter(laneAlive).map(l => `lane:${l.name}`);
+  const lanes = relayCur() ? [] : ((S && S.lanes) || []).filter(laneAlive).map(l => `lane:${l.name}`);   // a relayed computer's questions are all notices
   const asks = lanes.filter(t => (askOf(t) || attnKind(t) === "ask") && !ntHasDecision(t) && !nyAskSettled(t)).map(t => ({ t, rank: 3, crit: false, act: TX("home.ny.reply"), at: (targetInfo(t).ask || {}).at || "" }));
   const loose = ntLooseAsks().filter(n => !asks.some(x => x.t === (n.src || n.open)));
   const items = [...ntDecisions(), ...loose].map(nyOf).filter(Boolean).concat(asks, nyMonFails());
@@ -224,7 +225,7 @@ const nyLoginLost = n => n.waits === "login" || (!n.read && n.cls === "alert" &&
 function nyLogins() {
   const ns = NT.items.filter(n => n.id && !n.ignored && !n.dismissed && ntHomeAlert(n) && !ntNeeds(n) && nyLoginLost(n)).sort((a, b) => ntAt(b) - ntAt(a));
   const out = ns.map(n => ({ id: n.id, node: nyLoginRow(n) }));
-  for (const i of typeof INTG !== "undefined" ? INTG.items : []) if (nyLoginGone(i) && !ns.some(n => i.label && hcLine(n).includes(i.label))) out.push({ id: `i:${i.key}`, node: nyDownRow(i) });
+  for (const i of typeof INTG !== "undefined" && !relayCur() ? INTG.items : []) if (nyLoginGone(i) && !ns.some(n => i.label && hcLine(n).includes(i.label))) out.push({ id: `i:${i.key}`, node: nyDownRow(i) });
   return out;
 }
 // An app's login is gone when a watch it owns lost its login (hub/watch-status.ts reason "login") and the owner has not handled that alert yet;
@@ -343,12 +344,12 @@ function paintBell() {
   const n0 = $("#bell-n");
   if (!n0) return;
   let n = 0;
-  try { n = NT.loaded ? nscUnreadIn("all") : NT.unread | 0; } catch { /* 30-notices.js has not run yet */ }
+  try { n = NT.loaded ? nscUnreadIn("all") + (NT.more | 0) : NT.unread | 0; } catch { /* 30-notices.js has not run yet */ }
   const direct = !n || n0.hidden || !n0.dataset.seen, txt = n > 99 ? "99+" : String(n);
   n0.hidden = !n;
   if (direct) n0.textContent = txt; else rollCount(n0, txt);
   if (n && direct && n0.dataset.seen) motionPop(n0);   // 0 -> n pops; the first draw, before the notices have loaded, only learns the number
-  try { if (NT.loaded) { n0.dataset.seen = "1"; appBadge(n); } } catch {}
+  try { if (NT.loaded) { n0.dataset.seen = "1"; if (!relayCur()) appBadge(n); } } catch {}
   const b = $("#bell");
   if (b) b.setAttribute("aria-label", n ? TX("home.attn.alerts_aria", { n }) : TX("common.alerts"));
 }

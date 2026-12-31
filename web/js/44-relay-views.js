@@ -1,7 +1,7 @@
 const RV_POLL_MS = 10_000, RV_FRESH_MS = 8000, RV_SOON_MS = [4000, 9000];
 const RV = { by: {}, told: {} };
 
-const rvOf = t => (RV.by[t] ||= { snap: null, live: null, liveAt: 0, convs: [], rcv: 0, at: 0, loaded: false, err: "", flight: null });
+const rvOf = t => (RV.by[t] ||= { snap: null, live: null, liveAt: 0, convs: [], notices: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
 // What is known of that computer now; a copy older than RV_FRESH_MS is read again behind it.
 function rvFresh(t) {
   const c = rvOf(t);
@@ -15,7 +15,7 @@ async function rvLoad(t, quiet) {
     try {
       const r = await api(`${relayApi(t)}/status`);
       c.snap = r && r.snapshot ? r.snapshot : null; c.rcv = (r && r.received_at) || 0; c.err = "";
-      c.live = (r && r.live) || null; c.liveAt = (r && r.live_at) || 0; c.convs = (r && r.convs) || [];
+      c.live = (r && r.live) || null; c.liveAt = (r && r.live_at) || 0; c.convs = (r && r.convs) || []; c.notices = (r && r.notices) || null;
       for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) {
         if (p.chat) relayProjT(t, p);
         if (p.tag) relayProjT(t, p, p.tag);
@@ -25,7 +25,7 @@ async function rvLoad(t, quiet) {
     if (c.snap && c.snap.list && relayCur() === t && !document.hidden) rvWatch(t);
   })().finally(() => { c.flight = null; });
   await c.flight;
-  if (relayCur() === t) { rvRefresh(); rvlPaint(); paintAttn(); }
+  if (relayCur() === t) { rvnShow(t); rvRefresh(); rvlPaint(); paintAttn(); }
 }
 // The open chat follows that computer as closely as its lines do (relayTick).
 function rvSoon(t) { const c = rvOf(t); if (!c.flight && Date.now() - c.at > RELAY_POLL_MS - 500) rvLoad(t, true); }
@@ -49,7 +49,7 @@ function rvPaint(name) {
   const sec = $(`#v-${name}`);
   if (!sec || current !== name) return false;
   const t = relayCur();
-  if (!t) {
+  if (!t || (name === "home" && (rvFresh(t).snap || {}).live)) {   // that computer says what runs and asks there: 홈 draws it as its own (08-home.js)
     if (sec.classList.contains("rv-on")) { sec.classList.remove("rv-on"); const old = sec.querySelector(":scope > .rv"); if (old) old.remove(); }
     return false;
   }

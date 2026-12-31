@@ -218,7 +218,7 @@ function homeAlertCard(taken) {
 }
 function homeWorklogCard() {
   const recent = hcRecent(n => n.kind === "worklog" || n.kind === "result"), state = hcState(), none = !!state || !recent.length;
-  return hcCard(() => openTarget("worklog", "chat"), hcHead(TX("common.worklog"), { menu: "notices:worklog" }), none ? hcNone(state || TX("home.card.no_worklog")) : hcNotices(recent, "worklog"));
+  return hcCard(relayCur() ? nscGo : () => openTarget("worklog", "chat"), hcHead(TX("common.worklog"), { menu: "notices:worklog" }), none ? hcNone(state || TX("home.card.no_worklog")) : hcNotices(recent, "worklog"));
 }
 function homeMonitorCard() {
   const list = ntMons().filter(m => !["ok", "off", "wait"].includes(monStatus(m).key));
@@ -289,7 +289,7 @@ function askOf(t) {
   return !!(l && l.lastText && parseTone(noHandoff(String(l.lastText))).tone === "ask" && l.status !== "working");
 }
 // A row's preview is the conversation's state said in Korean (the run line above the composer, 41-runstate.js), not its last message.
-const homeRunLine = t => { const r = S && S.runs && S.runs[t === MAIN ? "main" : t]; return r ? runText(r) : ""; };
+const homeRunLine = t => { const r = runOf(t); return r ? runText(r) : ""; };
 // end: the right end of the row. Not given: the state word. A text: a time (the dot says the state; the aria-label keeps the word). "": nothing.
 function homeNowRow(t, label, tone, head, end) {
   const i = targetInfo(t), st = tone === "att" ? "warn" : targetState(t)[1], subs = SUBS[subsSourceOf(t)] || [], done = subs.filter(s => s.status !== "running").length;
@@ -300,7 +300,7 @@ function homeNowRow(t, label, tone, head, end) {
   // A session moved to a fallback model says so on its row (the board has no session card): the model it runs now and why.
   const lv = lane ? liveModel(t) : null, extra = lv && lv.fallback ? el("span", { class: "smodel" }, selText(lv.sel), fbTag(lv.fallback, lv.conf)) : null;
   // a session: title, project, status, one tap to its chat
-  const row = lane ? sessionRow(lane, { line, extra, head, ...(tone === "att" ? { word: label, tone: "warn" } : {}) }) : el("button", { class: "hr", type: "button", onclick: () => openTarget(t, lastChatView()), "aria-label": `${targetName(t)} · ${label}` },
+  const row = lane ? sessionRow(lane, { line, extra, head, ...(tone === "att" ? { word: label, tone: "warn" } : {}) }) : el("button", { class: "hr", type: "button", "data-t": t, onclick: () => (isRelayT(t) ? relayOpenChat(t) : openTarget(t, lastChatView())), "aria-label": `${targetName(t)} · ${label}` },
     el("span", { class: `dot ${st}` }),
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: targetName(t) })), el("span", { class: "ha", text: line })),
     subs.length > done ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("home.subs.count", { done, total: subs.length }) }) : null,
@@ -445,6 +445,7 @@ const homeGreetWord = () => { const h = new Date().getHours(); return h < 5 ? TX
 // What runs on this computer now: the rows of 지금 진행 중 and the greeting's word both read this, so they cannot disagree. ask: nothing may run while a
 // conversation waits on the owner's answer. waitT: the sessions waiting on him, rows of the card on top that count as nothing running. A stored state lists nothing (sessionsNow).
 function homeRunning() {
+  if (relayCur()) return rvhRunning();
   if (S && S.seeded) return { all: [], runT: [], waitT: [], convWork: [], runW: [], n: 0, ask: false };
   const laneT = l => `lane:${l.name}`, now = sessionsNow(), waitT = now.wait.map(laneT);
   // A conversation's own workers are listed under its row; a mail with no session whose worker is the assistant's (S.work) is that worker's row alone.
@@ -472,21 +473,21 @@ function homeWord(h) {
   if (!S || S.seeded) return TX("home.word.connecting");
   if (h.n) return TX("home.word.working");
   if (h.ask) return RUN_LABEL.waiting;
-  const s = (S.orchestrator || {}).status, r = runOf(MAIN);
+  const rel = relayCur(), s = rel ? relayStatus(rel) || "idle" : (S.orchestrator || {}).status, r = runOf(rel || MAIN);
   return s !== "idle" ? statusKo(s) : r && r.kind === "error" && !r.cancelled ? RUN_LABEL.error : TX("home.word.resting");
 }
 // The greeting names the assistant and says what it does now, on which model, with how many sessions, on which computer and at what time;
 // the fallback tag says why the model changed, and the ⋯ menu keeps the assistant card's actions now that its summary card is gone.
 function homeGreeting(h) {
-  const om = M && M.orchestrator, live = liveModel(MAIN), { model: base, thinking: level } = splitModelSel(live.sel);
+  const rel = relayCur(), om = !rel && M && M.orchestrator, live = liveModel(MAIN), { model: base, thinking: level } = splitModelSel(live.sel);
   const modelText = om && base ? (modelName(base).includes("-") ? modelChipText(base) : modelName(base)) : "";
-  const lanes = ((S && S.lanes) || []).filter(l => laneAlive(l) && !l.waiting).length, me = (typeof prSelf === "function" && (prSelf() || {}).name) || "";
-  const line = [TX("home.greet.line", { bot: botName, word: homeWord(h) }), modelText && `${modelText}${level ? ` · ${thinkKo(level)}` : ""}`, lanes ? TX("home.greet.sessions", { n: lanes }) : "", me, kstHM(Date.now())].filter(Boolean).join(" · ");
-  const more = el("button", { class: "ib hgreet-more", type: "button", "aria-label": TX("home.greet.menu"), "aria-haspopup": "listbox", "aria-expanded": "false", onclick: ev => homeMenu(ev.currentTarget, MAIN) }, icon("more"));
+  const lanes = rel ? h.all.length - 1 : ((S && S.lanes) || []).filter(l => laneAlive(l) && !l.waiting).length, me = (!rel && typeof prSelf === "function" && (prSelf() || {}).name) || "";
+  const line = [TX("home.greet.line", { bot: relayBrand(), word: homeWord(h) }), modelText && `${modelText}${level ? ` · ${thinkKo(level)}` : ""}`, lanes ? TX("home.greet.sessions", { n: lanes }) : "", me, kstHM(Date.now())].filter(Boolean).join(" · ");
+  const more = rel ? null : el("button", { class: "ib hgreet-more", type: "button", "aria-label": TX("home.greet.menu"), "aria-haspopup": "listbox", "aria-expanded": "false", onclick: ev => homeMenu(ev.currentTarget, MAIN) }, icon("more"));
   return el("div", { class: "hgreet" },
     el("div", { class: "bigrow" }, el("div", { class: "big", text: homeGreetWord() }), more),
     el("div", { class: "meta", text: line }),
-    live.fallback ? el("div", { class: "hgreet-fb" }, fbTag(live.fallback, live.conf)) : null, subLine("orchestrator"));
+    !rel && live.fallback ? el("div", { class: "hgreet-fb" }, fbTag(live.fallback, live.conf)) : null, rel ? null : subLine("orchestrator"));
 }
 // While no model account is connected the bot cannot answer: one line and one button to the settings accounts screen, on 홈 and in the empty chat.
 // It waits for the first read of /api/providers (P), so it never flashes while the list loads.
@@ -525,14 +526,15 @@ function renderHomeNowRaw() {
   // 홈 is this computer's alone (owner 2026-10-31): the other computers' items live in 모니터링, and the computer chip's dot says they want something.
   // A login that dropped is the first row of 답변 필요 card, the notice itself is left out of 알림 (taken); the drafts and the unanswered comments close the list as one row each.
   const logins = nyLogins(), taken = new Set(logins.map(x => x.id));
-  const owed = monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rqRows().filter(rqOwed);
+  // While a relayed computer is the chosen one 홈 is that computer's: what it does not send (its drafts, comments, usage, context, accounts) has no row or card.
+  const rel = relayCur(), owed = rel ? [] : monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rel ? [] : rqRows().filter(rqOwed);
   const list = nyListNode(needs, logins.map(x => x.node), [...(drafts.length ? [homeRepliesRow(drafts)] : []), ...(owed.length ? [homeOwedRow(owed)] : [])]);
   const waiting = list.querySelectorAll(":scope > .hr").length;
   // Four groups, and an item sits in exactly one (the table in docs/ui-spec.md): 할일 was received and has not started; 지금 진행 중 runs now (a turn, a
   // background worker); 대기 중 started and stopped; 최근 끝난 작업 ended within the hour (실패 · 이유 · 다시 맡기기). A session resting with nothing left is in none.
   // A session the run line calls busy (41-runstate.js runBusy: waiting on its own worker) runs too, so its 진행 중 label sits in this section, and one waiting on the owner stays on top of it.
   const h = homeRunning(), { all, runT, waitT, convWork, runW, n: working } = h, restT = all.filter(t => !runT.includes(t) && !waitT.includes(t));
-  const settled = hcSettled(), bg = ((S && S.work) || []).filter(w => runW.includes(w) || settled.includes(w)), over = workEnded().filter(w => !settled.includes(w)), todo = (S && S.waitlist) || [];
+  const settled = rel ? [] : hcSettled(), bg = rel ? [] : ((S && S.work) || []).filter(w => runW.includes(w) || settled.includes(w)), over = rel ? [] : workEnded().filter(w => !settled.includes(w)), todo = (!rel && S && S.waitlist) || [];
   const heldT = restT.filter(homeHeld), heldW = over.filter(homeWorkHeld), ended = over.filter(w => !homeWorkHeld(w)), doneT = restT.filter(t => !heldT.includes(t) && homeLaneDone(t));
   const restRow = t => homeNowRow(t, targetState(t)[0], ""), doneRow = t => withResults(homeNowRow(t, targetState(t)[0], "", undefined, homeDoneAgo(t)), resultChips(laneResult(t)), `t:${t}`);
   // Above the grid, the prototype's full-width column: the greeting and 답변 필요. The replies the owner owes are the last two rows of that
@@ -558,7 +560,7 @@ function renderHomeNowRaw() {
     rows.forEach((r, i) => { if (fresh.has(keys[i])) motionIn(r, "top"); });
   }
   const endBox = $("#home-ended");
-  if (endBox) clear(endBox).append(...[endedGroup()].filter(Boolean));
+  if (endBox) clear(endBox).append(...[rel ? null : endedGroup()].filter(Boolean));
   // The grid after it, two cards to a row (07-board.js): 할일 · 알림 · 지금 진행 중 · 대기 중 · 최근 끝난 작업 · 모니터링 · 작업내역 ·
   // 사용량 · 컨텍스트 · 공급자 · the owner's cards, each half the row and as tall as its content. 할일 is always there and stays first (pin).
   if (!homeBoard || (openMenu && box.contains(openMenu.anchor))) { capLists($("#v-home"), kept); return; }   // a ⋯ menu is open: repaint after it closes
@@ -574,12 +576,13 @@ function renderHomeNowRaw() {
   add("now:running", el("div", { class: "card" }, hcHead(TX("home.card.running"), { n: working + settled.length ? TX("home.card.items_n", { n: working + settled.length }) : null }), running));
   if (heldT.length || heldW.length) add("now:waiting", el("div", { class: "card" }, hcHead(TX("home.card.held")), el("div", { class: "hn", "data-k": "waiting", "data-cap": "waiting" }, ...heldT.map(restRow), ...heldW.map(workRow))));
   if (ended.length || doneT.length) add("now:ended", el("div", { class: "card" }, hcHead(TX("home.card.ended")), el("div", { class: "hn", "data-k": "ended-work", "data-cap": "ended-work" }, ...doneT.map(doneRow), ...ended.map(workRow))));
-  const monCard = homeMonitorCard();
+  const monCard = rel ? null : homeMonitorCard();
   if (monCard) add("notices:watch", monCard);
   add("notices:worklog", homeWorklogCard());
 
   // entries per kind: {id, tone, open, card() (own floating card), row() (contents of its row in a bundle)}. A session is a row of
   // 지금 진행 중 / 대기 중 above, so it has no card here as well.
+  if (rel) return homeCardsSet(items, kept, () => true);
   const E = { ctx: [], limit: [], prov: [] };
   for (const p of ((C && C.processes) || []).filter(x => x.running)) {
     const id = `ctx:${p.name}`, pct = p.percent, who = p.kind === "lane" ? targetName(`lane:${p.name}`) : botName, v = pct != null ? `${pct}%` : TX("home.ctx.tokens", { n: num(p.tokens) });
@@ -627,7 +630,11 @@ function renderHomeNowRaw() {
   // the owner's custom cards (web/custom.js) are board items like the rest; a half row by default, their own size when changed
   for (const it of window.dotzCustom ? dotzCustom.items() : []) if (!seen.has(it.id)) { seen.add(it.id); items.push({ ...it, def: { ...it.def, w: 6 }, head: it.head || ".ch" }); }
   // cards of data that has not arrived yet keep their saved place
-  homeBoard.set(items, id => id.startsWith("custom:") ? !window.dotzCustom || dotzCustom.keep(id) : id.startsWith("ctx:") ? !C : id.startsWith("limit:") ? !HQ || !!HQ.error : id.startsWith("prov:") ? !P : false, true);
+  homeCardsSet(items, kept, id => id.startsWith("custom:") ? !window.dotzCustom || dotzCustom.keep(id) : id.startsWith("ctx:") ? !C : id.startsWith("limit:") ? !HQ || !!HQ.error : id.startsWith("prov:") ? !P : false);
+}
+// keep: whether a card that is not drawn now keeps its saved place.
+function homeCardsSet(items, kept, keep) {
+  homeBoard.set(items, keep, true);
   capLists($("#v-home"), kept);
   homeBoard.measure();
 }
@@ -635,7 +642,7 @@ function renderHomeNowRaw() {
 // The home screen always opens at its top: on load, on the tab, and when the installed app comes back to the front (23-installable-app-web.js, 99-boot.js).
 const homeTop = () => { if (current === "home") { $("#views").scrollTop = 0; $("#appbar").classList.remove("scrolled"); } };
 function homeEnter() { renderHome(); loadHomeData(); }
-function homeTitle() { return botName; }   // the header names the bot on 홈
+function homeTitle() { return relayBrand(); }   // the header names the bot on 홈
 screenHooks("home", { enter: homeEnter, title: homeTitle });
 // The card editor (a home card's 편집) names the card it edits in its address (#cardform/<id>); its page is drawn by web/custom.js, which may come in after the first go().
 function cardformHash(id) { return id ? `cardform/${enc(id)}` : ""; }
@@ -647,7 +654,7 @@ function renderHome() {
   $("#title").textContent = titles.home;
   if (!homeBoard) homeBoard = makeBoard(box, "home", { px: true, rows: true, onEdit: on => { homeEdit = on; renderHomeNow(); }, actions: [{ label: TX("home.card.add"), run: () => window.dotzCustom && dotzCustom.add() }], onReset: () => { if (window.dotzCustom) dotzCustom.unhide(); setTimeout(renderHome, 0); } });
   renderHomeNow();
-  window.dotzCustom && dotzCustom.home();
+  window.dotzCustom && !relayCur() && dotzCustom.home();
 }
 
 /* ---------- assistant actions ---------- */

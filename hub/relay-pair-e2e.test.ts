@@ -138,6 +138,12 @@ const openChat = async (t = T) => {
 const row = (t: string) => `document.querySelector('#chat-convo .cv-row[data-t="${t}"]')`;
 const type = (text: string) => page.run(`{ const x = document.querySelector("#text"); x.value = ${JSON.stringify(text)}; x.dispatchEvent(new Event("input")); document.querySelector("#send").requestSubmit(); }`);
 const ask = (topic: string) => `[ask] 준비가 끝났어요.\n\n결정: ${topic}\n지금 올리면 5분쯤 멈춰요\n\n**1) 오늘 저녁**\n퇴근 뒤에 올려요\n**2) 내일 아침**\n출근 전에 올려요`;
+/** 컴퓨터A's session at work, started when it does not run yet. */
+const longJob = async () => {
+	if ((await runOnA("lane:long-job"))?.kind === "working") return;
+	await send(a, "/api/lanes", { name: "long-job", title: "오래 걸리는 일", cwd: work, why: "여러 시간 걸리는 일이라 따로 돌려요", force: true, hours: 3, est: 1, brief: "자료를 모아 표로 정리해요.\nDone when: command `true`" });
+	await until("the session works", async () => (await runOnA("lane:long-job"))?.kind === "working");
+};
 const LONG = `${T}@${chatTag("lane:long-job")}`;
 
 describe("컴퓨터A's chat on 컴퓨터B", () => {
@@ -189,12 +195,15 @@ describe("컴퓨터A's chat on 컴퓨터B", () => {
 		jandi.say(`pca #dotz-act.v1 ${JSON.stringify({ id: "0d0d0d0d", action: "answer", card: card.id, c: "main", q: card.title, n: 1, label: "보내기" })}`);
 		await jandi.line(l => l.includes("#dotz-live.v1") && l.includes('"re":"0d0d0d0d","error"'), "컴퓨터A's refusal", from);
 		expect((await a.api<{ items: Card[] }>("/api/notices?limit=50")).items.find(n => n.id === card.id)!.decision!.state).toBe("open");
+		const again = jandi.lines.length;
+		jandi.say(`pca #dotz-act.v1 ${JSON.stringify({ id: "0e0e0e0e", action: "notice", c: "main", op: "ignore", ids: [card.id] })}`);
+		await jandi.line(l => l.includes("#dotz-live.v1") && l.includes('"re":"0e0e0e0e","error"'), "컴퓨터A's refusal to set it aside", again);
+		expect((await a.api<{ items: Card[] }>("/api/notices?limit=50")).items.find(n => n.id === card.id)!.decision!.state).toBe("open");
 		await send(a, "/api/notices/resolve", { ids: [card.id] });
 	}, 60_000);
 
 	test("a session at work says so with its plan and a stop button; stopping it stops that turn on 컴퓨터A and never a later one", async () => {
-		await send(a, "/api/lanes", { name: "long-job", title: "오래 걸리는 일", cwd: work, why: "여러 시간 걸리는 일이라 따로 돌려요", force: true, hours: 3, est: 1, brief: "자료를 모아 표로 정리해요.\nDone when: command `true`" });
-		await until("the session works", async () => (await runOnA("lane:long-job"))?.kind === "working");
+		await longJob();
 		await openChat();
 		await page.waitFor(`!!${row(LONG)}`, 30_000);
 		await page.run(`${row(LONG)}.click()`);
@@ -253,6 +262,51 @@ describe("컴퓨터A's chat on 컴퓨터B", () => {
 		await type("프로젝트에 물어요");
 		await until("컴퓨터A has it in that project", async () => (await a.api<{ events: Array<{ kind: string; text?: string }> }>("/api/history?target=ch:900002")).events.some(e => e.kind === "message" && e.text?.includes("프로젝트에 물어요")));
 	}, 60_000);
+});
+
+/** What 컴퓨터A's own bell counts (web/js/31-notices-screen.js nscUnreadIn): its listed notices that are unread. */
+const unreadOnA = async () => (await a.api<{ items: Array<Card & { read: boolean; cls?: string; dismissed?: boolean }> }>("/api/notices?limit=300")).items.filter(n => n.cls !== "log" && !n.dismissed && !n.read);
+const bell = () => page.ev<string>(`document.querySelector("#bell-n").hidden ? "0" : document.querySelector("#bell-n").textContent`);
+const noticeOn = async (g: Gateway, text: string) => (await g.api<{ items: Array<Card & { text: string; read: boolean; handled?: string | null }> }>("/api/notices?limit=300")).items.find(n => n.title.includes(text) || n.text.includes(text));
+
+describe("컴퓨터A's home and alerts on 컴퓨터B", () => {
+	test("홈 asks 컴퓨터A's question and takes the answer, and lists what runs there, with this computer's own home", async () => {
+		await longJob();
+		await send(a, "/api/send", { target: "chat", text: ask("이사 날짜 · 언제 할까요?") });
+		await page.run(`relayShow(${JSON.stringify(T)}, "컴퓨터A", "home")`);
+		await page.waitFor(`current === "home" && document.querySelector("#home-hub")?.textContent.includes("이사 날짜")`, 20_000);
+		expect(await page.ev<string>(`document.querySelector('.hneeds').textContent`)).toContain("이사 날짜");
+		await page.waitFor(`document.querySelector('#home-cards .hn[data-k="running"]')?.textContent.includes("오래 걸리는 일")`, 20_000);
+		expect(await page.ev<string>(`document.querySelector("#v-home").innerText`)).not.toMatch(/읽기 전용|디스크 여유/);
+		await shot("home-1280");
+		await page.run(`[...document.querySelectorAll("#home-hub .hub-row, #home-hub [data-id]")].find(r => r.textContent.includes("이사 날짜")).click()`);
+		await page.waitFor(`document.querySelector('#home-hub .hub-choice[data-n="2"]')`, 5_000);
+		await page.run(`document.querySelector('#home-hub .hub-choice[data-n="2"]').click()`);
+		await page.run(`document.querySelector("#home-hub .hub-btn-q-done").click()`);
+		const card = await until("the answer", async () => { const c = await cardOnA("이사 날짜 · 언제 할까요?"); return c?.decision?.state === "answered" && c; });
+		expect(card.decision!.answer).toContain("2) 내일 아침");
+		await page.waitFor(`!document.querySelector(".hneeds").textContent.includes("이사 날짜")`, 15_000);
+	}, 90_000);
+
+	test("the bell and 알림 are 컴퓨터A's: the same count, the same list, and ✕ and 모두 읽음 are done there; 컴퓨터B's own come back with it", async () => {
+		await send(a, "/api/send", { target: "alert", text: "[fail] 백업을 못 했어요" });
+		await send(b, "/api/send", { target: "alert", text: "[fail] 컴퓨터B의 일이에요" });
+		await page.run(`relayShow(${JSON.stringify(T)}, "컴퓨터A", "home"); go("notices")`);
+		await page.waitFor(`current === "notices" && document.querySelector("#v-notices").textContent.includes("백업을 못 했어요")`, 90_000);
+		expect(await bell()).toBe(String((await unreadOnA()).length));
+		expect(await page.ev<string>(`document.querySelector("#v-notices").textContent`)).not.toContain("컴퓨터B의 일이에요");
+		await shot("notices-1280");
+		await page.run(`[...document.querySelectorAll("#v-notices .nsc-r")].find(r => r.textContent.includes("백업을 못 했어요")).querySelector(".nsc-x").click()`);
+		await until("컴퓨터A handled it", async () => !!(await noticeOn(a, "백업을 못 했어요"))?.handled);
+		await page.run(`[...document.querySelectorAll("#v-notices button")].find(x => x.textContent === TX("misc.nsc.read_all")).click()`);
+		const left = await until("컴퓨터A read all but the questions that wait", async () => { const u = await unreadOnA(); return u.every(n => n.decision?.state === "open") && u; });
+		await page.waitFor(`document.querySelector("#bell-n").textContent === "${left.length}"`, 15_000);
+		expect((await noticeOn(b, "컴퓨터B의 일이에요"))!.read).toBe(false);
+		await page.run(`relayLeave()`);
+		await page.waitFor(`!relayCur() && !document.querySelector("#bell-n").hidden`, 15_000);
+		await page.run(`go("notices")`);
+		await page.waitFor(`document.querySelector("#v-notices").textContent.includes("컴퓨터B의 일이에요") && !document.querySelector("#v-notices").textContent.includes("백업을 못 했어요")`, 15_000);
+	}, 180_000);
 });
 
 describe("a change made on 컴퓨터B", () => {
