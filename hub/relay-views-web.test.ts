@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fakeHub, json, on } from "./test-web.ts";
 
-// 홈 / 프로젝트 / 모니터링 / 설정 while a messenger-only computer is the chosen one (web/js/44-relay-views.js), on the real page at 390px. The fake hub
+// 홈 / 프로젝트 / 모니터링 while a messenger-only computer is the chosen one (web/js/44-relay-views.js), on the real page at 390px. The fake hub
 // answers the relay's /status with a snapshot (or none) and the gateway's own routes with data that must never show while that computer is chosen.
 const SELF = { name: "맥미니", self: true, online: true };
 const WORK = { name: "work", url: "/#chat/relay:jandi:work", self: false, online: true, via: "jandi", key: "work", note: "잔디로 주고받아요" };
@@ -82,7 +82,7 @@ beforeEach(() => {
 	sent = [];
 	groups = [{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] }];
 });
-afterEach(() => run("localStorage.clear()"));
+afterEach(() => run("localStorage.clear(); sessionStorage.clear()"));
 
 async function open(hash = "") {
 	await view.navigate("about:blank");
@@ -101,7 +101,7 @@ const relayOpen = async () => {
 };
 const show = async (name: string) => {
 	await run(`go(${JSON.stringify(name)})`);
-	await waitFor(`current === ${JSON.stringify(name)} && document.querySelector("#v-${name} > .rv") && (${JSON.stringify(name)} === "settings" || RV.by[target]?.loaded)`);
+	await waitFor(`current === ${JSON.stringify(name)} && document.querySelector("#v-${name} > .rv") && RV.by[target]?.loaded`);
 	return ev<string>(`document.querySelector("#v-${name} > .rv").textContent`);
 };
 // This computer's own markup of the screen stays in place but must not be drawn under the snapshot.
@@ -180,8 +180,8 @@ describe("a relayed computer that takes project changes", () => {
 });
 
 describe("a relayed computer chosen, read-only screens", () => {
-	test("the screens that read the snapshot again (채팅 and the four drawn from it) are named by the relay column of the SCREENS table", async () => {
-		const want = ["chat", "home", "monitoring", "projects", "settings"];
+	test("the screens that read the snapshot again (채팅, the four tabs and the settings pages it has data for) are named by the relay column of the SCREENS table", async () => {
+		const want = ["chat", "display", "home", "monitoring", "notifications", "projects", "settings", "update"];
 		await open();
 		await waitFor(`typeof SCREENS === "object" && RELAY_VIEWS.size > 0`);
 		expect((await ev<string[]>(`Object.keys(SCREENS).filter(id => SCREENS[id].relay).sort()`))).toEqual(want);
@@ -377,13 +377,6 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(text).not.toContain(OWN_MON);
 		expect(await buttons("monitoring")).toEqual(["relay-chat"]);
 		expect(await ownHidden("monitoring")).toBe(true);
-	});
-
-	test("설정 gives way to a note, with the way back to this computer's settings", async () => {
-		await relayOpen();
-		const text = await show("settings");
-		expect(text).toContain("채팅으로 요청해요");
-		expect(await buttons("settings")).toEqual(["relay-chat", "relay-leave"]);
 	});
 
 	test("picking this computer again brings its own data back", async () => {

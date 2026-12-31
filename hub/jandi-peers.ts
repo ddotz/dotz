@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scrub } from "./activity.ts";
@@ -5,9 +6,10 @@ import { writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
 import type { Upload } from "./files.ts";
 import { bareKeyword, checkStatusRoomOf, commandOf, filesOf, type Message_, SelfChatError, startsWord, type SelfChat, type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
-import { type AdapterPush, RelayError, type RelayLine, type RelayProject, type RelayRow, type RelayStatus } from "./messenger.ts";
+import { type AdapterPush, RelayError, type RelayLine, type RelayProject, type RelayRow, type RelaySettings, type RelayStatus } from "./messenger.ts";
 import { noticeClass } from "./notice-class.ts";
-import { decodeDetail, isProjectText, isRelayData, type ProjectAsk, type ProjectDetail, projectAskText } from "./relay-project.ts";
+import { decodeDetail, isRelayAsk, isRelayData, type ProjectAsk, type ProjectDetail, projectAskText } from "./relay-project.ts";
+import { decodeSettings, type SettingsAnswer, type SettingsAsk, settingsAskText } from "./relay-settings.ts";
 import { decodeSnapshot, isSnapshotText, type Snapshot, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { parseTone, TONE_EMOJI } from "./tone.ts";
 
@@ -53,7 +55,7 @@ export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat
 		const names = r.fromEntity === member ? fileNames(r) : [];
 		const mine = r.fromEntity === member ? (commandOf(body, peer.keyword) ?? (names.length && bareKeyword(body, peer.keyword) ? "" : undefined)) : undefined;
 		if (mine !== undefined) {
-			const said = isProjectText(mine) ? undefined : ours(mine);   // a request about a project (hub/relay-project.ts) is not a line
+			const said = isRelayAsk(mine) ? undefined : ours(mine);   // a request about a project or the settings (hub/relay-project.ts, hub/relay-settings.ts) is not a line
 			const text = [said, ...names].filter(Boolean).join(" ");
 			if (said !== undefined && text) out.push({ id: r.id, at: stamp(r), me: true, text });
 		} else if (startsWord(body, peer.reply_prefix)) {
@@ -80,6 +82,21 @@ export function detailOf(records: Rec[], peer: SelfChatPeer, chat: string): Kept
 }
 /** A repeated request for the same project's detail within this long is not posted again (the sender would not answer it either). */
 export const ASK_GAP_MS = 60_000;
+
+type KeptSettings = { id: number; received_at: number; settings: SettingsAnswer };
+/** The newest answer of one peer about its settings (hub/relay-settings.ts) among the room's messages, or undefined. */
+export function settingsOf(records: Rec[], peer: SelfChatPeer): KeptSettings | undefined {
+	let best: KeptSettings | undefined;
+	for (const r of records) {
+		const body = bodyOf(r);
+		if (!startsWord(body, peer.reply_prefix) || (best && r.id < best.id)) continue;
+		const settings = decodeSettings(body.slice(peer.reply_prefix.length));
+		if (settings) best = { id: r.id, received_at: stamp(r), settings };
+	}
+	return best;
+}
+/** A change with no answer for this long is given up on; until then another one waits, so no answer is mistaken for another change's. */
+export const WRITE_WAIT_MS = 2 * 60_000;
 
 type Kept = { id: number; reply_prefix: string; received_at: number; snapshot: Snapshot };
 export const STATUS_FILE = "jandi-peer-status.json";
@@ -146,6 +163,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 	const details = new Map<string, KeptDetail>();   // the last answer per project key (`<keyword>@<chat>`)
 	// When the owner last asked about it, and the line id of the answer known then: a newer answer ends the wait, whatever the two clocks say.
 	const askedAt = new Map<string, { at: number; seen: number }>();
+	const settings = new Map<string, KeptSettings>();   // the last answer about its settings per peer keyword
+	const askedSettings = new Map<string, { id: string; at: number; write: boolean }>();
 
 	const keptFile = deps.dataDir ? join(deps.dataDir, "messengers", STATUS_FILE) : undefined;
 	const loadKept = (): Record<string, Kept> => {
@@ -182,6 +201,14 @@ export function createPeerChats(deps: PeerChatDeps) {
 		const found = recs && detailOf(recs, peer, chat);
 		if (found && found.id > (details.get(key)?.id ?? 0)) details.set(key, found);
 		return details.get(key);
+	}
+
+	/** The newest answer about the peer's settings: the one among `recs`, else the kept one; and the last request when that is not its answer. */
+	function settingsNow(peer: SelfChatPeer, recs: Rec[] | undefined) {
+		const found = recs && settingsOf(recs, peer);
+		if (found && found.id > (settings.get(peer.keyword)?.id ?? 0)) settings.set(peer.keyword, found);
+		const k = settings.get(peer.keyword), asked = askedSettings.get(peer.keyword);
+		return { k, out: asked && asked.id !== k?.settings.re ? asked : undefined };
 	}
 
 	/** The configured peers, only while the room is fully configured and polling is on. */
@@ -341,6 +368,53 @@ export function createPeerChats(deps: PeerChatDeps) {
 				say(`jandi peer ${peer.keyword}: asked about one project (${ask.op})`);
 				return { sent: true };
 			} catch (e) {
+				return fail(peer, e);
+			}
+		},
+
+		/** The peer's settings as it last answered them. JANDI out of reach is an error only when no answer is kept. */
+		async settings(key: string): Promise<RelaySettings> {
+			const { c, peer, chat } = await lookup(key);
+			if (chat) throw new RelayError(msg().relay.gone, 404);
+			let recs: Rec[] | undefined;
+			try {
+				recs = await records(c);
+			} catch (e) {
+				if (!settings.has(key)) return fail(peer, e);
+			}
+			const { k, out } = settingsNow(peer, recs), snap = statusOf(peer, c.peers!, recs)?.snapshot;
+			return { settings: k?.settings ?? null, ...(k?.received_at ? { received_at: k.received_at } : {}), ...(out ? { asked_at: out.at, waiting: true as const } : {}), supported: snap?.settings === true, known: !!snap };
+		},
+
+		/** Posts `<keyword> #dotz-settings.v1 <json>` as the owner: a get at most once a minute, a change every time but one at a time. Only to a computer
+		 *  whose snapshot says it answers: an older one would take the line as chat for its agent. */
+		async askSettings(key: string, ask: SettingsAsk): Promise<{ sent: boolean; id?: string }> {
+			const { c, peer, chat } = await lookup(key);
+			if (chat) throw new RelayError(msg().relay.gone, 404);
+			const t = now(), write = ask.op === "set", last = askedSettings.get(key);
+			if (!write && t - (last?.at ?? -Infinity) < ASK_GAP_MS) return { sent: false };
+			let recs: Rec[];
+			try {
+				recs = await records(c);
+			} catch (e) {
+				return fail(peer, e);
+			}
+			if (statusOf(peer, c.peers!, recs)?.snapshot.settings !== true) throw new RelayError(msg().relay.settings_old, 409);
+			const { out } = settingsNow(peer, recs);
+			if (out?.write && t - out.at < WRITE_WAIT_MS) {
+				if (!write) return { sent: false };
+				throw new RelayError(msg().relay.settings_busy, 409);
+			}
+			const id = randomBytes(4).toString("hex");
+			askedSettings.set(key, { id, at: t, write });
+			try {
+				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${settingsAskText(id, ask)}`));
+				cache = undefined;
+				say(`jandi peer ${peer.keyword}: asked about its settings (${write ? `set ${ask.key}` : "get"})`);
+				return { sent: true, id };
+			} catch (e) {
+				if (last) askedSettings.set(key, last);
+				else askedSettings.delete(key);
 				return fail(peer, e);
 			}
 		},

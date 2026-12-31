@@ -1,4 +1,5 @@
 import { MAX as INFO_MAX } from "./projectinfo.ts";
+import { isSettingsText } from "./relay-settings.ts";
 import { cleanText, isSnapshotText, MAX_SNAPSHOT_CHARS, PROJECT_STATES, type ProjectState, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 
 // One project of a computer reached only through the messenger room, opened on the same project screen as this computer's projects (web/js/19-project-main.js).
@@ -70,8 +71,10 @@ export function parseProjectAsk(text: string): ProjectAsk | undefined {
 export const projectAskText = (chat: string | undefined, ask: ProjectAsk): string => (chat ? withChatTag(chat, `${PROJECT_MARK} ${JSON.stringify(ask)}`) : `${PROJECT_MARK} ${JSON.stringify(ask)}`);
 /** A line's text (behind the keyword or the reply prefix, its tag included) is a request or a detail: never a chat line. */
 export const isProjectText = (text: string): boolean => splitChatTag(text).text.startsWith(PROJECT_MARK);
-/** A reply's text that carries data for the reader's screens (a snapshot or a project detail), not something to show or notify. */
-export const isRelayData = (text: string): boolean => isSnapshotText(text) || isProjectText(text);
+/** An owner's line that asks for data or a change (a project's or the settings'), not a chat line. */
+export const isRelayAsk = (text: string): boolean => isProjectText(text) || isSettingsText(text);
+/** A reply's text that carries data for the reader's screens (a snapshot, a project detail or the settings), not something to show or notify. */
+export const isRelayData = (text: string): boolean => isSnapshotText(text) || isRelayAsk(text);
 
 export type DetailSession = { name: string; title?: string; status: string; live: boolean; waiting?: true; ask?: string; line?: string; tone?: string; at?: string };
 export type DetailReport = { lane?: string; at: string; tone?: string; title: string };

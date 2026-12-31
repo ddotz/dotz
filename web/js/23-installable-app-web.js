@@ -421,7 +421,8 @@ async function installApp() {
       : [TX("settings.app.desk_icon"), TX("settings.app.desk_menu")];
   dialog({ classic: true, title: TX("settings.app.install"), body: el("div", {}, el("ol", { class: "steps" }, ...steps.map(s => el("li", { text: s }))), el("p", { class: "note", text: TX("settings.app.reinstall_note", { bot: botName }) })), actions: [{ label: TX("common.ok"), kind: "pri", onclick: c => c() }] });
 }
-function pushSection() {
+function pushSection(R) {
+  if (R) return [el("div", { class: "sec", text: TX("settings.app.kinds") }), el("div", { class: "list" }, ...appNotifyRows(R))];
   const li = (ic, title, ...trail) => el("div", { class: "li" }, el("span", { class: "lead" }, icon(ic)), el("span", { class: "tx" }, el("div", { class: "hd", text: title })), trail.length ? liEnd(...trail) : null);
   const ios = isIOS(), standalone = isStandalone();
   const rows = [];

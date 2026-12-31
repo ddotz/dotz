@@ -6,6 +6,7 @@ import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
+import { encodeSettings, type SettingsAsk, type SettingsSet, type SettingsValues } from "./relay-settings.ts";
 import { chatTag, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectFrom, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
@@ -83,6 +84,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 		...(typeof src.more === "number" && Number.isFinite(src.more) && src.more > 0 ? { more: Math.floor(src.more) } : {}),
 		detail: true,
 		manage: true,
+		settings: true,
 	};
 }
 
@@ -149,6 +151,10 @@ export type SnapshotSenderDeps = {
 	create?: (ask: ProjectCreate) => unknown | Promise<unknown>;
 	/** Deletes the project with tag `tag` through DELETE /api/projects' own check (deleteProject); throws its message when refused. */
 	remove?: (tag: string, archive: boolean) => unknown | Promise<unknown>;
+	/** This computer's settings that may cross the room (hub/relay-settings-source.ts). */
+	settings?: () => Promise<SettingsValues>;
+	/** Makes one change of them through the settings screen's own check; throws its message (with `tokens` when it only needs the owner's yes) when refused. */
+	change?: (ask: SettingsSet) => Promise<void>;
 	/** Posts `text` into JANDI room `room` (the status room, or the self chat when none is set). */
 	post: (text: string, room: number) => Promise<void>;
 	now: () => number;
@@ -250,6 +256,27 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		}
 	}
 
+	/** The owner's request about this computer's settings, read from the self chat: a change is made first, then the values as they now are go out with the
+	 *  request's id and, when it was not made, the reason. One that is not on the list (`ask` missing) is refused the same way. Never throws. */
+	async function answerSettings(id: string, ask: SettingsAsk | undefined): Promise<void> {
+		try {
+			const c = sharing();
+			if (!c || !deps.settings || !deps.change) return;
+			let refused: { error?: string; force?: number } = {};
+			if (!ask) refused = { error: msg().relay.settings_refused };
+			else if (ask.op === "set")
+				try {
+					await deps.change(ask);
+				} catch (e) {
+					refused = { error: (e as Error)?.message || "refused", force: (e as { tokens?: number })?.tokens };
+				}
+			const body = encodeSettings(c.reply_prefix, { v: 1, at: deps.now(), re: id, ...(await deps.settings()), ...refused });
+			if (body) await deps.post(body, c.status_room_id ?? c.room_id);
+		} catch (e) {
+			log(`jandi: settings not sent (${(e as Error)?.message || "error"})`);
+		}
+	}
+
 	/** The projects the reader has on screen whose newest report is newer than the one last posted: their detail once more. */
 	async function refreshWatched(c: SelfChatConfig): Promise<void> {
 		const now = deps.now();
@@ -321,5 +348,5 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		first.unref?.();
 	}
 
-	return { tick, answer, start, stop };
+	return { tick, answer, answerSettings, start, stop };
 }

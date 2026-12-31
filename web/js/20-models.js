@@ -26,15 +26,15 @@ function modelSource(provider) {
 }
 // Model picker rows from the server's choices: one "<Family> <version>" per model grouped by family, the latest two per
 // family shown and the rest folded under '이전 모델' (the current selection is never folded).
-function modelPickItems(avail, val) {
+function modelPickItems(avail, val, source = modelSource) {
   const items = [], groups = new Map(), older = [];
   for (const a of avail) { const g = a.family || providerName(a.provider); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); }
   // Each row says where the model is reached when its group mixes sources (Opus over a subscription and over an API key); a group from
   // one source says it once, in its header.
   const one = list => new Set(list.map(a => a.provider)).size === 1;
-  const row = (a, tag = true) => ({ value: a.selector, label: [a.name || a.selector, tag ? modelSource(a.provider) : ""].filter(Boolean).join(" · ") });
+  const row = (a, tag = true) => ({ value: a.selector, label: [a.name || a.selector, tag ? source(a.provider) : ""].filter(Boolean).join(" · ") });
   for (const [g, list] of groups) {
-    const now = list.filter(a => !a.older || a.selector === val), src = one(list) ? modelSource(list[0].provider) : "";
+    const now = list.filter(a => !a.older || a.selector === val), src = one(list) ? source(list[0].provider) : "";
     if (now.length) items.push({ header: src ? (g === list[0].provider || g === providerName(list[0].provider) ? src : `${g} · ${src}`) : g }, ...now.map(a => row(a, !src)));
     older.push(...list.filter(a => a.older && a.selector !== val));
   }
@@ -102,12 +102,13 @@ function mrResolveRuntime(modelSel, fallbackRt) {
   return (ready && ready.id) || (compat[0] && compat[0].id) || fallbackRt || "";
 }
 // PUT /api/models for one target (the 모델 view and the 홈 card menus share it); confirms first when `confirmText` is set and again when the cache would be rewritten.
-async function putModel(key, change, confirmText, label) {
-  const body = { target: key, ...change };
+// `send`: what carries it to another computer (44-relay-settings.js); then nothing of this one is read again.
+async function putModel(key, change, confirmText, label, send = null) {
+  const body = { target: key, ...change }, put = send || (b => api("/api/models", "PUT", b));
   if (confirmText && !await ask(TX("settings.model.apply_ask"), `${confirmText}\n${label}`, TX("settings.apply"))) return false;
   let r;
   try {
-    try { r = await api("/api/models", "PUT", body); }
+    try { r = await put(body); }
     catch (e) {
       if (e.data && e.data.verify_required && e.data.runtime) {
         toast(e.message || TX("settings.mr.rt_warn_verify", { rt: mrRuntimeLabel(e.data.runtime) }), true);
@@ -116,9 +117,10 @@ async function putModel(key, change, confirmText, label) {
       }
       if (!(e.data && e.data.requires_force)) throw e;
       if (!await ask(TX("settings.model.apply_ask"), TX("settings.model.cache_rewrite", { n: e.data.context_tokens, tokens: num(e.data.context_tokens), label }), TX("settings.apply"))) return false;
-      r = await api("/api/models", "PUT", { ...body, force: true });
+      r = await put({ ...body, force: true });
     }
   } catch (e) { toast(TX("settings.model.apply_failed", { error: e.message }), true); return false; }   // the choice stays on the screen, still unapplied
+  if (send) return true;
   delete pending[key];
   toast(applyKo[r.applied] || TX("settings.apply.done"));
   await loadModels(true); refreshState();
