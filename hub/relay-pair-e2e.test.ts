@@ -84,8 +84,8 @@ describe("컴퓨터A's projects on 컴퓨터B", () => {
 	test("on a phone, after a reload, 컴퓨터A is still the chosen computer and its projects still open", async () => {
 		await openList();
 		await view.resize(390, 844);
-		await page.run(`window.beforeReload = true; location.reload()`);
-		await page.waitFor(`!window.beforeReload && typeof RELAY === "object" && relayCur() === ${JSON.stringify(T)}`, 15_000);
+		await view.reload();
+		await page.waitFor(`typeof RELAY === "object" && relayCur() === ${JSON.stringify(T)}`, 15_000);
 		await openProject(own.at(-1)!.name);
 		await shot("project-390");
 		await openList();
