@@ -16,8 +16,13 @@ export type FakeJandi = ReturnType<typeof fakeJandi>;
 /** The part of JANDI the self chat uses: a token, the two rooms, their messages, a post. */
 export function fakeJandi() {
 	const lines: RoomLine[] = [], waiting = new Set<() => void>();
-	/** While true, a post is accepted and never reaches the other computer. */
-	const state = { lost: false, down: false };
+	/** `lost`: a post is accepted and never reaches the other computer. `held`: it reaches it once release() is called. */
+	const state = { lost: false, down: false, held: false }, kept: Array<{ room: number; body: string }> = [];
+	const add = (room: number, body: string) => void lines.push({ id: (lines.at(-1)?.id ?? 1000) + 1, room, body, at: Date.now() });
+	const release = () => {
+		state.held = false;
+		for (const k of kept.splice(0)) add(k.room, k.body);
+	};
 	const record = (m: RoomLine) => ({ id: m.id, fromEntity: m.from ?? ME, time: m.at, message: { content: { body: m.body } } });
 	const server = Bun.serve({
 		port: 0,
@@ -30,7 +35,8 @@ export function fakeJandi() {
 			if (!p.endsWith("/messages")) return new Response(null, { status: 404 });
 			if (req.method === "POST") {
 				const { text } = (await req.json()) as { text: string };
-				if (!state.lost) lines.push({ id: (lines.at(-1)?.id ?? 1000) + 1, room, body: text, at: Date.now() });
+				if (state.held) kept.push({ room, body: text });
+				else if (!state.lost) add(room, text);
 				for (const look of [...waiting]) look();
 				return Response.json({ ok: true });
 			}
@@ -53,7 +59,7 @@ export function fakeJandi() {
 		});
 	/** A line put into the chat room by hand: `mine` as the owner's, else as the JANDI bot's. */
 	const say = (body: string, mine = true) => void lines.push({ id: (lines.at(-1)?.id ?? 1000) + 1, room: ROOM, body, at: Date.now(), ...(mine ? {} : { from: BOT }) });
-	return { lines, line, say, state, url: `http://127.0.0.1:${server.port}/`, stop: () => server.stop(true) };
+	return { lines, line, say, state, release, url: `http://127.0.0.1:${server.port}/`, stop: () => server.stop(true) };
 }
 
 const freePort = (): number => {
@@ -122,19 +128,20 @@ export async function startGateway(o: { name: string; jandi: FakeJandi; selfChat
 
 /** What the browser opens: `gw` behind the tailnet identity. `seen` lists every request that reached it. */
 export function tailnetProxy(gw: Gateway) {
-	const seen: string[] = [];
+	const seen: string[] = [], slow: { path?: string; until?: Promise<void> } = {};
 	const server = Bun.serve({
 		port: 0,
 		idleTimeout: 0,
 		async fetch(req) {
 			const u = new URL(req.url), headers = new Headers(req.headers);
 			seen.push(`${req.method} ${u.pathname}`);
+			if (u.pathname === slow.path) await slow.until;
 			headers.set("host", `${gw.name}.example.test`);
 			headers.set("tailscale-user-login", OWNER);
-			return fetch(gw.base + u.pathname + u.search, { method: req.method, headers, body: req.body, redirect: "manual", signal: req.signal, decompress: false });
+			return fetch(gw.base + u.pathname + u.search, { method: req.method, headers, body: req.body, redirect: "manual", signal: req.signal, decompress: false }).catch(() => new Response(null, { status: 502 }));   // the gateway stopped before the page did
 		},
 	});
-	return { url: `http://127.0.0.1:${server.port}`, seen, stop: () => server.stop(true) };
+	return { url: `http://127.0.0.1:${server.port}`, seen, slow, stop: () => server.stop(true) };
 }
 
 /** 컴퓨터A's projects: work channels with nothing in them, folders only pinned, folders only a session worked in, and one channel with a session. */
