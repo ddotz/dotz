@@ -4,7 +4,7 @@ import { DATA_DIR, writeAtomic } from "../config.ts";
 import { gateRulesEnv, withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
 import { liveAgyPluginRefusal } from "../live-guard.ts";
 import { agyCliModel as agyModel } from "../role-defaults.ts";
-import { EDIT_TOOLS } from "./agy-deny-hook.ts";
+import { EDIT_TOOLS, EXPLORE_TOOLS } from "./agy-deny-hook.ts";
 import { geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir, reconcilePlugins } from "./agy-home.ts";
 import { agyBin } from "./detect.ts";
 import { dotzMcp } from "./dotz-mcp.ts";
@@ -37,12 +37,12 @@ subagent: true
 mainAgent: false
 tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
-You are a focused dotz worker subagent. Execute the brief directly, locate exact files and lines with \`rg\`/\`find\` before reading full files, batch independent \`read_file\` calls in parallel, use \`edit_file\` \`Edits\` for multi-hunk edits in one call, chain shell steps with \`&&\` (avoid single-tool turns and never re-read unchanged file ranges already in context), pass absolute \`Path\` to \`read_file\`/\`edit_file\`/\`write_file\` and inclusive \`EndLine >= StartLine\` (not a line count) to \`read_file\`, keep context under ~250K (stop and report findings before ballooning on broad web/curl loops), do not add new inline code comments, lint/type suppressions, or skipped tests (done-gate blocks termination on them), verify edits with targeted checks/tests (prefer \`--bail\` and failure tail over dumping verbose logs), and for non-coding briefs verify primary sources over snippets, use \`bun -e\` for multi-step math, flag uncollected sources with reasons, write bulky raw findings to a temp file, and return drafts instead of mutating external mail/calendar — then send only ONE concise final report with exact paths and evidence.
+You are a focused dotz worker subagent. Execute the brief directly, locate exact files and lines with \`rg\`/\`find\` before reading full files, batch independent \`read_file\` calls in parallel, use \`edit_file\` \`Edits\` for multi-hunk edits in one call, chain shell steps with \`&&\` (avoid single-tool turns and never re-read unchanged file ranges already in context), pass absolute \`Path\` to \`read_file\`/\`edit_file\`/\`write_file\` and inclusive \`EndLine >= StartLine\` (not a line count) to \`read_file\`, never poll \`manage_task status\` (wait for automatic wake-up or set \`NotificationTimeoutSeconds\`), never retry the same hook-denied command (\`Blocked by dotz\`, etc. — fix the cause or report it), stay within ~50 turns / <~250K context (when work exceeds one stage or nears the limit, wrap up current findings/changes and report so the parent can split the next stage into a fresh worker), do not add new inline code comments, lint/type suppressions, or skipped tests (done-gate blocks termination on them), verify edits with targeted checks/tests (prefer \`--bail\` and failure tail over dumping verbose logs), and for non-coding briefs verify primary sources over snippets, use \`bun -e\` for multi-step math, flag uncollected sources with reasons, write bulky raw findings to a temp file, and return drafts instead of mutating external mail/calendar — then send only ONE concise final report with exact paths and evidence.
 `;
 export const AGY_TOOL_HYGIENE =
 	"AGY tools: dotz MCP tools are `mcp_dotz_dotz_*` — NEVER run standalone `rg`/`grep`/`find`/`ls` in `run_command` (hook-blocked; always use `mcp_dotz_dotz_search`/`mcp_dotz_dotz_find`). Pass `toolSummary` ONLY on declaring tools (`run_command`), NEVER `read_file`/`edit_file`/`manage_task`/`invoke_subagent`. Pass abs `Path` and inclusive `EndLine >= StartLine` to `read_file`. Parallelize read-only checks; batch shell probes; bound slow commands (`curl --max-time`, timeouts); never poll `manage_task` status; kill non-daemon tasks before finishing.";
 export const AGY_ORCHESTRATOR_ASYNC =
-	"AGY delegation: handle <=4 tool steps directly without `[later]`. For bug investigations, multi-file work, or 5+ tool-step tasks, delegate BEFORE reading full files (pass read `path:line`+facts in brief) and reply with a 1-line plan + `\n[later]` (bare `[later]` on early wakeups): `invoke_subagent` for 1-2 independent workers (`TypeName: \"dotz-worker\"`, `\"research\"` read-only, `\"self\"` for `dotz_*` MCP; follow AGY worker routing `Model` else omit/`\"inherit\"`, never `flash_lite`/`flash`/`pro`; keep workers <250K; non-coding briefs keep primary-source/bun-math/uncollected/temp-file rules; `Workspace: \"share\"`/`\"branch\"` for parallel edits; `dotz_lane` with `model`+`owner_message` for owner models); `run_workflow` (`parallel`) for 3+ parallel fan-outs or join-all fan-outs in one wakeup. Never call `manage_subagents list` (hook-blocked).";
+	"AGY delegation: handle <=4 tool steps directly without `[later]`. For bug investigations, multi-file work, or 5+ tool-step tasks, delegate BEFORE reading full files (pass `path:line`+facts) and reply with a 1-line plan + `\n[later]` (bare `[later]` on early wakeups): `invoke_subagent` for 1-2 independent workers (`TypeName: \"dotz-worker\"`, `\"research\"` read-only, `\"self\"` for `dotz_*` MCP; route `Model` else omit/`\"inherit\"`, never `flash_lite`/`flash`/`pro`; split Wave/multi-feature briefs by stage or feature, ~50t/<250K per worker; non-coding: primary-source/bun-math/uncollected/temp-file; `Workspace: \"share\"`/`\"branch\"` for parallel edits; `dotz_lane` with `model`+`owner_message` for owner models); `run_workflow` (`parallel`) for 3+ parallel fan-outs or join-all fan-outs in one wakeup. Never call `manage_subagents list` (hook-blocked).";
 
 export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">, workerLine?: string): string {
 	const light = opts?.env?.DOTZ_CONV === "quick" || Boolean(opts?.env?.DOTZ_CONV_SCOPE) || opts?.env?.DOTZ_LIGHT === "1";
@@ -65,7 +65,7 @@ export function installPlugin(dir = pluginDir()): void {
 			"dotz-deny": {
 				PreToolUse: [
 					{
-						matcher: ["run_command", "invoke_subagent", "manage_subagents", "manage_task", ...EDIT_TOOLS].join("|"),
+						matcher: ["run_command", "invoke_subagent", "manage_subagents", "manage_task", ...EDIT_TOOLS, ...EXPLORE_TOOLS].join("|"),
 						hooks: [
 							{
 								type: "command",

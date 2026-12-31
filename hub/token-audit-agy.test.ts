@@ -154,3 +154,71 @@ test("analyzeAgyEfficiency separates dotz vs vanilla agy, tracks hook denials, w
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("analyzeAgyEfficiency separates one-time context/turn soft warns from real hook denials while keeping hard limits and post-warn explore blocks counted", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-audit-softwarn-"));
+	try {
+		const orchId = "55555555-5555-5555-5555-555555555555";
+		const workerSoftId = "66666666-6666-6666-6666-666666666666";
+		const workerHardId = "77777777-7777-7777-7777-777777777777";
+		const errStep = (sec: number, reason: string) => ({
+			type: "GENERIC",
+			created_at: at(sec),
+			status: "ERROR",
+			content: `Encountered error in step execution: tool call denied by pre-tool hook: ${reason}`,
+		});
+
+		const workerSoftFile = writeTx(dir, workerSoftId, [
+			{ type: "PLANNER_RESPONSE", created_at: at(0), input_tokens: 20_000, cache_read_tokens: 250_000, output_tokens: 200, tool_calls: [] },
+			...Array.from({ length: 12 }, (_, i) =>
+				errStep(10 + i, "서브에이전트 컨텍스트가 275K로 상한(260K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요."),
+			),
+			...Array.from({ length: 4 }, (_, i) =>
+				errStep(30 + i, "서브에이전트 턴 수가 60턴으로 경고 상한(60턴)을 넘었어요. 새 탐색을 멈추고 남은 수정·검증을 마무리해 부모에게 보고한 뒤 새 워커로 분할하세요."),
+			),
+			errStep(40, "백그라운드 작업이 끝나면 시스템이 자동으로 깨워 줍니다. manage_task status로 반복 폴링하지 말고 턴을 끝내 대기하거나 NotificationTimeoutSeconds를 사용하세요."),
+		]);
+
+		const softOnly = analyzeAgyEfficiency(
+			[{ file: workerSoftFile, label: "워커 soft [agy]", child: true, runtime: "agy", parent: orchId }],
+			T0 - 1000,
+		)!;
+		expect(softOnly.hookSoftWarns).toBe(16);
+		expect(softOnly.hookSoftWarnReasons).toEqual({
+			"워커 컨텍스트 경고 상한": 12,
+			"워커 턴 경고 상한": 4,
+		});
+		expect(softOnly.hookDenials).toBe(1);
+		expect(softOnly.hookDenialReasons).toEqual({ "manage_task status 반복 폴링": 1 });
+		expect(agyAuditFindings(softOnly).find(f => f.kind === "훅 거부 반복")).toBeUndefined();
+		const softMd = formatAgyEfficiencySection(softOnly).join("\n");
+		expect(softMd).toContain("- 훅 거부: 1회 (manage_task status 반복 폴링 x1)");
+		expect(softMd).toContain("- 워커 상한 1회 경고: 16회 (워커 컨텍스트 경고 상한 x12, 워커 턴 경고 상한 x4)");
+
+		const workerHardFile = writeTx(dir, workerHardId, [
+			{ type: "PLANNER_RESPONSE", created_at: at(0), input_tokens: 20_000, cache_read_tokens: 305_000, output_tokens: 200, tool_calls: [] },
+			errStep(50, "서브에이전트 컨텍스트가 325K로 강제 상한(320K)에 도달했어요. 추가 실행·수정은 차단됩니다."),
+			errStep(51, "서브에이전트 턴 수가 85턴으로 강제 상한(85턴)에 도달했어요. 추가 실행·수정·탐색은 차단됩니다."),
+			errStep(52, "서브에이전트 컨텍스트 경고 이후 신규 탐색(read_file/search_web)은 차단됩니다."),
+		]);
+
+		const combined = analyzeAgyEfficiency(
+			[
+				{ file: workerSoftFile, label: "워커 soft [agy]", child: true, runtime: "agy", parent: orchId },
+				{ file: workerHardFile, label: "워커 hard [agy]", child: true, runtime: "agy", parent: orchId },
+			],
+			T0 - 1000,
+		)!;
+		expect(combined.hookSoftWarns).toBe(16);
+		expect(combined.hookDenials).toBe(4);
+		expect(combined.hookDenialReasons).toEqual({
+			"manage_task status 반복 폴링": 1,
+			"워커 컨텍스트 강제 상한": 1,
+			"워커 턴 강제 상한": 1,
+			"워커 경고 후 탐색 차단": 1,
+		});
+		expect(agyAuditFindings(combined).find(f => f.kind === "훅 거부 반복")).toMatchObject({ flag: false, what: "PreToolUse 훅 거부 4회" });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

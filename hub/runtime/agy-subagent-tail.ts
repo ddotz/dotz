@@ -1,11 +1,20 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export const EDIT_TOOLS = ["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "write_file", "create_file", "edit_notebook"];
+export const EXPLORE_TOOLS = ["read_file", "search_web"];
 
 type Json = Record<string, unknown>;
 
 export const AGY_SUBAGENT_CTX_WARN_TOKENS = 260_000;
-export const AGY_SUBAGENT_CTX_HARD_TOKENS = 380_000;
+export const AGY_SUBAGENT_CTX_HARD_TOKENS = 320_000;
+export const AGY_SUBAGENT_TURN_WARN = 60;
+export const AGY_SUBAGENT_TURN_HARD = 85;
+const TURN_SCAN_CHUNK = 65_536;
+const LINE_HEAD_BYTES = 160;
+const PLANNER_HEAD_RE = /"type"\s*:\s*"PLANNER_RESPONSE"/;
+const CHECKPOINT_HEAD_RE = /"type"\s*:\s*"CHECKPOINT"/;
 
 export function subagentCtxWarnLimit(): number {
 	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_CTX_WARN);
@@ -15,6 +24,80 @@ export function subagentCtxWarnLimit(): number {
 export function subagentCtxHardLimit(): number {
 	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_CTX_HARD);
 	return Math.max(subagentCtxWarnLimit(), Number.isFinite(raw) && raw > 0 ? raw : AGY_SUBAGENT_CTX_HARD_TOKENS);
+}
+
+export function subagentTurnWarnLimit(): number {
+	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_TURN_WARN);
+	return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : AGY_SUBAGENT_TURN_WARN;
+}
+
+export function subagentTurnHardLimit(): number {
+	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_TURN_HARD);
+	return Math.max(subagentTurnWarnLimit(), Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : AGY_SUBAGENT_TURN_HARD);
+}
+
+export function statFileSize(file: string): number | undefined {
+	try {
+		return statSync(file).size;
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
+		throw e;
+	}
+}
+
+export function countSubagentTurns(file: string): number {
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const buf = Buffer.allocUnsafe(TURN_SCAN_CHUNK);
+		let turns = 0;
+		let lineHead = "";
+		let collecting = true;
+		for (;;) {
+			const got = readSync(fd, buf, 0, TURN_SCAN_CHUNK, null);
+			if (got <= 0) break;
+			let pos = 0;
+			while (pos < got) {
+				if (collecting) {
+					const nl = buf.indexOf(10, pos);
+					const lineEnd = nl >= 0 && nl < got ? nl : got;
+					const take = Math.min(LINE_HEAD_BYTES - lineHead.length, lineEnd - pos);
+					if (take > 0) lineHead += buf.subarray(pos, pos + take).toString("utf8");
+					if (nl >= 0 && nl < got) {
+						if (PLANNER_HEAD_RE.test(lineHead)) turns++;
+						else if (CHECKPOINT_HEAD_RE.test(lineHead)) turns = 0;
+						lineHead = "";
+						pos = nl + 1;
+						continue;
+					}
+					if (lineHead.length >= LINE_HEAD_BYTES) {
+						if (PLANNER_HEAD_RE.test(lineHead)) turns++;
+						else if (CHECKPOINT_HEAD_RE.test(lineHead)) turns = 0;
+						lineHead = "";
+						collecting = false;
+					}
+					pos = lineEnd;
+				} else {
+					const nl = buf.indexOf(10, pos);
+					if (nl < 0 || nl >= got) break;
+					pos = nl + 1;
+					collecting = true;
+				}
+			}
+		}
+		if (collecting && lineHead) {
+			if (PLANNER_HEAD_RE.test(lineHead)) turns++;
+			else if (CHECKPOINT_HEAD_RE.test(lineHead)) turns = 0;
+		}
+		return turns;
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return 0;
+		throw e;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
 }
 
 export const decodedArg = (v: unknown): unknown => {
@@ -204,4 +287,156 @@ export function latestSubagentContextTokens(lines: readonly { raw: string }[]): 
 		}
 	}
 	return contextTokensFromSteps(steps);
+}
+
+const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
+const SUBAGENT_CTX_WARN_DIR = "agy-subagent-ctx-warn";
+const SUBAGENT_TURN_WARN_DIR = "agy-subagent-turn-warn";
+const SUBAGENT_CTX_TAIL_BYTES = 32_768;
+const SUBAGENT_EXPLORE_STAT_BYTES = 512 * 1024;
+const subagentCtxWarnDeny = (curK: number, capK: number) =>
+	`서브에이전트 컨텍스트가 ${curK}K로 상한(${capK}K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
+const subagentCtxHardDeny = (curK: number, capK: number) =>
+	`서브에이전트 컨텍스트가 ${curK}K로 강제 상한(${capK}K)에 도달했어요. 추가 실행·수정은 차단됩니다. 지금 상태·변경 파일·남은 일을 부모에게 보고하고 종료하세요.`;
+const subagentTurnWarnDeny = (turns: number, cap: number) =>
+	`서브에이전트 턴 수가 ${turns}턴으로 경고 상한(${cap}턴)을 넘었어요. 새 탐색을 멈추고 남은 수정·검증을 마무리해 부모에게 보고한 뒤 새 워커로 분할하세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
+const subagentTurnHardDeny = (turns: number, cap: number) =>
+	`서브에이전트 턴 수가 ${turns}턴으로 강제 상한(${cap}턴)에 도달했어요. 추가 실행·수정·탐색은 차단됩니다. 지금 상태·변경 파일·남은 일을 부모에게 보고하고 종료하세요.`;
+const subagentExploreAfterWarnDeny = (kind: "ctx" | "turn") =>
+	`서브에이전트 ${kind === "ctx" ? "컨텍스트" : "턴"} 경고 이후 신규 탐색(read_file/search_web)은 차단됩니다. 지금까지의 수정·검증을 마무리해 부모에게 보고하고 종료하세요.`;
+
+export type SubagentCtxOpts = {
+	conversationId?: string;
+	geminiDir?: string;
+	limit?: number;
+	hardLimit?: number;
+	turnWarnLimit?: number;
+	turnHardLimit?: number;
+};
+
+function pruneLockFiles(dir: string, ttlMs: number, now: number, minCount: number): void {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	if (names.length <= minCount) return;
+	for (const name of names) {
+		if (!name.endsWith(".lock")) continue;
+		const full = join(dir, name);
+		try {
+			const raw = readFileSync(full, "utf8").trim();
+			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
+			if (Number.isFinite(ts) && now - ts >= ttlMs) unlinkSync(full);
+		} catch {
+			continue;
+		}
+	}
+}
+
+export function tryClaimTimedLock(dir: string, file: string, windowMs: number, ttlMs: number, now: number, minPrune: number, onReadFail: boolean): boolean {
+	try {
+		const fd = openSync(file, "wx");
+		try {
+			writeSync(fd, String(now));
+		} finally {
+			closeSync(fd);
+		}
+		pruneLockFiles(dir, ttlMs, now, minPrune);
+		return true;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
+	}
+	let prev = Number.NaN;
+	try {
+		const raw = readFileSync(file, "utf8").trim();
+		prev = raw ? Number(raw) : now;
+	} catch {
+		return onReadFail;
+	}
+	if (Number.isFinite(prev) && now - prev < windowMs) return false;
+	try {
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, String(now));
+		renameSync(tmp, file);
+	} catch {
+		return onReadFail;
+	}
+	return true;
+}
+
+export function subagentTranscriptPath(conversationId: string, dataDir: string, lane?: string, geminiDir?: string): string {
+	const rel = join("antigravity-cli", "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
+	if (geminiDir) return join(geminiDir, rel);
+	if (lane) {
+		const laneTx = join(dataDir, "lanes", lane, "agy", rel);
+		if (existsSync(laneTx)) return laneTx;
+	}
+	return join(process.env.AGY_GEMINI_DIR || join(homedir(), ".gemini"), rel);
+}
+
+function subagentWarnLockFile(dataDir: string, subdir: string, conversationId: string): { dir: string; file: string } {
+	const dir = join(dataDir, "state", subdir);
+	const safe = conversationId.replace(/[^A-Za-z0-9_.-]/g, "_");
+	return { dir, file: join(dir, `${safe}.lock`) };
+}
+
+function hasActiveSubagentWarn(dataDir: string, subdir: string, conversationId: string, now: number): boolean {
+	const { file } = subagentWarnLockFile(dataDir, subdir, conversationId);
+	if (!existsSync(file)) return false;
+	try {
+		const raw = readFileSync(file, "utf8").trim();
+		const prev = raw ? Number(raw) : now;
+		return Number.isFinite(prev) && now - prev < SUBAGENT_CTX_WARN_TTL_MS;
+	} catch {
+		return false;
+	}
+}
+
+function claimSubagentWarn(dataDir: string, subdir: string, conversationId: string, now: number): boolean {
+	const { dir, file } = subagentWarnLockFile(dataDir, subdir, conversationId);
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch {
+		return true;
+	}
+	return tryClaimTimedLock(dir, file, SUBAGENT_CTX_WARN_TTL_MS, SUBAGENT_CTX_WARN_TTL_MS, now, 16, false);
+}
+
+export function subagentLimitReason(
+	conversationId: string | undefined,
+	dataDir: string,
+	lane: string | undefined,
+	now: number,
+	opts?: SubagentCtxOpts,
+	exploreOnly = false,
+): string | undefined {
+	if (!conversationId) return undefined;
+	if (exploreOnly) {
+		if (hasActiveSubagentWarn(dataDir, SUBAGENT_CTX_WARN_DIR, conversationId, now)) return subagentExploreAfterWarnDeny("ctx");
+		if (hasActiveSubagentWarn(dataDir, SUBAGENT_TURN_WARN_DIR, conversationId, now)) return subagentExploreAfterWarnDeny("turn");
+	}
+	const transcript = subagentTranscriptPath(conversationId, dataDir, lane, opts?.geminiDir);
+	if (exploreOnly) {
+		const size = statFileSize(transcript);
+		if (size === undefined || size < SUBAGENT_EXPLORE_STAT_BYTES) return undefined;
+	}
+	const tail = readTailLines(transcript, SUBAGENT_CTX_TAIL_BYTES);
+	if (!tail) return undefined;
+	const ctxWarnLimit = opts?.limit ?? subagentCtxWarnLimit();
+	const ctxHardLimit = Math.max(ctxWarnLimit, opts?.hardLimit ?? subagentCtxHardLimit());
+	const turnWarnLimit = opts?.turnWarnLimit ?? subagentTurnWarnLimit();
+	const turnHardLimit = Math.max(turnWarnLimit, opts?.turnHardLimit ?? subagentTurnHardLimit());
+	const ctxTokens = tail.lines.length ? latestSubagentContextTokens(tail.lines) : undefined;
+	if (ctxTokens !== undefined && ctxTokens >= ctxHardLimit) return subagentCtxHardDeny(Math.round(ctxTokens / 1000), Math.round(ctxHardLimit / 1000));
+	const turns = countSubagentTurns(transcript);
+	if (turns >= turnHardLimit) return subagentTurnHardDeny(turns, turnHardLimit);
+	if (ctxTokens !== undefined && ctxTokens >= ctxWarnLimit && claimSubagentWarn(dataDir, SUBAGENT_CTX_WARN_DIR, conversationId, now)) {
+		return subagentCtxWarnDeny(Math.round(ctxTokens / 1000), Math.round(ctxWarnLimit / 1000));
+	}
+	if (turns >= turnWarnLimit && claimSubagentWarn(dataDir, SUBAGENT_TURN_WARN_DIR, conversationId, now)) {
+		return subagentTurnWarnDeny(turns, turnWarnLimit);
+	}
+	return undefined;
 }

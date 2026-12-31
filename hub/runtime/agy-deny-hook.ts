@@ -4,11 +4,11 @@
 // session through before this file runs). agy hands the reason back to the model as
 // the failed tool call ("tool call denied by pre-tool hook: <reason>") and blocks the call itself when the hook exits non-zero
 // or times out, so an error here blocks too. `decision` is required: an answer without one (`{}`) is a deny with no reason.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isOutboundZeleMutation } from "../codeguard.ts";
-import { decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
+import { decodedArg, EDIT_TOOLS, EXPLORE_TOOLS, readTailLines, type SubagentCtxOpts, subagentLimitReason, subagentTranscriptPath, tryClaimTimedLock } from "./agy-subagent-tail.ts";
 
 const HOOK_DEADLINE_MS = 8000;
 const PLUGIN_FILE_RE = /\.(ts|js)$/;
@@ -23,9 +23,10 @@ function hasPluginFiles(dataDir: string): boolean {
 	}
 }
 
-export { EDIT_TOOLS };
+export { EDIT_TOOLS, EXPLORE_TOOLS };
 const EDIT_TOOL_SET = new Set(EDIT_TOOLS);
-const GUARDED_TOOLS = new Set(["invoke_subagent", "manage_subagents", "manage_task", "run_command", ...EDIT_TOOLS]);
+const EXPLORE_TOOL_SET = new Set(EXPLORE_TOOLS);
+const GUARDED_TOOLS = new Set(["invoke_subagent", "manage_subagents", "manage_task", "run_command", ...EDIT_TOOLS, ...EXPLORE_TOOLS]);
 const PATH_ARGS = ["TargetFile", "AbsolutePath", "FilePath", "Path"];
 const RESTART_PENDING_FILE = "restart-pending.json";
 const RESTART_HELD_FILE = "restart-held";
@@ -36,9 +37,6 @@ const TASK_POLL_DENY = "백그라운드 작업이 끝나면 시스템이 자동�
 const TASK_POLL_WINDOW_MS = 60_000;
 const TASK_POLL_TTL_MS = 5 * 60_000;
 const TASK_POLL_DIR = "agy-task-poll";
-const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
-const SUBAGENT_CTX_WARN_DIR = "agy-subagent-ctx-warn";
-const SUBAGENT_CTX_TAIL_BYTES = 32_768;
 const PARALLEL_SUBAGENT_MAX = 2;
 const PARALLEL_SUBAGENT_DENY =
 	"같은 턴에서 invoke_subagent를 3개 이상 병렬로 띄우면 워커별 개별 완료 알림으로 [later] 헛깨움이 반복돼요. 3개 이상 병렬 팬아웃은 run_workflow(parallel)로 묶어 한 번에 완료 알림을 받으세요. (서로 독립된 2개 병렬이나 먼저 끝난 결과를 즉시 보고해야 하는 경우는 invoke_subagent 가능)";
@@ -48,10 +46,6 @@ const PARALLEL_SUBAGENT_TTL_MS = 5 * 60_000;
 const PARALLEL_SUBAGENT_DIR = "agy-subagent-turn";
 const PARALLEL_SUBAGENT_EXEMPT_TYPES = new Set(["image-generator"]);
 const CREATED_SUBAGENT_RE = /^(?:(?:Created|Completed) At:[^\n]*\n)*Created the following subagent:/;
-const subagentCtxWarnDeny = (curK: number, capK: number) =>
-	`서브에이전트 컨텍스트가 ${curK}K로 상한(${capK}K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
-const subagentCtxHardDeny = (curK: number, capK: number) =>
-	`서브에이전트 컨텍스트가 ${curK}K로 강제 상한(${capK}K)에 도달했어요. 추가 실행·수정은 차단됩니다. 지금 상태·변경 파일·남은 일을 부모에게 보고하고 종료하세요.`;
 const subagentModelDeny = (raw: string) =>
 	`invoke_subagent의 Model에 "${raw}"(flash_lite/flash/pro 등 추상 티어)를 지정할 수 없어요. 현재 세션 모델을 그대로 쓰려면 Model을 생략하거나 "inherit"로 호출하세요. 오너가 특정 모델(예: neon high)을 지정한 작업이면 dotz_lane launch에 정확한 model과 owner_message를 지정해 실행하세요.`;
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
@@ -398,58 +392,6 @@ function subagentModelDenyReason(args?: Record<string, unknown>, allowedRaw = pr
 	return subagentModelDeny(value);
 }
 
-function pruneLockFiles(dir: string, ttlMs: number, now: number, minCount: number): void {
-	let names: string[];
-	try {
-		names = readdirSync(dir);
-	} catch {
-		return;
-	}
-	if (names.length <= minCount) return;
-	for (const name of names) {
-		if (!name.endsWith(".lock")) continue;
-		const full = join(dir, name);
-		try {
-			const raw = readFileSync(full, "utf8").trim();
-			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
-			if (Number.isFinite(ts) && now - ts >= ttlMs) unlinkSync(full);
-		} catch {
-			continue;
-		}
-	}
-}
-
-function tryClaimTimedLock(dir: string, file: string, windowMs: number, ttlMs: number, now: number, minPrune: number, onReadFail: boolean): boolean {
-	try {
-		const fd = openSync(file, "wx");
-		try {
-			writeSync(fd, String(now));
-		} finally {
-			closeSync(fd);
-		}
-		pruneLockFiles(dir, ttlMs, now, minPrune);
-		return true;
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
-	}
-	let prev = Number.NaN;
-	try {
-		const raw = readFileSync(file, "utf8").trim();
-		prev = raw ? Number(raw) : now;
-	} catch {
-		return onReadFail;
-	}
-	if (Number.isFinite(prev) && now - prev < windowMs) return false;
-	try {
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, String(now));
-		renameSync(tmp, file);
-	} catch {
-		return onReadFail;
-	}
-	return true;
-}
-
 function taskPollDenyReason(args: Record<string, unknown>, dataDir: string, now = Date.now()): string | undefined {
 	const action = String(args.Action ?? args.action ?? "").trim().toLowerCase();
 	if (action !== "status") return undefined;
@@ -462,47 +404,6 @@ function taskPollDenyReason(args: Record<string, unknown>, dataDir: string, now 
 		return undefined;
 	}
 	return tryClaimTimedLock(dir, join(dir, `${safe}.lock`), TASK_POLL_WINDOW_MS, TASK_POLL_TTL_MS, now, 16, true) ? undefined : TASK_POLL_DENY;
-}
-
-function subagentTranscriptPath(conversationId: string, dataDir: string, lane?: string, geminiDir?: string): string {
-	const rel = join("antigravity-cli", "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
-	if (geminiDir) return join(geminiDir, rel);
-	if (lane) {
-		const laneTx = join(dataDir, "lanes", lane, "agy", rel);
-		if (existsSync(laneTx)) return laneTx;
-	}
-	return join(process.env.AGY_GEMINI_DIR || join(homedir(), ".gemini"), rel);
-}
-
-function claimSubagentCtxWarn(dataDir: string, conversationId: string, now: number): boolean {
-	const dir = join(dataDir, "state", SUBAGENT_CTX_WARN_DIR);
-	const safe = conversationId.replace(/[^A-Za-z0-9_.-]/g, "_");
-	try {
-		mkdirSync(dir, { recursive: true });
-	} catch {
-		return true;
-	}
-	return tryClaimTimedLock(dir, join(dir, `${safe}.lock`), SUBAGENT_CTX_WARN_TTL_MS, SUBAGENT_CTX_WARN_TTL_MS, now, 16, false);
-}
-
-function subagentCtxWarnReason(
-	conversationId: string | undefined,
-	dataDir: string,
-	lane?: string,
-	geminiDir?: string,
-	now = Date.now(),
-	ctxWarnLimit = subagentCtxWarnLimit(),
-	ctxHardLimit = Math.max(ctxWarnLimit, subagentCtxHardLimit()),
-): string | undefined {
-	if (!conversationId) return undefined;
-	const transcript = subagentTranscriptPath(conversationId, dataDir, lane, geminiDir);
-	const tail = readTailLines(transcript, SUBAGENT_CTX_TAIL_BYTES);
-	if (!tail?.lines.length) return undefined;
-	const ctxTokens = latestSubagentContextTokens(tail.lines);
-	if (ctxTokens === undefined || ctxTokens < ctxWarnLimit) return undefined;
-	if (ctxTokens >= ctxHardLimit) return subagentCtxHardDeny(Math.round(ctxTokens / 1000), Math.round(ctxHardLimit / 1000));
-	if (!claimSubagentCtxWarn(dataDir, conversationId, now)) return undefined;
-	return subagentCtxWarnDeny(Math.round(ctxTokens / 1000), Math.round(ctxWarnLimit / 1000));
 }
 
 type TurnGroup = { nonExemptCalls: number; exemptCalls: number; created: number; settled: number; totalCalls: number };
@@ -623,7 +524,7 @@ export async function agyDenyReason(
 	lane = process.env.DOTZ_LANE,
 	isSubagent = false,
 	now = Date.now(),
-	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number; hardLimit?: number },
+	subagentCtx?: SubagentCtxOpts,
 ): Promise<string | undefined> {
 	const name = call.name ?? "";
 	if (process.env.DOTZ_NET_SESSION === "1") {
@@ -632,6 +533,9 @@ export async function agyDenyReason(
 		if (netBlock) return netBlock;
 	}
 	if (!GUARDED_TOOLS.has(name)) return undefined;
+	if (EXPLORE_TOOL_SET.has(name)) {
+		return isSubagent && subagentCtx?.conversationId ? subagentLimitReason(subagentCtx.conversationId, dataDir, lane, now, subagentCtx, true) : undefined;
+	}
 	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
 	if (name === "invoke_subagent") {
 		return (
@@ -648,9 +552,7 @@ export async function agyDenyReason(
 	if (name === "manage_task") return taskPollDenyReason(call.args ?? {}, dataDir, now);
 	const args = call.args ?? {};
 	const checkSubagentCtx = () =>
-		isSubagent && subagentCtx?.conversationId
-			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit, subagentCtx.hardLimit)
-			: undefined;
+		isSubagent && subagentCtx?.conversationId ? subagentLimitReason(subagentCtx.conversationId, dataDir, lane, now, subagentCtx, false) : undefined;
 	if (name === "run_command") {
 		const command = String(args.CommandLine ?? "");
 		if ((isSubagent || isCrossWorker) && isOutboundZeleMutation(command)) return SUBAGENT_EXT_MUTATION_DENY;
@@ -713,11 +615,12 @@ if (import.meta.main) {
 	setTimeout(() => deny("dotz could not check this command in time, so it is blocked. Report it if the task needs it."), HOOK_DEADLINE_MS);
 	try {
 		const input = JSON.parse(await Bun.stdin.text()) as { cwd?: string; toolCall?: Call; conversationId?: string; rootConversationId?: string };
-		if (process.env.DOTZ_NET_SESSION !== "1" && !GUARDED_TOOLS.has(input.toolCall?.name ?? "")) {
+		const toolName = input.toolCall?.name ?? "";
+		const isSubagent = Boolean(input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId);
+		if (process.env.DOTZ_NET_SESSION !== "1" && (!GUARDED_TOOLS.has(toolName) || (!isSubagent && EXPLORE_TOOL_SET.has(toolName)))) {
 			console.log(JSON.stringify({ decision: "allow" }));
 			process.exit(0);
 		}
-		const isSubagent = Boolean(input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId);
 		const reason = await agyDenyReason(
 			input.toolCall ?? {},
 			input.cwd ?? process.cwd(),
