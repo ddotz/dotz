@@ -209,6 +209,9 @@ describe("the reader's side", () => {
 		const said = [{ at: 1000, me: true, text: "정리해 주세요" }, { at: 2000, me: false, text: "✅ 다 했어요" }];
 		const h = decodeHistory(encodeHistory("", TAG, { v: 1, at: 1, said }).trim().slice(`#${TAG}`.length))!;
 		expect(withHistory([{ id: 7, at: 2500, me: false, text: "다 했어요" }], h).map(l => l.text)).toEqual(["정리해 주세요", "다 했어요"]);
+		const link = "보고서는 https://x.example/f?sig=abcdef0123456789 에 있어요", linked = decodeHistory(encodeHistory("", TAG, { v: 1, at: 1, said: [{ at: 2000, me: false, text: link }] }).trim().slice(`#${TAG}`.length))!;
+		expect(linked.said[0]!.text).not.toContain("x.example");
+		expect(withHistory([{ id: 7, at: 2500, me: false, text: link }], linked).map(l => l.text)).toEqual([link]);
 	});
 	test("saved read positions stay bounded while keeping main and every unread conversation", () => {
 		const file = join(dir, "reads-cap.json"), r = createRelayReads(file, () => {});
