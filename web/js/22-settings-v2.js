@@ -1,4 +1,5 @@
 /* ---------- Settings v2 (Stitch v2 #settings: desktop 2-col category nav + detail card, mobile 3 stacked cards) ---------- */
+// Every builder takes R: the chosen relayed computer's settings (44-relay-settings.js rvSettings), or null for this computer's own.
 const ST2 = { tab: "model" };
 const MM = { data: null, loading: false, saving: false, provKey: "" };
 
@@ -67,11 +68,11 @@ function st2MediaView() {
   };
 }
 
-function st2MediaBlock(cls) {
-  void st2LoadMedia(false);
-  const mv = st2MediaView();
+function st2MediaBlock(cls, R) {
+  if (!R) void st2LoadMedia(false);
+  const mv = R ? R.v.media : st2MediaView(), save = R ? patch => R.put("media", patch) : st2SaveMedia;
   const cfg = mv.config;
-  const provOpts = mv.providers.filter(p => p.available || p.id === cfg.provider).map(p => ({ value: p.id, label: p.name }));
+  const provOpts = mv.providers.filter(p => R || p.available || p.id === cfg.provider).map(p => ({ value: p.id, label: p.name }));
   const curProv = mv.providers.find(p => p.id === cfg.provider);
 
   const provPicker = selectButton({
@@ -79,7 +80,7 @@ function st2MediaBlock(cls) {
     text: curProv ? curProv.name : cfg.provider,
     items: () => provOpts,
     value: cfg.provider,
-    onPick: v => (v && v !== cfg.provider ? st2SaveMedia({ provider: v }) : undefined),
+    onPick: v => (v && v !== cfg.provider ? save({ provider: v }) : undefined),
   });
   provPicker.setAttribute("data-media-picker", "provider");
 
@@ -94,7 +95,7 @@ function st2MediaBlock(cls) {
       text: curImg ? curImg.label : cfg.flowImageModel,
       items: () => imgOpts,
       value: cfg.flowImageModel,
-      onPick: v => (v && v !== cfg.flowImageModel ? st2SaveMedia({ flowImageModel: v }) : undefined),
+      onPick: v => (v && v !== cfg.flowImageModel ? save({ flowImageModel: v }) : undefined),
     });
     imgPicker.setAttribute("data-media-picker", "flow-image");
     const vidPicker = selectButton({
@@ -102,7 +103,7 @@ function st2MediaBlock(cls) {
       text: curVid ? curVid.label : cfg.flowVideoModel,
       items: () => vidOpts,
       value: cfg.flowVideoModel,
-      onPick: v => (v && v !== cfg.flowVideoModel ? st2SaveMedia({ flowVideoModel: v }) : undefined),
+      onPick: v => (v && v !== cfg.flowVideoModel ? save({ flowVideoModel: v }) : undefined),
     });
     vidPicker.setAttribute("data-media-picker", "flow-video");
     subBlk = el("div", { class: "st2-sub-blk", "data-media-sub": "google-flow" },
@@ -120,7 +121,7 @@ function st2MediaBlock(cls) {
       text: curGpt ? curGpt.label : cfg.gptImageModel,
       items: () => gptOpts,
       value: cfg.gptImageModel,
-      onPick: v => (v && v !== cfg.gptImageModel ? st2SaveMedia({ gptImageModel: v }) : undefined),
+      onPick: v => (v && v !== cfg.gptImageModel ? save({ gptImageModel: v }) : undefined),
     });
     gptPicker.setAttribute("data-media-picker", "gpt-image");
     subBlk = el("div", { class: "st2-sub-blk", "data-media-sub": "gpt-image" },
@@ -188,7 +189,41 @@ function st2QuotaBlock(goFn) {
       el("button", { type: "button", class: "btn text sm st2-qgo", text: TX("settings.v2.quota_detail"), onclick: () => goFn("usage") })));
 }
 
-function st2ModelPane(goFn) {
+// A role's model and level, a row each. `fixed`: the model takes no other level.
+function st2ModelRows({ title, sub, tag, cur, name = modelName, models, levels, fixed, setModel, setLevel }) {
+  const modelPicker = selectButton({ label: title, text: cur.model ? name(cur.model) : "–", items: models, value: cur.model, onPick: v => (v && v !== cur.model ? setModel(v) : undefined) });
+  const effPicker = selectButton({ label: TX("settings.v2.reasoning"), text: v => (v ? thinkKo(v) : "–"), items: levels, value: cur.thinking, onPick: v => (v && v !== cur.thinking ? setLevel(v) : undefined) });
+  effPicker.disabled = !cur.model || fixed;
+  return [
+    el("div", { class: "st2-ctl-row" },
+      el("div", { class: "st2-ctl-tx" },
+        el("div", { class: "st2-ctl-t" }, el("span", { text: title }), tag),
+        el("div", { class: "sup", text: sub })),
+      el("div", { class: "st2-ctl-end" }, modelPicker)),
+    el("div", { class: "st2-ctl-row" },
+      el("div", { class: "st2-ctl-tx" },
+        el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
+      el("div", { class: "st2-ctl-end" }, effPicker))];
+}
+const ST2_ROLES = [["orchestrator", "settings.v2.default_model", "settings.v2.default_model_sub"], ["lanes", "settings.fb.lanes_title", "settings.fb.lanes_sub"], ["workers", "settings.mr.rt_use_workers", "settings.fb.workers_sub"]];
+// A relayed computer's three roles in place: its 전체 모델 page (fallbacks, bindings, providers) does not cross the room.
+function st2RelayModels(R, cls) {
+  return ST2_ROLES.map(([key, title, sub]) => {
+    const cur = R.v.models[key], levels = () => effortItems(cur.model, cur.thinking, R.levels(cur.model)), name = R.modelName;
+    const put = (change, label) => putModel(key, change, key === "orchestrator" ? TX("settings.fb.confirm_restart") : "", label, R.putModel);
+    return el("div", { class: cls, "data-role": key }, ...st2ModelRows({ title: TX(title), sub: TX(sub), cur, name, models: () => R.modelItems(cur.model), levels, fixed: levels().length <= 1,
+      setModel: v => put({ model: v }, name(v)), setLevel: v => put({ thinking: v }, `${name(cur.model)} · ${thinkKo(v)}`) }));
+  });
+}
+
+function st2ModelPane(goFn, R) {
+  if (R) {
+    const there = stThere(R);
+    return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "model", hidden: ST2.tab !== "model" },
+      el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_model") }), R.v.version ? el("span", { class: "st2-ver", text: TX("settings.v2.ver_label", { version: R.v.version }) }) : null),
+      ...st2RelayModels(R, "st2-blk"), st2MediaBlock("st2-blk", R),
+      stList(there("key", TX("common.accounts")), there("model", TX("settings.v2.all_models")), there("usage", TX("settings.row.usage")), there("context", TX("common.context"))));
+  }
   const cur = st2ModelCur();
   const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
   const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
@@ -202,51 +237,18 @@ function st2ModelPane(goFn) {
   const hasM = typeof M !== "undefined" && !!M;
   const effItems = hasM && cur.model ? effortItems(cur.model, cur.thinking) : [];
 
-  const modelPicker = selectButton({
-    label: TX("settings.v2.default_model"),
-    text: cur.model ? modelName(cur.model) : "–",
-    items: () => {
-      if (typeof M === "undefined" || !M) {
-        if (typeof loadModels === "function") loadModels(true);
-        return [];
-      }
-      return modelItems("orchestrator", cur.model, "", curRt);
-    },
-    value: cur.model,
-    onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
-  });
-
-  const effPicker = selectButton({
-    label: TX("settings.v2.reasoning"),
-    text: v => (v ? thinkKo(v) : "–"),
-    items: () => {
-      if (typeof M === "undefined" || !M) {
-        if (typeof loadModels === "function") loadModels(true);
-        return [];
-      }
-      return effortItems(cur.model, cur.thinking);
-    },
-    value: cur.thinking,
-    onPick: v => (v && v !== cur.thinking ? putModel("orchestrator", { thinking: v }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(v)}`) : undefined),
-  });
-  effPicker.disabled = !cur.model || (hasM && effItems.length <= 1);
-
+  // The pickers' lists need the model list; an opening before it is in asks for it.
+  const listed = f => () => { if (typeof M !== "undefined" && M) return f(); if (typeof loadModels === "function") loadModels(true); return []; };
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "model", hidden: ST2.tab !== "model" },
     el("div", { class: "st2-hd" },
       el("h2", { class: "st2-title", text: TX("settings.v2.cat_model") }),
       ver ? el("span", { class: "st2-ver", text: TX("settings.v2.ver_label", { version: ver }) }) : null),
-    el("div", { class: "st2-blk" },
-      el("div", { class: "st2-ctl-row" },
-        el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t" },
-            el("span", { text: TX("settings.v2.default_model") }),
-            curRtLabel ? el("span", { class: `tag st2-rt-tag${curRtTone ? ` ${curRtTone}` : ""}`, "data-st2-rt": curRt, title: curRtSt ? `${curRtLabel} · ${curRtSt.label}` : curRtLabel, text: curRtLabel }) : null),
-          el("div", { class: "sup", text: TX("settings.v2.default_model_sub") })),
-        el("div", { class: "st2-ctl-end" }, modelPicker)),
-      el("div", { class: "st2-ctl-row" },
-        el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
-        el("div", { class: "st2-ctl-end" }, effPicker))),
+    el("div", { class: "st2-blk" }, ...st2ModelRows({
+      title: TX("settings.v2.default_model"), sub: TX("settings.v2.default_model_sub"), cur, fixed: hasM && effItems.length <= 1,
+      tag: curRtLabel ? el("span", { class: `tag st2-rt-tag${curRtTone ? ` ${curRtTone}` : ""}`, "data-st2-rt": curRt, title: curRtSt ? `${curRtLabel} · ${curRtSt.label}` : curRtLabel, text: curRtLabel }) : null,
+      models: listed(() => modelItems("orchestrator", cur.model, "", curRt)), levels: listed(() => effortItems(cur.model, cur.thinking)),
+      setModel: v => putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)),
+      setLevel: v => putModel("orchestrator", { thinking: v }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(v)}`) })),
     st2MediaBlock("st2-blk"),
     st2QuotaBlock(goFn),
     stList(
@@ -256,47 +258,49 @@ function st2ModelPane(goFn) {
       stRow("context", TX("common.context"), stContextSub(), () => goFn("context"))));
 }
 
-function st2ApprovalPane(goFn) {
+function st2ApprovalPane(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "approval", hidden: ST2.tab !== "approval" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_approval") })),
     stList(
-      msHubRow(),
-      stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
+      R ? row("chat", TX("connect.ms.title")) : msHubRow(),
+      row("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); })));
 }
 
-function st2AlertsPane(goFn) {
+function st2AlertsPane(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "alerts", hidden: ST2.tab !== "alerts" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_alerts") })),
     stList(
-      stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
-      stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
-      stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
+      stRow("bell", TX("settings.page.notifications"), R ? "" : stPushSub(), () => goFn("notifications")),
+      row("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
+      R ? null : stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
 }
 
-function st2SecurityPane() {
+// This computer's name, reach and screen: on another one these stay where they are, each saying so.
+const st2ReachRows = R => { const there = stThere(R); return [there("term", TX("relay.pc_name")), there("open", TX("connect.wa.title")), there("desktop", TX("connect.dev.title")), there("open", TX("misc.dsk.share"))]; };
+function st2SecurityPane(R) {
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "security", hidden: ST2.tab !== "security" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_security") })),
-    stList(
-      mnRow(),
-      webAccessRow(stRow),
-      devicesRow(stRow)),
-    ...dskSettings());
+    stList(...(R ? st2ReachRows(R) : [mnRow(), webAccessRow(stRow), devicesRow(stRow)])),
+    ...(R ? [] : dskSettings()));
 }
 
-function st2SystemPane(goFn) {
+function st2SystemPane(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
   const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "system", hidden: ST2.tab !== "system" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_system") })),
     stList(
-      stRow("download", TX("settings.page.update"), stUpdateSub(), () => goFn("update"), updTag),
-      stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
-      stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
-      stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
-      stRow("harness", TX("common.system"), "", () => goFn("harness"))));
+      stRow("download", TX("settings.page.update"), R ? R.v.version || "" : stUpdateSub(), () => goFn("update"), R ? undefined : updTag),
+      row("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
+      row("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+      row("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
+      row("harness", TX("common.system"), "", () => goFn("harness"))));
 }
 
 function st2PickTab(k) {
@@ -307,8 +311,8 @@ function st2PickTab(k) {
   else renderSettings();
 }
 
-function st2Desktop(goFn) {
-  const sysBadge = updRestartPending()
+function st2Desktop(goFn, R) {
+  const sysBadge = R ? null : updRestartPending()
     ? stTag(TX("settings.tag.restart_needed"))
     : (updAvailable() || hvNew())
       ? stTag(TX("settings.tag.new_version"))
@@ -333,15 +337,16 @@ function st2Desktop(goFn) {
       }, el("span", { class: "tx" }, el("div", { class: "hd", text: label })), badge ? el("span", { class: "li-end" }, badge) : null);
     }));
   const main = el("div", { class: "st2-main" },
-    st2ModelPane(goFn),
-    st2ApprovalPane(goFn),
-    st2AlertsPane(goFn),
-    st2SecurityPane(),
-    st2SystemPane(goFn));
+    st2ModelPane(goFn, R),
+    st2ApprovalPane(goFn, R),
+    st2AlertsPane(goFn, R),
+    st2SecurityPane(R),
+    st2SystemPane(goFn, R));
   return [el("div", { class: "st2-desk" }, nav, main)];
 }
 
-function st2Mobile(goFn) {
+function st2Mobile(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   const cur = st2ModelCur();
   const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
   const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
@@ -360,7 +365,7 @@ function st2Mobile(goFn) {
       q && typeof bar === "function" ? bar(q.l) : el("div", { class: "bar" }, el("i")),
       q && q.reset ? el("div", { class: "sup", text: q.reset }) : null));
 
-  const cardModel = stList(
+  const cardModel = R ? stList(row("key", TX("common.accounts")), row("model", TX("settings.v2.all_models")), row("usage", TX("settings.row.usage")), row("context", TX("common.context"))) : stList(
     stRow("model", TX("settings.v2.default_model"), omSummary, () => openModels("orchestrator")),
     qRow,
     stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
@@ -370,33 +375,31 @@ function st2Mobile(goFn) {
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
     st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
     stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
-    stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
-    msHubRow(),
-    webAccessRow(stRow),
-    devicesRow(stRow),
-    mnRow(),
-    stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
-    stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")));
+    stRow("bell", TX("settings.page.notifications"), R ? "" : stPushSub(), () => goFn("notifications")),
+    ...(R ? [row("chat", TX("connect.ms.title")), ...st2ReachRows(R)] : [msHubRow(), webAccessRow(stRow), devicesRow(stRow), mnRow()]),
+    row("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
+    row("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")));
 
   const cardSys = stList(
-    stRow("download", TX("settings.v2.version"), stUpdateSub(), () => goFn("update"), updTag),
-    stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
-    stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
-    stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
-    stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
-    stRow("harness", TX("common.system"), "", () => goFn("harness")));
+    stRow("download", TX("settings.v2.version"), R ? R.v.version || "" : stUpdateSub(), () => goFn("update"), R ? undefined : updTag),
+    row("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
+    row("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+    row("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
+    R ? null : stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
+    row("harness", TX("common.system"), "", () => goFn("harness")));
 
-  const cardMedia = el("div", { class: "card st2-mob-blk" }, st2MediaBlock("st2-blk st2-blk-plain"));
+  const cardMedia = el("div", { class: "card st2-mob-blk" }, st2MediaBlock("st2-blk st2-blk-plain", R));
+  const cardRoles = R ? st2RelayModels(R, "st2-blk st2-blk-plain").map(b => el("div", { class: "card st2-mob-blk" }, b)) : [];
 
-  return [el("div", { class: "st2-mob" }, cardModel, cardMedia, cardRules, ...dskSettings(), cardSys)];
+  return [el("div", { class: "st2-mob" }, ...cardRoles, cardModel, cardMedia, cardRules, ...(R ? [] : dskSettings()), cardSys)];
 }
 
 function st2OpenTab(k) {
   ST2.tab = k;
 }
 
-function st2Build(goFn) {
-  return st2IsMobile() ? st2Mobile(goFn) : st2Desktop(goFn);
+function st2Build(goFn, R = null) {
+  return st2IsMobile() ? st2Mobile(goFn, R) : st2Desktop(goFn, R);
 }
 
 matchMedia("(max-width: 1023px)").addEventListener("change", () => {

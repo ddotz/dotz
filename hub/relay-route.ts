@@ -1,6 +1,9 @@
+import { agentCall } from "./entry-check.ts";
 import { FileError, ownerFiles, type Upload } from "./files.ts";
+import { msg } from "./i18n.ts";
 import { adapters, get, RelayError, type RelayRow } from "./messenger.ts";
-import { type ProjectAsk, toProjectAsk } from "./relay-project.ts";
+import { isRelayAsk, toProjectAsk } from "./relay-project.ts";
+import { toSettingsAsk } from "./relay-settings.ts";
 import { json as baseJson } from "./routes-util.ts";
 
 // The web app's chat with a computer that has no address of its own and is reached through a messenger (the adapter's `relay`, hub/messenger.ts):
@@ -10,12 +13,14 @@ import { json as baseJson } from "./routes-util.ts";
 //   GET  /api/relay/<adapter>/<key>/project  -> { detail, received_at?, asked_at?, waiting?, supported } (one project's last detail, hub/relay-project.ts; <key> names its chat)
 //   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose" | "pinned" | "next" | "hidden", value } | { op: "delete", archive? }
 //                                            -> { sent }   (asks that computer over the room; on the computer's own key, { op: "create", title, purpose? } makes a new project there)
+//   GET  /api/relay/<adapter>/<key>/settings -> { settings, received_at?, asked_at?, waiting?, supported, known } (that computer's settings, hub/relay-settings.ts)
+//   POST /api/relay/<adapter>/<key>/settings { op: "get" } | { op: "set", key: "model" | "media" | "notify" | "update", value } -> { sent, id? }   (a set: the owner only)
 // and the old chat page's address, which now only leads to the app's chat view. hub/routes.ts calls this after the owner / device gate and only for a
 // request that is not a peer's; these paths are not in the peer path lists of hub/peer-auth.ts.
 
 const MAX_TEXT = 4000;
 const MAX_BODY = 64 * 1024;
-const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status|project)$/;
+const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status|project|settings)$/;
 const OLD_PAGE_RE = /^\/jandi-peer\/([^/]+)\/?$/;
 
 const noStore = (v: unknown, status = 200) => baseJson(v, status, { "Cache-Control": "no-store" });
@@ -26,6 +31,16 @@ const decode = (s: string): string | undefined => {
 		return undefined;
 	}
 };
+
+/** The JSON of a request to another computer, or undefined when it is not one (each route's own check then refuses it). */
+async function askBody(req: Request): Promise<unknown> {
+	const raw = (req.headers.get("content-type") ?? "").includes("application/json") ? await req.text() : "";
+	try {
+		return raw.length <= MAX_BODY ? JSON.parse(raw) : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /** The computer list's rows of every messenger that carries one; a messenger that fails leaves its rows out. */
 export async function relayRows(): Promise<RelayRow[]> {
@@ -48,20 +63,22 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 	const key = decode(m[2]!);
 	if (!relay || !key) return noStore({ error: "not found" }, 404);
 	const isSend = m[3] === "send";
-	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask))) return noStore({ error: "not found" }, 404);
-	const isAsk = m[3] === "project" && req.method === "POST";
+	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask)) || (m[3] === "settings" && (!relay.settings || !relay.askSettings))) return noStore({ error: "not found" }, 404);
+	const isAsk = (m[3] === "project" || m[3] === "settings") && req.method === "POST";
 	if (req.method !== (isSend || isAsk ? "POST" : "GET")) return noStore({ error: "method not allowed" }, 405);
 	try {
 		if (m[3] === "status") return noStore(await relay.status!(key));
 		if (m[3] === "project" && !isAsk) return noStore(await relay.project!(key));
+		if (m[3] === "settings" && !isAsk) return noStore(await relay.settings!(key));
 		if (isAsk) {
-			const raw = (req.headers.get("content-type") ?? "").includes("application/json") ? await req.text() : "";
-			let ask: ProjectAsk | undefined;
-			try {
-				ask = raw.length <= MAX_BODY ? toProjectAsk(JSON.parse(raw)) : undefined;
-			} catch {
-				ask = undefined;
+			const raw = await askBody(req);
+			if (m[3] === "settings") {
+				const change = toSettingsAsk(raw);
+				if (!change) return noStore({ error: msg().relay.settings_refused }, 400);
+				if (change.op === "set" && agentCall(req, "none")) return noStore({ error: "only the owner can change another computer's settings" }, 403);
+				return noStore(await relay.askSettings!(key, change));
 			}
+			const ask = toProjectAsk(raw);
 			return ask ? noStore(await relay.ask!(key, ask)) : noStore({ error: "그 컴퓨터에 보낼 수 없는 프로젝트 요청이에요" }, 400);
 		}
 		if (!isSend) return noStore(await relay.lines(key));
@@ -78,6 +95,7 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 			if (e instanceof FileError) return noStore({ error: e.message }, 400);
 		}
 		if ((!text && !files.length) || text.length > MAX_TEXT) return noStore({ error: `1~${MAX_TEXT}자로 적어 주세요` }, 400);
+		if (isRelayAsk(text)) return noStore({ error: msg().relay.not_chat }, 400);   // a request goes through its own route, with that route's checks
 		await relay.send(key, text, files);
 		return noStore({ ok: true });
 	} catch (e) {

@@ -1,10 +1,11 @@
 /* ---------- settings: the short list and its sub-pages (prototype #settings and #settings/<page>) ---------- */
 // 설정 is a short list of links in four groups; 앱과 알림, 표시, 업데이트 and 실행 하네스 are pages of their own. Their rows (title, icon,
 // the sub-screen flag that keeps the 설정 tab lit and sends 뒤로 to 설정) are in 03-screens.js; here is what each page draws and loads on entry.
+// build(R): R is the chosen relayed computer's settings (44-relay-settings.js), null for this computer's.
 const SET_PAGE = {
-  notifications: { build: () => pushSection() },
+  notifications: { build: R => pushSection(R) },
   display: { build: () => displayPage() },
-  update: { build: () => updateSection() },
+  update: { build: R => updateSection(R) },
   runtime: { build: () => { const s = hvSection(); return s.length ? s : [emptyNode(UPD.info && UPD.info.error ? TX("settings.runtime.check_failed") : TX("settings.runtime.checking"))]; } },
   schedules: { build: () => schedPage() },
   custom: { build: () => cuPage() },
@@ -16,12 +17,13 @@ for (const [id, s] of Object.entries(SCREENS)) if (!s.html)
 const inSettings = () => current === "settings" || Object.hasOwn(SET_PAGE, current);
 // Opening 설정 draws the list and refreshes what its rows summarise; each page draws its box, 업데이트 and 실행 하네스 asking again first.
 function settingsEnter() {
+  if (relaySettingsOpen()) return;
   if (!updFresh()) loadUpdate(); renderSettings(); loadMessengerIndex(); if (!provFresh()) loadProviderData().then(() => current === "settings" && renderSettings(), () => {}); loadRuntimes();
   loadDevices(); loadWebAccess();
   if (!ACC) loadAccounts();
 }
-function setPageEnter() { renderSettings(); }
-function updateEnter() { loadUpdate(); renderSettings(); }
+function setPageEnter() { relaySettingsOpen() || renderSettings(); }
+function updateEnter() { if (relaySettingsOpen()) return; loadUpdate(); renderSettings(); }
 function runtimeEnter() { loadUpdate(); loadRuntimes(); renderSettings(); }
 function customEnter() { renderSettings(); cuLoad(); }
 screenHooks("settings", { enter: settingsEnter });
@@ -71,6 +73,8 @@ const stToggle = (ic, title, sub, label, opts, value, onPick) => el("div", { cla
   el("span", { class: "lead" }, icon(ic)),
   el("span", { class: "tx" }, el("div", { class: "hd", text: title }), sub ? el("div", { class: "sup", text: sub }) : null),
   liEnd(rowToggle({ label, opts, value, onPick: (v, btn) => onPick(v, btn) })));
+// A row of another computer's setting that never crosses the room (hub/relay-settings.ts): its place stays, with where to change it.
+const stThere = R => (ic, title) => el("div", { class: "li", "data-there": "" }, el("span", { class: "lead" }, icon(ic)), el("span", { class: "tx" }, el("div", { class: "hd", text: title }), el("div", { class: "sup", text: TX("relay.set_there", { pc: R.pc }) })));
 const stTag = (text, tone = "warn") => el("span", { class: `tag ${tone}${tone === "warn" ? " upd-new" : ""}`, text });
 
 /* ---------- one-line summaries under the link rows ---------- */

@@ -22,6 +22,7 @@
   if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
   const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
   if (bootJump && h.view === "chat") cvReserveJump(h.t || target, bootJump);
+  relayRestore();
   go(h.view || "home", h.t);
   if (PUSH_FOLLOW) pushLand(PUSH_ADDR, { cold: true });
   if (bootJump && current === "chat") cvJump(bootJump);

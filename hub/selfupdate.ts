@@ -584,6 +584,8 @@ const sameInstall = (a: Version, b: Version) => ("commit" in a && "commit" in b 
 // The version this process runs (captured at start), so a pulled-but-not-restarted update shows as such.
 let running: Version | undefined;
 // The commit this gateway started from (read once at start, so an update applied since does not move it): hub/done-live.ts.
+/** The version that runs now (the files on disk may already be a newer one); `disk`: what they are, when the caller has just read it. */
+export const runningVersion = async (o: Options = { dir: REPO_DIR }, disk?: Version): Promise<Version> => (running ??= disk ?? (await version(o)));
 export const bootCommit = (): string | undefined => (running && "commit" in running ? running.commit.sha : undefined);
 let notifyFn: ((text: string, count: number) => void) | undefined;
 let resolvedFn: (() => void) | undefined;
@@ -737,6 +739,8 @@ function setSettings(values: { auto_check?: unknown; auto_apply?: unknown }, o: 
 	return settings();
 }
 
+export { settings as updateSettings, setSettings as setUpdateSettings };
+
 // `now`: the top update bar's tap (hub/update-now.ts): download, test and apply at the idle restart in one go.
 type RouteDeps = { boot: string; busy: () => string[]; restartIdle: () => string; restartNow: () => string; options?: Options; now?: { start: () => { phase: string }; flow: () => unknown } };
 
@@ -747,7 +751,7 @@ export async function updateRoute(req: Request, url: URL, deps: RouteDeps): Prom
 	const p = url.pathname;
 	if (req.method === "GET" && p === "/api/update") {
 		const disk = await version(o);
-		running ??= disk;
+		const running = await runningVersion(o, disk);
 		const last = readState().lastCheck;
 		return json({ boot: deps.boot, running, disk, lastCheck: last && sameInstall(last.version, disk) ? last : null, job: job ?? null, flow: deps.now?.flow() ?? null, busy: deps.busy(), settings: settings() });
 	}

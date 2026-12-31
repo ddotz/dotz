@@ -41,6 +41,8 @@ export type Snapshot = {
 	detail?: true;
 	/** The sender also makes, hides and deletes its projects on request (hub/relay-project.ts create, delete, set hidden); an older one does not. */
 	manage?: true;
+	/** The sender shows and changes its settings on request (hub/relay-settings.ts); an older one would take the request for a chat line. */
+	settings?: true;
 };
 
 // A project's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that project's conversation on the sender, and
@@ -129,6 +131,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 	if (more) snap.more = more;
 	if (o.detail === true) snap.detail = true;
 	if (o.manage === true) snap.manage = true;
+	if (o.settings === true) snap.settings = true;
 	return snap;
 }
 
@@ -188,6 +191,7 @@ const stable = (s: Snapshot) =>
 		notices: s.notices,
 		detail: s.detail,
 		manage: s.manage,
+		settings: s.settings,
 	});
 /** Whether `b` differs from `a` in what a reader would notice: the sender posts only when this is true (or the heartbeat is due). */
 export const snapshotChanged = (a: Snapshot | undefined, b: Snapshot): boolean => !a || stable(a) !== stable(b);

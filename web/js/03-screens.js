@@ -4,7 +4,7 @@
 // stays lit, 뒤로 leads back toward 설정); up: the fixed screen 뒤로 goes to, only where that never depends on state; title and ic: the
 // header title and the icon of the tab and palette row; html: its section is in web/index.html (without it 22-settings-pages.js adds one).
 // palette: false keeps a screen out of the command palette's screen list (it is reached from another screen, never by name).
-// relay: a relayed computer's snapshot is drawn in this screen (44-relay-views.js); under: the settings page 뒤로 falls back to when it was not opened from another screen.
+// relay: this screen draws the chosen relayed computer's own data (44-relay-views.js, 44-relay-settings.js); a settings sub-page without it opens 설정 instead while one is chosen (42-relay-chat.js relayRoute); under: the settings page 뒤로 falls back to when it was not opened from another screen.
 // 채팅 is one tab: its 대화 | 터미널 toggle picks the "chat" or "activity" view, and the tab reopens the last one used; term: the 터미널 view (its header bar reads term).
 // keyed: the address target names one of the screen's own items (a project, a provider, a card), never a conversation: go() leaves the open one alone.
 // go() reads the 채팅 tab's views as the conversation views: the open conversation is their address.
@@ -36,9 +36,9 @@ const SCREENS = {
   monitoring: { tab: "monitoring", nav: 4, title: TX("common.connections"), ic: "apps", html: true, relay: true },
   notices: { up: "home", title: TX("common.alerts"), ic: "bell", html: true },
   cardform: { tab: "home", up: "home", title: TX("base.title.cardform"), palette: false, keyed: true },
-  notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell" },
-  display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings" },
-  update: { tab: "settings", sub: true, title: TX("settings.page.update"), ic: "download" },
+  notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell", relay: true },
+  display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings", relay: true },
+  update: { tab: "settings", sub: true, title: TX("settings.page.update"), ic: "download", relay: true },
   runtime: { tab: "settings", sub: true, title: TX("settings.page.runtime"), ic: "term" },
   schedules: { tab: "settings", sub: true, title: TX("settings.page.schedules"), ic: "list" },
   custom: { tab: "settings", sub: true, title: TX("settings.page.custom"), ic: "pencil" },

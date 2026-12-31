@@ -22,7 +22,7 @@ function rvRefresh() {
   const draw = rvDraw()[current];
   if (draw) draw();
 }
-const rvTick = () => { const t = relayCur(); if (t && !document.hidden && RELAY_VIEWS.has(current)) rvLoad(t, true); };
+const rvTick = () => { const t = relayCur(); if (t && !document.hidden && RELAY_VIEWS.has(current)) inSettings() ? rvsRead(t) : rvLoad(t, true); };
 setInterval(rvTick, RV_POLL_MS);
 document.addEventListener("visibilitychange", rvTick);
 
@@ -36,7 +36,7 @@ function rvPaint(name) {
     return false;
   }
   const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
-  if (name !== "settings" && !c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
   sec.classList.add("rv-on");
   let node = sec.querySelector(":scope > .rv");
   if (!node) { node = el("div", { class: "rv" }); sec.append(node); }
@@ -148,9 +148,6 @@ const rvDotTone = tone => (/^(ask|warn|need)/.test(tone) ? "warn" : /^(err|fail)
 
 function rvBody(name, t, c) {
   const who = targetName(t);
-  if (name === "settings") return [emptyNode(TX("relay.settings_off"), null, { more: [el("div", { class: "rv-acts" },
-    el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }),
-    el("button", { class: "btn text sm", type: "button", "data-k": "relay-leave", onclick: () => relayLeave(), text: TX("relay.back_here") }))] })];
   if (!c.loaded) return [emptyNode(TX("relay.loading"))];
   if (c.err && !c.snap) return [emptyNode(TX("relay.failed"), () => rvLoad(t))];
   if (!c.snap) return [emptyNode(TX("relay.none_title", { name: who }), null, { more: [el("div", { class: "sup", text: TX("relay.none_hint") })] }), rvFoot(t, null)];

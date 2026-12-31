@@ -141,7 +141,7 @@ function go(name, tgt) {
   // A toast belongs to the screen it was raised on: moving on takes it down. One that offers 되돌리기 stays until its time is up, and so
   // does one raised together with the move ("프로젝트를 지웠어요" and then the list).
   document.querySelectorAll("body > .snack:not(.act)").forEach(n => { if (n !== toastNew) toastGone(n); });
-  [name, tgt] = routeAlias(name, tgt);
+  [name, tgt] = relayRoute(...routeAlias(name, tgt));
   nscLanding(name);
   // A mail (or any "monitoring/c:<target>") opens inside 모니터링: the chat view is drawn, the tab, the list and the address stay 모니터링's.
   const inChat = SCREENS[name]?.tab === "chat";

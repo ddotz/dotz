@@ -9,6 +9,7 @@ import { postClass, route } from "./notify-route.ts";
 import { allNotices } from "./notices.ts";
 import type { Peer } from "./peers.ts";
 import type { ProjectAsk, ProjectDetail } from "./relay-project.ts";
+import type { SettingsAnswer, SettingsAsk } from "./relay-settings.ts";
 import type { Snapshot } from "./relay-snapshot.ts";
 import { replaceFileLinks } from "./spec-inline.ts";
 import { stripHandoff } from "./tone.ts";
@@ -36,6 +37,9 @@ export type RelayStatus = { snapshot: Snapshot | null; received_at?: number };
 /** One project's last detail (hub/relay-project.ts; null before the first answer) with its line's time, when the owner last asked, whether that is still
  *  unanswered (`waiting`), and whether that computer answers such requests at all (its snapshot says so; an older one does not). */
 export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; waiting?: true; supported: boolean };
+/** A relay computer's settings as it last answered them (hub/relay-settings.ts; null before the first answer) with that line's time, whether a request has no
+ *  answer yet, and whether that computer answers at all; `known` is false while it has sent no snapshot to tell. */
+export type RelaySettings = { settings: SettingsAnswer | null; received_at?: number; asked_at?: number; waiting?: true; supported: boolean; known: boolean };
 /** What a relay refuses or cannot reach; the route answers with `status` and the message. */
 export class RelayError extends Error {
 	status: 404 | 409 | 502;
@@ -105,7 +109,7 @@ export type Adapter = {
 	syncRooms?(desired: DesiredRoom[]): Promise<void>;
 	/** Left out of the settings list (an adapter another module owns while it is unfinished). */
 	hidden?(): boolean;
-	/** Computers with no address of their own that this messenger carries a conversation to (the web app's chat view, /api/relay/<id>/<key>/messages|send|status). */
+	/** Computers with no address of their own that this messenger carries a conversation to (the web app's chat view, /api/relay/<id>/<key>/messages|send|status|project|settings). */
 	relay?: {
 		rows(): Promise<RelayRow[]>;
 		lines(key: string): Promise<RelayLine[]>;
@@ -115,6 +119,9 @@ export type Adapter = {
 		/** One project's detail (`key` names that project's conversation) and the owner's request about it; `sent: false` when a repeated get was held back. */
 		project?(key: string): Promise<RelayProject>;
 		ask?(key: string, ask: ProjectAsk): Promise<{ sent: boolean }>;
+		/** That computer's settings and the owner's request about them; `id` names the request in its answer (`settings.re`). */
+		settings?(key: string): Promise<RelaySettings>;
+		askSettings?(key: string, ask: SettingsAsk): Promise<{ sent: boolean; id?: string }>;
 	};
 	/** deliver() places msg.link itself (JANDI's connect info, Telegram's URL button, Slack's link). Absent: the fan-out appends it to the text as a last line. */
 	ownsLink?: true;

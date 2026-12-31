@@ -139,7 +139,7 @@ flowchart LR
     o_peers_float["float (2)"]
     o_peers_menu["menu (3)"]
     o_peers_overlay["overlay (2)"]
-    o_peers_toast["toast (11)"]
+    o_peers_toast["toast (13)"]
   end
   subgraph a_projects["projects"]
     c_projects(["projects code"])
@@ -227,6 +227,7 @@ flowchart LR
   c_notices -->|"go (2)"| s_monitoring
   c_notices -->|"go (3)"| s_notices
   c_notices -->|"go (1)"| s_projects
+  c_notices -->|"go (1)"| s_space
   c_notices -->|"go (2)"| s_update
   c_panes -->|"go (2)"| s_chat
   c_peers -->|"go (2)"| s_any

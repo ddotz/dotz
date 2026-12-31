@@ -63,7 +63,7 @@ beforeEach(() => {
 	settings = { enabled: true, help: [], fields: [], projects: [], relays: { ...RELAYS, items: [{ name: "work", keyword: "work", reply_prefix: "[work]", notify: true }] } };
 	seen.length = 0;
 });
-afterEach(() => run("localStorage.clear()"));
+afterEach(() => run("localStorage.clear(); sessionStorage.clear()"));
 
 // A fresh page every time (a hash-only navigation would keep the old one).
 async function open(hash = "") {

@@ -137,6 +137,7 @@
   "43-panes-motion.js": "panes",
   "43-panes-view.js": "panes",
   "43-panes.js": "panes",
+  "44-relay-settings.js": "peers",
   "44-relay-views.js": "peers",
   "99-boot.js": "boot",
   "pending": []

@@ -19,10 +19,29 @@ const relayApi = t => { const [, adapter, ...key] = t.split(":"); return `/api/r
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
 function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
-const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
+const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, notifications: renderSettings, display: renderSettings, update: renderSettings, chat: () => { convRepaint(); } });
 function rvEnsure(cb) {
   if (typeof rvPaint === "function") return cb ? cb() : Promise.resolve();
   return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(e => { toast(e.message, true); });
+}
+// 설정 and its pages while that computer is chosen are that computer's (44-relay-settings.js): a page it has no data for opens 설정, never this computer's page.
+function relayRoute(name, tgt) { return relayCur() && SUB.has(name) && !SCREENS[name].relay ? ["settings", undefined] : [name, tgt]; }
+function relaySettingsOpen() {
+  const t = relayCur();
+  if (!t) return false;
+  renderSettings();
+  rvEnsure(() => { renderSettings(); rvsOpen(t); });
+  return true;
+}
+// The chosen computer outlives a reload of this tab, like the screen in the address does: without it a reloaded 설정 was this computer's.
+const RELAY_KEEP = "dotz-relay";
+function relayKeep() { try { RELAY.cur ? sessionStorage.setItem(RELAY_KEEP, JSON.stringify([RELAY.cur, targetName(RELAY.cur)])) : sessionStorage.removeItem(RELAY_KEEP); } catch { /* no storage here: a reload starts on this computer */ } }
+function relayRestore() {
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(RELAY_KEEP)); } catch { /* nothing kept that can be read */ }
+  if (!Array.isArray(kept) || !isRelayT(String(kept[0]))) return;
+  relayPick(kept[0], String(kept[1]));
+  setTarget(kept[0], true);
 }
 async function relayShow(t, name, view, project) {
   relayPick(t, name);
@@ -62,7 +81,7 @@ function relayPaint() {
   const name = relayBrand();
   if ($("#brand-name").textContent !== name) $("#brand-name").textContent = name;
   if (on) { ta.placeholder = TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
-  if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { RELAY.on = on; RELAY.drawn = RELAY.cur; prPaint(); }
+  if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { RELAY.on = on; RELAY.drawn = RELAY.cur; relayKeep(); prPaint(); }
 }
 function relayEnter(p) {
   const t = relayTargetOf(p);

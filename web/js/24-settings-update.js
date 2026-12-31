@@ -277,10 +277,11 @@ function hvSection() {
   return [el("div", { class: "sec sec-act" }, el("span", { text: TX("settings.upd.rt_versions") }), hvNew() ? el("span", { class: "tag warn upd-new", text: TX("settings.tag.new_version") }) : null,
     el("button", { class: "btn tonal sm", type: "button", disabled: HV.press || !!(HV.info && HV.info.checking), onclick: ev => hvCheck(ev.currentTarget) }, HV.press ? TX("settings.upd.checking") : TX("settings.upd.check"))), el("div", { class: "list" }, ...list), ...modelsLink, ...notes];
 }
-function updateSection() {
+function updateSection(R) {
   const i = UPD.info;
   const liDot = (title, sub) => el("div", { class: "li" }, el("span", { class: "lead" }, el("span", { class: "dot pri", "aria-hidden": "true" })), el("span", { class: "tx" }, el("div", { class: "hd", text: title }), sub ? el("div", { class: "sup", text: sub }) : null));
   const li = (title, sub, ...trail) => el("div", { class: "li" }, el("span", { class: "lead" }, icon("download")), el("span", { class: "tx" }, el("div", { class: "hd", text: title }), sub ? el("div", { class: "sup", text: sub }) : null), trail.length ? liEnd(...trail) : null);
+  if (R) return [el("div", { class: "list", id: "upd-sec" }, li(TX("settings.upd.app_version"), [R.v.version ? TX("settings.upd.running", { version: R.v.version }) : "", TX("relay.update_there", { pc: R.pc })].filter(Boolean).join(" · ")), ...updPrefRows(R.v.update, v => R.put("update", v)))];
   if (!i || i.error) return [el("div", { class: "list", id: "upd-sec" }, li(TX("settings.upd.app_version"), i ? i.error : TX("common.loading")))];
   const { running: run, disk, job, settings: s } = i;
   const jobRunning = job && job.status === "running";
@@ -306,11 +307,13 @@ function updateSection() {
   else if (job && job.status !== "current" && !(job.status === "updated" && !pending)) rows.push(el("div", { class: `upd-box ${job.status === "updated" ? "ok" : "err"}` }, el("div", { class: "upd-msg", text: job.keep && !(c && c.keep) ? job.keep.line : job.message }), job.keep && !(c && c.keep) ? updKeepBox(job.keep) : null));
   if (UPD.wait) rows.push(liDot(TX("settings.upd.wait_title"), UPD.wait.when === "now" ? TX("settings.upd.wait_now") : i.busy.length ? TX("settings.upd.wait_idle_busy", { busy: i.busy.join(", ") }) : TX("settings.upd.wait_idle")));
   else if (pending) rows.push(li(TX("settings.upd.got", { version: disk.commit.short }), TX("settings.upd.restart_to_apply"), el("button", { class: "btn inrow", type: "button", onclick: () => updRestart() }, TX("common.restart"))));
-  const prefs = [el("div", { class: "li" }, el("span", { class: "lead" }, icon("bell")), el("span", { class: "tx" }, el("div", { class: "hd", text: TX("settings.upd.auto_check") }), el("div", { class: "sup", text: s.auto_apply ? TX("settings.upd.auto_check_apply") : TX("settings.upd.auto_check_note") })),
-    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(s.auto_check), "aria-label": TX("settings.upd.auto_check"), onclick: () => updSet({ auto_check: !s.auto_check }) }))),
+  return [el("div", { class: "list", id: "upd-sec" }, ...rows, ...updPrefRows(s, updSet))];
+}
+function updPrefRows(s, set) {
+  return [el("div", { class: "li" }, el("span", { class: "lead" }, icon("bell")), el("span", { class: "tx" }, el("div", { class: "hd", text: TX("settings.upd.auto_check") }), el("div", { class: "sup", text: s.auto_apply ? TX("settings.upd.auto_check_apply") : TX("settings.upd.auto_check_note") })),
+    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(s.auto_check), "aria-label": TX("settings.upd.auto_check"), onclick: () => set({ auto_check: !s.auto_check }) }))),
     el("div", { class: "li" }, el("span", { class: "lead" }, icon("download")), el("span", { class: "tx" }, el("div", { class: "hd", text: TX("settings.upd.auto_apply") }), el("div", { class: "sup", text: TX("settings.upd.auto_apply_note") })),
-    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(!!s.auto_apply), "aria-label": TX("settings.upd.auto_apply"), onclick: () => updSet({ auto_apply: !s.auto_apply }) })))];
-  return [el("div", { class: "list", id: "upd-sec" }, ...rows, ...prefs)];
+    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(!!s.auto_apply), "aria-label": TX("settings.upd.auto_apply"), onclick: () => set({ auto_apply: !s.auto_apply }) })))];
 }
 
 /* ---------- settings: 앱 알림 per class (hub/notify-route.ts pushClasses; GET/PUT /api/push/classes) ---------- */
@@ -331,16 +334,21 @@ async function appNotifySet(k, on) {
   try { APPN.v = (await api("/api/push/classes", "PUT", { classes: { [k]: on } })).classes; } catch (e) { APPN.v = { ...APPN.v, [k]: was }; toast(e.message, true); }
   appNotifyFlip(APPN.v);
 }
-function appNotifyRows() {
+function appNotifyRows(R) {
+  if (R) return notifyRows(k => R.v.notify[k], (k, on) => R.put("notify", { [k]: on }));
   if (!APPN.v && !APPN.asked) appNotifyLoad();
   if (!APPN.v) return [];
   return [...notifyRows(k => APPN.v[k] === true, appNotifySet), el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "sup", text: TX("settings.notify.stays") })))];
 }
 
 function renderSettings() {
-  if (rvDrawView("settings")) return;   // a messenger-only computer is chosen: this computer's settings give way to a note (44-relay-views.js)
   const page = Object.hasOwn(SET_PAGE, current) ? SET_PAGE[current] : null;
   const box = $(page ? `#${current}` : "#settings");
   if (box.contains(document.activeElement) && openMenu) return;
-  clear(box).append(...(page ? page.build() : settingsCols(settingsList(go))));
+  // A messenger-only computer is chosen: the same screens from its settings (44-relay-settings.js), never this computer's.
+  const t = relayCur();
+  if (t && typeof rvSettings !== "function") { clear(box).append(emptyNode(TX("common.loading"))); return; }
+  const R = t ? rvSettings(t) : null;
+  if (R) clear(box).append(...R.head, ...(!R.v ? [] : page ? page.build(R) : st2Build(go, R)));
+  else clear(box).append(...(page ? page.build(null) : settingsCols(settingsList(go))));
 }
