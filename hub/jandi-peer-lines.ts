@@ -45,7 +45,7 @@ export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat
 			const a = tap.act;
 			if (a?.action !== "answer" || refused.has(tap.id) || tapped.has(tap.id) || (chat !== null && a.c !== (chat ?? "main"))) continue;
 			tapped.add(tap.id);
-			out.push({ id: r.id, at: stamp(r), me: true, text: `${a.n}) ${a.label}${a.note ? ` - ${a.note}` : ""}`, pick: { q: a.q, n: a.n, label: a.label } });
+			out.push({ id: r.id, at: stamp(r), me: true, ...(a.n && a.label ? { text: `${a.n}) ${a.label}${a.note ? ` - ${a.note}` : ""}`, pick: { q: a.q, n: a.n, label: a.label } } : { text: a.note ?? "" }) });
 		} else if (mine !== undefined) {
 			const said = isRelayAsk(mine) ? undefined : ours(mine);   // a request about a project or the settings (hub/relay-project.ts, hub/relay-settings.ts) is not a line
 			const text = [said, ...names].filter(Boolean).join(" ");

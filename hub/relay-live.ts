@@ -21,14 +21,20 @@ export type LiveDelta = Partial<Pick<Snapshot, "projects" | "sessions" | "monito
 export type Live = { v: 1; at: number; base?: number; d?: LiveDelta; runs: LiveRun[]; cards: LiveCard[]; plans: LivePlan[]; /** The requests answered lately; `error`: why one was not done. */ done: Array<{ re: string; error?: string }>; cut?: true };
 
 export type Act =
-	| { action: "answer"; card: string; c: ConvRef; q: string; n: number; label: string; note?: string }
+	/** With no `n` and `label` the `note` is the answer, in the owner's own words. */
+	| { action: "answer"; card: string; c: ConvRef; q: string; n?: number; label?: string; note?: string }
 	/** `since`: when the turn he saw began; `seen`: when that computer made the line he saw it in (the reading computer fills it in). */
-	| { action: "stop"; c: ConvRef; since: string; seen?: number };
+	| { action: "stop"; c: ConvRef; since: string; seen?: number }
+	/** What the owner does to notices (hub/relay-notices.ts), each as the same button of that computer's own web app; `for`: how long `later` puts a question off. */
+	| { action: "notice"; c: "main"; op: NoticeOp; ids: string[]; for?: "hour" | "morning" };
+export const NOTICE_OPS = ["read", "handled", "dismiss", "undismiss", "ignore", "unignore", "later", "more"] as const;
+export type NoticeOp = (typeof NOTICE_OPS)[number];
 
 const LIMITS = { runs: 24, cards: 12, options: 8, plans: 8, phases: 8, tasks: 20, done: 8 } as const;
 export const LABEL_MAX = 80;
 export const TITLE_MAX = 160;
 export const NOTE_MAX = 500;
+const IDS_MAX = 40;
 const RUN_KINDS = ["working", "waiting", "idle", "limited", "error", "stopped", "done"];
 const TASK_STATES = ["pending", "in_progress", "completed", "abandoned"];
 
@@ -49,12 +55,20 @@ export function toAct(raw: unknown): Act | undefined {
 	switch (o.action) {
 		case "answer": {
 			const { card, n, label, q, note } = o;
-			if (!isId(card) || !isNumber(n) || typeof label !== "string" || !label || label.length > LABEL_MAX || typeof q !== "string" || q.length > TITLE_MAX) return undefined;
+			if (!isId(card) || typeof q !== "string" || q.length > TITLE_MAX) return undefined;
 			if (note !== undefined && (typeof note !== "string" || note.length > NOTE_MAX)) return undefined;
-			return { action: "answer", card, c: o.c, q, n, label, ...opt("note", typeof note === "string" ? note.trim() : "") };
+			const said = typeof note === "string" ? note.trim() : "";
+			if (n === undefined && label === undefined) return said ? { action: "answer", card, c: o.c, q, note: said } : undefined;
+			if (!isNumber(n) || typeof label !== "string" || !label || label.length > LABEL_MAX) return undefined;
+			return { action: "answer", card, c: o.c, q, n, label, ...opt("note", said) };
 		}
 		case "stop":
 			return isTime(o.since) ? { action: "stop", c: o.c, since: o.since, ...opt("seen", typeof o.seen === "number" && Number.isFinite(o.seen) && o.seen) } : undefined;
+		case "notice": {
+			const op = NOTICE_OPS.find(x => x === o.op), ids = Array.isArray(o.ids) ? o.ids : [], until = o.for === "hour" || o.for === "morning" ? o.for : undefined;
+			if (!op || o.c !== "main" || !ids.length || ids.length > IDS_MAX || !ids.every(isId) || (op !== "read" && ids.length > 1) || (op === "later") !== !!until) return undefined;
+			return { action: "notice", c: "main", op, ids, ...opt("for", until) };
+		}
 		default:
 			return undefined;
 	}

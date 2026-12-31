@@ -69,7 +69,7 @@ async function snapHomeSave() {
     db.close();
   } catch (e) { console.warn("snapshot", e); }
 }
-const snapHomeSoon = () => { if (Date.now() - snapHomeAt >= SNAP_HOME_EVERY_MS) snapHomeSave(); };
+const snapHomeSoon = () => { if (!relayCur() && Date.now() - snapHomeAt >= SNAP_HOME_EVERY_MS) snapHomeSave(); };
 // Before the first draw: S and the notices as last seen here. Nothing but the first real answers replaces them; the connection line and the build check wait for those.
 async function snapHomeSeed() {
   const rec = await Promise.race([window.__snapHome, new Promise(r => setTimeout(r, SNAP_HOME_WAIT_MS))]);
@@ -77,4 +77,4 @@ async function snapHomeSeed() {
   stateSet({ ...rec.state, seeded: true });
   if (!NT.loaded) ntSeed(rec.notices, rec.unread);
 }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { snapSave(target); snapHomeSave(); } });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { snapSave(target); if (!relayCur()) snapHomeSave(); } });

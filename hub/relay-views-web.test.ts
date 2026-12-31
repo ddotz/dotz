@@ -184,7 +184,7 @@ describe("a relayed computer that takes project changes", () => {
 
 describe("a relayed computer chosen, read-only screens", () => {
 	test("the screens that read the snapshot again (채팅, the four tabs and the settings pages it has data for) are named by the relay column of the SCREENS table", async () => {
-		const want = ["chat", "display", "home", "monitoring", "notifications", "projects", "settings", "update"];
+		const want = ["chat", "display", "home", "monitoring", "notices", "notifications", "projects", "settings", "update"];
 		await open();
 		await waitFor(`typeof SCREENS === "object" && RELAY_VIEWS.size > 0`);
 		expect((await ev<string[]>(`Object.keys(SCREENS).filter(id => SCREENS[id].relay).sort()`))).toEqual(want);

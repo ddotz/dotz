@@ -291,14 +291,14 @@ function nscX(n, group, btn) {
 // ✕ on a failure: "확인했어요". It leaves 처리할 것 and stays as a past notice.
 async function nscHandled(n) {
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/handled`, "POST", {});
+    const r = await ntCall(`${enc(n.id)}/handled`);
     return () => ntApply(r.item, r.unread);
   } catch (err) { toast(err.message, true); return null; }
 }
 // ✕ on a past notice: gone from every list and count, and the toast takes it back.
 async function nscDismiss(n) {
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/dismiss`, "POST", {});
+    const r = await ntCall(`${enc(n.id)}/dismiss`);
     if (!r || !r.ok) throw new Error(TX("misc.nsc.clear_failed"));
     return () => {
       ntDismissed(n, r.unread);
@@ -308,7 +308,7 @@ async function nscDismiss(n) {
 }
 async function nscUndo(n) {
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/undismiss`, "POST", {});
+    const r = await ntCall(`${enc(n.id)}/undismiss`);
     ntUndismissed(n);
     ntApply(r.item, r.unread);
     if (current === "notices") requestAnimationFrame(() => requestAnimationFrame(() => { const row = nscRowOf(n.id); if (row) motionIn(row, "top"); }));

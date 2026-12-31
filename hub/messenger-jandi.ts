@@ -399,6 +399,7 @@ function runSelfChat(dataDir: string, sc: SelfChatConfig, chat: SelfChat, log: (
 		settings: async () => (await import("./relay-settings-source.ts")).settingsHere(),
 		change: async ask => (await import("./relay-settings-source.ts")).changeSetting(ask),
 		live: async () => (await import("./relay-live-source.ts")).liveNow(),
+		notices: async () => (await import("./relay-live-source.ts")).noticesNow(),
 		act: async a => (await import("./relay-live-source.ts")).actHere(a),
 		acts: actFileStore(join(dataDir, "messengers", "jandi-acts.json")),
 		history: async tag => (await import("./relay-live-source.ts")).historyOf(tag, Date.now()),

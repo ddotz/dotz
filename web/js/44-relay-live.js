@@ -11,8 +11,8 @@ function rvlNow(t) { const c = RV.by[relayPc(t)]; return c && c.live && Date.now
 function rvlRun(t) { const l = rvlNow(t); return (l && l.runs.find(r => r.c === rvlRef(t))) || null; }
 function rvlPlan(t) { const l = rvlNow(t), p = l && l.plans.find(x => x.c === rvlRef(t)); return p ? p.phases : []; }
 const rvlOpen = t => { const l = rvlNow(t); return l ? l.cards.filter(c => c.c === rvlRef(t) && !RVL.gone.has(c.id)) : []; };
-// A card of that computer as the notice the card code answers (30-notices.js ntPost sends it there by pc.relay).
-const rvlNotice = (t, c, group) => ({ id: c.id, kind: "decision", title: c.title, text: c.title, pc: { relay: relayPc(t), name: targetName(relayPc(t)) }, decision: { to: t, options: c.options, state: "open", group, reply_to: c.at, ref: c.c } });
+// A card of that computer as the notice the card code answers (30-notices.js ntPost sends it there by `relay`).
+const rvlNotice = (t, c, group) => ({ id: c.id, kind: "decision", title: c.title, text: c.title, relay: relayPc(t), decision: { to: t, options: c.options, state: "open", group, reply_to: c.at, ref: c.c } });
 // The question that waits in conversation t, in decisionGroup's shape (10-decision-card.js): one that only that computer may answer says so and has no options.
 function rvlDecision(t) {
   const open = rvlOpen(t);
@@ -21,7 +21,7 @@ function rvlDecision(t) {
   return { key: `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone: mine.length === 1, question: mine.length === 1 ? mine[0].title : "",
     blocks: mine.map(c => ({ title: c.title, evidence: [...(c.evidence || []), ...(c.here ? [there] : [])], options: c.here ? [] : c.options, nd: rvlNotice(t, c, mine.length) })) };
 }
-// One request and its end: resolves when that computer did it, throws its reason when it did not, or that no answer came.
+// One request and its end: resolves with that computer's time when it did it, throws its reason when it did not, or that no answer came.
 async function rvlTap(pc, act) {
   const { id } = await api(`${relayApi(pc)}/act`, "POST", act), from = Date.now();
   for (;;) {
@@ -29,13 +29,14 @@ async function rvlTap(pc, act) {
     await rvLoad(pc, true);
     const l = RV.by[pc].live, d = l && l.done.find(x => x.re === id);
     if (d && d.error) throw new Error(d.error);
-    if (d) return;
+    if (d) return l.at;
     if (Date.now() - from > RVL_SILENT_MS) throw new Error(TX("relay.tap_silent", { pc: targetName(pc) }));
   }
 }
 async function rvlAnswer(n, num, label, note) {
-  await rvlTap(n.pc.relay, { action: "answer", card: String(n.id), c: n.decision.ref, q: n.title, n: num, label, ...(note ? { note } : {}) });
+  await rvlTap(n.relay, { action: "answer", card: String(n.id), c: n.decision.ref, q: n.title, ...(num === undefined ? {} : { n: num, label }), ...(note ? { note } : {}) });
   RVL.gone.add(n.id);
+  rvnShow(n.relay);
   relayLoad(n.decision.to, true);
 }
 async function rvlStop(t) {

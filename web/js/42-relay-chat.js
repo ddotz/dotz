@@ -25,7 +25,7 @@ function relayPlan(t) { return typeof rvlPlan === "function" ? rvlPlan(t) : []; 
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
 function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
-const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, notifications: renderSettings, display: renderSettings, update: renderSettings, chat: () => { convRepaint(); } });
+const rvDraw = () => ({ home: renderHome, notices: nscSchedule, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, notifications: renderSettings, display: renderSettings, update: renderSettings, chat: () => { convRepaint(); } });
 function rvEnsure(cb) {
   if (typeof rvPaint === "function") return cb ? cb() : Promise.resolve();
   return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(e => { toast(e.message, true); });
@@ -85,7 +85,14 @@ function relayPaint() {
   const name = relayBrand();
   if ($("#brand-name").textContent !== name) $("#brand-name").textContent = name;
   if (on) { ta.placeholder = DC.cur ? TX("chat.ph.pick_number") : TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
-  if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { RELAY.on = on; RELAY.drawn = RELAY.cur; relayKeep(); prPaint(); }
+  if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { if (RELAY.cur !== RELAY.drawn) relayNotices(); RELAY.on = on; RELAY.drawn = RELAY.cur; relayKeep(); prPaint(); }
+}
+// The bell, 알림 and 홈 list the chosen computer's notices (44-relay-notices.js), or this computer's again.
+function relayNotices() {
+  const pc = RELAY.cur;
+  if (!pc) return ntUse(null);
+  ntUse([], 0, false);
+  rvEnsure(() => { if (relayCur() === pc) rvnStart(pc); });
 }
 function relayEnter(p) {
   const t = relayTargetOf(p);

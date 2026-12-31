@@ -6,6 +6,7 @@ import { commandOf, type SelfChatConfig, type SelfChatPeer, startsWord } from ".
 import { RelayError, type RelayConv } from "./messenger.ts";
 import { decodeHistory, type History, historyAskText, withHistory } from "./relay-history.ts";
 import { type Act, actText, decodeLive, type Live, parseActLine } from "./relay-live.ts";
+import { decodeNotices, type RelayNotices } from "./relay-notices.ts";
 import { createRelayReads } from "./relay-reads.ts";
 import { isChatTag, type Snapshot, splitChatTag } from "./relay-snapshot.ts";
 
@@ -34,6 +35,7 @@ type Deps = { now: () => number; dataDir?: string; log: (m: string) => void; /**
 export function createPeerLive(deps: Deps) {
 	const lives = new Map<string, { id: number; received_at: number; value: Live }>();   // per peer keyword
 	const histories = new Map<string, { id: number; value: History }>();   // per conversation key
+	const notices = new Map<string, { id: number; value: RelayNotices }>();   // per peer keyword
 	const askedHistory = new Map<string, number>();
 	const taps = new Map<string, { id: string; at: number }>();   // the last tap per peer keyword and card (or conversation, for a stop)
 	const reads = createRelayReads(deps.dataDir && join(deps.dataDir, "messengers", READS_FILE), deps.log);
@@ -50,6 +52,11 @@ export function createPeerLive(deps: Deps) {
 
 	return {
 		of,
+		notices(peer: SelfChatPeer, recs: Rec[] | undefined): RelayNotices | undefined {
+			const found = recs && newestOf(recs, peer, decodeNotices);
+			if (found && found.id > (notices.get(peer.keyword)?.id ?? 0)) notices.set(peer.keyword, found);
+			return notices.get(peer.keyword)?.value;
+		},
 		refused: (peer: SelfChatPeer) => reads.refused(peer.keyword),
 		convs: (peer: SelfChatPeer, recs: Rec[] | undefined, member: number): RelayConv[] => reads.take(peer.keyword, peer.reply_prefix, recs ? convsOf(recs, member, peer, reads.refused(peer.keyword)) : new Map<string, Line[]>()),
 		read: ([keyword, chat]: [keyword: string, chat?: string], id: number): void => reads.read(keyword, chat ?? "main", id),
@@ -72,7 +79,7 @@ export function createPeerLive(deps: Deps) {
 			const live = of(peer, recs)?.value, card = act.action === "answer" ? live?.cards.find(x => x.id === act.card) : undefined;
 			if (act.action === "answer" && !card) throw new RelayError(t.act_closed, 409);
 			if (card?.here) throw new RelayError(t.act_here, 409);
-			const slot = `${peer.keyword} ${act.action === "answer" ? act.card : act.c}`, last = taps.get(slot);
+			const slot = `${peer.keyword} ${act.action === "answer" ? act.card : act.action === "notice" ? `${act.op} ${act.ids.join()}` : act.c}`, last = taps.get(slot);
 			if (last && deps.now() - last.at < TAP_WAIT_MS && !live?.done.some(d => d.re === last.id)) throw new RelayError(t.act_busy, 409);
 			const id = randomBytes(4).toString("hex");
 			taps.set(slot, { id, at: deps.now() });

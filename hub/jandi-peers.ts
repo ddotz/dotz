@@ -262,8 +262,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 				if (!statusOf(peer, c.peers!, undefined)) return fail(peer, e);
 			}
 			const k = statusOf(peer, c.peers!, recs);
-			const l = live.of(peer, recs), convs = live.convs(peer, recs, c.member_id);
-			return { ...(k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null }), ...(l ? { live: l.value, live_at: l.received_at } : {}), convs };
+			const l = live.of(peer, recs), convs = live.convs(peer, recs, c.member_id), notices = live.notices(peer, recs);
+			return { ...(k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null }), ...(l ? { live: l.value, live_at: l.received_at } : {}), ...(notices ? { notices } : {}), convs };
 		},
 
 		read: (key: string, id: number): void => live.read(keyParts(key), id),
@@ -296,11 +296,11 @@ export function createPeerChats(deps: PeerChatDeps) {
 			const since = now() - (watchedAt.get(peer.keyword) ?? -Infinity);
 			if (since < ASK_GAP_MS) return { sent: false };
 			try {
-				const snap = snapshotNow(peer, c.peers!, await records(c));
+				const recs = await records(c), snap = snapshotNow(peer, c.peers!, recs), bare = snap?.live === true && !live.notices(peer, recs);
 				const list = !!snap?.more || (!!snap?.cut && !lists.has(peer.keyword));
-				if (!snap?.list || (since < (snap.live ? LOOK_AGAIN_MS : WATCH_AGAIN_MS) && !list)) return { sent: false };
+				if (!snap?.list || (since < (snap.live ? LOOK_AGAIN_MS : WATCH_AGAIN_MS) && !list && !bare)) return { sent: false };
 				watchedAt.set(peer.keyword, now());
-				await postLine(c, `${peer.keyword} ${watchText({ list, ...(snap.live ? { live: true } : {}) })}`);
+				await postLine(c, `${peer.keyword} ${watchText({ list, ...(snap.live ? { live: true } : {}), ...(bare ? { notices: true } : {}) })}`);
 				return { sent: true };
 			} catch (e) {
 				return fail(peer, e);
