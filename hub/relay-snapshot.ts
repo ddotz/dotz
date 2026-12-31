@@ -82,11 +82,13 @@ const TEXT_MAX = 120;
 
 // Personal paths (a home folder, a Windows user folder) and e-mail addresses never leave the computer; tokens and known secret values go through scrub.
 const PATH_RE = /(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\)[^\s"'`)]*/g;
+// A link can carry a signed query: a shown line keeps no address.
+export const LINK_RE = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 const MAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 /** One shown string, cleaned: secrets masked, personal paths and mail addresses replaced, one line, at most `max` characters. */
 export function cleanText(s: unknown, max = TEXT_MAX): string {
 	if (typeof s !== "string") return "";
-	const out = scrub(s).replace(PATH_RE, "…").replace(MAIL_RE, "…").replace(/\s+/g, " ").trim();
+	const out = scrub(s).replace(LINK_RE, "…").replace(PATH_RE, "…").replace(MAIL_RE, "…").replace(/\s+/g, " ").trim();
 	return out.length > max ? `${out.slice(0, max - 1)}…` : out;
 }
 
