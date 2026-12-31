@@ -63,6 +63,15 @@ const box = (id = "settings") => `document.querySelector("#v-${id}")`;
 const text = (id?: string) => ev<string>(`${box(id)}.textContent`);
 /** The page reads that computer's answer now, not at its next poll. */
 const read = () => run(`rvsRead(${JSON.stringify(T)})`);
+const reload = async () => {
+	await run(`window.beforeReload = true`);
+	await view.reload();
+	for (const end = Date.now() + 10_000; Date.now() < end; ) {
+		if (await view.evaluate("!window.beforeReload").catch(() => false)) return;
+		await new Promise(r => setImmediate(r));
+	}
+	throw new Error("reload timeout");
+};
 async function choose(width = 390) {
 	await view.navigate("about:blank");
 	await view.navigate(`${hub.origin}/`);
@@ -114,7 +123,7 @@ describe("every way into 설정 while another computer is chosen", () => {
 		await run(`location.hash = "#accounts"`);
 		await waitFor(`current === "settings"`);
 		await mine();
-		await view.reload();
+		await reload();
 		await waitFor(`typeof rvsRead === "function" && current === "settings" && PR.list.length === 2 && ${box()}.querySelector("[data-role=lanes]")`);
 		await mine();
 		expect(await ev<string>(`document.querySelector("#brand-name").textContent`)).toBe("컴퓨터A");
@@ -126,7 +135,7 @@ describe("every way into 설정 while another computer is chosen", () => {
 		await run(`document.querySelector('#v-settings [data-k="relay-leave"]').click()`);
 		await waitFor(`!relayCur() && ${box()}.textContent.includes(${JSON.stringify(OWN_MODEL)})`);
 		expect(await text()).not.toContain("컴퓨터A");
-		await view.reload();
+		await reload();
 		await waitFor(`typeof PR === "object" && PR.list.length === 2 && current === "settings" && ${box()}.textContent.includes(${JSON.stringify(OWN_MODEL)})`);
 		expect(await ev<string>(`relayCur()`)).toBe("");
 	});

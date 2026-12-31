@@ -32,7 +32,7 @@ async function rvsRead(t) {
   else if (out && Date.now() - out.at >= RVS_SILENT_MS) { s.late = out.id; rvsEnd(t, { error: TX("relay.write_silent", { pc }) }); }
   else if (s.late && v && v.re === s.late) { s.late = ""; s.fail = said().error || ""; }
   rvsPaint(t);
-  if ((s.out || (s.r && s.r.waiting && !rvsSilent(s.r))) && !s.timer) s.timer = setTimeout(() => rvsRead(t), RVS_WAIT_MS);
+  if ((s.out || (s.r && s.r.waiting && !rvsSilent(s.r) && relayCur() === t && inSettings() && !document.hidden)) && !s.timer) s.timer = setTimeout(() => rvsRead(t), RVS_WAIT_MS);
 }
 async function rvsAsk(t) {
   rvsOf(t).asked = Date.now();

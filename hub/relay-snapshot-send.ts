@@ -306,11 +306,11 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		const sent = decodeSnapshot(body.slice(c.reply_prefix.length));
 		if (!deps.projects || !live() || (!sent?.more && !sent?.cut)) return;
 		// A change of a project the status line does carry has gone out with it; only what it leaves out is worth the extra lines.
-		const at = deps.now(), all = await deps.projects(), here = new Set(sent.projects.map(p => p.key)), sig = JSON.stringify(all.filter(p => !here.has(p.key)));
+		const at = deps.now(), all = await deps.projects(), here = new Set(sent.projects.map(p => p.key)), sig = JSON.stringify([all.map(p => p.key), all.filter(p => !here.has(p.key))]);
 		if (!listDue && !asked && (sig === listSent.sig || at - listSent.at < LIVE_GAP_MS)) return;
+		for (const line of encodeList(c.reply_prefix, at, all)) await deps.post(line, c.status_room_id ?? c.room_id);
 		listDue = asked = false;
 		listSent = { at, sig };
-		for (const line of encodeList(c.reply_prefix, at, all)) await deps.post(line, c.status_room_id ?? c.room_id);
 	}
 
 	/** The projects the reader has on screen whose newest report is newer than the one last posted: their detail once more. */

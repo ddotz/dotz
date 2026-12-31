@@ -54,7 +54,7 @@ export function wholeList(parts: ListPart[]): FullList | undefined {
 	for (const p of parts) by.set(p.at, (by.get(p.at) ?? new Map<number, ListPart>()).set(p.part, p));
 	for (const at of [...by.keys()].sort((a, b) => b - a)) {
 		const got = [...by.get(at)!.values()].sort((a, b) => a.part - b.part);
-		if (got.length === got[0]!.of) return { at, projects: got.flatMap(p => p.projects) };
+		if (got.length === got[0]!.of && got.every(p => p.of === got[0]!.of)) return { at, projects: got.flatMap(p => p.projects) };
 	}
 	return undefined;
 }

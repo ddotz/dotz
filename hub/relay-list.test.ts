@@ -18,6 +18,7 @@ describe("every project over several lines", () => {
 		expect(wholeList(partsOf(lines).slice(1))).toBeUndefined();
 		const newer = partsOf(encodeList("[a]", 9, all)).slice(1);   // the newest one is still on its way: the last whole one stands
 		expect(wholeList([...partsOf(lines), ...newer])!.at).toBe(5);
+		expect(wholeList([{ v: 1, at: 12, part: 1, of: 2, projects: all.slice(0, 1) }, { v: 1, at: 12, part: 2, of: 3, projects: all.slice(1, 2) }])).toBeUndefined();
 	});
 
 	test("a line that is not a part, or not the owner's word that he is looking, is neither", () => {
@@ -94,5 +95,47 @@ describe("the sender while a reader looks", () => {
 		s.now += LIVE_GAP_MS;
 		await sender.tick();
 		expect(taken()).toEqual(["list"]);
+	});
+
+	test("a deleted top-30 project replaced by a new one triggers a fresh list so the old list cannot resurrect it", async () => {
+		const { s, sender, taken } = rig(36);
+		await sender.tick();
+		await sender.watch({ list: true });
+		taken();
+		const replacement: SnapProject = { key: "ch:999999", name: "새 프로젝트", tag: projectTag("ch:999999"), state: "none", from: "ch" };
+		s.all = [replacement, ...s.all.slice(1)];
+		s.now += LIVE_GAP_MS;
+		await sender.tick();
+		const listParts = partsOf(s.posts.filter(p => p.includes(LIST_MARK)));
+		expect(taken()).toEqual(["status", "list"]);
+		const merged = withList(snap(s.all.slice(0, 30), { at: s.now, more: 6 }), wholeList(listParts));
+		expect(merged.projects.some(p => p.key === "ch:900000")).toBe(false);
+		expect(merged.projects.map(p => p.key)).toEqual(s.all.map(p => p.key));
+	});
+
+	test("a failed list post is retried on the next tick instead of being marked sent", async () => {
+		const all = rows(60);
+		let now = 1_000_000, failList = true;
+		const posts: string[] = [];
+		let kept: { sentAt: number; snap: Snapshot } | undefined;
+		const sender = createSnapshotSender({
+			config: () => cfg,
+			build: () => snap(all.slice(0, 30), { at: now, more: 30 }),
+			projects: async () => all,
+			post: async t => {
+				if (failList && t.includes(LIST_MARK)) throw new Error("jandi down");
+				posts.push(t);
+			},
+			now: () => now,
+			store: { load: () => kept, save: v => void (kept = v) },
+		});
+		await sender.tick();
+		posts.length = 0;
+		await sender.watch({ list: true });
+		expect(posts.filter(p => p.includes(LIST_MARK))).toHaveLength(0);
+		failList = false;
+		now += LIVE_GAP_MS;
+		await sender.tick();
+		expect(wholeList(partsOf(posts.filter(p => p.includes(LIST_MARK))))).toMatchObject({ projects: all });
 	});
 });
