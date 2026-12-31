@@ -10,13 +10,17 @@ const asSave = () => { try { localStorage.setItem(AS_KEY, JSON.stringify(AS.done
 // An app is "mail", "kakao"...; a monitor is "w:<watch name>" (hub/watch-settings.ts), a schedule "s:<id>" (hub/schedule-settings.ts): same schema,
 // same screen, a different URL. asOwn: the settings of one monitor or schedule (its own status row and 삭제, no app features).
 const asOwn = app => /^[ws]:/.test(app);
+const asCall = (app, at, method, values) => (asOwn(app) ? monApi(asUrl(app), method, values && { values }, at) : api(asUrl(app), method, values && { values }));
 const asUrl = app => app.startsWith("w:") ? `/api/watches/${enc(app.slice(2))}/settings` : app.startsWith("s:") ? `/api/schedules/${enc(app.slice(2))}/settings` : `/api/integrations/${enc(app)}/settings`;
 
 function asLoad(app, again) {
   if (AS.load[app] && !again) return AS.load[app];
+  const at = monAt();
   return AS.load[app] = (async () => {
-    try { AS.by[app] = (await api(asUrl(app))).fields || []; delete AS.none[app]; }
-    catch { AS.none[app] = true; }
+    let fields;
+    try { fields = (await asCall(app, at)).fields || []; } catch { /* said below: the screen offers to try again */ }
+    if (at !== monAt() && asOwn(app)) return;   // another computer's by now: its monitor of that name has settings of its own
+    if (fields) { AS.by[app] = fields; delete AS.none[app]; } else AS.none[app] = true;
     asPaint();
     monDirty();
     if (typeof KK !== "undefined" && KK.loaded && app === "kakao") kkPaintAll();
@@ -31,12 +35,13 @@ async function asFeatLoad(app) {
 }
 const asFeatSave = (app, v) => { if (v && Array.isArray(v.features) && Array.isArray(v.internal) && Array.isArray(v.approvals)) AS.feat[app] = v; };
 function asTurn(app, key, job) {
-  const t = AS.turn[app] || (AS.turn[app] = { last: Promise.resolve(), keys: new Set() });
+  const t = AS.turn[app] || (AS.turn[app] = { last: Promise.resolve(), keys: new Set() }), at = monAt();
   if (t.keys.has(key)) return t.last;
   t.keys.add(key);
   AS.busy[app] = true;
-  return t.last = t.last.then(job).catch(e => toast(e.message || TX("appset.set.fail"), true)).then(() => {
+  return t.last = t.last.then(() => job(at)).catch(e => toast(e.message || TX("appset.set.fail"), true)).then(() => {
     t.keys.delete(key);
+    if (AS.turn[app] !== t) return;   // another computer was chosen meanwhile
     AS.busy[app] = t.keys.size > 0;
     asPaint();
   });
@@ -110,8 +115,9 @@ function asFeatRow(app, f) {
     el("span", { class: "as-b" }, el("span", { class: "as-n", text: f.name }), asEcho(f.name, f.status) ? null : el("span", { class: "as-h", text: f.status })),
     kkSwitch(f.on, f.name, `feat:${f.id}`, on => asFeatSet(app, f.id, on)));
 }
-async function asPatch(app, values) {
-  const r = await api(asUrl(app), "PATCH", { values });
+async function asPatch(app, values, at = monAt()) {
+  const r = await asCall(app, at, "PATCH", values);
+  if (asOwn(app) && at !== monAt()) return r;
   // The answer changes the rows it names; a row it does not name stays (a switch must not make sections vanish).
   const got = new Map((r.fields || []).map(f => [f.key, f])), prev = AS.by[app] || [];
   AS.by[app] = [...prev.map(f => got.get(f.key) || f), ...[...got.values()].filter(f => !prev.some(p => p.key === f.key))];
@@ -127,15 +133,16 @@ async function asPatch(app, values) {
 /* ---- 감시 삭제: a monitor's settings screen deletes the watch for good (DELETE /api/watches/<name>, on the computer that owns it); a schedule's
    the same way through DELETE /api/schedules/<id> (예약 삭제) ---- */
 const asSched = app => app.startsWith("s:");
-const asWatchRmGo = app => asTurn(app, "rm", async () => {
-  const name = monSettingsName(`settings:${app}`), peer = !!pqPc(`settings:${app}`);
+const asWatchRmGo = app => asTurn(app, "rm", async pc => {
+  const name = monSettingsName(`settings:${app}`), peer = !!pqPc(`settings:${app}`), at = MON.sel;
   try {
-    await api(`/api/${asSched(app) ? "schedules" : "watches"}/${enc(app.slice(2))}`, "DELETE");
+    await monApi(`/api/${asSched(app) ? "schedules" : "watches"}/${enc(app.slice(2))}`, "DELETE", undefined, pc);
     toast(TX("appset.deleted", { name }));
+    if (pc !== monAt()) return;
     AS.rm[app] = null; AS.load[app] = null;
     if (peer) await pqLoad(); else await loadMonitors();
-    if (ASC.h) ASC.h.close(false);
-    go("monitoring");
+    if (ASC.h && ASC.app === app) ASC.h.close(false);
+    if (MON.list || MON.sel === at) go("monitoring");   // another item opened meanwhile stays open
   } catch (e) {
     // A watch a project's work channel set up comes back from that setup (hub/workchannels.ts), so the hub refuses it (409).
     toast(/work channel/.test(e.message || "") ? TX("appset.rm.bound") : e.message || TX("appset.delete.fail"), true);
@@ -449,8 +456,8 @@ function asSettingRow(app, f, feat, box) {
   return el("div", { class: f.lines ? "as-row as-col" : "as-row", "data-setting": f.key },
     el("span", { class: "as-b" }, el("span", { class: "as-n", text: f.type === "number" && !f.blocked ? f.label.replace(/\s*\([^)]+\)\s*$/, "") : f.label }), f.blocked || (f.help && !asEcho(f.label, f.help)) ? el("span", { class: "as-h", text: f.blocked || f.help }) : null, wait ? el("span", { class: "as-h", "data-wait": "1", text: wait }) : null),
     // A list is edited in the conversation (a change card); here it only says how many.
-    f.type === "list" ? el("span", { class: "as-v", text: asFmt(f, f.value) }) : f.blocked ? Object.assign(kkSwitch(false, f.label, f.key, () => {}), { disabled: true }) : asControl(f, v => asTurn(app, `${f.key}=${JSON.stringify(v)}`, async () => {
-      try { await asPatch(app, { [f.key]: v }); } catch (e) { toast(e.message || TX("appset.set.fail")); }
+    f.type === "list" ? el("span", { class: "as-v", text: asFmt(f, f.value) }) : f.blocked ? Object.assign(kkSwitch(false, f.label, f.key, () => {}), { disabled: true }) : asControl(f, v => asTurn(app, `${f.key}=${JSON.stringify(v)}`, async at => {
+      try { await asPatch(app, { [f.key]: v }, at); } catch (e) { toast(e.message || TX("appset.set.fail")); }
       delete box.dataset.sig;
     })));
 }
@@ -580,7 +587,7 @@ function asSync() {
 }
 
 /* ---- a failing monitor's quick actions: chips that only fill the composer of its conversation (the owner reads and sends) ---- */
-const asMon = app => { const pe = PQ.of.get(`settings:${app}`); return pe ? pe.mon : NM.items.find(x => app.startsWith("s:") ? x.schedule === app.slice(2) : x.watch === app.slice(2)); };
+const asMon = app => { const pe = !NM.other && PQ.of.get(`settings:${app}`); return pe ? pe.mon : NM.items.find(x => app.startsWith("s:") ? x.schedule === app.slice(2) : x.watch === app.slice(2)); };
 const asChipTexts = m => m && m.last_result === "fail" ? [...(m.keeper ? [TX("appset.chip.relogin")] : []), TX("appset.chip.cause"), m.paused ? TX("appset.chip.resume") : TX("appset.chip.pause")] : [];
 // Every monitor and app has its own settings conversation, also a monitor a project created (it is not the project's).
 const asConv = app => `settings:${app}`;
@@ -593,6 +600,7 @@ function asSend(text) {
   saveDraft(); autosize(); updateHints();
 }
 function asAsk(app, text) {
+  if (NM.other) return rvmTalk(app, text);
   const t = asConv(app);
   if (target !== t || current !== "monitoring") go("monitoring", `c:${t}`);
   asSend(text);
@@ -610,14 +618,14 @@ function asChipPaint() {
 }
 
 /* ---- the entries of a detail's title bar (the head on a wide screen, the app bar on a phone): 대화 opens its settings conversation, ⋯ the settings screen ---- */
-function asOpen(ev) { go("monitoring", `c:${asConv(ev.currentTarget.dataset.asOpen)}`); }
+function asOpen(ev) { const app = ev.currentTarget.dataset.asOpen; if (NM.other) rvmTalk(app); else go("monitoring", `c:${asConv(app)}`); }
 const asBtn = (app, label = TX("common.conversation")) => el("button", { class: "ib as-hd", type: "button", "aria-label": label, title: label, "data-as-open": app, onclick: asOpen }, icon("chat"));
 // The two buttons of `app` ("mail", "w:<watch>"): 대화 and ⋯; none while its settings are not loaded (an app without any shows no button).
 // A schedule ("s:<id>") has no settings conversation: only ⋯. chat=false leaves 대화 out where the row already has the labeled 대화로 이어가기 button.
 function asEntry(app, chat = true) {
   if (!app) return [];
-  if (!AS.load[app]) asLoad(app);
-  return !AS.by[app] ? [] : asSched(app) || !chat ? [asMoreBtn(app)] : [asBtn(app), asMoreBtn(app)];
+  if (!AS.load[app] && !NM.other) asLoad(app);   // another computer is asked for them when the screen opens
+  return !AS.by[app] && !NM.other ? [] : asSched(app) || !chat ? [asMoreBtn(app)] : [asBtn(app), asMoreBtn(app)];
 }
 // Whether `app` has the 대화 icon: the phone's app bar shows it, so a detail's own 대화로 이어가기 button stays out of the way there.
 const asChatOn = app => !!app && !asSched(app) && !!asEntry(app).length;
@@ -631,7 +639,7 @@ var asMoreBar = asMoreBtn("");   // var: convTitle runs before this file
 asMoreBar.id = "as-more-bar"; asMoreBar.hidden = true;
 $("#vtog").before(asMoreBar);
 function asMoreSync(app) {
-  asMoreBar.hidden = !app || !(isSettingsT(target) || AS.by[app]);
+  asMoreBar.hidden = !app || !(isSettingsT(target) || AS.by[app] || NM.other);
   if (app) asMoreBar.dataset.asMore = app;
 }
 function asBarSync(app) {

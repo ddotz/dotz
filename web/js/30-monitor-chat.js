@@ -2,6 +2,7 @@
 // A monitor opens like a chat (owner 2026-11-06): the list of monitors on the left, its conversation on the right. An app's own watch never gets here: monItems
 // folds it into the app (monOwner). A schedule has no conversation (hub isSettingsTarget): its reports open in the same place. So does a peer's watch named like one of this computer's has no conversation here (34-peer-monitoring.js keeps the name local).
 const monChatOf = it => {
+  if (NM.other) return "";   // its conversation is that computer's chat (44-relay-monitors.js rvmTalk)
   const a = it && it.mon ? monSettingsApp(it) : "", t = a.startsWith("w:") ? asConv(a) : "";
   return t && it.pc && (PQ.of.get(t) || {}).key !== it.key ? "" : t;
 };

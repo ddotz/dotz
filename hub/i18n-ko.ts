@@ -61,6 +61,8 @@ export const ko: Catalog = {
 		act_here: "발송, 결제, 로그인은 그 컴퓨터에서 직접 답해 주세요",
 		act_changed: "선택지가 바뀌었어요. 다시 확인하고 골라 주세요",
 		act_ended: "이미 끝난 작업이에요",
+		act_late: "보낸 지 오래된 요청이라 하지 않았어요. 다시 눌러 주세요",
+		monitor_gone: "그 컴퓨터에 없는 모니터예요. 지워졌을 수 있어요",
 		project_unlisted: "그 컴퓨터가 마지막으로 보낸 목록에 없는 프로젝트예요. 지워졌거나 숨겨졌을 수 있어요",
 		create_failed: (name: string, why: string) => `프로젝트 ${name}을(를) 만들지 못했어요: ${why}`,
 		label: "잔디로 닿는 컴퓨터",

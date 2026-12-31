@@ -262,8 +262,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 				if (!statusOf(peer, c.peers!, undefined)) return fail(peer, e);
 			}
 			const k = statusOf(peer, c.peers!, recs);
-			const l = live.of(peer, recs), convs = live.convs(peer, recs, c.member_id), notices = live.notices(peer, recs);
-			return { ...(k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null }), ...(l ? { live: l.value, live_at: l.received_at } : {}), ...(notices ? { notices } : {}), convs };
+			const l = live.of(peer, recs), convs = live.convs(peer, recs, c.member_id), notices = live.notices(peer, recs), said = live.said(peer, recs);
+			return { ...(k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null }), ...(l ? { live: l.value, live_at: l.received_at } : {}), ...(notices ? { notices } : {}), ...(said?.monitors ? { monitors: said.monitors } : {}), ...(said?.replies.length ? { replies: said.replies.map(({ monitors: _m, ...r }) => r) } : {}), convs };
 		},
 
 		read: (key: string, id: number): void => live.read(keyParts(key), id),

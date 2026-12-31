@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { msg } from "./i18n.ts";
-import { type Line, linesOf, newestOf, type Rec } from "./jandi-peer-lines.ts";
+import { allOf, type Line, linesOf, newestOf, type Rec } from "./jandi-peer-lines.ts";
 import { commandOf, type SelfChatConfig, type SelfChatPeer, startsWord } from "./jandi-selfchat.ts";
 import { RelayError, type RelayConv } from "./messenger.ts";
 import { decodeHistory, type History, historyAskText, withHistory } from "./relay-history.ts";
 import { type Act, actText, decodeLive, type Live, parseActLine } from "./relay-live.ts";
 import { decodeNotices, type RelayNotices } from "./relay-notices.ts";
 import { createRelayReads } from "./relay-reads.ts";
+import { decodeReply, type RelayMonitors, type Reply, takeReplies } from "./relay-reply.ts";
 import { isChatTag, type Snapshot, splitChatTag } from "./relay-snapshot.ts";
 
 // The reading side of hub/relay-live.ts for the computers of the self chat (hub/jandi-peers.ts): each one's newest live line, the owner's taps for it, the
@@ -32,11 +33,28 @@ function convsOf(records: Rec[], member: number, peer: SelfChatPeer, refused: Re
 	return new Map([["main", of()] as const, ...[...tags].map(t => [t, of(t)] as const)].filter(([, lines]) => lines.length > 0));
 }
 
+/** Two requests with the same slot are the same tap: the second waits for the first one's end. */
+function slotOf(act: Act): string {
+	switch (act.action) {
+		case "answer":
+			return act.card;
+		case "stop":
+			return act.c;
+		case "notice":
+			return `${act.op} ${act.ids.join()}`;
+		case "monitor":
+			return act.op === "list" ? "monitors" : `monitor ${act.op} ${act.kind} ${act.mon}`;
+		case "command":
+			return act.text;
+	}
+}
+
 type Deps = { now: () => number; dataDir?: string; log: (m: string) => void; /** Posts one line as the owner. */ post: (c: SelfChatConfig, text: string) => Promise<void> };
 export function createPeerLive(deps: Deps) {
 	const lives = new Map<string, { id: number; received_at: number; value: Live }>();   // per peer keyword
 	const histories = new Map<string, { id: number; value: History }>();   // per conversation key
 	const notices = new Map<string, { id: number; value: RelayNotices }>();   // per peer keyword
+	const answers = new Map<string, { id: number; replies: Reply[]; monitors?: RelayMonitors }>();   // per peer keyword, up to the line `id`
 	const askedHistory = new Map<string, number>();
 	const taps = new Map<string, { id: string; at: number }>();   // the last tap per peer keyword and card (or conversation, for a stop)
 	const reads = createRelayReads(deps.dataDir && join(deps.dataDir, "messengers", READS_FILE), deps.log);
@@ -51,8 +69,19 @@ export function createPeerLive(deps: Deps) {
 		return lives.get(peer.keyword);
 	}
 
+	/** What the peer answered to the owner's requests (hub/relay-reply.ts): the last ones, and its monitors as they stand after them. */
+	function said(peer: SelfChatPeer, recs: Rec[] | undefined) {
+		const had = answers.get(peer.keyword), got = recs ? allOf(recs, peer, decodeReply) : [];
+		if ((got.at(-1)?.id ?? 0) <= (had?.id ?? 0)) return had;
+		// The room is read whole each time; a list is taken again from its first line, so one whose lines came in two reads is not lost.
+		const { replies, monitors } = takeReplies(got.map(g => g.value), had?.monitors);
+		answers.set(peer.keyword, { id: got.at(-1)!.id, replies: replies.slice(-8), ...(monitors ? { monitors } : {}) });
+		return answers.get(peer.keyword);
+	}
+
 	return {
 		of,
+		said,
 		notices(peer: SelfChatPeer, recs: Rec[] | undefined): RelayNotices | undefined {
 			const found = recs && newestOf(recs, peer, decodeNotices);
 			if (found && found.id > (notices.get(peer.keyword)?.id ?? 0)) notices.set(peer.keyword, found);
@@ -85,12 +114,12 @@ export function createPeerLive(deps: Deps) {
 			if (card?.here) throw new RelayError(t.act_here, 409);
 			const now = deps.now();
 			for (const [k, v] of taps) if (now - v.at >= TAP_WAIT_MS) taps.delete(k);
-			const slot = `${peer.keyword} ${act.action === "answer" ? act.card : act.action === "notice" ? `${act.op} ${act.ids.join()}` : act.c}`, last = taps.get(slot);
-			if (last && now - last.at < TAP_WAIT_MS && !live?.done.some(d => d.re === last.id)) throw new RelayError(t.act_busy, 409);
+			const slot = `${peer.keyword} ${slotOf(act)}`, last = taps.get(slot);
+			if (last && now - last.at < TAP_WAIT_MS && !live?.done.some(d => d.re === last.id) && !said(peer, recs)?.replies.some(r => r.re === last.id)) throw new RelayError(t.act_busy, 409);
 			const id = randomBytes(4).toString("hex");
 			taps.set(slot, { id, at: now });
 			try {
-				await deps.post(c, `${peer.keyword} ${actText(id, act.action === "stop" && live ? { ...act, seen: live.at } : act)}`);
+				await deps.post(c, `${peer.keyword} ${actText(id, act.action === "stop" || act.action === "command" || (act.action === "monitor" && act.op !== "list") ? { ...act, seen: Math.max(snap.at, live?.at ?? 0) } : act)}`);
 			} catch (e) {
 				taps.delete(slot);
 				throw e;

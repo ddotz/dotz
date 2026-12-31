@@ -1,3 +1,4 @@
+import { commandName, isMonitorId, isReplyText, MONITOR_FIELDS, type MonitorKind, ROOM_COMMANDS } from "./relay-reply.ts";
 import { cleanText, isChatTag, MAX_SNAPSHOT_CHARS, normalizeProjects, normalizeSnapshot, type Snapshot, splitChatTag } from "./relay-snapshot.ts";
 
 // What moves on a computer reached only through the messenger room while a reader has a screen of it open: `<reply_prefix> #dotz-live.v1 <json>` says which
@@ -26,7 +27,13 @@ export type Act =
 	/** `since`: when the turn he saw began; `seen`: when that computer made the line he saw it in (the reading computer fills it in). */
 	| { action: "stop"; c: ConvRef; since: string; seen?: number }
 	/** What the owner does to notices (hub/relay-notices.ts), each as the same button of that computer's own web app; `for`: how long `later` puts a question off. */
-	| { action: "notice"; c: "main"; op: NoticeOp; ids: string[]; for?: "hour" | "morning" };
+	| { action: "notice"; c: "main"; op: NoticeOp; ids: string[]; for?: "hour" | "morning" }
+	/** Answered with what there is to see (hub/relay-reply.ts): the monitors, one monitor's settings, or the monitor after it ran, changed or was deleted. */
+	| { action: "monitor"; c: "main"; op: "list" }
+	| { action: "monitor"; c: "main"; op: "get" | "run" | "remove"; kind: MonitorKind; mon: string; seen?: number }
+	| { action: "monitor"; c: "main"; op: "set"; kind: MonitorKind; mon: string; values: Record<string, boolean | number | string>; seen?: number }
+	/** A command of the search window (hub/control.ts), answered with its card. `seen` as in `stop`. */
+	| { action: "command"; c: "main"; text: string; seen?: number };
 export const NOTICE_OPS = ["read", "handled", "dismiss", "undismiss", "ignore", "unignore", "later", "more"] as const;
 export type NoticeOp = (typeof NOTICE_OPS)[number];
 
@@ -35,6 +42,7 @@ export const LABEL_MAX = 80;
 export const TITLE_MAX = 160;
 export const NOTE_MAX = 500;
 const IDS_MAX = 40;
+const COMMAND_MAX = 400;
 const RUN_KINDS = ["working", "waiting", "idle", "limited", "error", "stopped", "done"];
 const TASK_STATES = ["pending", "in_progress", "completed", "abandoned"];
 
@@ -69,6 +77,21 @@ export function toAct(raw: unknown): Act | undefined {
 			if (!op || o.c !== "main" || !ids.length || ids.length > IDS_MAX || !ids.every(isId) || (op !== "read" && ids.length > 1) || (op === "later") !== !!until) return undefined;
 			return { action: "notice", c: "main", op, ids, ...opt("for", until) };
 		}
+		case "monitor": {
+			const { op, mon, values } = o, kind = o.kind === "watch" || o.kind === "schedule" ? o.kind : undefined, seen = opt("seen", typeof o.seen === "number" && Number.isFinite(o.seen) && o.seen);
+			if (o.c !== "main") return undefined;
+			if (op === "list") return { action: "monitor", c: "main", op };
+			if (!kind || !isMonitorId(mon)) return undefined;
+			if (op === "get" || op === "run" || op === "remove") return { action: "monitor", c: "main", op, kind, mon, ...seen };
+			const set = Object.entries(dict(values) ?? {});
+			if (op !== "set" || !set.length || !set.every(([k, v]) => MONITOR_FIELDS[kind].includes(k) && (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= LABEL_MAX)))) return undefined;
+			return { action: "monitor", c: "main", op, kind, mon, values: Object.fromEntries(set) as Record<string, boolean | number | string>, ...seen };
+		}
+		case "command": {
+			const text = typeof o.text === "string" ? o.text.trim() : "";
+			if (o.c !== "main" || text.length > COMMAND_MAX || !ROOM_COMMANDS.includes(commandName(text) ?? "")) return undefined;
+			return { action: "command", c: "main", text, ...opt("seen", typeof o.seen === "number" && Number.isFinite(o.seen) && o.seen) };
+		}
 		default:
 			return undefined;
 	}
@@ -87,8 +110,8 @@ const behind = (mark: string, text: string): Json | undefined => {
 };
 const marked = (text: string, mark: string): boolean => splitChatTag(text).text.trimStart().startsWith(mark);
 export const isActText = (text: string): boolean => marked(text, ACT_MARK);
-/** A line's text is one of this file's two, whatever tag stands before it: never a chat line. */
-export const isLiveText = (text: string): boolean => marked(text, LIVE_MARK) || isActText(text);
+/** A line's text is one of this file's two or the answer to a request, whatever tag stands before it: never a chat line. */
+export const isLiveText = (text: string): boolean => marked(text, LIVE_MARK) || isActText(text) || isReplyText(text);
 /** The request in an owner's line: its id, and `act` unless it asks for something that is not on the list (which is answered as refused). */
 export function parseActLine(text: string): { id: string; act?: Act } | undefined {
 	const o = behind(ACT_MARK, text);
@@ -171,12 +194,15 @@ export function encodeLive(prefix: string, raw: Live): string | undefined {
 /** The live state in a reply's text, checked and cleaned again; undefined when it is not one or does not parse. */
 export const decodeLive = (text: string): Live | undefined => normalizeLive(behind(LIVE_MARK, text));
 
+const MONITORS_KEPT = 3;
 const LISTS = ["sessions", "monitors", "todos", "notices"] as const;
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 /** What the reader who holds `base` lacks to see `now`, or undefined when that is nothing. */
 export function deltaOf(base: Snapshot, now: Snapshot): LiveDelta | undefined {
 	const d: LiveDelta = {};
-	for (const k of LISTS) if (!same(base[k], now[k])) Object.assign(d, { [k]: now[k] });
+	// Of the monitors a status line had to leave out only the list the reader asks for tells (hub/relay-reply.ts): repeated here they would fill every line.
+	const mine = { ...now, monitors: base.cut ? now.monitors.slice(0, Math.max(base.monitors.length, MONITORS_KEPT)) : now.monitors };
+	for (const k of LISTS) if (!same(base[k], mine[k])) Object.assign(d, { [k]: mine[k] });
 	const had = new Map(base.projects.map(p => [p.key, p])), has = new Set(now.projects.map(p => p.key));
 	const changed = now.projects.filter(p => !same(had.get(p.key), p)), gone = base.projects.filter(p => !has.has(p.key)).map(p => p.key);
 	if (changed.length) d.projects = changed;
