@@ -100,7 +100,6 @@ describe("picking the relay row", () => {
 		expect((await texts(".bm .md"))[0]).toBe("빌드 시작했어요");
 		expect(await ev(`location.hash`)).toBe("#chat/relay:jandi:work");
 		expect(await ev(`document.body.classList.contains("rl")`)).toBe(true);
-		expect(await ev(`document.querySelector("#relaynote").textContent`)).toContain(NOTE);
 		expect(await ev(`document.querySelector("#brand-name").textContent`)).toBe("work");
 		expect(await ev(`document.documentElement.scrollWidth`)).toBeLessThanOrEqual(390);
 	});
@@ -112,7 +111,7 @@ describe("picking the relay row", () => {
 });
 
 describe("opening by address", () => {
-	test("#chat/relay:jandi:<key> before /api/peers has returned shows the note line once the list arrives", async () => {
+	test("#chat/relay:jandi:<key> before /api/peers has returned names the computer's note once the list arrives", async () => {
 		let release!: () => void;
 		gate = new Promise<void>(res => { release = res; });
 		await open("#chat/relay:jandi:work");
@@ -120,8 +119,7 @@ describe("opening by address", () => {
 		expect(await ev(`PR.list.length`)).toBe(0);
 		release();
 		await waitFor(`PR.list.length === 2`);
-		await waitFor(`document.querySelector("#relaynote").textContent.includes(${JSON.stringify(NOTE)})`);
-		expect(await ev(`document.querySelector("#relaynote").hidden`)).toBe(false);
+		await waitFor(`(RELAY.note[target] || "").includes(${JSON.stringify(NOTE)})`);
 		expect(await ev(`document.querySelector("#brand-name").textContent`)).toBe("work");
 	});
 });

@@ -1,7 +1,9 @@
 import { MAX as INFO_MAX } from "./projectinfo.ts";
 import { isListText } from "./relay-list.ts";
+import { isHistoryText } from "./relay-history.ts";
+import { isLiveText } from "./relay-live.ts";
 import { isSettingsText } from "./relay-settings.ts";
-import { cleanText, isSnapshotText, MAX_SNAPSHOT_CHARS, PROJECT_STATES, type ProjectState, splitChatTag, withChatTag } from "./relay-snapshot.ts";
+import { cleanText, isChatTag, isSnapshotText, MAX_SNAPSHOT_CHARS, PROJECT_STATES, type ProjectState, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 
 // One project of a computer reached only through the messenger room, opened on the same project screen as this computer's projects (web/js/19-project-main.js).
 // The reader asks with the owner's line `<keyword> #<chat> #dotz-project.v1 {"op":"get"}` (or a write, `{"op":"set","field":"title"|"purpose","value":"…"}`,
@@ -72,12 +74,13 @@ export function parseProjectAsk(text: string): ProjectAsk | undefined {
 export const projectAskText = (chat: string | undefined, ask: ProjectAsk): string => (chat ? withChatTag(chat, `${PROJECT_MARK} ${JSON.stringify(ask)}`) : `${PROJECT_MARK} ${JSON.stringify(ask)}`);
 /** A line's text (behind the keyword or the reply prefix, its tag included) is a request or a detail: never a chat line. */
 export const isProjectText = (text: string): boolean => splitChatTag(text).text.startsWith(PROJECT_MARK);
-/** An owner's line that asks for data or a change (a project's, the settings' or the project list's), not a chat line. */
-export const isRelayAsk = (text: string): boolean => isProjectText(text) || isSettingsText(text) || isListText(text);
-/** A reply's text that carries data for the reader's screens (a snapshot, a project detail, the settings or a part of the project list), not something to show or notify. */
+/** An owner's line that asks for data or a change (a project's, the settings', the project list's, a conversation's, an answer or a stop), not a chat line. */
+export const isRelayAsk = (text: string): boolean => isProjectText(text) || isSettingsText(text) || isListText(text) || isLiveText(text) || isHistoryText(text);
+/** A reply's text that carries data for the reader's screens (a snapshot, a project detail, the settings, a part of the project list, what runs and asks, a conversation), not something to show or notify. */
 export const isRelayData = (text: string): boolean => isSnapshotText(text) || isRelayAsk(text);
 
-export type DetailSession = { name: string; title?: string; status: string; live: boolean; waiting?: true; ask?: string; line?: string; tone?: string; at?: string };
+/** `chat`: the session's conversation tag (an older sender leaves it out). */
+export type DetailSession = { name: string; chat?: string; title?: string; status: string; live: boolean; waiting?: true; ask?: string; line?: string; tone?: string; at?: string };
 export type DetailReport = { lane?: string; at: string; tone?: string; title: string };
 export type ProjectDetail = {
 	v: 1;
@@ -126,6 +129,7 @@ export function normalizeDetail(raw: unknown): ProjectDetail | undefined {
 		sessions: arr(o.sessions)
 			.map(s => ({
 				name: str(s.name, 60) ?? "",
+				...opt("chat", isChatTag(s.chat) ? s.chat : undefined),
 				...opt("title", str(s.title, 80)),
 				status: str(s.status, 30) ?? "",
 				live: s.live === true,

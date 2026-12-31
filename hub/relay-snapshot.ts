@@ -45,6 +45,8 @@ export type Snapshot = {
 	settings?: true;
 	/** The sender sends every project, and its changes sooner, while a reader says it is looking (hub/relay-list.ts). */
 	list?: true;
+	/** The sender says what runs and what it asks, and takes the owner's taps, while a reader looks (hub/relay-live.ts). */
+	live?: true;
 };
 
 // A project's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that project's conversation on the sender, and
@@ -139,6 +141,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 	if (o.manage === true) snap.manage = true;
 	if (o.settings === true) snap.settings = true;
 	if (o.list === true) snap.list = true;
+	if (o.live === true) snap.live = true;
 	return snap;
 }
 
@@ -200,6 +203,7 @@ const stable = (s: Snapshot) =>
 		manage: s.manage,
 		settings: s.settings,
 		list: s.list,
+		live: s.live,
 	});
 /** Whether `b` differs from `a` in what a reader would notice: the sender posts only when this is true (or the heartbeat is due). */
 export const snapshotChanged = (a: Snapshot | undefined, b: Snapshot): boolean => !a || stable(a) !== stable(b);

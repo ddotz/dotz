@@ -8,6 +8,7 @@ import { dropIdNote } from "./notice.ts";
 import { postClass, route } from "./notify-route.ts";
 import { allNotices } from "./notices.ts";
 import type { Peer } from "./peers.ts";
+import type { Act, Live } from "./relay-live.ts";
 import type { ProjectAsk, ProjectDetail } from "./relay-project.ts";
 import type { SettingsAnswer, SettingsAsk } from "./relay-settings.ts";
 import type { Snapshot } from "./relay-snapshot.ts";
@@ -29,11 +30,14 @@ export type Incoming = { adapter: string; target: string; text: string; author: 
 export type AdapterPush = { kind: "ask" | "result" | "alert" | "conv"; title: string; body: string; url: string; tag: string; ts?: string; nid?: string };
 export type MessengerCtx = { receive(m: Incoming): void; log(s: string): void; notify?(m: AdapterPush): void; /** One plain alert line for the owner (hub/outbound.ts alert). */ alert?(text: string): void };
 /** One line of a conversation with a computer reached through a messenger: `me` is the owner's own line, `at` its time in ms (0 = unknown). */
-export type RelayLine = { id: number; at: number; me: boolean; text: string };
+/** `pick`: the owner's line is his tap on a decision card. */
+export type RelayLine = { id: number; at: number; me: boolean; text: string; pick?: { q: string; n: number; label: string } };
+/** One conversation of a relay computer (`c`: main, or its tag) as this computer's owner left it: its last line and how many he has not read (hub/relay-reads.ts). */
+export type RelayConv = { c: string; unread: number; last?: { at: number; me: boolean; text: string } };
 /** A row of the computer list (hub/peers.ts) reached through a messenger: `key` names it to the adapter, `note` is the adapter's one line about the transport. */
 export type RelayRow = Peer & { key: string; /** When the computer's last status snapshot reached the room (ms), when one is known. */ status_at?: number };
 /** The last status snapshot a relay computer posted into the room (hub/relay-snapshot.ts); `snapshot` is null while none has been seen. `received_at` is its line's time (ms). */
-export type RelayStatus = { snapshot: Snapshot | null; received_at?: number };
+export type RelayStatus = { snapshot: Snapshot | null; received_at?: number; /** What runs and is asked there (hub/relay-live.ts), and when that line reached the room. */ live?: Live; live_at?: number; convs?: RelayConv[] };
 /** One project's last detail (hub/relay-project.ts; null before the first answer) with its line's time, when the owner last asked, whether that is still
  *  unanswered (`waiting`), and whether that computer answers such requests at all (its snapshot says so; an older one does not). */
 export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; waiting?: true; supported: boolean };
@@ -120,6 +124,12 @@ export type Adapter = {
 		watch?(key: string): Promise<{ sent: boolean }>;
 		/** One project's detail (`key` names that project's conversation) and the owner's request about it; `sent: false` when a repeated get was held back. */
 		project?(key: string): Promise<RelayProject>;
+		/** One tap of the owner for that computer (hub/relay-live.ts); its live line names the request's id once it is done or refused. */
+		act?(key: string, act: Act): Promise<{ sent: true; id: string }>;
+		/** The owner opened a conversation whose messages the room may not hold (hub/relay-history.ts); `sent: false` when it was asked just now or cannot be. */
+		history?(key: string): Promise<{ sent: boolean }>;
+		/** The owner has read the conversation `key` up to line `id`. */
+		read?(key: string, id: number): void;
 		ask?(key: string, ask: ProjectAsk): Promise<{ sent: boolean }>;
 		/** That computer's settings and the owner's request about them; `id` names the request in its answer (`settings.re`). */
 		settings?(key: string): Promise<RelaySettings>;

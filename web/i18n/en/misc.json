@@ -222,7 +222,6 @@
   "misc.intro.prev": "Back",
   "misc.intro.start": "Get started",
   "misc.intro.next": "Next",
-  "misc.rl.note": "{line}. Attachments and progress aren't available.",
   "misc.rl.ph": "Message {name}",
   "misc.rl.sending": "Sending…",
   "misc.rl.failed": "Couldn't send: {why}",

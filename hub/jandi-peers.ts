@@ -5,13 +5,16 @@ import { scrub } from "./activity.ts";
 import { writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
 import type { Upload } from "./files.ts";
-import { bareKeyword, checkStatusRoomOf, commandOf, filesOf, type Message_, SelfChatError, startsWord, type SelfChat, type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
-import { type AdapterPush, RelayError, type RelayLine, type RelayProject, type RelayRow, type RelaySettings, type RelayStatus } from "./messenger.ts";
+import { createPeerLive } from "./jandi-peer-live.ts";
+import { detailOf, isOnline, type Kept, type KeptDetail, type KeptSettings, type Line, linesOf, listOf, type Rec, settingsOf, snapshotOf } from "./jandi-peer-lines.ts";
+import { checkStatusRoomOf, SelfChatError, type SelfChat, type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
+import { type AdapterPush, RelayError, type RelayProject, type RelayRow, type RelaySettings, type RelayStatus } from "./messenger.ts";
 import { noticeClass } from "./notice-class.ts";
-import { decodeDetail, isRelayAsk, isRelayData, type ProjectAsk, type ProjectDetail, projectAskText } from "./relay-project.ts";
-import { decodeListPart, type FullList, type ListPart, watchText, wholeList, withList } from "./relay-list.ts";
-import { decodeSettings, type SettingsAnswer, type SettingsAsk, settingsAskText } from "./relay-settings.ts";
-import { decodeSnapshot, isSnapshotText, type Snapshot, splitChatTag, withChatTag } from "./relay-snapshot.ts";
+import { type FullList, watchText, withList } from "./relay-list.ts";
+import { type Act, withDelta } from "./relay-live.ts";
+import { type ProjectAsk, projectAskText } from "./relay-project.ts";
+import { type SettingsAsk, settingsAskText } from "./relay-settings.ts";
+import { type Snapshot, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { parseTone, TONE_EMOJI } from "./tone.ts";
 
 // Computers reached only through the owner's JANDI "나와의 대화" (config `self_chat.peers`): this is the JANDI adapter's `relay` (hub/messenger-jandi.ts), served to the
@@ -21,117 +24,35 @@ import { parseTone, TONE_EMOJI } from "./tone.ts";
 // last 24 hours (among the room's last 100 messages). A reply that is a status snapshot (hub/relay-snapshot.ts) is not a chat line: the newest one of each peer is kept
 // in `<data dir>/messengers/jandi-peer-status.json` (so it outlives the room's last 100 messages and a restart) and served at GET /api/relay/jandi/<key>/status. JANDI's web client API is not documented: a JANDI change shows as an error here, never as an empty list.
 
-export type Line = RelayLine;
-type Rec = { id: number; time?: unknown; createdAt?: unknown; fromEntity: number; message?: Message_ };
 type Client = Pick<SelfChat, "get" | "post" | "checkRoom" | "sendFile">;
 export type PeerChatDeps = { config: () => SelfChatConfig | undefined; client: () => Client | undefined; now?: () => number; log?: (msg: string) => void; listWaitMs?: number; /** Where the last status snapshot of each peer is kept; without it they are only remembered while this runs. */ dataDir?: string };
 
 const PAGE = 100;
 const CACHE_MS = 2000;
-export const ONLINE_MS = 24 * 3600_000;
 /** How long the computer list waits on JANDI before it answers with the last known messages (the read goes on and fills them in). */
 export const LIST_WAIT_MS = 1500;
 
-const stamp = (r: Rec): number => {
-	const v = r.time ?? r.createdAt;
-	if (typeof v === "number") return v < 1e11 ? v * 1000 : v;
-	return typeof v === "string" ? Date.parse(v) || 0 : 0;
-};
-const bodyOf = (r: Rec) => (typeof r.message?.content?.body === "string" ? r.message.content.body.trim() : "");
-/** The names of a message's files, the way the computer that saves them names them. */
-const fileNames = (r: Rec): string[] =>
-	filesOf(r.message).flatMap(f => [f.name, f.filename, f.title].find((x): x is string => typeof x === "string" && x.trim() !== "") ?? []);
-
-/** The room's messages of one peer's conversation, oldest first: the owner's `<keyword> …` and any `<reply_prefix> …` reply. `chat`: the conversation
- *  of one of its projects (the lines behind `#<chat>`, hub/relay-snapshot.ts chatTag), undefined for its main one (the untagged lines), null for every line. */
-export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat: string | undefined | null = undefined, sessions: ReadonlySet<string> = new Set()): Line[] {
-	const out: Line[] = [];
-	const ours = (text: string): string | undefined => {
-		const s = splitChatTag(text);
-		return chat === null || s.tag === chat || (chat === undefined && (!s.tag || sessions.has(s.tag))) ? s.text : undefined;
-	};
-	for (const r of [...records].sort((a, b) => a.id - b.id)) {
-		const body = bodyOf(r);
-		// The owner's file goes with its caption: `<keyword> <label>`, or the keyword alone.
-		const names = r.fromEntity === member ? fileNames(r) : [];
-		const mine = r.fromEntity === member ? (commandOf(body, peer.keyword) ?? (names.length && bareKeyword(body, peer.keyword) ? "" : undefined)) : undefined;
-		if (mine !== undefined) {
-			const said = isRelayAsk(mine) ? undefined : ours(mine);   // a request about a project or the settings (hub/relay-project.ts, hub/relay-settings.ts) is not a line
-			const text = [said, ...names].filter(Boolean).join(" ");
-			if (said !== undefined && text) out.push({ id: r.id, at: stamp(r), me: true, text });
-		} else if (startsWord(body, peer.reply_prefix)) {
-			const text = body.slice(peer.reply_prefix.length).trim();
-			const said = text && !isRelayData(text) ? ours(text) : undefined;
-			if (said) out.push({ id: r.id, at: stamp(r), me: false, text: said });
-		}
-	}
-	return out;
-}
-
-type KeptDetail = { id: number; received_at: number; detail: ProjectDetail };
-/** The newest answer of one peer about its project with tag `chat` (hub/relay-project.ts) among the room's messages, or undefined. */
-export function detailOf(records: Rec[], peer: SelfChatPeer, chat: string): KeptDetail | undefined {
-	let best: KeptDetail | undefined;
-	for (const r of records) {
-		const body = bodyOf(r);
-		if (!startsWord(body, peer.reply_prefix) || (best && r.id < best.id)) continue;
-		const { tag, text } = splitChatTag(body.slice(peer.reply_prefix.length).trim());
-		const detail = tag === chat ? decodeDetail(text) : undefined;
-		if (detail) best = { id: r.id, received_at: stamp(r), detail };
-	}
-	return best;
-}
 /** A repeated request for the same project's detail within this long is not posted again (the sender would not answer it either). */
 export const ASK_GAP_MS = 60_000;
 
-type KeptSettings = { id: number; received_at: number; settings: SettingsAnswer };
-/** The newest answer of one peer about its settings (hub/relay-settings.ts) among the room's messages, or undefined. */
-export function settingsOf(records: Rec[], peer: SelfChatPeer): KeptSettings | undefined {
-	let best: KeptSettings | undefined;
-	for (const r of records) {
-		const body = bodyOf(r);
-		if (!startsWord(body, peer.reply_prefix) || (best && r.id < best.id)) continue;
-		const settings = decodeSettings(body.slice(peer.reply_prefix.length));
-		if (settings) best = { id: r.id, received_at: stamp(r), settings };
-	}
-	return best;
-}
 /** A change with no answer for this long is given up on; until then another one waits, so no answer is mistaken for another change's. */
 export const WRITE_WAIT_MS = 2 * 60_000;
 
 /** That computer's own word for how long it counts as watched is longer (WATCH_MS): this renews it in time. A reader that lacks projects asks again sooner. */
 export const WATCH_AGAIN_MS = 5 * 60_000;
-/** The newest complete list of one peer's projects among the room's messages, or undefined. */
-const listOf = (records: Rec[], peer: SelfChatPeer): FullList | undefined =>
-	wholeList(records.flatMap((r): ListPart[] => {
-		const body = bodyOf(r), part = startsWord(body, peer.reply_prefix) ? decodeListPart(body.slice(peer.reply_prefix.length)) : undefined;
-		return part ? [part] : [];
-	}));
-
-type Kept = { id: number; reply_prefix: string; received_at: number; snapshot: Snapshot };
+/** The same for a computer that sends the live line, which counts as watched longer (hub/relay-snapshot-send.ts LOOK_MS). */
+export const LOOK_AGAIN_MS = 10 * 60_000;
 export const STATUS_FILE = "jandi-peer-status.json";
-
-/** The newest snapshot line of one peer among the room's messages (a line that does not parse is passed over), or undefined. */
-export function snapshotOf(records: Rec[], peer: SelfChatPeer): Kept | undefined {
-	let best: Kept | undefined;
-	for (const r of records) {
-		const body = bodyOf(r);
-		if (!startsWord(body, peer.reply_prefix) || (best && r.id < best.id)) continue;
-		const text = body.slice(peer.reply_prefix.length).trim();
-		const snapshot = isSnapshotText(text) ? decodeSnapshot(text) : undefined;
-		if (snapshot) best = { id: r.id, reply_prefix: peer.reply_prefix, received_at: stamp(r), snapshot };
-	}
-	return best;
-}
-
-/** Online: a reply of the peer is dated within the last 24 hours. */
-export const isOnline = (lines: Line[], now: number): boolean => lines.some(l => !l.me && l.at > 0 && now - l.at <= ONLINE_MS);
 
 /** What the JANDI web client posts for a plain text message. */
 export const messageBody = (text: string) => ({ text, richText: [{ type: "text_block", elements: [{ type: "text", body: text, style: {} }] }] });
 
 const PUSH_BODY = 120;
 /** The relay key of a peer's conversation: its keyword, and `@<chat>` for one of its projects' (the web target `relay:jandi:<key>`). */
+const keyParts = (key: string): [keyword: string, chat?: string] => {
+	const m = /^(.+)@([0-9a-f]{8})$/.exec(key);
+	return m ? [m[1]!, m[2]!] : [key];
+};
 const relayKey = (peer: SelfChatPeer, chat?: string) => (chat ? `${peer.keyword}@${chat}` : peer.keyword);
 /** The row's address in the web app: its chat view (`chat`: that project's). The key is a single path part. */
 const chatAddr = (peer: SelfChatPeer, chat?: string) => `/#chat/relay:jandi:${encodeURIComponent(relayKey(peer, chat))}`;
@@ -161,24 +82,10 @@ export function peerReplyPush(peer: SelfChatPeer, text: string, id: number, at?:
 	return { kind: cls, title: peer.name, body, url: `/?${q}${chatAddr(peer, chat).slice(1)}`, tag, ts, nid: tag };
 }
 
-export function createPeerChats(deps: PeerChatDeps) {
-	const now = deps.now ?? Date.now;
-	const say = deps.log ?? (() => {});
-	let cache: { key: string; at: number; records: Rec[] } | undefined;
-	let checked = "";
-	let statusChecked = 0;
-	let listed: Rec[] | undefined;   // the last messages the computer list read, for when JANDI is slow
-	let reading: Promise<Rec[]> | undefined;
-	let kept: Record<string, Kept> | undefined;   // the last snapshot per peer keyword, as saved
-	const details = new Map<string, KeptDetail>();   // the last answer per project key (`<keyword>@<chat>`)
-	// When the owner last asked about it, and the line id of the answer known then: a newer answer ends the wait, whatever the two clocks say.
-	const askedAt = new Map<string, { at: number; seen: number }>();
-	const lists = new Map<string, FullList>();   // every project of a peer whose status line could not hold them, per keyword
-	const watchedAt = new Map<string, number>();
-	const settings = new Map<string, KeptSettings>();   // the last answer about its settings per peer keyword
-	const askedSettings = new Map<string, { id: string; at: number; write: boolean }>();
-
-	const keptFile = deps.dataDir ? join(deps.dataDir, "messengers", STATUS_FILE) : undefined;
+/** The last snapshot of each peer, kept in one file. */
+function createKeptStatus(dataDir: string | undefined, say: (m: string) => void) {
+	let kept: Record<string, Kept> | undefined;
+	const keptFile = dataDir ? join(dataDir, "messengers", STATUS_FILE) : undefined;
 	const loadKept = (): Record<string, Kept> => {
 		if (kept) return kept;
 		kept = {};
@@ -199,7 +106,7 @@ export function createPeerChats(deps: PeerChatDeps) {
 		all[peer.keyword] = found;
 		try {
 			if (keptFile) {
-				mkdirSync(join(deps.dataDir!, "messengers"), { recursive: true });
+				mkdirSync(join(dataDir!, "messengers"), { recursive: true });
 				writeAtomic(keptFile, `${JSON.stringify(all)}\n`, 0o600);
 			}
 		} catch (e) {
@@ -207,14 +114,39 @@ export function createPeerChats(deps: PeerChatDeps) {
 		}
 		return found;
 	}
+	return statusOf;
+}
+
+export function createPeerChats(deps: PeerChatDeps) {
+	const now = deps.now ?? Date.now;
+	const say = deps.log ?? (() => {});
+	const statusOf = createKeptStatus(deps.dataDir, say);
+	let cache: { key: string; at: number; records: Rec[] } | undefined;
+	let checked = "";
+	let statusChecked = 0;
+	let listed: Rec[] | undefined;   // the last messages the computer list read, for when JANDI is slow
+	let reading: Promise<Rec[]> | undefined;
+	const details = new Map<string, KeptDetail>();   // the last answer per project key (`<keyword>@<chat>`)
+	// When the owner last asked about it, and the line id of the answer known then: a newer answer ends the wait, whatever the two clocks say.
+	const askedAt = new Map<string, { at: number; seen: number }>();
+	const lists = new Map<string, FullList>();   // every project of a peer whose status line could not hold them, per keyword
+	const watchedAt = new Map<string, number>();
+	const settings = new Map<string, KeptSettings>();   // the last answer about its settings per peer keyword
+	const askedSettings = new Map<string, { id: string; at: number; write: boolean }>();
+	const live = createPeerLive({ now, log: say, post: (c, text) => postLine(c, text), ...(deps.dataDir ? { dataDir: deps.dataDir } : {}) });
 
 	/** The peer's snapshot with every project it sent. */
 	function snapshotNow(peer: SelfChatPeer, peers: readonly SelfChatPeer[], recs: Rec[] | undefined): Snapshot | undefined {
 		const found = recs && listOf(recs, peer);
 		if (found && found.at > (lists.get(peer.keyword)?.at ?? 0)) lists.set(peer.keyword, found);
 		const s = statusOf(peer, peers, recs)?.snapshot;
-		return s && withList(s, lists.get(peer.keyword));
+		return s && withDelta(withList(s, lists.get(peer.keyword)), live.of(peer, recs)?.value);
 	}
+
+	const postLine = async (c: SelfChatConfig, text: string): Promise<void> => {
+		await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(text));
+		cache = undefined;
+	};
 
 	/** The newest answer about one project: the one among `recs`, else the kept one. */
 	function answerOf(key: string, peer: SelfChatPeer, chat: string, recs: Rec[] | undefined): KeptDetail | undefined {
@@ -270,12 +202,13 @@ export function createPeerChats(deps: PeerChatDeps) {
 	/** The peer behind `key`, and the room's lines, or a RelayError (404: not configured; 502: JANDI could not be reached). */
 	async function lookup(key: string) {
 		const a = active();
-		const [, keyword, chat] = /^(.+)@([0-9a-f]{8})$/.exec(key) ?? [key, key];   // `<keyword>@<chat>`: one of its projects' conversations (relayKey)
+		const [keyword, chat] = keyParts(key);
 		const peer = a?.peers.find(p => p.keyword === keyword);
 		if (!a || !peer) throw new RelayError(msg().relay.gone, 404);
 		return { c: a.c, peer, chat };
 	}
 	const fail = (peer: SelfChatPeer, e: unknown): never => {
+		if (e instanceof RelayError) throw e;
 		const msg = e instanceof SelfChatError ? e.message : "잔디에 연결하지 못했어요";
 		say(`jandi peer ${peer.keyword}: ${msg}`);
 		throw new RelayError(msg);
@@ -310,7 +243,9 @@ export function createPeerChats(deps: PeerChatDeps) {
 			try {
 				const recs = await records(c);
 				const sessions = chat ? undefined : new Set(statusOf(peer, c.peers!, recs)?.snapshot.sessions.flatMap(s => (s.chat ? [s.chat] : [])));
-				return linesOf(recs, c.member_id, peer, chat, sessions);
+				live.of(peer, recs);   // which answers were refused
+				const here = linesOf(recs, c.member_id, peer, chat, sessions, live.refused(peer));
+				return chat ? live.withHistory(key, chat, peer, recs, here) : here;
 			} catch (e) {
 				return fail(peer, e);
 			}
@@ -327,7 +262,31 @@ export function createPeerChats(deps: PeerChatDeps) {
 				if (!statusOf(peer, c.peers!, undefined)) return fail(peer, e);
 			}
 			const k = statusOf(peer, c.peers!, recs);
-			return k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null };
+			const l = live.of(peer, recs), convs = live.convs(peer, recs, c.member_id);
+			return { ...(k ? { snapshot: snapshotNow(peer, c.peers!, recs)!, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null }), ...(l ? { live: l.value, live_at: l.received_at } : {}), convs };
+		},
+
+		read: (key: string, id: number): void => live.read(keyParts(key), id),
+		/** One tap of the owner for that computer (hub/jandi-peer-live.ts act). */
+		async act(key: string, act: Act): Promise<{ sent: true; id: string }> {
+			const { c, peer, chat } = await lookup(key);
+			if (chat) throw new RelayError(msg().relay.gone, 404);
+			try {
+				const recs = await records(c);
+				return await live.act(c, peer, recs, statusOf(peer, c.peers!, recs)?.snapshot, act);
+			} catch (e) {
+				return fail(peer, e);
+			}
+		},
+
+		/** Asks for what was said in one conversation (hub/jandi-peer-live.ts ask). */
+		async history(key: string): Promise<{ sent: boolean }> {
+			const { c, peer, chat } = await lookup(key);
+			try {
+				return chat ? await live.ask(c, peer, key, chat, statusOf(peer, c.peers!, await records(c))?.snapshot) : { sent: false };
+			} catch (e) {
+				return fail(peer, e);
+			}
 		},
 
 		/** Posts `<keyword> #dotz-list.v1 {"op":"watch"}` as the owner, once in WATCH_AGAIN_MS (ASK_GAP_MS while projects are missing), to a computer whose
@@ -339,10 +298,9 @@ export function createPeerChats(deps: PeerChatDeps) {
 			try {
 				const snap = snapshotNow(peer, c.peers!, await records(c));
 				const list = !!snap?.more || (!!snap?.cut && !lists.has(peer.keyword));
-				if (!snap?.list || (since < WATCH_AGAIN_MS && !list)) return { sent: false };
+				if (!snap?.list || (since < (snap.live ? LOOK_AGAIN_MS : WATCH_AGAIN_MS) && !list)) return { sent: false };
 				watchedAt.set(peer.keyword, now());
-				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${watchText({ list })}`));
-				cache = undefined;
+				await postLine(c, `${peer.keyword} ${watchText({ list, ...(snap.live ? { live: true } : {}) })}`);
 				return { sent: true };
 			} catch (e) {
 				return fail(peer, e);

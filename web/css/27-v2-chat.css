@@ -169,7 +169,7 @@
   #v-chat:not(.cv-listing) > .composer > .hintrow { left: var(--sp-2); right: var(--sp-2); }
   #v-chat.crv-has:not(.cv-listing) > .composer { border-top: 0; padding: 0; }
   #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-3) var(--sp-3); }
-  #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard, .sp-promo, .sp-ctx) { margin-inline: var(--sp-3); }
+  #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, #dcard, .sp-promo, .sp-ctx) { margin-inline: var(--sp-3); }
   #v-chat.crv-has:not(.cv-listing) > .composer > :is(.sp-promo, .sp-ctx) { margin-top: var(--sp-2); }
 
   .crv-sheet-wrap { display: flex; flex-direction: column; width: 100%; background: transparent; }

@@ -297,6 +297,7 @@ ta.addEventListener("input", () => { if (workingCanStop) syncStopBtn(); });
 // What the gateway found (hub/ownerstop.ts): nothing running, a turn that is still ending, or ended. A lane's answer has neither field: stopped.
 const stopToast = r => TX(r?.stopped === false ? "chat.send.nothing_to_stop" : r?.ended === false ? "chat.send.stopping" : "chat.send.stopped");
 async function stopTarget() {
+  if (isRelayT(target)) return rvlStop(target);
   if (workingBg.length && !$("#c-model").classList.contains("run")) return workCancel(workingBg[0].id, $("#send-btn"));
   try {
     toast(stopToast(await api(isLaneT(target) ? `/api/lanes/${enc(laneOf(target))}/abort` : "/api/orchestrator/abort", "POST", isLaneT(target) ? {} : { target })));

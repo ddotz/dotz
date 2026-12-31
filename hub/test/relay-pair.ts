@@ -10,14 +10,15 @@ const TEAM = 7, ROOM = 100, STATUS_ROOM = 200, ME = 11, BOT = 22, OWNER = "owner
 /** The gateways' timers of one second to three minutes run this many times faster (relay-pair-shim.ts); their clocks do not. */
 export const SPEED = 20;
 
-export type RoomLine = { id: number; room: number; body: string; at: number };
+/** `from`: who wrote it, the owner unless a test says otherwise. */
+export type RoomLine = { id: number; room: number; body: string; at: number; from?: number };
 export type FakeJandi = ReturnType<typeof fakeJandi>;
 /** The part of JANDI the self chat uses: a token, the two rooms, their messages, a post. */
 export function fakeJandi() {
 	const lines: RoomLine[] = [], waiting = new Set<() => void>();
 	/** While true, a post is accepted and never reaches the other computer. */
 	const state = { lost: false, down: false };
-	const record = (m: RoomLine) => ({ id: m.id, fromEntity: ME, time: m.at, message: { content: { body: m.body } } });
+	const record = (m: RoomLine) => ({ id: m.id, fromEntity: m.from ?? ME, time: m.at, message: { content: { body: m.body } } });
 	const server = Bun.serve({
 		port: 0,
 		async fetch(req) {
@@ -50,7 +51,9 @@ export function fakeJandi() {
 			AbortSignal.timeout(ms).addEventListener("abort", () => reject(new Error(`no line: ${what}\n${lines.slice(-6).map(l => l.body.slice(0, 160)).join("\n")}`)));
 			look();
 		});
-	return { lines, line, state, url: `http://127.0.0.1:${server.port}/`, stop: () => server.stop(true) };
+	/** A line put into the chat room by hand: `mine` as the owner's, else as the JANDI bot's. */
+	const say = (body: string, mine = true) => void lines.push({ id: (lines.at(-1)?.id ?? 1000) + 1, room: ROOM, body, at: Date.now(), ...(mine ? {} : { from: BOT }) });
+	return { lines, line, say, state, url: `http://127.0.0.1:${server.port}/`, stop: () => server.stop(true) };
 }
 
 const freePort = (): number => {
@@ -67,7 +70,7 @@ const put = (file: string, value: unknown, mode = 0o600) => {
 export type Gateway = { name: string; data: string; token: string; base: string; api: <T = any>(path: string, init?: RequestInit) => Promise<T>; log: () => Promise<string>; stop: () => Promise<void> };
 
 /** One gateway of the pair. `seed` writes its data dir before it starts. */
-export async function startGateway(o: { name: string; jandi: FakeJandi; selfChat: object; seed?: (data: string) => void }): Promise<Gateway> {
+export async function startGateway(o: { name: string; jandi: FakeJandi; selfChat: object; seed?: (data: string) => void; /** Its sessions run hub/test/relay-pair-agent.ts. */ agent?: boolean }): Promise<Gateway> {
 	const tmp = mkdtempSync(join(tmpdir(), "dotz-relay-pair-"));
 	const home = join(tmp, "home"), data = join(tmp, "data"), bin = join(tmp, "bin"), port = freePort(), token = crypto.randomUUID();
 	mkdirSync(home, { recursive: true });
@@ -77,7 +80,7 @@ export async function startGateway(o: { name: string; jandi: FakeJandi; selfChat
 	put(join(data, "config.json"), {
 		identity: { name: o.name, language: "ko", timezone: "Asia/Seoul" },
 		web: { port, tailscale_https_port: 0, allow_logins: [OWNER], peer_discovery: false, machine_name: o.name },
-		zele: { enabled: false }, omp_update: { mode: "off" }, self_update: { auto_check: false },
+		zele: { enabled: false }, omp_update: { mode: "off" }, self_update: { auto_check: false }, ...(o.agent ? { lanes: { runtime: "pair", min_free_disk_gb: 0 } } : {}),
 	});
 	put(join(data, "messengers", "jandi.json"), {
 		enabled: true, listen: { host: "127.0.0.1", port: 0 }, rooms: [{ id: "main", name: "main", kind: "main", outgoing_token: "t", incoming_url: "" }],
@@ -92,7 +95,7 @@ export async function startGateway(o: { name: string; jandi: FakeJandi; selfChat
 		OMO_CODING_AGENT_DIR: join(tmp, "omo-agent"), OMO_USER_CONFIG: join(tmp, "omo-home", "omo.json"), RELAY_PAIR_JANDI: o.jandi.url, RELAY_PAIR_SPEED: String(SPEED),
 	});
 	const out = join(tmp, "gateway.out");
-	const proc = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "relay-pair-shim.ts"), "hub/main.ts"], { cwd: REPO, env, stdin: "ignore", stdout: Bun.file(out), stderr: Bun.file(out) });
+	const proc = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "relay-pair-shim.ts"), ...(o.agent ? ["--preload", join(import.meta.dir, "relay-pair-agent.ts")] : []), "hub/main.ts"], { cwd: REPO, env, stdin: "ignore", stdout: Bun.file(out), stderr: Bun.file(out) });
 	const base = `http://127.0.0.1:${port}`;
 	const log = async () => `${await Bun.file(out).text().catch(() => "")}\n${await Bun.file(join(data, "hub.log")).text().catch(() => "")}`;
 	const stop = async () => {
@@ -137,13 +140,16 @@ export function tailnetProxy(gw: Gateway) {
 /** 컴퓨터A's projects: work channels with nothing in them, folders only pinned, folders only a session worked in, and one channel with a session. */
 export function seedProjects(data: string, n: { channel: number; pinned: number; session: number }): void {
 	const work = Object.fromEntries(Array.from({ length: n.channel }, (_, i) => [String(900001 + i), `채널 프로젝트 ${i + 1}`]));
-	put(join(data, "channels.json"), { guild: "", work, local: Object.keys(work), homes: {}, lanes: {} });
+	put(join(data, "channels.json"), { guild: "", work, local: Object.keys(work), homes: {}, lanes: {}, ...(n.channel > 1 ? { threads: { "910001": { parent: "900002", name: "가격 조사" } } } : {}) });
 	const projects = Array.from({ length: n.pinned }, (_, i) => ({ name: `고정 폴더 ${i + 1}`, path: `/srv/relay-pair/pinned-${i + 1}`, note: "폴더만 고정했어요" }));
 	put(join(data, "custom", "pins.json"), { projects, links: [], routines: [] });
 	const lane = (name: string, cwd: string, extra: object = {}) =>
 		put(join(data, "lanes", name, "lane.json"), { name, title: `${name} 세션`, cwd, model: "acme/one", workerModel: "acme/one", status: "exited", startedAt: new Date(Date.now() - 3600_000).toISOString(), reports: 1, ...extra });
 	for (let i = 1; i <= n.session; i++) lane(`solo-${i}`, `/srv/relay-pair/worked-${i}`);
 	if (n.channel) lane("homed-1", "/srv/relay-pair/homed", { home: "900001" });
+	const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+	const said = [{ ts: at(70), kind: "lane_message", lane: "homed-1", source: "web", text: "이 폴더를 정리해 주세요" }, { ts: at(61), kind: "lane_report", lane: "homed-1", source: "homed-1", text: "[done] 예전에 끝낸 정리예요" }];
+	if (n.channel) put(join(data, "inbox.jsonl"), said.map(e => `${JSON.stringify(e)}\n`).join(""));
 }
 
 export const SELF_CHAT_A = { keyword: "pca", reply_prefix: "[pca]", share_status: true };

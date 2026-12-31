@@ -458,6 +458,7 @@ const NT_STALE = "카드 선택지가 바뀌었어요. 다시 확인하고 골�
 async function ntPost(n, num, note, files, label) {
   const o = (n.decision && n.decision.options || []).find(x => x.n === num) || {}, seen = label || o.label, hash = n.decision && n.decision.hash ? { hash: n.decision.hash } : {};
   try {
+    if (n.pc && n.pc.relay) return await rvlAnswer(n, num, seen, note);
     if (n.pc) { await pqNotice(n, "answer", { id: String(n.id), n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...hash }); return; }   // a peer's question: answered on that computer (34-peer-monitoring.js)
     const r = await api(`/api/notices/${enc(n.id)}/answer`, "POST", { n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...(files && files.length ? { files } : {}), ...hash, ...(n.decision.draft || o.action || /^(?:auth|schedule):/.test(n.decision.to) ? {} : { hold: true }) });
     ntApply(r.item, r.unread);

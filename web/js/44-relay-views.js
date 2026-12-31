@@ -1,7 +1,7 @@
 const RV_POLL_MS = 10_000, RV_FRESH_MS = 8000, RV_SOON_MS = [4000, 9000];
-const RV = { by: {} };
+const RV = { by: {}, told: {} };
 
-const rvOf = t => (RV.by[t] ||= { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
+const rvOf = t => (RV.by[t] ||= { snap: null, live: null, liveAt: 0, convs: [], rcv: 0, at: 0, loaded: false, err: "", flight: null });
 // What is known of that computer now; a copy older than RV_FRESH_MS is read again behind it.
 function rvFresh(t) {
   const c = rvOf(t);
@@ -15,6 +15,7 @@ async function rvLoad(t, quiet) {
     try {
       const r = await api(`${relayApi(t)}/status`);
       c.snap = r && r.snapshot ? r.snapshot : null; c.rcv = (r && r.received_at) || 0; c.err = "";
+      c.live = (r && r.live) || null; c.liveAt = (r && r.live_at) || 0; c.convs = (r && r.convs) || [];
       for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) {
         if (p.chat) relayProjT(t, p);
         if (p.tag) relayProjT(t, p, p.tag);
@@ -24,11 +25,15 @@ async function rvLoad(t, quiet) {
     if (c.snap && c.snap.list && relayCur() === t && !document.hidden) rvWatch(t);
   })().finally(() => { c.flight = null; });
   await c.flight;
-  if (relayCur() === t) rvRefresh();
+  if (relayCur() === t) { rvRefresh(); rvlPaint(); paintAttn(); }
 }
+// The open chat follows that computer as closely as its lines do (relayTick).
+function rvSoon(t) { const c = rvOf(t); if (!c.flight && Date.now() - c.at > RELAY_POLL_MS - 500) rvLoad(t, true); }
 // Tells that computer a screen of it is open (hub/relay-list.ts; the gateway asks at most every few minutes): what changed, and the projects its last status
 // had no room for, come within seconds, so they are read again soon.
 function rvWatch(t) {
+  if (Date.now() - (RV.told[t] || 0) < RV_POLL_MS) return;
+  RV.told[t] = Date.now();
   api(`${relayApi(t)}/status`, "POST", {}).then(r => { if (r.sent) for (const ms of RV_SOON_MS) setTimeout(() => { if (relayCur() === t) rvLoad(t, true); }, ms); }, () => { /* the next read says why the room cannot be reached */ });
 }
 function rvRefresh() {
@@ -65,13 +70,19 @@ function rvSessChat(x) { return { chat: x.chat, name: x.title || x.name }; }
 function rvConvRows(t) {
   const c = rvFresh(t);
   const who = targetName(t), show = view => () => relayShow(t, who, view);
-  const rows = [{ t, name: who, hint: RELAY.note[t] || "", open: () => relayOpenChat(t) }];
+  const rows = [rvlRow(t, { name: who, hint: RELAY.note[t] || "", open: () => relayOpenChat(t) })];
   const s = c.snap;
   if (!s) return [...rows, { split: true }, { empty: !c.loaded ? TX("relay.loading") : c.err ? TX("relay.failed") : TX("relay.conv_none", { name: who }) }];
   const av = ic => el("span", { class: "cv-av", "aria-hidden": "true" }, icon(ic));
-  const live = s.sessions.filter(x => x.live);
-  if (live.length) rows.push({ header: TX("home.sys.running"), sec: true }, ...live.map(x => ({ k: `rv:s:${x.name}`, ...(x.chat ? { t: relayProjT(t, rvSessChat(x)) } : {}), name: x.title || x.name, hint: x.waiting ? "" : x.status, last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: x.chat ? () => relayOpenProject(t, rvSessChat(x)) : show("home") })));
-  if (s.projects.length || s.manage) rows.push({ header: TX("common.projects"), sec: true, add: s.manage && t }, ...s.projects.map(p => ({ k: `rv:p:${p.key}`, ...(p.chat ? { t: relayProjT(t, p) } : {}), name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) })));
+  const live = s.sessions.filter(x => x.live), own = new Set(live.map(x => x.chat)), projects = s.projects.filter(p => !p.chat || !own.has(p.chat));   // a folder known only by its session is that session's row
+  if (live.length) rows.push({ header: TX("conv.sec.other"), sec: true }, ...live.map(x => {
+    const row = { k: `rv:s:${x.name}`, name: x.title || x.name, hint: x.waiting ? "" : statusKo(x.status), last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: x.chat ? () => relayOpenProject(t, rvSessChat(x)) : show("home") };
+    return x.chat ? rvlRow(relayProjT(t, rvSessChat(x)), row) : row;
+  }));
+  if (projects.length || s.manage) rows.push({ header: TX("common.projects"), sec: true, add: s.manage && t }, ...projects.map(p => {
+    const row = { k: `rv:p:${p.key}`, name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) };
+    return p.chat ? rvlRow(relayProjT(t, p), row) : row;
+  }).map((r, i) => ({ r, i, at: r.t ? rvlLast(r.t) : 0 })).sort((a, b) => b.at - a.at || a.i - b.i).map(x => x.r));
   if (!live.length && !s.projects.length) rows.push({ split: true }, { empty: TX("relay.no_sessions") });
   return rows;
 }
@@ -122,7 +133,7 @@ function rvpView(t, r, waiting) {
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
-    lanes: d.sessions.map(s => ({ name: s.name, title: s.title || s.name, status: s.status, live: s.live, waiting: !!s.waiting, ask: s.ask || "", line: s.line || "", tone: s.tone, finishedAt: s.at })),
+    lanes: d.sessions.map(s => ({ name: s.name, ...(s.chat ? { chat: s.chat } : {}), title: s.title || s.name, status: s.status, live: s.live, waiting: !!s.waiting, ask: s.ask || "", line: s.line || "", tone: s.tone, finishedAt: s.at })),
     results: d.reports.map(x => ({ kind: "report", at: x.at, lane: x.lane, tone: x.tone, title: x.title })),
     linked: { threads: d.threads } };
 }

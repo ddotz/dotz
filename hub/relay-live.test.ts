@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { linesOf, type Rec } from "./jandi-peer-lines.ts";
+import { type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
+import { encodeHistory, decodeHistory, withHistory } from "./relay-history.ts";
+import { type Act, actText, decodeLive, deltaOf, encodeLive, type Live, parseActLine, toAct, withDelta } from "./relay-live.ts";
+import { actFileStore, type LiveNow } from "./relay-live-send.ts";
+import { decodeListPart, wholeList, withList } from "./relay-list.ts";
+import { createRelayReads } from "./relay-reads.ts";
+import { chatTag, decodeSnapshot, MAX_SNAPSHOT_CHARS, type Snapshot } from "./relay-snapshot.ts";
+import { buildSnapshot, createSnapshotSender, projectRows, snapshotFileStore } from "./relay-snapshot-send.ts";
+
+const MIN = 60_000, HOUR = 60 * MIN;
+const AT = "2026-01-01T00:00:00.000Z";
+const TAG = chatTag("lane:job");
+const card = (id: string, extra: object = {}) => ({ id, c: "main", at: AT, title: `질문 ${id} · 어떻게 할까요?`, options: [{ n: 1, label: "네" }, { n: 2, label: "아니요" }], ...extra });
+const live = (extra: Partial<Live> = {}): Live => ({ v: 1, at: 1, runs: [], cards: [], plans: [], done: [], ...extra });
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "relay-live-")); });
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("what may be asked over the room", () => {
+	const answer = { action: "answer", card: "a1", c: "main", q: "질문", n: 1, label: "네" };
+	test("an answer to a card and a stop of a turn, with exactly their fields; anything else is no request", () => {
+		expect(toAct({ ...answer, note: " 이유 ", hash: "x", handoff: "main" })).toEqual({ ...answer, note: "이유" } as Act);
+		expect(toAct({ action: "stop", c: TAG, since: AT })).toEqual({ action: "stop", c: TAG, since: AT });
+		for (const bad of [{ ...answer, action: "send" }, { ...answer, card: "../x" }, { ...answer, n: 0 }, { ...answer, n: "1" }, { ...answer, label: "" }, { ...answer, note: "가".repeat(501) }, { ...answer, c: "lane:job" }, { action: "stop", c: "main" }, { action: "command", c: "main", text: "/restart" }, null, "x"]) expect(toAct(bad)).toBeUndefined();
+	});
+	test("a line whose request is not on the list still names its id, so it is answered as refused; one with no id is dropped", () => {
+		expect(parseActLine(`#dotz-act.v1 {"id":"0a0a0a0a","action":"command","c":"main","text":"/restart"}`)).toEqual({ id: "0a0a0a0a" });
+		expect(parseActLine(`#dotz-act.v1 {"action":"stop"}`)).toBeUndefined();
+	});
+});
+
+describe("the live line", () => {
+	test("stays under the room's limit: plans go first, then what stands under the questions, never a question", () => {
+		const cards = Array.from({ length: 12 }, (_, i) => card(`c${i}`, { evidence: ["근거".repeat(60)], options: [{ n: 1, label: "네", desc: "설명".repeat(60) }] }));
+		const plans = [{ c: "main", phases: [{ name: "일", tasks: Array.from({ length: 20 }, (_, i) => ({ content: `할 일 ${i} ${"가".repeat(60)}`, status: "pending" })) }] }];
+		const line = encodeLive("[pc]", live({ cards, plans }))!, got = decodeLive(line.slice("[pc]".length))!;
+		expect(line.length).toBeLessThanOrEqual(MAX_SNAPSHOT_CHARS);
+		expect(got.cards.map(c => c.id)).toEqual(cards.map(c => c.id));
+		expect(got.plans).toEqual([]);
+		expect(got.cut).toBe(true);
+	});
+	test("carries no address, home path or mail address, and a change too big for one line is not cut but refused", () => {
+		const line = encodeLive("[pc]", live({ cards: [card("a", { title: "/home/someone/secret 와 a@b.example 볼까요?" })] }))!;
+		expect(line).not.toMatch(/someone|a@b\.example/);
+		const projects = Array.from({ length: 60 }, (_, i) => ({ key: `ch:${i}`, name: `프로젝트 ${i} ${"나".repeat(40)}` }));
+		expect(encodeLive("[pc]", live({ base: 1, d: { projects } }))).toBeUndefined();
+	});
+	test("the reader's copy with the line's changes is what the sender looks like; a line about another copy changes nothing", () => {
+		const base: Snapshot = { v: 1, at: 5, projects: [{ key: "a", name: "가" }, { key: "b", name: "나" }], sessions: [], monitors: [], todos: { open: 0, items: [] }, notices: [] };
+		const now: Snapshot = { ...base, at: 9, projects: [{ key: "b", name: "나2" }, { key: "c", name: "다" }], todos: { open: 1, items: ["할 일"] } };
+		const line = live({ at: 9, base: 5, d: deltaOf(base, now)! });
+		expect(withDelta(base, line)).toEqual(now);
+		expect(withDelta({ ...base, at: 6 }, line)).toEqual({ ...base, at: 6 });
+	});
+});
+
+type Hour = { projects: number; every: number; turns?: number };
+/** One hour (`away`: the next one, nobody looking) of a computer whose screen is open on another one, by a fake clock: every line it and its reader put into the room. */
+async function hour({ projects, every, turns = 0 }: Hour) {
+	let now = 1_800_000_000_000, turn = 0;
+	const list = Array.from({ length: projects }, (_, i) => ({ key: `ch:${i}`, name: `프로젝트 ${i + 1}`, note: "무엇을 하는 프로젝트인지 적은 설명이에요", state: "idle" as "idle" | "run" }));
+	const lines: string[] = [];
+	const state: LiveNow = { runs: [{ c: "main", kind: "idle" }], cards: [], plans: [] };
+	const sender = createSnapshotSender({
+		config: () => ({ enabled: true, team_id: 1, room_id: 2, member_id: 3, bot_id: 4, keyword: "pc", reply_prefix: "[pc]", session_secret: "s", interval_ms: 3000, share_status: true, status_room_id: 9 }) as SelfChatConfig,
+		build: () => buildSnapshot({ projects: list.slice(0, 30), ...(projects > 30 ? { more: projects - 30 } : {}), sessions: [], monitors: [], todos: { open: 0, items: [] }, notices: [] }, now),
+		projects: async () => projectRows(list),
+		live: () => state,
+		post: async text => void lines.push(text),
+		now: () => now,
+		store: snapshotFileStore(join(dir, "snap.json")),
+	});
+	const seen = () => {
+		const text = (l: string) => l.slice("[pc]".length), snap = lines.map(l => decodeSnapshot(text(l))).findLast(Boolean)!, full = wholeList(lines.flatMap(l => decodeListPart(text(l)) ?? []));
+		return withDelta(withList(snap, full), lines.map(l => decodeLive(text(l))).findLast(Boolean));
+	};
+	await sender.tick();
+	let asked = 0;
+	const start = now, first = lines.length;
+	for (; now < start + HOUR; now += 10_000) {
+		const s = (now - start) / 1000;
+		if (s % 600 === 0) {
+			asked++;
+			await sender.watch({ list: s === 0 && projects > 30, live: true });
+		}
+		if (s && s % (every / 1000) === 0) {
+			const p = list[(s / (every / 1000)) % list.length]!;
+			p.state = p.state === "idle" ? "run" : "idle";
+		}
+		if (turns && s % (3600 / turns) === 0) state.runs = [turn++ % 2 ? { c: "main", kind: "idle" } : { c: "main", kind: "working", since: new Date(now).toISOString() }];
+		await sender.tick();
+	}
+	const posted = lines.length - first;
+	for (; now < start + HOUR + 5 * MIN; now += 10_000) await sender.tick();
+	const shown = seen(), before = lines.length;
+	for (now += 10 * MIN; now < start + 2 * HOUR; now += 10_000) {
+		if ((now - start) % every === 0) list[0]!.state = list[0]!.state === "idle" ? "run" : "idle";
+		await sender.tick();
+	}
+	return { count: posted + asked, shown, list, away: lines.length - before };
+}
+
+describe("lines in the room in one hour with a screen open", () => {
+	for (const [what, h, most] of [
+		["20 projects, one changes every 5 minutes", { projects: 20, every: 5 * MIN }, 24],
+		["60 projects, one changes every 5 minutes", { projects: 60, every: 5 * MIN }, 26],
+		["60 projects, one changes every minute", { projects: 60, every: MIN }, 56],
+		["60 projects, one changes every minute, a turn starts or ends every minute", { projects: 60, every: MIN, turns: 60 }, 56],
+	] as Array<[string, Hour, number]>)
+		test(`${what}: at most ${most}, and the reader ends up with what is true`, async () => {
+			const { count, shown, list, away } = await hour(h);
+			if (process.env.RELAY_LINES) console.log(`${what}: ${count}`);
+			expect(count).toBeLessThanOrEqual(most);
+			expect(shown.projects.map(p => p.key)).toEqual(list.map(p => p.key));
+			expect(shown.projects.slice(1).map(p => p.state)).toEqual(list.slice(1).map(p => p.state));
+			expect(away).toBeLessThanOrEqual(2);
+			expect(shown.more).toBeUndefined();
+		});
+});
+
+describe("the sender's side of a tap", () => {
+	const make = (did: Act[], lines: string[], fail?: string) => createSnapshotSender({
+		config: () => ({ enabled: true, team_id: 1, room_id: 2, member_id: 3, bot_id: 4, keyword: "pc", reply_prefix: "[pc]", session_secret: "s", interval_ms: 3000, share_status: true }) as SelfChatConfig,
+		build: () => buildSnapshot({ projects: [], sessions: [], monitors: [], todos: { open: 0, items: [] }, notices: [] }, 1_800_000_000_000),
+		live: () => ({ runs: [], cards: [], plans: [] }),
+		act: async a => {
+			if (fail) throw new Error(fail);
+			did.push(a);
+		},
+		acts: actFileStore(join(dir, "acts.json")),
+		post: async text => void lines.push(text),
+		now: () => 1_800_000_000_000,
+		store: snapshotFileStore(join(dir, "snap.json")),
+	});
+	const stop: Act = { action: "stop", c: "main", since: AT };
+	const doneIn = (lines: string[]) => lines.flatMap(l => decodeLive(l.slice("[pc]".length))?.done ?? []);
+
+	test("is done once, however often its line comes, also after a restart, and how it ended goes out at once", async () => {
+		const did: Act[] = [], lines: string[] = [], s = make(did, lines);
+		await s.act("0a0a0a0a", stop);
+		await s.act("0a0a0a0a", stop);
+		expect(did).toEqual([stop]);
+		expect(doneIn(lines)).toEqual([{ re: "0a0a0a0a" }]);
+		await make(did, lines).act("0a0a0a0a", stop);
+		expect(did).toHaveLength(1);
+	});
+	test("one that is refused, or is not on the list, says why and does nothing", async () => {
+		const did: Act[] = [], lines: string[] = [];
+		await make(did, lines, "이미 끝난 작업이에요").act("0b0b0b0b", stop);
+		expect(doneIn(lines)).toEqual([{ re: "0b0b0b0b", error: "이미 끝난 작업이에요" }]);
+		await make(did, lines).act("0c0c0c0c", undefined);
+		expect(doneIn(lines).find(d => d.re === "0c0c0c0c")?.error).toBeTruthy();
+		expect(did).toEqual([]);
+	});
+});
+
+describe("the reader's side", () => {
+	const peer: SelfChatPeer = { name: "컴퓨터A", keyword: "pc", reply_prefix: "[pc]" };
+	const rec = (id: number, body: string, me = true): Rec => ({ id, fromEntity: me ? 3 : 4, time: 1_800_000_000_000 + id, message: { content: { body } } });
+
+	test("a tapped answer reads as the owner's line in its own conversation; a stop, a refused answer and the live line are no lines", () => {
+		const a = (c: string): Act => ({ action: "answer", card: "k", c, q: "질문", n: 2, label: "아니요", note: "나중에요" });
+		const recs = [rec(1, `pc ${actText("0a0a0a0a", a("main"))}`), rec(2, `pc ${actText("0b0b0b0b", a(TAG))}`), rec(3, `pc ${actText("0c0c0c0c", { action: "stop", c: "main", since: AT })}`), rec(4, encodeLive("[pc]", live())!), rec(5, `pc ${actText("0d0d0d0d", a("main"))}`)];
+		const lines = linesOf(recs, 3, peer, undefined, undefined, new Set(["0d0d0d0d"]));
+		expect(lines.map(l => [l.id, l.me, l.text])).toEqual([[1, true, "2) 아니요 - 나중에요"]]);
+		expect(linesOf(recs, 3, peer, TAG).map(l => l.id)).toEqual([2]);
+	});
+	test("what was there first is read; later lines are unread until he reads or writes there, and all of it outlives the room's messages and a restart", () => {
+		const file = join(dir, "reads.json"), line = (id: number, me = false) => ({ id, at: id, me, text: `글 ${id}` }), open = () => createRelayReads(file, () => {});
+		const count = (r: ReturnType<typeof open>, lines: Map<string, ReturnType<typeof line>[]>) => Object.fromEntries(r.take("pc", "[pc]", lines).map(c => [c.c, [c.unread, c.last?.text]]));
+		expect(count(open(), new Map([["main", [line(1), line(2)]]]))).toEqual({ main: [0, "글 2"] });
+		expect(count(open(), new Map([["main", [line(1), line(2), line(3), line(4)]], [TAG, [line(5)]]]))).toEqual({ main: [2, "글 4"], [TAG]: [1, "글 5"] });
+		const r = open();
+		r.read("pc", "main", 3);
+		expect(count(open(), new Map())).toEqual({ main: [1, "글 4"], [TAG]: [1, "글 5"] });
+		expect(count(open(), new Map([["main", [line(4), line(6, true)]]]))).toEqual({ main: [0, "글 6"], [TAG]: [1, "글 5"] });
+	});
+	test("a conversation's history adds what the room does not hold and repeats nothing the room has", () => {
+		const said = [{ at: 1000, me: true, text: "정리해 주세요" }, { at: 2000, me: false, text: "✅ 다 했어요" }];
+		const h = decodeHistory(encodeHistory("", TAG, { v: 1, at: 1, said }).trim().slice(`#${TAG}`.length))!;
+		expect(withHistory([{ id: 7, at: 2500, me: false, text: "다 했어요" }], h).map(l => l.text)).toEqual(["정리해 주세요", "다 했어요"]);
+	});
+});

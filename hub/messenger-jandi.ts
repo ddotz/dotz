@@ -9,11 +9,15 @@ import { splitFenced } from "./discord-format.ts";
 import { UPLOAD_MAX_BYTES } from "./files.ts";
 import { dropForLine, forLines } from "./forline.ts";
 import { msg } from "./i18n.ts";
+import { ASK_HINT } from "./jandi-peer-lines.ts";
 import { createPeerChats, messageBody, peerReplyPush } from "./jandi-peers.ts";
 import { checkStatusRoomOf, createSelfChat, MAX_FILES, normalizeSelfChat, type SelfChat, type SelfChatConfig, selfChatReady } from "./jandi-selfchat.ts";
 import { createSessionMark } from "./jandi-session.ts";
 import { dropIdNote } from "./notice.ts";
-import { isProjectText, parseProjectAsk, type ProjectAsk } from "./relay-project.ts";
+import { isHistoryText } from "./relay-history.ts";
+import { type Act, isActText, parseActLine } from "./relay-live.ts";
+import { actFileStore } from "./relay-live-send.ts";
+import { isProjectText, isRelayAsk, parseProjectAsk, type ProjectAsk } from "./relay-project.ts";
 import { isListText, parseWatch, type Watch } from "./relay-list.ts";
 import { isSettingsText, parseSettingsLine, type SettingsAsk } from "./relay-settings.ts";
 import { chatTag, splitChatTag, withChatTag } from "./relay-snapshot.ts";
@@ -40,7 +44,6 @@ const KINDS: readonly string[] = ["main", "project", "alert", "worklog"];
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_PART = 4000;
 const RECEIPT = { body: "받았어요", connectColor: "#FAC11B" };
-const ASK_HINT = "번호로 답해 주세요";
 const FILES_IN_WEB = "첨부 파일은 웹에서 볼 수 있어요";
 // Text the gateway wrote for a model or a session, never for the owner.
 const GATEWAY_LINE = /^\s*\[(?:dotz(?: [^\]\n]*)?|gateway [^\]\n]*|orchestrator-guard|keepalive|handover|system)\]/i;
@@ -342,9 +345,16 @@ const replyTagOf = (target: string): Promise<string | undefined> =>
 type StatusShare = ReturnType<typeof createSnapshotSender>;
 /** Where a self-chat command goes: `#<tag> <text>` (hub/relay-snapshot.ts) to the conversation of this computer's project with that tag, anything else to the main one.
  *  A request about one project (`#<tag> #dotz-project.v1 …`, hub/relay-project.ts) or for a new one (the same with no tag) goes to `project` and never into a
- *  conversation; a malformed one is dropped. So does one about this computer's settings (`#dotz-settings.v1 …`, hub/relay-settings.ts), to `settings`, and a reader's word that it is looking (hub/relay-list.ts), to `watch`. */
+ *  conversation; a malformed one is dropped. So does one about this computer's settings (`#dotz-settings.v1 …`, hub/relay-settings.ts), to `settings`, a reader's word that it is looking (hub/relay-list.ts), to `watch`,
+ *  its tap on a card or the stop button (hub/relay-live.ts), to `act`, and its wish to read one conversation (hub/relay-history.ts), to `history`. */
 // The projects are read only for a tagged line: the gateway's state modules are not this adapter's imports (see runSelfChat).
-export function selfChatTo(text: string, enter: (to: { target: string; text: string }) => void, log: (m: string) => void, project: (tag: string, ask: ProjectAsk) => void, settings: (id: string, ask: SettingsAsk | undefined) => void, watch: (w: Watch) => void): void {
+export function selfChatTo(text: string, enter: (to: { target: string; text: string }) => void, log: (m: string) => void, project: (tag: string, ask: ProjectAsk) => void, settings: (id: string, ask: SettingsAsk | undefined) => void, watch: (w: Watch) => void, act: (id: string, a: Act | undefined) => void, history: (tag: string) => void): void {
+	if (isActText(text)) {
+		const line = parseActLine(text);
+		if (line) act(line.id, line.act);
+		else log("jandi self-chat: a tap that is not one was dropped");
+		return;
+	}
 	if (isListText(text)) {
 		const w = parseWatch(text);
 		if (w) watch(w);
@@ -364,6 +374,7 @@ export function selfChatTo(text: string, enter: (to: { target: string; text: str
 		else log("jandi self-chat: a project request that is not one was dropped");
 		return;
 	}
+	if (isHistoryText(text)) return tag ? history(tag) : log("jandi self-chat: a conversation was asked for without its tag");
 	if (!tag) return enter({ target: "main", text });
 	void import("./relay-snapshot-source.ts")
 		.then(m => {
@@ -387,6 +398,10 @@ function runSelfChat(dataDir: string, sc: SelfChatConfig, chat: SelfChat, log: (
 		projects: async () => (await import("./relay-snapshot-source.ts")).allProjects(),
 		settings: async () => (await import("./relay-settings-source.ts")).settingsHere(),
 		change: async ask => (await import("./relay-settings-source.ts")).changeSetting(ask),
+		live: async () => (await import("./relay-live-source.ts")).liveNow(),
+		act: async a => (await import("./relay-live-source.ts")).actHere(a),
+		acts: actFileStore(join(dataDir, "messengers", "jandi-acts.json")),
+		history: async tag => (await import("./relay-live-source.ts")).historyOf(tag, Date.now()),
 		post: async (text, room) => {
 			// A status room is checked to be the owner's alone before the first post; the self chat (no status room set) is the room the chat already checked.
 			if (room !== sc.room_id && checked !== room) await checkStatusRoomOf(chat.get, sc, room);
@@ -445,7 +460,9 @@ export function createJandiAdapter(dataDir: string = DATA_DIR, spec?: (body: str
 					dataDir,
 					receive: (text, files) => {
 						mark("self_chat", { last_in: Date.now() });
-						selfChatTo(text, to => ctx?.receive({ adapter: "jandi", ...to, author: `jandi:${sc.member_id}`, ...(files.length ? { files } : {}) }), c.log, (tag, ask) => void sharer?.answer(tag, ask), (id, ask) => void sharer?.answerSettings(id, ask), w => void sharer?.watch(w));
+						// A request is a line of its own: a file's caption is written by whoever named the file.
+						if (files.length && isRelayAsk(text)) return c.log("jandi self-chat: a request in a file's caption was dropped");
+						selfChatTo(text, to => { sharer?.heard(); ctx?.receive({ adapter: "jandi", ...to, author: `jandi:${sc.member_id}`, ...(files.length ? { files } : {}) }); }, c.log, (tag, ask) => void sharer?.answer(tag, ask), (id, ask) => void sharer?.answerSettings(id, ask), w => void sharer?.watch(w), (id, act) => void sharer?.act(id, act), tag => void sharer?.history(tag));
 					},
 					peers: () => loadJandiConfig(dataDir).self_chat?.peers,
 					peerReply: (peer, text, id, at) => {

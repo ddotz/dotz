@@ -4,7 +4,8 @@
 // ts(target).msgs as ordinary events (the owner's lines as "message", the computer's replies as "out" with relay: true, which msgNode draws as plain text),
 // polled while the page is visible; the composer sends through POST .../send, its files uploaded to this gateway first (POST /api/upload) and sent with the
 // text, which the messenger carries as files of their own. Nothing of it goes to this gateway's own chat API.
-// What a messenger cannot carry (a running turn, tool cards, choices, the other computer's settings) is hidden by body.rl (css/11-peers.css).
+// Its decision card, run line, stop and plan come from what that computer says of itself (44-relay-live.js). What a messenger cannot carry (tool cards, the model
+// chips, the context ring) is hidden by body.rl (css/11-peers.css).
 // Function declarations, not arrows: prPaint (33-peers.js) and setBrand (04-state.js) call these while the bundle is still running, before a const of this file exists.
 const RELAY_POLL_MS = 4000, RELAY_PEND_MS = 90_000;
 function relayTargetOf(p) { return `relay:${p.via}:${p.key}`; }
@@ -16,6 +17,11 @@ function relayProjT(t, p, tag = p.chat) {
   return pt;
 }
 const relayApi = t => { const [, adapter, ...key] = t.split(":"); return `/api/relay/${enc(adapter)}/${enc(key.join(":"))}`; };
+// The run of a relayed conversation as the status every list and the composer read, and its plan; nothing before that computer's chunk is in.
+function relayRun(t) { return typeof rvlRun === "function" ? rvlRun(t) : null; }
+function relayUnread() { return typeof rvlUnread === "function" ? rvlUnread(relayCur()) : 0; }
+function relayStatus(t) { const r = relayRun(t); return !r ? "" : r.kind === "working" ? "working" : r.kind === "limited" ? "rate-limited" : "idle"; }
+function relayPlan(t) { return typeof rvlPlan === "function" ? rvlPlan(t) : []; }
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
 function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
@@ -75,12 +81,10 @@ function relayPick(t, name) { RELAY.name[t] = name; if (!isRelayT(target)) RELAY
 function relayPaint() {
   const on = relayOn();
   if (on) { RELAY.cur = relayPc(target); rvEnsure(); } else if (RELAY.cur && relayPc(target) !== RELAY.cur) RELAY.cur = "";   // another conversation took the target: the computer is no longer the chosen one
-  const note = $("#relaynote"), line = on ? RELAY.note[target] || "" : "";
   document.body.classList.toggle("rl", on);
-  if (note) { note.hidden = !line; note.textContent = line ? TX("misc.rl.note", { line }) : ""; }
   const name = relayBrand();
   if ($("#brand-name").textContent !== name) $("#brand-name").textContent = name;
-  if (on) { ta.placeholder = TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
+  if (on) { ta.placeholder = DC.cur ? TX("chat.ph.pick_number") : TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
   if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { RELAY.on = on; RELAY.drawn = RELAY.cur; relayKeep(); prPaint(); }
 }
 function relayEnter(p) {
@@ -103,7 +107,7 @@ function relayEvents(t, lines) {
   return lines.map(l => {
     last = l.at > 0 ? l.at : last;
     const ts = new Date(last).toISOString();
-    return l.me ? { ts, kind: "message", source: "web", text: l.text } : { ts, kind: "out", source: "relay", target: t, relay: true, text: l.text };
+    return l.me ? { ts, kind: "message", source: "web", text: l.text, ...(l.pick ? { picks: [l.pick] } : {}) } : { ts, kind: "out", source: "relay", target: t, relay: true, text: l.text };
   });
 }
 const relaySig = s => JSON.stringify([s.rids, s.rerr, s.serr, (s.rpend || []).length]);
@@ -122,6 +126,7 @@ async function relayLoad(t, quiet) {
     s.hLoaded = s.aLoaded = true;
   });
   if (t === target && (!quiet || relaySig(s) !== before)) renderAll();
+  if (t === target) rvEnsure(() => { rvlHistory(t); rvlRead(t); });
 }
 // After the lines (renderAll0): what was sent and is not in the room yet, and the last error of a read or a send.
 function relayTail(s) {
@@ -149,7 +154,11 @@ async function relaySend(text, att = []) {
   await relayLoad(t, true);
 }
 // A poll while the room's read is still out skips: that read is fresh enough, and asking again would queue polls back to back on a slow gateway.
-const relayTick = () => { if (relayOn() && !document.hidden && !latestOut(targetKey(target))) relayLoad(target, true); };
+const relayTick = () => {
+  if (!relayOn() || document.hidden) return;
+  if (typeof rvSoon === "function") rvSoon(relayPc(target));
+  if (!latestOut(targetKey(target))) relayLoad(target, true);
+};
 setInterval(relayTick, RELAY_POLL_MS);
 document.addEventListener("visibilitychange", relayTick);
 

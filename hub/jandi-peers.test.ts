@@ -7,7 +7,8 @@ import { type Upload, UPLOADS } from "./files.ts";
 import { msg } from "./i18n.ts";
 import { setViewing } from "./notices-bell.ts";
 import { shouldNotify } from "./push.ts";
-import { createPeerChats, isOnline, linesOf, messageBody, ONLINE_MS, peerReplyPush, STATUS_FILE } from "./jandi-peers.ts";
+import { isOnline, linesOf, ONLINE_MS } from "./jandi-peer-lines.ts";
+import { createPeerChats, messageBody, peerReplyPush, STATUS_FILE } from "./jandi-peers.ts";
 import { isRelayData, normalizeDetail, PROJECT_MARK, projectAskText } from "./relay-project.ts";
 import { chatTag, projectTag, replyTag, SNAPSHOT_MARK, type Snapshot, withChatTag } from "./relay-snapshot.ts";
 import { createSelfChat, normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
@@ -504,25 +505,25 @@ describe("status snapshots", () => {
 			line(9, "[other]", snap(300, "alien"), NOW - HOUR),
 		);
 		const { chat } = chats();
-		expect(await chat.status("work")).toEqual({ snapshot: snap(200, "new"), received_at: NOW - 2 * HOUR });
+		expect(await chat.status("work")).toEqual({ snapshot: snap(200, "new"), received_at: NOW - 2 * HOUR, convs: expect.any(Array) });
 		expect((await chat.rows())[0]!.status_at).toBe(NOW - 2 * HOUR);
 	});
 
 	test("with a status room the snapshot is read there, not from the self chat; a status room someone else is in is not read", async () => {
 		const withRoom = { ...cfg, status_room_id: STATUS_ROOM };
 		statusMessages = [{ ...line(50, "[work]", snap(7, "quiet")), fromEntity: ME }];
-		expect(await chats(withRoom).chat.status("work")).toEqual({ snapshot: snap(7, "quiet"), received_at: NOW - HOUR });
+		expect(await chats(withRoom).chat.status("work")).toEqual({ snapshot: snap(7, "quiet"), received_at: NOW - HOUR, convs: expect.any(Array) });
 		expect((await chats(withRoom).chat.lines("work")).map(l => l.id)).toEqual([2, 3]);
 		rmSync(join(dir, "messengers"), { recursive: true, force: true });
 		statusMembers = [ME, OTHER];
 		const { chat, logs } = chats(withRoom);
-		expect(await chat.status("work")).toEqual({ snapshot: null });
+		expect(await chat.status("work")).toEqual({ snapshot: null, convs: expect.any(Array) });
 		expect(logs.join("\n")).toContain(`${STATUS_ROOM}`);
 	});
 
 	test("no snapshot yet: null, and the row has no status_at", async () => {
 		const { chat } = chats();
-		expect(await chat.status("work")).toEqual({ snapshot: null });
+		expect(await chat.status("work")).toEqual({ snapshot: null, convs: expect.any(Array) });
 		expect(await chat.rows()).toEqual([ROW]);
 	});
 
@@ -530,7 +531,7 @@ describe("status snapshots", () => {
 		messages.push(line(6, "[work]", snap(1, "first"), NOW - 2 * HOUR));
 		expect((await chats().chat.status("work")).snapshot).toEqual(snap(1, "first"));
 		messages = messages.filter(m => !m.body.includes(SNAPSHOT_MARK));   // scrolled out of the last 100
-		expect(await chats().chat.status("work")).toEqual({ snapshot: snap(1, "first"), received_at: NOW - 2 * HOUR });
+		expect(await chats().chat.status("work")).toEqual({ snapshot: snap(1, "first"), received_at: NOW - 2 * HOUR, convs: expect.any(Array) });
 		expect((await chats().chat.rows())[0]!.status_at).toBe(NOW - 2 * HOUR);
 		messages.push(line(10, "[work]", snap(2, "second"), NOW - HOUR));
 		expect((await chats().chat.status("work")).snapshot).toEqual(snap(2, "second"));
@@ -550,7 +551,7 @@ describe("status snapshots", () => {
 		messages = [];
 		await expect(chats({ ...cfg, peers: [{ name: "x", keyword: "x", reply_prefix: "[x]" }] }).chat.status("work")).rejects.toBeInstanceOf(RelayError);
 		const renamed = { ...cfg, peers: [{ name: "work", keyword: "work", reply_prefix: "[pc2]" }] };
-		expect(await chats(renamed).chat.status("work")).toEqual({ snapshot: null });
+		expect(await chats(renamed).chat.status("work")).toEqual({ snapshot: null, convs: expect.any(Array) });
 	});
 
 	test("GET /status answers the snapshot JSON; other methods 405, an unknown peer or an adapter without status 404", async () => {
@@ -558,7 +559,7 @@ describe("status snapshots", () => {
 		const { chat } = chats();
 		const ok = await call(chat, STATUS);
 		expect(ok!.status).toBe(200);
-		expect(await ok!.json()).toEqual({ snapshot: snap(5, "a"), received_at: NOW - HOUR });
+		expect(await ok!.json()).toEqual({ snapshot: snap(5, "a"), received_at: NOW - HOUR, convs: expect.any(Array) });
 		expect((await call(chat, STATUS, { method: "PUT" }))!.status).toBe(405);
 		expect((await call(chat, "/api/relay/jandi/nobody/status"))!.status).toBe(404);
 		expect((await call(chat, "/api/relay/nope/work/status"))!.status).toBe(404);
