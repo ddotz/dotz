@@ -66,7 +66,7 @@ test("메인에 넘기기 sends the question and the chosen answer to main and t
 	await run(`document.querySelector('.fs-ft [data-k="main"]').click()`);
 	const [sent] = await delivered.until(s => s.length > 0);
 	expect(sent).toMatchObject({ to: "main" });
-	for (const part of [LANE, QUESTION, "1) 회사 메일로 받기"]) expect(sent!.text).toContain(part);
+	for (const part of ["이 세션은 이미 끝나서 메인에 대신 전해요.", QUESTION, "1) 회사 메일로 받기"]) expect(sent!.text).toContain(part);
 	await waitFor(`document.querySelector(".fs-ft .ds-res")`);
 	expect(await text(".fs-ft .ds-ra")).toContain("1) 회사 메일로 받기");
 	expect(listNotices(300).items.find(n => n.kind === "decision")!.decision!.state).toBe("answered");

@@ -116,16 +116,20 @@ test("inline stashes links before emphasis, stops bare URLs before entities and 
 	expect((spLead.match(/class="sp-mn"/g) || []).length).toBe(2);
 });
 
-test("sourceListHtml guards empty site avatar and invitePillHtml keeps copyable raw URL while mlist-row restores href on blur/pointercancel", async () => {
-	const res = await ev<{ srcHtml: string; pillUrl: string; bodySelect: string; ctaSelect: string; afterCancel: string | null; afterBlur: string | null }>(view, `(() => {
+test("sourceListHtml guards empty site avatar and invitePillHtml hides raw URL text while keeping href/data-dotz-invite and non-selectable CTA, and mlist-row restores href on blur/pointercancel", async () => {
+	const res = await ev<{ srcHtml: string; pillHref: string; pillCode: string; pillText: string; ctaSelect: string; afterCancel: string | null; afterBlur: string | null }>(view, `(() => {
 		const srcHtml = sourceListHtml({ head: "출처", items: [{ href: "https://www./foo" }] });
 		const pillWrap = document.createElement("div");
 		pillWrap.innerHTML = invitePillHtml("dotz-invite:v1:abc", "https://dotz-1fv.pages.dev/i/Ab3xK9mQ");
-		const pillUrl = pillWrap.querySelector(".inv-pill .mlist-url")?.textContent ?? "";
-		const bodyEl = pillWrap.querySelector(".inv-pill-body");
+		document.body.append(pillWrap);
+		const pillEl = pillWrap.querySelector("a.inv-pill");
+		const pillHref = pillEl?.getAttribute("href") ?? "";
+		const pillCode = pillEl?.getAttribute("data-dotz-invite") ?? "";
+		const pillText = pillEl?.textContent ?? "";
 		const ctaEl = pillWrap.querySelector(".inv-pill-cta");
-		const bodySelect = bodyEl?.style.userSelect || bodyEl?.style.webkitUserSelect || "";
-		const ctaSelect = ctaEl?.style.userSelect || ctaEl?.style.webkitUserSelect || "";
+		const ctaCs = ctaEl ? getComputedStyle(ctaEl) : null;
+		const ctaSelect = ctaCs?.userSelect || ctaCs?.webkitUserSelect || "";
+		pillWrap.remove();
 
 		const listWrap = document.createElement("div");
 		listWrap.innerHTML = sourceListHtml({ head: "출처", items: [{ href: "https://example.com/a" }] });
@@ -138,11 +142,12 @@ test("sourceListHtml guards empty site avatar and invitePillHtml keeps copyable 
 		window.dispatchEvent(new Event("blur"));
 		const afterBlur = row.getAttribute("href");
 		listWrap.remove();
-		return { srcHtml, pillUrl, bodySelect, ctaSelect, afterCancel, afterBlur };
+		return { srcHtml, pillHref, pillCode, pillText, ctaSelect, afterCancel, afterBlur };
 	})()`);
 	expect(res.srcHtml).toContain(">W</span>");
-	expect(res.pillUrl).toBe("https://dotz-1fv.pages.dev/i/Ab3xK9mQ");
-	expect(res.bodySelect).toBe("none");
+	expect(res.pillHref).toBe("https://dotz-1fv.pages.dev/i/Ab3xK9mQ");
+	expect(res.pillCode).toBe("dotz-invite:v1:abc");
+	expect(res.pillText).not.toContain("dotz-1fv.pages.dev");
 	expect(res.ctaSelect).toBe("none");
 	expect(res.afterCancel).toBe("https://example.com/a");
 	expect(res.afterBlur).toBe("https://example.com/a");

@@ -380,7 +380,9 @@ describe("원문 보기 for a comment reply draft", () => {
 		const ref = code.card!;
 		for (const [w, h] of [[390, 844], [1280, 800]] as const) {
 			const v = await open(w, h);
-			await waitFor(v, `typeof cmQueueCard === "function"`);
+			await waitFor(v, `typeof cmQueueCard === "function" && typeof go === "function" && S`);
+			await v.evaluate(`go("settings")`);
+			await waitFor(v, `current === "settings"`);
 			await theme(v, "light");
 			await mountCard(v, ref);
 			delete hits[ref];

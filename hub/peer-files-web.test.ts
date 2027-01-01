@@ -174,7 +174,7 @@ test("an upload to the Mac mini that fails sends nothing and says so in Korean; 
 		await attachAndSend(v, "보내지면 안 돼요");
 		await waitFor(v, `document.querySelector(".snack.bad")`);
 		const s = await q<{ toast: string; text: string; att: string[] }>(v, `return { toast: document.querySelector(".snack.bad").textContent, text: ta.value, att: ATT.map(a => a.name) }`);
-		expect(s.toast).toContain(`맥미니에 ${NAME}을(를) 올리지 못해서 보내지 않았어요`);
+		expect(s.toast).toContain(`맥미니에 ${NAME}을 올리지 못해서 보내지 않았어요`);
 		expect(s.text).toBe("보내지면 안 돼요");
 		expect(s.att).toEqual([NAME]);
 		expect(sends().map(a => a.action)).toEqual(["upload"]);

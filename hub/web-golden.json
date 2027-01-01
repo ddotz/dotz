@@ -4765,7 +4765,7 @@
 	},
 	"screen-network@1280": {
 		"requests": [
-			"GET /api/network/me | GET /api/network/contacts | GET /api/network/threads"
+			"GET /api/network/me | GET /api/network/contacts | GET /api/network/threads | GET /api/network/invites"
 		],
 		"hash": "#network",
 		"historyDelta": 2,
@@ -4829,7 +4829,7 @@
 	},
 	"screen-network@390": {
 		"requests": [
-			"GET /api/network/me | GET /api/network/contacts | GET /api/network/threads"
+			"GET /api/network/me | GET /api/network/contacts | GET /api/network/threads | GET /api/network/invites"
 		],
 		"hash": "#network",
 		"historyDelta": 2,
@@ -6790,11 +6790,10 @@
 			"GET /api/spaces/demo"
 		],
 		"hash": "#space/demo",
-		"historyDelta": 3,
+		"historyDelta": 2,
 		"c": [
 			"home",
 			"spaces",
-			"space",
 			"space/demo"
 		],
 		"w": [
@@ -6814,16 +6813,14 @@
 			" div.card.empty"
 		],
 		"back": {
-			"hash": "#space",
+			"hash": "#spaces",
 			"c": [
 				"home",
-				"spaces",
-				"space"
+				"spaces"
 			],
 			"w": [
 				"home",
-				"spaces",
-				"space"
+				"spaces"
 			]
 		}
 	},
@@ -6832,11 +6829,10 @@
 			"GET /api/spaces/demo"
 		],
 		"hash": "#space/demo",
-		"historyDelta": 3,
+		"historyDelta": 2,
 		"c": [
 			"home",
 			"spaces",
-			"space",
 			"space/demo"
 		],
 		"w": [
@@ -6856,16 +6852,14 @@
 			" div.card.empty"
 		],
 		"back": {
-			"hash": "#space",
+			"hash": "#spaces",
 			"c": [
 				"home",
-				"spaces",
-				"space"
+				"spaces"
 			],
 			"w": [
 				"home",
-				"spaces",
-				"space"
+				"spaces"
 			]
 		}
 	},
@@ -6897,7 +6891,7 @@
 			"  form.sp-create",
 			"   div.sp-create-box",
 			"    input.sp-create-in",
-			"   button.btn.fill.sp-create-btn",
+			"   button.btn.sp-create-btn",
 			"  div.sp-bar",
 			"   div.chips.sp-filters",
 			"    button.chip.on",
@@ -6955,7 +6949,7 @@
 			"  form.sp-create",
 			"   div.sp-create-box",
 			"    input.sp-create-in",
-			"   button.btn.fill.sp-create-btn",
+			"   button.btn.sp-create-btn",
 			"  div.sp-bar",
 			"   div.chips.sp-filters",
 			"    button.chip.on",
@@ -15508,9 +15502,6 @@
 			"      span.mr-fn",
 			"     button.cchip.mr-f",
 			"    button.mx-note",
-			"     span.wph",
-			"      span.wph",
-			"     span.wph",
 			"    div#mbox-bar.mbox-bar",
 			"     label.mbox-pick",
 			"      input.mbox-all",
@@ -15897,9 +15888,6 @@
 			"      span.mr-fn",
 			"     button.cchip.mr-f",
 			"    button.mx-note",
-			"     span.wph",
-			"      span.wph",
-			"     span.wph",
 			"    div#mbox-bar.mbox-bar",
 			"     label.mbox-pick",
 			"      input.mbox-all",

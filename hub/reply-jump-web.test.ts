@@ -18,6 +18,7 @@ let reads: string[] = [];
 let hold: Promise<void> | undefined;
 
 const hub = fakeHub({
+	stream: "fake",
 	slowTimers: true,   // the page's own polls and prefetches (a worklog read) run only when a test says so, never between two reads of the test
 	state: () => ({ ...idleState(), channels: { work: [{ id: "7", name: "공사", project: "공사" }] } }),
 	api: async (_req, url) => {
@@ -46,10 +47,12 @@ afterAll(() => hub.stop());
 
 const open = async (width: number, t = "main") => {
 	const view = await hub.view({ width, height: 844 }, `/#chat/${encodeURIComponent(t)}`);
-	const { waitFor, run } = on(view);
-	await waitFor(`typeof go === "function"`);
+	const { waitFor, run, ev } = on(view);
+	await waitFor(`typeof S !== "undefined" && S && typeof go === "function"`);
+	await ev(`Promise.resolve(window.__snap).catch(() => 0).then(() => 0)`);
+	await waitFor(`!latestOut(targetKey(target))`);
 	await run(`go("chat", ${JSON.stringify(t)})`);
-	await waitFor(`target === ${JSON.stringify(t)} && ts(target).hLoaded && CV.placed && tl.querySelectorAll(".rpq").length === 3`);
+	await waitFor(`target === ${JSON.stringify(t)} && ts(target).hLoaded && !latestOut(targetKey(target)) && CV.placed && tl.querySelectorAll(".rpq").length === 3`);
 	reads = [];
 	return view;
 };
