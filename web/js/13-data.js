@@ -78,11 +78,11 @@ async function targetRead(t, s) {
   const settle = (kind, got) => { if (snapSettle(s, kind, got)) s.settles = (s.settles || 0) + 1; };
   await Promise.all([
     api(`/api/history?target=${enc(t)}&limit=150`).then(r => {
-      const got = r.events || [];
-      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = got.length >= 150;
+      const got = r.events || [], full = got.length >= 150;
+      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = full;
       // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
       const top = s.msgs.at(-1)?.ts;
-      if (s.hmore && top && got[0].ts > top) s.gaps.add(top);
+      if (full && top && got[0].ts > top) s.gaps.add(top);
       for (const e of r.events || []) { const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
     isRowT(t) || isMailT(t) ? null : api(`/api/activity?source=${enc(sourceOf(t))}&limit=300`).then(r => { settle("acts", r.items || []); s.ahist = !!r.history; s.amore = !!r.more; for (const a of r.items || []) { const k = actKey(a); if (!s.ak.has(k) && !(a.type === "text" && isLaterText(a.text))) { s.ak.add(k); s.acts.push(a); } } s.acts.sort(byTs); }, () => {}),
   ]);

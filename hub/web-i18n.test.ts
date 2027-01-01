@@ -33,6 +33,9 @@ test("Korean particles follow the last syllable", () => {
 	expect(TX("t.p", { w: "9" })).toBe("9\uB97C 9\uB85C");
 	expect(TX("t.p", { w: "\uC2AC\uB77C\uC774\uB4DC 14" })).toBe("\uC2AC\uB77C\uC774\uB4DC 14\uB97C \uC2AC\uB77C\uC774\uB4DC 14\uB85C");
 	expect(TX("t.p", { w: "\uC2AC\uB77C\uC774\uB4DC 13" })).toBe("\uC2AC\uB77C\uC774\uB4DC 13\uC744 \uC2AC\uB77C\uC774\uB4DC 13\uC73C\uB85C");
+	expect(TX("t.p", { w: "Tern" })).toBe("Tern\uC744 Tern\uC73C\uB85C");
+	expect(TX("t.p", { w: "npm" })).toBe("npm\uC744 npm\uC73C\uB85C");
+	expect(TX("t.p", { w: "a.html" })).toBe("a.html\uC744 a.html\uB85C");
 });
 
 test("catalog particles, delete body names, and singular logout plural work", () => {

@@ -170,7 +170,7 @@ function go(name, tgt) {
   SCREEN_HOOKS[name]?.route?.(tgt);
   if (convSync()) renderAll();
   const tv = SCREENS[name].tab === "chat";
-  const keyedHash = SCREENS[name].keyed && tgt ? `${name}/${enc(tgt)}` : name;
+  const keyedHash = SCREENS[name].keyed && SCREENS[name].chunk && !APP_CHUNKS_READY.has(SCREENS[name].chunk) && tgt ? `${name}/${enc(tgt)}` : name;
   const hash = tv ? (chatList ? "chat/list" : mc ? `monitoring/c:${enc(target)}` : SCREEN_HOOKS[name]?.hash?.(tgt) || `${name}/${target}`) : SCREEN_HOOKS[name]?.hash?.(tgt) || keyedHash;
   navSync(name, hash);
   const beside = SCREEN_HOOKS[name]?.beside?.() || "";   // a view shown beside this one (19-project-main.js projectBeside)

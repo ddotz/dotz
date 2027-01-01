@@ -40,17 +40,38 @@ const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
 	js: new Set(Object.values(APP_CHUNKS).flatMap(c => c.js)),
 	css: new Set(Object.values(APP_CHUNKS).flatMap(c => c.css)),
 };
-const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = { network: "network.", spaces: "spaces.", harness: "system.", orders: "order." };
+const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = {
+	network: "network.",
+	spaces: "spaces.",
+	harness: "system.",
+	orders: "order.",
+	visual: "visual.",
+	relay: "relay.",
+	kakao: "apps.kk.",
+	"mailboxes-set": "mail.",
+	"mail-sent": "mail.sent.",
+	devices: "connect.dev.",
+	discord: "connect.dc.",
+	webaccess: "connect.wa.",
+	skills: "settings.skills.",
+	plugins: "settings.plugins.",
+	"project-structure": "project.structure.",
+	"new-project": "conv.np.",
+	"flow-director": "chat.fd.",
+	models: "settings.fb.",
+};
 let lazyI18nHit: { key: string; byChunk: Record<string, Set<string>>; allLazy: Set<string> } | undefined;
 function lazyI18nMap(catalog: Catalog): { byChunk: Record<string, Set<string>>; allLazy: Set<string> } {
 	const avail = moduleFiles("js");
 	const key = `${filesKey("js")}#${Object.keys(catalog).length}`;
 	if (lazyI18nHit && lazyI18nHit.key === key) return lazyI18nHit;
 	const availSet = new Set(avail);
-	const htmlPath = join(WEB_DIR, "index.html");
-	let html = committedText("index.html") ?? "";
-	if (!html) { try { html = readFileSync(htmlPath, "utf8"); } catch (err) { void err; } }
-	const coreText = `${joined("js", coreFiles("js"))}\n${html}`;
+	const readWebText = (rel: string) => {
+		const hit = committedText(rel);
+		if (hit !== undefined) return hit;
+		try { return readFileSync(join(WEB_DIR, rel), "utf8"); } catch (err) { void err; return ""; }
+	};
+	const coreText = `${joined("js", coreFiles("js"))}\n${readWebText("index.html")}\n${readWebText("custom.js")}`;
 	const chunkTexts = Object.fromEntries(Object.keys(APP_CHUNKS).map(name => [name, joined("js", APP_CHUNKS[name]!.js.filter(f => availSet.has(f)))]));
 	const byChunk: Record<string, Set<string>> = {};
 	const allLazy = new Set<string>();

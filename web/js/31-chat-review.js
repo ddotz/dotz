@@ -514,6 +514,7 @@ function crvMount() {
 function crvSync(force) {
   crvMount();
   const vc = $("#v-chat");
+  if (!vc || vc.hidden) return;
   const items = crvItems();
   const undos = crvUndoItems();
   const has = items.length > 0 || undos.length > 0;

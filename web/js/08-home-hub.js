@@ -782,6 +782,7 @@ function hubBuildChildren() {
 }
 const hubSync = () => hubRepaint(false);
 function hubRepaint(force = true) {
+  if (typeof current !== "undefined" && current !== "home") return;
   const host = $("#home-hub");
   if (!host) return;
   const active = typingIn();
