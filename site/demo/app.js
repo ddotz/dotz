@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "69411bd4c01e";
+const WEB_BUILD = "79ce0db9a011";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -10,8 +10,8 @@ const TX_PLURAL = new Intl.PluralRules(TX_LOCALE);
 // word + the first form of `pair` ("이/가", "을/를", "은/는", "과/와", "으로/로") when the word ends in a final consonant, else the second;
 // a last letter that is not Hangul takes the second form, and 로 follows ㄹ.
 function txJosa(word, pair) {
-  const [a, b] = String(pair).split("/"), w = String(word), code = w.slice(-1).charCodeAt(0);
-  const final = code >= 0xac00 && code <= 0xd7a3 ? (code - 0xac00) % 28 : code >= 48 && code <= 57 ? [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][code - 48] : 0;
+  const [a, b] = String(pair).split("/"), w = String(word), ch = w.slice(-1), code = ch.charCodeAt(0);
+  const final = code >= 0xac00 && code <= 0xd7a3 ? (code - 0xac00) % 28 : code >= 48 && code <= 57 ? [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][code - 48] : ch === "l" || ch === "L" ? 8 : ch === "m" || ch === "M" || ch === "n" || ch === "N" ? 1 : 0;
   return `${w}${final && !(a === "\uc73c\ub85c" && final === 8) ? a : b}`;
 }
 function TX(key, vars) {
@@ -3477,7 +3477,7 @@ const input = (opts = {}) => el("input", { id: `f${++fieldSeq}`, class: "fi", au
 // stays lit, 뒤로 leads back toward 설정); up: the fixed screen 뒤로 goes to, only where that never depends on state; title and ic: the
 // header title and the icon of the tab and palette row; html: its section is in web/index.html (without it 22-settings-pages.js adds one).
 // palette: false keeps a screen out of the command palette's screen list (it is reached from another screen, never by name).
-// relay: a relayed computer's snapshot is drawn in this screen (44-relay-views.js); under: the settings page 뒤로 falls back to when it was not opened from another screen.
+// relay: this screen draws the chosen relayed computer's own data (44-relay-views.js, 44-relay-settings.js); a settings sub-page without it opens 설정 instead while one is chosen (42-relay-chat.js relayRoute); under: the settings page 뒤로 falls back to when it was not opened from another screen.
 // 채팅 is one tab: its 대화 | 터미널 toggle picks the "chat" or "activity" view, and the tab reopens the last one used; term: the 터미널 view (its header bar reads term).
 // keyed: the address target names one of the screen's own items (a project, a provider, a card), never a conversation: go() leaves the open one alone.
 // go() reads the 채팅 tab's views as the conversation views: the open conversation is their address.
@@ -3507,11 +3507,11 @@ const SCREENS = {
   space: { tab: "spaces", up: "spaces", title: TX("common.space"), ic: "spaces", html: true, palette: false, keyed: true, chunk: "spaces" },
   network: { tab: "spaces", up: "spaces", title: TX("common.network"), ic: "network", html: true, keyed: true, chunk: "network" },
   monitoring: { tab: "monitoring", nav: 4, title: TX("common.connections"), ic: "apps", html: true, relay: true },
-  notices: { up: "home", title: TX("common.alerts"), ic: "bell", html: true },
+  notices: { up: "home", title: TX("common.alerts"), ic: "bell", html: true, relay: true },
   cardform: { tab: "home", up: "home", title: TX("base.title.cardform"), palette: false, keyed: true },
-  notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell" },
-  display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings" },
-  update: { tab: "settings", sub: true, title: TX("settings.page.update"), ic: "download" },
+  notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell", relay: true },
+  display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings", relay: true },
+  update: { tab: "settings", sub: true, title: TX("settings.page.update"), ic: "download", relay: true },
   runtime: { tab: "settings", sub: true, title: TX("settings.page.runtime"), ic: "term" },
   schedules: { tab: "settings", sub: true, title: TX("settings.page.schedules"), ic: "list" },
   custom: { tab: "settings", sub: true, title: TX("settings.page.custom"), ic: "pencil" },
@@ -3683,8 +3683,8 @@ const modelThinkLevels = sel => {
   const a = [...((M && M.available) || []), ...((M && M.pickable) || [])].find(x => x.selector === sel);
   return a && Array.isArray(a.thinking) ? a.thinking : ((M && M.thinking_levels) || []);
 };
-const effortLevels = (sel, cur) => { const lv = modelThinkLevels(sel); return [...new Set([...(lv.includes("off") || (/^agy\//.test(sel) && lv.length) ? [] : ["off"]), ...lv, ...(cur ? [cur] : [])])]; };
-const effortItems = (sel, cur) => effortLevels(sel, cur).map(v => ({ value: v, label: thinkKo(v) }));
+const effortLevels = (sel, cur, lv = modelThinkLevels(sel)) => [...new Set([...(lv.includes("off") || (/^agy\//.test(sel) && lv.length) ? [] : ["off"]), ...lv, ...(cur ? [cur] : [])])];
+const effortItems = (sel, cur, lv) => effortLevels(sel, cur, lv).map(v => ({ value: v, label: thinkKo(v) }));
 const modelName = sel => { if (!sel) return "–"; const a = ((M && M.pickable) || []).find(x => x.selector === sel) || ((M && M.available) || []).find(x => x.selector === sel); return a ? a.name || sel : modelShort(sel); };
 function splitModelSel(sel) {
   const raw = String(sel || "").trim();
@@ -3830,17 +3830,20 @@ function openPalette() {
   const mark = () => {
     [...list.querySelectorAll(".pal-i")].forEach((n, i) => { n.classList.toggle("on", i === idx); n.setAttribute("aria-selected", i === idx ? "true" : "false"); if (i === idx) n.scrollIntoView({ block: "nearest" }); });
   };
+  const pc = relayCur(), there = !!pc;
+  if (there) rvEnsure(() => { if (d.open) build(); });
   const runCmd = async text => {
     // /terminal and /screen live in this page, not in the gateway: the same way the composer opens them.
     const sh = SH_CMD.exec(text);
-    if (sh) { d.close(); openShell(sh[1] && sh[1].trim() ? { command: sh[1].trim() } : undefined); return; }
-    if (SCR_CMD.test(text) && S && S.desk) { d.close(); openScreen(); return; }
+    if (sh && !there) { d.close(); openShell(sh[1] && sh[1].trim() ? { command: sh[1].trim() } : undefined); return; }
+    if (SCR_CMD.test(text) && S && S.desk && !there) { d.close(); openScreen(); return; }
     list.hidden = true; out.hidden = false;
     clear(out).append(el("div", { class: "pal-res", role: "status" }, el("div", { class: "pal-rh" }, el("span", { class: "dot pri" }), el("span", { class: "pal-rt", text: TX("base.pal.running") }))));
     try {
-      const r = await api("/api/command", "POST", { text });
+      if (there) await rvEnsure();
+      const r = await (there ? rvcRun(text, pc) : api("/api/command", "POST", { text }));
       clear(out).append(palResult(r.card || { title: firstLine(String(r.output ?? "")) || TX("base.mark.done"), tone: "ok", facts: [], note: String(r.output ?? "").split("\n").slice(1).join("\n").trim() }, runCmd));
-      if (/^\/(model|effort|compact|restart|resume|stop|abort)\b/i.test(text)) { refreshState(); loadModels(true); loadContext(true); }
+      if (!there && /^\/(model|effort|compact|restart|resume|stop|abort)\b/i.test(text)) { refreshState(); loadModels(true); loadContext(true); }
     } catch (e) { clear(out).append(palResult(e.data && e.data.card ? e.data.card : { title: TX("base.mark.fail"), tone: "err", facts: [], note: e.message }, runCmd)); }
   };
   const exec = it => { if (it.kind === "nav") { d.close(); go(it.go); } else if (it.kind === "act") { d.close(); it.act(); } else if (it.fill) { inp.value = `${it.run} `; build(); inp.focus(); } else runCmd(it.run); };
@@ -3852,26 +3855,29 @@ function openPalette() {
     const base = `${p.cmd.c} ${p.done.length ? `${p.done.join(" ")} ` : ""}`;
     for (const [val, lab] of a.opts()) if (!q || val.toLowerCase().includes(q) || (lab || "").toLowerCase().includes(q)) items.push({ kind: "cmd", ic: "chev", label: `${base}${val}`, desc: lab, run: `${base}${val}`, fill: !!(next && !next.opt) });
   };
+  const cmds = () => (there ? (typeof RVC_CMDS === "object" ? hintList.filter(x => RVC_CMDS.has(x.c)) : []) : hintList);
   const build = () => {
     const raw = inp.value.trim(), v = raw.toLowerCase();
     items = [];
     let pick = 0;
     if (v.startsWith("/")) {
-      const p = slParse(inp.value.trimStart()), args = p && p.stage === "arg" ? p.cmd.args || [] : [], spaced = /\s/.test(v);
+      const p = slParse(inp.value.trimStart()), allowed = !there || !p || !p.cmd || (typeof RVC_CMDS === "object" && RVC_CMDS.has(p.cmd.c));
+      const args = allowed && p && p.stage === "arg" ? p.cmd.args || [] : [], spaced = /\s/.test(v);
       if (spaced || (args[0] && args[0].opt)) items.push({ kind: "cmd", ic: "send", label: raw, run: raw });
       // Choosing an argument can act at once (/restart, /stop), so a command that still needs one preselects nothing: one more Enter never runs the first choice.
       else if (args.length) pick = -1;
       if (args.length) argRows(p);
-      else if (!spaced) for (const x of hintList) if (x.c.startsWith(v)) items.push(palCmd(x));
+      else if (!spaced) for (const x of cmds()) if (x.c.startsWith(v)) items.push(palCmd(x));
     } else {
-      for (const x of hintList) if (!x.dup && (!v || x.c.includes(v))) items.push(palCmd(x));
-      for (const id of views) if (SCREENS[id].palette !== false && (!v || titles[id].toLowerCase().includes(v) || id.includes(v) || (PAL_WORDS[id] || "").includes(v))) items.push({ kind: "nav", ic: VIEW_ICON[id], label: titles[id], desc: navKeyHint(id), go: id === "chat" ? lastChatView() : id });
+      for (const x of cmds()) if (!x.dup && (!v || x.c.includes(v))) items.push(palCmd(x));
+      for (const id of views) if (SCREENS[id].palette !== false && (!there || !SUB.has(id) || SCREENS[id].relay) && (!v || titles[id].toLowerCase().includes(v) || id.includes(v) || (PAL_WORDS[id] || "").includes(v))) items.push({ kind: "nav", ic: VIEW_ICON[id], label: titles[id], desc: navKeyHint(id), go: id === "chat" ? lastChatView() : id });
       // Ended lanes stay folded: one row without a query, each lane once the query names it (or "종료").
-      const ended = endedLanes();
+      const ended = there ? [] : endedLanes();
+      if (there && v && typeof rvcSessions === "function") for (const s of rvcSessions(pc)) if (s.chat && `${s.name} ${s.title || ""}`.toLowerCase().includes(v)) items.push({ kind: "act", ic: "lanes", label: s.title || s.name, act: () => relayOpenChat(relayProjT(pc, rvSessChat(s))) });
       if (ended.length && !v) items.push({ kind: "act", ic: "lanes", label: TX("base.ended.label", { n: ended.length }), act: () => { putEndedOpen(true); go("chat", "list"); } });
       else for (const l of ended) if (v && (l.name.toLowerCase().includes(v) || TX("base.pal.words.ended").includes(v))) items.push({ kind: "act", ic: "lanes", label: `${TX("common.ended_sessions")} · ${l.name}`, act: () => openTarget(`lane:${l.name}`, lastChatView()) });
-      if (!v || TX("base.pal.words.terminal").includes(v)) items.push({ kind: "act", ic: "shell", label: TX("base.pal.open_terminal"), act: () => openShell() });
-      if (S && S.desk && (!v || TX("base.pal.words.screen").includes(v))) items.push({ kind: "act", ic: "desktop", label: TX("base.pal.open_screen"), act: () => openScreen() });
+      if (!there && (!v || TX("base.pal.words.terminal").includes(v))) items.push({ kind: "act", ic: "shell", label: TX("base.pal.open_terminal"), act: () => openShell() });
+      if (!there && S && S.desk && (!v || TX("base.pal.words.screen").includes(v))) items.push({ kind: "act", ic: "desktop", label: TX("base.pal.open_screen"), act: () => openScreen() });
       if (!v || TX("base.pal.words.theme").includes(v)) items.push({ kind: "act", ic: themeIc(), label: TX("base.pal.theme_switch", { mode: themeNext() }), act: toggleTheme });
       items.push(...paneLayoutItems(v));
     }
@@ -3936,7 +3942,7 @@ function go(name, tgt) {
   // A toast belongs to the screen it was raised on: moving on takes it down. One that offers 되돌리기 stays until its time is up, and so
   // does one raised together with the move ("프로젝트를 지웠어요" and then the list).
   document.querySelectorAll("body > .snack:not(.act)").forEach(n => { if (n !== toastNew) toastGone(n); });
-  [name, tgt] = routeAlias(name, tgt);
+  [name, tgt] = relayRoute(...routeAlias(name, tgt));
   nscLanding(name);
   // A mail (or any "monitoring/c:<target>") opens inside 모니터링: the chat view is drawn, the tab, the list and the address stay 모니터링's.
   const inChat = SCREENS[name]?.tab === "chat";
@@ -3959,7 +3965,7 @@ function go(name, tgt) {
   SCREEN_HOOKS[name]?.route?.(tgt);
   if (convSync()) renderAll();
   const tv = SCREENS[name].tab === "chat";
-  const keyedHash = SCREENS[name].keyed && tgt ? `${name}/${enc(tgt)}` : name;
+  const keyedHash = SCREENS[name].keyed && SCREENS[name].chunk && !APP_CHUNKS_READY.has(SCREENS[name].chunk) && tgt ? `${name}/${enc(tgt)}` : name;
   const hash = tv ? (chatList ? "chat/list" : mc ? `monitoring/c:${enc(target)}` : SCREEN_HOOKS[name]?.hash?.(tgt) || `${name}/${target}`) : SCREEN_HOOKS[name]?.hash?.(tgt) || keyedHash;
   navSync(name, hash);
   const beside = SCREEN_HOOKS[name]?.beside?.() || "";   // a view shown beside this one (19-project-main.js projectBeside)
@@ -4700,7 +4706,7 @@ function hubAttsOf(item, mailObj, localForce) {
 }
 
 function hubCollectApprovals() {
-  const out = [], seen = new Set();
+  const out = [], seen = new Set(); if (relayCur()) return out;   // a relayed computer's drafts stay there; its send approvals come as questions that say so
   const push = it => {
     if (!it || !it.ref || !it.draft) return;
     const st = it.send && it.send.state, slow = !!(it.send && it.send.slow);
@@ -4955,8 +4961,9 @@ function hubRefreshStale(item) {
 }
 
 async function hubSaveDraft(entry, item, andSend) {
-  if (!HUB.draftText.trim()) return;
   const ed = hubEditArgs(item);
+  if ((andSend && !HUB.draftText.trim()) || (ed.textChanged && !ed.text)) return;
+  if (!andSend && !ed.changed) { hubResetEdit(); hubRepaint(true); return; }
   await hubRunBusy(entry.id, async () => {
     if (ed.changed) {
       let filesPayload = ed.remove.length ? { remove: ed.remove } : null;
@@ -4970,7 +4977,7 @@ async function hubSaveDraft(entry, item, andSend) {
         hubToastFail(item.ref);
         return;
       }
-      if (args.files) { if (typeof drForget === "function") drForget(ed.sg ? ed.sg.ref : item.ref); HUB.drfLoaded.delete(item.ref); HUB.drfPending.delete(item.ref); }
+      if (args.files) { const fr = ed.sg ? ed.sg.ref : item.ref; if (typeof drForget === "function") drForget(fr); for (const r of [item.ref, fr]) { HUB.drfLoaded.delete(r); HUB.drfPending.delete(r); } }
     }
     let latest = (typeof raLiveItem === "function" && raLiveItem(item)) || item;
     if (item.pc && ed.changed && typeof raSeen === "function") {
@@ -5150,15 +5157,16 @@ function hubDetailApproval(entry, idx, total, nav) {
   const busy = HUB.busyId === entry.id || (typeof RA !== "undefined" && (RA.busy.has(item.ref) || RA.linking.has(item.ref) || RA.checking.has(item.ref)));
   const orig = hubOrigText(item), origBody = orig.text || (orig.loading ? TX("decision.org.loading") : TX("decision.org.none"));
   const mailKind = item.kind === "mail" || item.kind === "webmail", sg = editing ? HUB.stage : null;
+  let syncEditBtns = () => {};
   const canRemoveAtt = editing && !item.pc && mailKind && !!(item.can && item.can.edit);
   const attNode = sg && mailKind && typeof draftFilesNode === "function"
-    ? draftFilesNode({ ref: item.ref, toLabel: d.toLabel, attachments: entry.atts, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+    ? draftFilesNode({ ref: item.ref, toLabel: d.toLabel, attachments: entry.atts, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => syncEditBtns() })
     : hubAttChips(entry.atts, canRemoveAtt);
   const issues = Array.isArray(d.attachIssues) && d.attachIssues.length ? el("div", { class: "hub-warn-line", role: "alert", text: d.attachIssues.join(" · ") }) : null;
   const rcptWarn = d.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: d.recipientWarning }) }) : null;
   const ccList = Array.isArray(d.cc) ? d.cc : typeof drrSplit === "function" ? drrSplit(d.cc) : [];
   const rcptNode = sg && mailKind && typeof draftToNode === "function"
-    ? draftToNode({ ref: item.ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+    ? draftToNode({ ref: item.ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => syncEditBtns() })
     : (mailKind || ccList.length || d.account || d.accountHeld) && typeof rqRcptNode === "function"
       ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: mailKind }) : null;
   const noteNodes = Array.isArray(d.notes) ? d.notes.map(n => el("div", { class: "dr-wn", text: n })) : [];
@@ -5174,7 +5182,7 @@ function hubDetailApproval(entry, idx, total, nav) {
   const lmEdit = !!(sg && !mailKind && lm && lm.ref && sg.ref === lm.ref && typeof draftToNode === "function");
   const linkedMailNode = lm ? el("div", { class: "hub-linked-mail" },
     el("div", { class: "hub-linked-hd" }, icon("mail"), el("span", { text: TX("home.hub.linked_mail") })),
-    lmEdit ? draftToNode({ ref: lm.ref, toLabel: TX("decision.to"), to: lm.to, cc: lm.cc, account: lm.account, accountHeld: lm.accountHeld, accounts: lm.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+    lmEdit ? draftToNode({ ref: lm.ref, toLabel: TX("decision.to"), to: lm.to, cc: lm.cc, account: lm.account, accountHeld: lm.accountHeld, accounts: lm.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => syncEditBtns() })
       : el("div", { class: "hub-linked-meta" },
         lm.to ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.to") }), el("span", { class: "hub-linked-v", text: rqClean(lm.to) || lm.to })) : null,
         lmCc ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.cc") }), el("span", { class: "hub-linked-v", text: lmCc })) : null,
@@ -5183,23 +5191,20 @@ function hubDetailApproval(entry, idx, total, nav) {
     lmEdit && lm.subject ? el("div", { class: "hub-linked-meta" }, el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.subject") }), el("span", { class: "hub-linked-v", text: lm.subject }))) : null,
     lm.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: lm.recipientWarning }) }) : null,
     lm.text ? el("div", { class: "hub-linked-body", text: lm.text }) : null,
-    lmEdit && typeof draftFilesNode === "function" ? draftFilesNode({ ref: lm.ref, toLabel: TX("decision.to"), attachments: lmAtts, attachIssues: lm.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+    lmEdit && typeof draftFilesNode === "function" ? draftFilesNode({ ref: lm.ref, toLabel: TX("decision.to"), attachments: lmAtts, attachIssues: lm.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => syncEditBtns() })
       : lmAtts.length ? hubAttChips(lmAtts, false) : null,
     Array.isArray(lm.attachIssues) && lm.attachIssues.length && !lmEdit ? el("div", { class: "hub-warn-line", role: "alert", text: lm.attachIssues.join(" · ") }) : null) : null;
 
   let rightCol, foot;
   if (editing) {
-    const emptyDraft = !HUB.draftText.trim();
-    const saveBtn = el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) });
-    const sendEditBtn = el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) });
+    const canSave = () => { const ed = hubEditArgs(item); return !busy && !(ed.textChanged && !ed.text) && (!!HUB.draftText.trim() || ed.changed); };
+    const saveBtn = el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: !canSave(), text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) });
+    const sendEditBtn = el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy || !HUB.draftText.trim(), text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) });
+    syncEditBtns = () => { saveBtn.disabled = !canSave(); sendEditBtn.disabled = busy || !HUB.draftText.trim(); };
     const ta = el("textarea", {
       id: "hub-draft-editor", class: "hub-editor", rows: "5", disabled: busy, "data-esc": "field",
-      oninput: ev => { HUB.draftText = ev.currentTarget.value; saveBtn.disabled = sendEditBtn.disabled = busy || !HUB.draftText.trim(); },
-      onkeydown: ev => {
-        if (imeKey(ev)) return;
-        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hubResetEdit(); hubRepaint(true); }
-        else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); }
-      },
+      oninput: ev => { HUB.draftText = ev.currentTarget.value; syncEditBtns(); },
+      onkeydown: ev => { if (imeKey(ev)) return; if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hubResetEdit(); hubRepaint(true); } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); } },
     });
     ta.value = HUB.draftText;
     rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues, ...noteNodes, linkMailNode, linkedMailNode);
@@ -5303,7 +5308,7 @@ function hubDetailQuestion(entry, idx, total, nav) {
         el("button", { class: "btn text tap-btn", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldQuestion(entry) }),
         el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: entry.subkind === "login" ? TX("home.ny.relogin") : TX("decision.open"), onclick: () => hubSubmitQuestion(entry) })));
   }
-
+  if (entry.notice && entry.notice.decision && entry.notice.decision.here) return el("section", { class: "hub-detail card card-swap", "data-kind": "question", "data-id": entry.id }, head, ctxBlock);
   const pickRow = o => {
     const on = HUB.pickedOpt === o.n, needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
     const descText = o.rec && o.desc && /^\s*[-*•]\s+/.test(o.desc) ? `${TX("home.hub.rec")}\n${o.desc}` : [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
@@ -5437,9 +5442,9 @@ function hubComputeSig(q, v, undos, netPend, followups) {
 }
 function hubBuildChildren() {
   const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
-  const undos = typeof raItems === "function" ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
-  const netPend = S && Number(S.networkPending) > 0 ? Number(S.networkPending) : 0;
-  const followups = typeof spFollowupsGet === "function" ? spFollowupsGet() : [];
+  const undos = typeof raItems === "function" && !relayCur() ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
+  const netPend = S && !relayCur() && Number(S.networkPending) > 0 ? Number(S.networkPending) : 0;
+  const followups = typeof spFollowupsGet === "function" && !relayCur() ? spFollowupsGet() : [];
   const sig = hubComputeSig(q, v, undos, netPend, followups);
   const undoBar = typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "hub-undo") : null;
   const nav = { pos: v.active ? Math.max(0, v.list.findIndex(e => e.id === v.active.id)) + 1 : 0, total: v.list.length };
@@ -5449,6 +5454,7 @@ function hubBuildChildren() {
 }
 const hubSync = () => hubRepaint(false);
 function hubRepaint(force = true) {
+  if (typeof current !== "undefined" && current !== "home") return;
   const host = $("#home-hub");
   if (!host) return;
   const active = typingIn();
@@ -5685,7 +5691,7 @@ function homeAlertCard(taken) {
 }
 function homeWorklogCard() {
   const recent = hcRecent(n => n.kind === "worklog" || n.kind === "result"), state = hcState(), none = !!state || !recent.length;
-  return hcCard(() => openTarget("worklog", "chat"), hcHead(TX("common.worklog"), { menu: "notices:worklog" }), none ? hcNone(state || TX("home.card.no_worklog")) : hcNotices(recent, "worklog"));
+  return hcCard(relayCur() ? nscGo : () => openTarget("worklog", "chat"), hcHead(TX("common.worklog"), { menu: "notices:worklog" }), none ? hcNone(state || TX("home.card.no_worklog")) : hcNotices(recent, "worklog"));
 }
 function homeMonitorCard() {
   const list = ntMons().filter(m => !["ok", "off", "wait"].includes(monStatus(m).key));
@@ -5756,7 +5762,7 @@ function askOf(t) {
   return !!(l && l.lastText && parseTone(noHandoff(String(l.lastText))).tone === "ask" && l.status !== "working");
 }
 // A row's preview is the conversation's state said in Korean (the run line above the composer, 41-runstate.js), not its last message.
-const homeRunLine = t => { const r = S && S.runs && S.runs[t === MAIN ? "main" : t]; return r ? runText(r) : ""; };
+const homeRunLine = t => { const r = runOf(t); return r ? runText(r) : ""; };
 // end: the right end of the row. Not given: the state word. A text: a time (the dot says the state; the aria-label keeps the word). "": nothing.
 function homeNowRow(t, label, tone, head, end) {
   const i = targetInfo(t), st = tone === "att" ? "warn" : targetState(t)[1], subs = SUBS[subsSourceOf(t)] || [], done = subs.filter(s => s.status !== "running").length;
@@ -5767,7 +5773,7 @@ function homeNowRow(t, label, tone, head, end) {
   // A session moved to a fallback model says so on its row (the board has no session card): the model it runs now and why.
   const lv = lane ? liveModel(t) : null, extra = lv && lv.fallback ? el("span", { class: "smodel" }, selText(lv.sel), fbTag(lv.fallback, lv.conf)) : null;
   // a session: title, project, status, one tap to its chat
-  const row = lane ? sessionRow(lane, { line, extra, head, ...(tone === "att" ? { word: label, tone: "warn" } : {}) }) : el("button", { class: "hr", type: "button", onclick: () => openTarget(t, lastChatView()), "aria-label": `${targetName(t)} · ${label}` },
+  const row = lane ? sessionRow(lane, { line, extra, head, ...(tone === "att" ? { word: label, tone: "warn" } : {}) }) : el("button", { class: "hr", type: "button", "data-t": t, onclick: () => (isRelayT(t) ? relayOpenChat(t) : openTarget(t, lastChatView())), "aria-label": `${targetName(t)} · ${label}` },
     el("span", { class: `dot ${st}` }),
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: targetName(t) })), el("span", { class: "ha", text: line })),
     subs.length > done ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("home.subs.count", { done, total: subs.length }) }) : null,
@@ -5912,6 +5918,7 @@ const homeGreetWord = () => { const h = new Date().getHours(); return h < 5 ? TX
 // What runs on this computer now: the rows of 지금 진행 중 and the greeting's word both read this, so they cannot disagree. ask: nothing may run while a
 // conversation waits on the owner's answer. waitT: the sessions waiting on him, rows of the card on top that count as nothing running. A stored state lists nothing (sessionsNow).
 function homeRunning() {
+  if (relayCur()) return rvhRunning();
   if (S && S.seeded) return { all: [], runT: [], waitT: [], convWork: [], runW: [], n: 0, ask: false };
   const laneT = l => `lane:${l.name}`, now = sessionsNow(), waitT = now.wait.map(laneT);
   // A conversation's own workers are listed under its row; a mail with no session whose worker is the assistant's (S.work) is that worker's row alone.
@@ -5939,26 +5946,26 @@ function homeWord(h) {
   if (!S || S.seeded) return TX("home.word.connecting");
   if (h.n) return TX("home.word.working");
   if (h.ask) return RUN_LABEL.waiting;
-  const s = (S.orchestrator || {}).status, r = runOf(MAIN);
+  const rel = relayCur(), s = rel ? relayStatus(rel) || "idle" : (S.orchestrator || {}).status, r = runOf(rel || MAIN);
   return s !== "idle" ? statusKo(s) : r && r.kind === "error" && !r.cancelled ? RUN_LABEL.error : TX("home.word.resting");
 }
 // The greeting names the assistant and says what it does now, on which model, with how many sessions, on which computer and at what time;
 // the fallback tag says why the model changed, and the ⋯ menu keeps the assistant card's actions now that its summary card is gone.
 function homeGreeting(h) {
-  const om = M && M.orchestrator, live = liveModel(MAIN), { model: base, thinking: level } = splitModelSel(live.sel);
+  const rel = relayCur(), om = !rel && M && M.orchestrator, live = liveModel(MAIN), { model: base, thinking: level } = splitModelSel(live.sel);
   const modelText = om && base ? (modelName(base).includes("-") ? modelChipText(base) : modelName(base)) : "";
-  const lanes = ((S && S.lanes) || []).filter(l => laneAlive(l) && !l.waiting).length, me = (typeof prSelf === "function" && (prSelf() || {}).name) || "";
-  const line = [TX("home.greet.line", { bot: botName, word: homeWord(h) }), modelText && `${modelText}${level ? ` · ${thinkKo(level)}` : ""}`, lanes ? TX("home.greet.sessions", { n: lanes }) : "", me, kstHM(Date.now())].filter(Boolean).join(" · ");
-  const more = el("button", { class: "ib hgreet-more", type: "button", "aria-label": TX("home.greet.menu"), "aria-haspopup": "listbox", "aria-expanded": "false", onclick: ev => homeMenu(ev.currentTarget, MAIN) }, icon("more"));
+  const lanes = rel ? h.all.length - 1 : ((S && S.lanes) || []).filter(l => laneAlive(l) && !l.waiting).length, me = (!rel && typeof prSelf === "function" && (prSelf() || {}).name) || "";
+  const line = [TX("home.greet.line", { bot: relayBrand(), word: homeWord(h) }), modelText && `${modelText}${level ? ` · ${thinkKo(level)}` : ""}`, lanes ? TX("home.greet.sessions", { n: lanes }) : "", me, kstHM(Date.now())].filter(Boolean).join(" · ");
+  const more = rel ? null : el("button", { class: "ib hgreet-more", type: "button", "aria-label": TX("home.greet.menu"), "aria-haspopup": "listbox", "aria-expanded": "false", onclick: ev => homeMenu(ev.currentTarget, MAIN) }, icon("more"));
   return el("div", { class: "hgreet" },
     el("div", { class: "bigrow" }, el("div", { class: "big", text: homeGreetWord() }), more),
     el("div", { class: "meta", text: line }),
-    live.fallback ? el("div", { class: "hgreet-fb" }, fbTag(live.fallback, live.conf)) : null, subLine("orchestrator"));
+    !rel && live.fallback ? el("div", { class: "hgreet-fb" }, fbTag(live.fallback, live.conf)) : null, rel ? null : subLine("orchestrator"));
 }
 // While no model account is connected the bot cannot answer: one line and one button to the settings accounts screen, on 홈 and in the empty chat.
 // It waits for the first read of /api/providers (P), so it never flashes while the list loads.
 function acctConnectRow() {
-  if (!P || provConnected()) return null;
+  if (!P || provConnected() || relayCur()) return null;   // another computer's bot answers with its own accounts
   return el("div", { class: "li hstrip", "data-connect-account": "" },
     el("span", { class: "tx" }, el("span", { class: "hd", text: TX("home.connect.hint") })),
     liEnd(el("button", { class: "btn tonal inrow", type: "button", onclick: () => go("accounts") }, TX("home.connect.btn"))));
@@ -5992,14 +5999,15 @@ function renderHomeNowRaw() {
   // 홈 is this computer's alone (owner 2026-10-31): the other computers' items live in 모니터링, and the computer chip's dot says they want something.
   // A login that dropped is the first row of 답변 필요 card, the notice itself is left out of 알림 (taken); the drafts and the unanswered comments close the list as one row each.
   const logins = nyLogins(), taken = new Set(logins.map(x => x.id));
-  const owed = monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rqRows().filter(rqOwed);
+  // While a relayed computer is the chosen one 홈 is that computer's: what it does not send (its drafts, comments, usage, context, accounts) has no row or card.
+  const rel = relayCur(), owed = rel ? [] : monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rel ? [] : rqRows().filter(rqOwed);
   const list = nyListNode(needs, logins.map(x => x.node), [...(drafts.length ? [homeRepliesRow(drafts)] : []), ...(owed.length ? [homeOwedRow(owed)] : [])]);
   const waiting = list.querySelectorAll(":scope > .hr").length;
   // Four groups, and an item sits in exactly one (the table in docs/ui-spec.md): 할일 was received and has not started; 지금 진행 중 runs now (a turn, a
   // background worker); 대기 중 started and stopped; 최근 끝난 작업 ended within the hour (실패 · 이유 · 다시 맡기기). A session resting with nothing left is in none.
   // A session the run line calls busy (41-runstate.js runBusy: waiting on its own worker) runs too, so its 진행 중 label sits in this section, and one waiting on the owner stays on top of it.
   const h = homeRunning(), { all, runT, waitT, convWork, runW, n: working } = h, restT = all.filter(t => !runT.includes(t) && !waitT.includes(t));
-  const settled = hcSettled(), bg = ((S && S.work) || []).filter(w => runW.includes(w) || settled.includes(w)), over = workEnded().filter(w => !settled.includes(w)), todo = (S && S.waitlist) || [];
+  const settled = rel ? [] : hcSettled(), bg = rel ? [] : ((S && S.work) || []).filter(w => runW.includes(w) || settled.includes(w)), over = rel ? [] : workEnded().filter(w => !settled.includes(w)), todo = (!rel && S && S.waitlist) || [];
   const heldT = restT.filter(homeHeld), heldW = over.filter(homeWorkHeld), ended = over.filter(w => !homeWorkHeld(w)), doneT = restT.filter(t => !heldT.includes(t) && homeLaneDone(t));
   const restRow = t => homeNowRow(t, targetState(t)[0], ""), doneRow = t => withResults(homeNowRow(t, targetState(t)[0], "", undefined, homeDoneAgo(t)), resultChips(laneResult(t)), `t:${t}`);
   // Above the grid, the prototype's full-width column: the greeting and 답변 필요. The replies the owner owes are the last two rows of that
@@ -6025,7 +6033,7 @@ function renderHomeNowRaw() {
     rows.forEach((r, i) => { if (fresh.has(keys[i])) motionIn(r, "top"); });
   }
   const endBox = $("#home-ended");
-  if (endBox) clear(endBox).append(...[endedGroup()].filter(Boolean));
+  if (endBox) clear(endBox).append(...[rel ? null : endedGroup()].filter(Boolean));
   // The grid after it, two cards to a row (07-board.js): 할일 · 알림 · 지금 진행 중 · 대기 중 · 최근 끝난 작업 · 모니터링 · 작업내역 ·
   // 사용량 · 컨텍스트 · 공급자 · the owner's cards, each half the row and as tall as its content. 할일 is always there and stays first (pin).
   if (!homeBoard || (openMenu && box.contains(openMenu.anchor))) { capLists($("#v-home"), kept); return; }   // a ⋯ menu is open: repaint after it closes
@@ -6041,12 +6049,13 @@ function renderHomeNowRaw() {
   add("now:running", el("div", { class: "card" }, hcHead(TX("home.card.running"), { n: working + settled.length ? TX("home.card.items_n", { n: working + settled.length }) : null }), running));
   if (heldT.length || heldW.length) add("now:waiting", el("div", { class: "card" }, hcHead(TX("home.card.held")), el("div", { class: "hn", "data-k": "waiting", "data-cap": "waiting" }, ...heldT.map(restRow), ...heldW.map(workRow))));
   if (ended.length || doneT.length) add("now:ended", el("div", { class: "card" }, hcHead(TX("home.card.ended")), el("div", { class: "hn", "data-k": "ended-work", "data-cap": "ended-work" }, ...doneT.map(doneRow), ...ended.map(workRow))));
-  const monCard = homeMonitorCard();
+  const monCard = rel ? null : homeMonitorCard();
   if (monCard) add("notices:watch", monCard);
   add("notices:worklog", homeWorklogCard());
 
   // entries per kind: {id, tone, open, card() (own floating card), row() (contents of its row in a bundle)}. A session is a row of
   // 지금 진행 중 / 대기 중 above, so it has no card here as well.
+  if (rel) return homeCardsSet(items, kept, () => true);
   const E = { ctx: [], limit: [], prov: [] };
   for (const p of ((C && C.processes) || []).filter(x => x.running)) {
     const id = `ctx:${p.name}`, pct = p.percent, who = p.kind === "lane" ? targetName(`lane:${p.name}`) : botName, v = pct != null ? `${pct}%` : TX("home.ctx.tokens", { n: num(p.tokens) });
@@ -6094,7 +6103,11 @@ function renderHomeNowRaw() {
   // the owner's custom cards (web/custom.js) are board items like the rest; a half row by default, their own size when changed
   for (const it of window.dotzCustom ? dotzCustom.items() : []) if (!seen.has(it.id)) { seen.add(it.id); items.push({ ...it, def: { ...it.def, w: 6 }, head: it.head || ".ch" }); }
   // cards of data that has not arrived yet keep their saved place
-  homeBoard.set(items, id => id.startsWith("custom:") ? !window.dotzCustom || dotzCustom.keep(id) : id.startsWith("ctx:") ? !C : id.startsWith("limit:") ? !HQ || !!HQ.error : id.startsWith("prov:") ? !P : false, true);
+  homeCardsSet(items, kept, id => id.startsWith("custom:") ? !window.dotzCustom || dotzCustom.keep(id) : id.startsWith("ctx:") ? !C : id.startsWith("limit:") ? !HQ || !!HQ.error : id.startsWith("prov:") ? !P : false);
+}
+// keep: whether a card that is not drawn now keeps its saved place.
+function homeCardsSet(items, kept, keep) {
+  homeBoard.set(items, keep, true);
   capLists($("#v-home"), kept);
   homeBoard.measure();
 }
@@ -6102,7 +6115,7 @@ function renderHomeNowRaw() {
 // The home screen always opens at its top: on load, on the tab, and when the installed app comes back to the front (23-installable-app-web.js, 99-boot.js).
 const homeTop = () => { if (current === "home") { $("#views").scrollTop = 0; $("#appbar").classList.remove("scrolled"); } };
 function homeEnter() { renderHome(); loadHomeData(); }
-function homeTitle() { return botName; }   // the header names the bot on 홈
+function homeTitle() { return relayBrand(); }   // the header names the bot on 홈
 screenHooks("home", { enter: homeEnter, title: homeTitle });
 // The card editor (a home card's 편집) names the card it edits in its address (#cardform/<id>); its page is drawn by web/custom.js, which may come in after the first go().
 function cardformHash(id) { return id ? `cardform/${enc(id)}` : ""; }
@@ -6114,7 +6127,7 @@ function renderHome() {
   $("#title").textContent = titles.home;
   if (!homeBoard) homeBoard = makeBoard(box, "home", { px: true, rows: true, onEdit: on => { homeEdit = on; renderHomeNow(); }, actions: [{ label: TX("home.card.add"), run: () => window.dotzCustom && dotzCustom.add() }], onReset: () => { if (window.dotzCustom) dotzCustom.unhide(); setTimeout(renderHome, 0); } });
   renderHomeNow();
-  window.dotzCustom && dotzCustom.home();
+  window.dotzCustom && !relayCur() && dotzCustom.home();
 }
 
 /* ---------- assistant actions ---------- */
@@ -6202,7 +6215,7 @@ try { const v = localStorage.getItem(TARGET_KEY); if (v && v !== "alert" && vali
 const TURN = new Map();
 const turnStart = (t, at) => { TURN.set(t, at); }, turnEnd = t => { TURN.delete(t); };
 function targetInfo(t) {
-  if (isRelayT(t)) return { status: "", alive: true, known: true };
+  if (isRelayT(t)) return { status: relayStatus(t), alive: true, known: true };
   if (isSettingsT(t)) { const o = (S && S.orchestrator) || {}, busy = o.status === "working" || o.status === "starting"; return { status: busy && (!TURN.has(t) || PQ.of.has(t)) ? "idle" : o.status || "", alive: true, known: true }; }
   if (t === MAIN || isRowT(t) || isMailT(t)) { const o = (S && S.orchestrator) || {}; return { status: o.status || "", alive: true, known: true }; }
   if (isProjT(t)) {
@@ -6290,14 +6303,14 @@ const attnLabel = k => ({ ask: TX("common.needs_reply"), limit: TX("common.statu
 const chatUnreadCount = (targets, unreadOf) => targets.filter(t => unreadOf(t) > 0).length;
 function paintAttn() {
   const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
-  const n = !hu && S ? chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread) : 0, b = $("#nav-att");
+  const bot = relayBrand(), n = hu || !S ? 0 : relayCur() ? relayUnread() : chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread), b = $("#nav-att");
   const say = n ? TX("home.attn.unread_chats", { n }) : "", rise = n && b.hidden && b.dataset.seen;
   b.hidden = !n; b.title = say;
   if (n) rollCount(b, n > 99 ? "99+" : String(n)); else b.textContent = "";   // the digit that changed rolls; a hidden badge forgets, so it appears whole
   if (rise) motionPop(b);   // 0 -> n pops in; the first paint (before the state has loaded) only learns the number
   if (S) b.dataset.seen = "1";
   b.parentElement.setAttribute("aria-label", n ? TX("home.attn.chat_aria", { say }) : TX("common.chat"));
-  document.title = n ? `(${n}) ${botName}` : botName;
+  document.title = n ? `(${n}) ${bot}` : bot;
   paintBell();
   toastAttn();
   monAttnSoon();
@@ -6408,6 +6421,7 @@ const NY_FAILS = 3;
 const nyMonSeen = m => { const from = Date.parse(m.since || m.last_ok || "") || 0; return NT.items.some(n => n.kind === "watch" && n.watch === m.watch && ntAt(n) >= from && (n.read || n.dismissed || n.ignored)); };
 function nyMonFails() {
   const out = [];
+  if (relayCur()) return out;
   for (const i of monItems()) if (!i.pc) for (const m of i.mon ? [i.mon] : i.owned || [])
     if (!m.paused && (m.fails | 0) >= NY_FAILS && !nyMonSeen(m)) out.push({ m, key: i.key, pc: i.pc || null, rank: 2, crit: false, act: TX("home.attn.check"), at: m.last_run || "" });
   return out;
@@ -6426,7 +6440,7 @@ function nyAskSettled(t) {
   return ntLaterAt(t, at) || (typeof dcSettledAt === "function" && dcSettledAt(t, at));
 }
 function nyList() {
-  const lanes = ((S && S.lanes) || []).filter(laneAlive).map(l => `lane:${l.name}`);
+  const lanes = relayCur() ? [] : ((S && S.lanes) || []).filter(laneAlive).map(l => `lane:${l.name}`);   // a relayed computer's questions are all notices
   const asks = lanes.filter(t => (askOf(t) || attnKind(t) === "ask") && !ntHasDecision(t) && !nyAskSettled(t)).map(t => ({ t, rank: 3, crit: false, act: TX("home.ny.reply"), at: (targetInfo(t).ask || {}).at || "" }));
   const loose = ntLooseAsks().filter(n => !asks.some(x => x.t === (n.src || n.open)));
   const items = [...ntDecisions(), ...loose].map(nyOf).filter(Boolean).concat(asks, nyMonFails());
@@ -6461,7 +6475,7 @@ const nyLoginLost = n => n.waits === "login" || (!n.read && n.cls === "alert" &&
 function nyLogins() {
   const ns = NT.items.filter(n => n.id && !n.ignored && !n.dismissed && ntHomeAlert(n) && !ntNeeds(n) && nyLoginLost(n)).sort((a, b) => ntAt(b) - ntAt(a));
   const out = ns.map(n => ({ id: n.id, node: nyLoginRow(n) }));
-  for (const i of typeof INTG !== "undefined" ? INTG.items : []) if (nyLoginGone(i) && !ns.some(n => i.label && hcLine(n).includes(i.label))) out.push({ id: `i:${i.key}`, node: nyDownRow(i) });
+  for (const i of typeof INTG !== "undefined" && !relayCur() ? INTG.items : []) if (nyLoginGone(i) && !ns.some(n => i.label && hcLine(n).includes(i.label))) out.push({ id: `i:${i.key}`, node: nyDownRow(i) });
   return out;
 }
 // An app's login is gone when a watch it owns lost its login (hub/watch-status.ts reason "login") and the owner has not handled that alert yet;
@@ -6580,12 +6594,12 @@ function paintBell() {
   const n0 = $("#bell-n");
   if (!n0) return;
   let n = 0;
-  try { n = NT.loaded ? nscUnreadIn("all") : NT.unread | 0; } catch { /* 30-notices.js has not run yet */ }
+  try { n = NT.loaded ? nscUnreadIn("all") + (NT.more | 0) : NT.unread | 0; } catch { /* 30-notices.js has not run yet */ }
   const direct = !n || n0.hidden || !n0.dataset.seen, txt = n > 99 ? "99+" : String(n);
   n0.hidden = !n;
   if (direct) n0.textContent = txt; else rollCount(n0, txt);
   if (n && direct && n0.dataset.seen) motionPop(n0);   // 0 -> n pops; the first draw, before the notices have loaded, only learns the number
-  try { if (NT.loaded) { n0.dataset.seen = "1"; appBadge(n); } } catch {}
+  try { if (NT.loaded) { n0.dataset.seen = "1"; if (!relayCur()) appBadge(n); } } catch {}
   const b = $("#bell");
   if (b) b.setAttribute("aria-label", n ? TX("home.attn.alerts_aria", { n }) : TX("common.alerts"));
 }
@@ -6941,7 +6955,7 @@ function decisionGroup(t) {
   return { key: m ? `${t}|${hashOf(parseTone(noHandoff(String(m.text ?? ""))).text.trim())}` : `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone, question: mine.length === 1 ? ntPlain(mine[0].title) : "", blocks: mine.map(n => ({ title: ntPlain(n.title), ...(n.decision.evidence ? { evidence: n.decision.evidence } : {}), options: n.decision.options, nd: n })) };
 }
 function decisionOf(t) {
-  if (isRelayT(t)) return null;   // another computer's text never becomes a card to answer here
+  if (isRelayT(t)) return typeof rvlDecision === "function" ? rvlDecision(t) : null;   // only a card that computer says is open, never one read out of its text
   const one = decisionOne(t), grp = decisionGroup(t);
   if (!grp || !one) return grp || one;
   return grp.lone || msOf(one.at) > msOf(grp.at) ? one : grp;
@@ -7147,7 +7161,7 @@ function draftFilesNode(d, o = {}) {
       add, photo, again, menu, lib, ...(o.warn ? [] : warns), pickers, photos].filter(Boolean));
   }
   paint();
-  if (ref && (o.edit !== false || o.live || (d.attachments || []).length) && d.toLabel === "받는이" && !DRF.st[ref]) drfLoad(ref).then(paint);
+  if (ref && (o.edit !== false || o.live || (d.attachments || []).length) && (d.toLabel === "받는이" || !!sg) && !DRF.st[ref]) drfLoad(ref).then(paint);
   return box;
 }
 /* ---------- 받는 사람·참조 of a mail reply draft (hub/draft-recipients.ts) ---------- */
@@ -7485,10 +7499,11 @@ function dcInline(e, body, pc) {
 const SEND_LABELS = /^보내기\|고치기\|보내지 않기/;
 // The draft a send approval block asks about (its question's trailing "(<ref>)"), or "" for any other block.
 const dcSendRef = b => ((SEND_LABELS.test(b.options.map(o => o.label).join("|")) && /\(([A-Za-z0-9][A-Za-z0-9_.:-]{1,63})\)\s*$/.exec(b.title || "")) || [])[1] || "";
+const dcRelayed = (i, live) => isRelayT(i.t) && live.blocks.some(b => i.blocks.some(x => x.title === b.title));   // the room gives its message another time than that computer did
 function inlineDc(i, live) {
   const sig = hashOf(i.body), at = i.e.ts, s = ts(i.t);
-  if (live && live.t === i.t && (live.sig === sig || live.at === at)) return live;
-  if (dcGone(i.t)) return null;
+  if (live && live.t === i.t && (live.sig === sig || live.at === at || dcRelayed(i, live))) return live;
+  if (dcGone(i.t) || isRelayT(i.t)) return null;
   if (s.msgs.some(e => ownerSaid(e) && msOf(e.ts) > msOf(at)) || dcSettledAt(i.t, at)) return null;
   // Only the newest question waits, and a send approval outside a session goes by its draft (the docked card or the notice), never by a bare answer.
   if (s.msgs.some(e => msOf(e.ts) > msOf(at) && (e.kind === "out" || e.kind === "lane_report") && !e.update_key && parseChoices(parseTone(noHandoff(String(e.text ?? ""))).text).blocks.some(b => b.options.length > 1))) return null;
@@ -7502,7 +7517,7 @@ function closedPicks(i) {
 }
 function paintInline(box, live) {
   const i = DCI.get(box), dc = inlineDc(i, live), picks = dc ? DC.picks[dc.key] || [] : closedPicks(i), st = dc ? DC.st[dc.key] || "" : "closed";
-  const docked = !!dc && dc === live && dc.at === i.e.ts && (!dcFolded(dc.t) || !!DC.edit[dc.key]), edit = dc && !docked ? DC.edit[dc.key] : null, sig = [dc ? dc.key : "", st, picks.map(p => (p ? p.n : 0)).join(), edit ? edit.opt.n : "", docked].join("|");
+  const docked = !!dc && dc === live && (dc.at === i.e.ts || isRelayT(dc.t)) && (!dcFolded(dc.t) || !!DC.edit[dc.key]), edit = dc && !docked ? DC.edit[dc.key] : null, sig = [dc ? dc.key : "", st, picks.map(p => (p ? p.n : 0)).join(), edit ? edit.opt.n : "", docked].join("|");
   if (box.dataset.sig === sig) return;
   // Answered: the owner's message is drawn as the record of it (dc-rec), options live only in the card.
   const hide = !dc && picks.some(Boolean), kids = [];
@@ -7512,7 +7527,7 @@ function paintInline(box, live) {
     if (docked) kids.push(...i.blocks.flatMap(b => [mdNode(draftQ(b.title), "md dc-q"), dcEvNode(b)].filter(Boolean)));
     else if (dc && i.blocks.length > 1) kids.push(...multiNodes(dc, picks, st));
     else for (const [bi, b] of i.blocks.entries()) kids.push(...[b.title ? mdNode(draftQ(b.title), "md dc-q") : null, dcEvNode(b), ...b.options.map(o => choiceRow(dc || { key: "" }, bi, o, picks, st))].filter(Boolean));
-    if (!dc && !picks.some(Boolean)) kids.push(el("div", { class: "dc-ds", text: TX("decision.past") }));
+    if (!dc && !picks.some(Boolean) && !(isRelayT(i.t) && !relayRun(i.t))) kids.push(el("div", { class: "dc-ds", text: TX("decision.past") }));
     // No docked card to type in (a session's mid-turn question): what to change is asked here. Its text outlives a repaint (DC.note).
     if (edit) {
       const go = () => (note.value.trim() || !dc.draft) && pickOption(dc, edit.bi, edit.opt, note.value.trim(), true);
@@ -7640,7 +7655,7 @@ function dcFoldSum(dc) {
   return `· ${dc.blocks.length > 1 ? TX("decision.fold_many", { n: dc.blocks.length }) : opts ? TX("decision.fold_pick", { n: opts }) : TX("decision.waiting_tag")}`;
 }
 const ASK = { later: "", busy: "" };
-const askFixed = n => !!n && ntIsDec(n) && n.decision.state === "open" && !n.pc && !n.decision.draft && !/^(?:auth|schedule):/.test(n.decision.to);
+const askFixed = n => !!n && ntIsDec(n) && n.decision.state === "open" && !n.pc && !n.decision.draft && !n.decision.here && !/^(?:auth|schedule):/.test(n.decision.to);
 const askNoticeOf = dc => { const n = dc.blocks.length === 1 ? (dc.each ? dc.blocks[0].nd : dcNoticeAt(dc.at)) : null; return askFixed(n) ? n : null; };
 function askLeft(n) {
   const ms = Date.parse(n.decision.expires_at) - Date.now();
@@ -7653,7 +7668,7 @@ async function askSend(n, tail, body) {
   if (ASK.busy) return;
   ASK.busy = String(n.id); ASK.later = ""; askRepaint();
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/${tail}`, "POST", body);
+    const r = await ntCall(`${enc(n.id)}/${tail}`, body);
     ntApply(r.item, r.unread);
     const at = tail === "later" && r.item && r.item.decision ? r.item.decision.later_until : "";
     if (at) toast(TX("decision.ask.later_at", { t: kstHM(at) }));
@@ -7884,8 +7899,9 @@ function orgFill(pane, d, t, retry) {
   const pp = mailPeople(m, m.text, m.subject), blank = v => !String(v || "").replace(/[\s\-–—]+/g, "");   // a lone "-" names nobody
   const people = mailHeadNode({ ...m, from: blank(m.from) ? "" : m.from, to: blank(pp.to) ? "" : pp.to, cc: blank(pp.cc) ? "" : pp.cc });   // no 보낸 사람 / 받는 사람 / 참조 known: no box at all
   if (!people.childElementCount && !m.date && !m.subject && !m.html && !String(m.text || "").trim() && !files.length) { note(TX("decision.org.none")); return; }   // nothing known: say so, not a few empty rows
+  const hasInline = Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline);
   pane.append(...[people.childElementCount ? people : null, orgRow(TX("decision.org.date"), kstStamp(m.date)), orgRow(TX("decision.subject"), m.subject),
-    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject, d.pics)),
+    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject, d.pics, { hydratable: !!m.hydratable, hasInlineImages: !!(m.hasInlineImages || hasInline) })),
     files.length ? el("div", { class: "od-files" }, ...files.map(({ f, i }) => el("a", { class: "dr-att", href: mailFileUrl(m.key, i), target: "_blank", rel: "noopener", title: TX("decision.file.open", { name: f.name }) },
       icon("clip"), el("span", { class: "dr-fn", text: f.name }), f.size ? el("span", { class: "dr-fs", text: mailSize(f.size) }) : null))) : null].filter(Boolean));
 }
@@ -7914,8 +7930,9 @@ async function orgMailOf(t) {
   const e = (r.events || []).filter(x => x.kind === "mail" && x.subject).pop();
   const text = e ? mailOrigOf(e.text) : rec.preview || "", html = !!(rec.html || (e && e.html));
   if (!e && !html && !text.trim()) throw new Error("HTTP 404");
+  const atts = rec.attachments || (e && e.attachments) || [];
   return { kind: "mail", key: t.slice(5), from: rec.from || (e && e.from) || "", to: rec.to || (e && e.to) || "", cc: rec.cc || (e && e.cc) || "", date: rec.at || (e && e.ts),
-    subject: rec.subject || (e && e.subject) || "", text, html, attachments: rec.attachments || (e && e.attachments) || [] };
+    subject: rec.subject || (e && e.subject) || "", text, html, hasInlineImages: !!(rec.hasInlineImages || atts.some(a => a && a.inline)), attachments: atts };
 }
 // 원문 보기 of a mail row (owner 2026-11-04): an item of the row's ⋯ menu (a row keeps no other right-side button, owner 2026-10-27) folds the original open under
 // the summary, without leaving the list. Open rows are kept across repaints; the first open fetches once (orgLoad), and a click inside the original does not open the mail's conversation.
@@ -8489,17 +8506,23 @@ function rqFixNodes(item, lead) {
   const edits = () => (hand ? parts.filter(p => moved("text", p) || moved("subject", p)) : []);
   const marked = () => !!rows && Object.keys(rows.recv).length + rows.files.remove.length + rows.files.add.length > 0;
   // A card with no text of its own to edit (a hand-written card, hub/reply-actions.ts cardItem) has only the line to the AI: its empty text never holds 반영 back.
-  const ready = () => !off() && (!hand || parts.every(p => st.text[p].trim() && (!was.subject[p] || st.subject[p].trim()))) && (edits().length > 0 || !!st.note.trim() || marked());
-  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (typeof crvSchedule === "function") crvSchedule(); if (onClose) onClose(); };
+  const ready = () => {
+    if (off()) return false;
+    const todo = edits();
+    if (hand && todo.some(p => !st.text[p].trim() || (was.subject[p] && !st.subject[p].trim()))) return false;
+    return todo.length > 0 || !!st.note.trim() || marked();
+  };
+  const syncFixUi = () => { raPaint(ref); if (typeof crvSchedule === "function") crvSchedule(); };
+  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); syncFixUi(); if (onClose) onClose(); };
   const save = async () => {
     if (!ready()) return;
     const todo = edits(), change = st.note.trim(), hasRows = marked();
     if (todo.length || hasRows) {
       let filesPayload;
       if (hasRows && (rows.files.remove.length || rows.files.add.length)) {
-        st.busy = true; RA.fail.delete(ref); raPaint(ref);
+        st.busy = true; RA.fail.delete(ref); syncFixUi();
         try { filesPayload = await raPrepareFiles(rowRef, rows.files); }
-        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : raErrKo(e.message) }); raPaint(ref); return; }
+        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : raErrKo(e.message) }); syncFixUi(); return; }
         st.busy = false;
       }
       const editPart = p => ({ text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}) });
@@ -8539,7 +8562,7 @@ function rqFixNodes(item, lead) {
   const subject = p => (hand && was.subject[p] !== null ? field("input", "fix-subject", st.subject, p, { class: "ra-sub", type: "text", maxlength: "300", autocomplete: "off", placeholder: TX("decision.subject"), "aria-label": TX("decision.subject") }) : null);
   const note = item.can.revise ? field("input", "fix-note", st, "note", { class: "kk-rv", type: "text", maxlength: "500", autocomplete: "off", placeholder: TX("reply.fix.note_ph"), "aria-label": TX("reply.fix.note") }) : null;
   const seg = d.mail ? el("div", { class: "seg dr-seg", role: "group", "aria-label": TX("mon.cm.part") }, ...[["reply", TX("mon.cm.reply")], ["mail", TX("common.mail")]].map(([k, text]) =>
-    el("button", { class: st.part === k ? "on" : "", type: "button", "data-k": `part-${k}`, "aria-pressed": String(st.part === k), disabled: off(), text, onclick: () => { st.part = k; raPaint(ref); } }))) : null;
+    el("button", { class: st.part === k ? "on" : "", type: "button", "data-k": `part-${k}`, "aria-pressed": String(st.part === k), disabled: off(), text, onclick: () => { st.part = k; syncFixUi(); } }))) : null;
   return { body: hand ? el("div", { class: "ra-editbox" }, seg, field("textarea", "fix-text", st.text, st.part, { class: "ra-edit", rows: "6", "aria-label": TX("reply.edit_label") })) : null,
     // The AI changes one part: with a mail riding along, the line names the part the switch shows.
     foot: el("div", { class: "rq-edit" }, hand ? null : seg,
@@ -8862,9 +8885,23 @@ const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code"
 // whole body, or the original comment (owner 2026-11-04), loaded through the 원문 panel's own loader and pane (10-draft-original.js orgLoad / orgFill).
 // With no text to quote (the original is not on this page) the button stands alone: nothing else is ever shown in the quote's place.
 const RQ_OG = new Set();
+const RQ_OG_CLOSED = new Set();
 const rqHasOrig = o => !!o && (!!o.nodeType || !!o.text || !!o.ref);
+function rqOrigHasInlineImg(o) {
+  if (!o) return false;
+  if (mbHasImageCue(o.text)) return true;
+  if (o.ref && typeof DRF !== "undefined" && DRF.st[o.ref]?.originalHasInline) return true;
+  const m = o.t && String(o.t).startsWith("mail:") && typeof MAILS !== "undefined" ? MAILS.get(o.t) : null;
+  if (m && (m.hasInlineImages || (Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline)) || mbHasImageCue(m.preview) || mbHasImageCue(m.summary))) return true;
+  const s = o.ref ? orgSt(o.ref) : null;
+  const d = s && s.data;
+  return !!(d && (d.hasInlineImages || (Array.isArray(d.attachments) && d.attachments.some(a => a && a.inline)) || mbHasImageCue(d.text)));
+}
 function rqOrigNode(key, o, alwaysOpen) {
-  const text = String(o.text || ""), long = !alwaysOpen && ([...text].length > 84 || text.includes("\n")), open = !!alwaysOpen || RQ_OG.has(key), full = !!o.ref;
+  const full = !!o.ref;
+  const autoOpen = !alwaysOpen && full && rqOrigHasInlineImg(o) && !RQ_OG_CLOSED.has(key);
+  if (autoOpen && !RQ_OG.has(key)) RQ_OG.add(key);
+  const text = String(o.text || ""), long = !alwaysOpen && ([...text].length > 84 || text.includes("\n")), open = !!alwaysOpen || RQ_OG.has(key);
   const box = text ? el("div", { class: `rq-orig${long && !open ? " clamp" : ""}`, title: text },
     el("div", { class: "rq-oh" }, el("span", { class: "rq-ow", text: o.who || TX("decision.org.original") })),
     el("span", { class: "rq-ot", text })) : null;
@@ -8874,7 +8911,7 @@ function rqOrigNode(key, o, alwaysOpen) {
   const paint = () => {
     if (!alwaysOpen && !RQ_OG.has(key)) return;
     orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); });
-    if (alwaysOpen && box) box.hidden = s.load === "ok" && !pane.querySelector(".od-note");
+    if ((alwaysOpen || autoOpen) && box) box.hidden = s.load === "ok" && !pane.querySelector(".od-note");
   };
   const load = () => { (s.subs ||= new Set()).add(paint); orgLoad(o.ref, o.t, paint); paint(); };
   if (alwaysOpen) {
@@ -8883,10 +8920,12 @@ function rqOrigNode(key, o, alwaysOpen) {
   }
   const btn = el("button", { class: "btn text rq-og", type: "button", "aria-expanded": String(open), text: open ? TX("decision.org.hide") : TX("decision.org.show"), onclick: ev => {
     ev.stopPropagation();
-    const on = !RQ_OG.has(key); if (on) RQ_OG.add(key); else RQ_OG.delete(key);
-    if (box) box.classList.toggle("clamp", long && !on);
+    const on = !RQ_OG.has(key);
+    if (on) { RQ_OG.add(key); RQ_OG_CLOSED.delete(key); }
+    else { RQ_OG.delete(key); RQ_OG_CLOSED.add(key); }
+    if (box) { box.hidden = false; box.classList.toggle("clamp", long && !on); }
     btn.setAttribute("aria-expanded", String(on)); btn.textContent = on ? TX("decision.org.hide") : TX("decision.org.show");
-    if (pane) { pane.hidden = !on; if (on) { load(); motionIn(pane, "fade", M_MS.fast); } }   // the opened original fades in (opacity only; reduced motion: none)
+    if (pane) { pane.hidden = !on; if (on) { load(); motionIn(pane, "fade", M_MS.fast); } }
   } });
   if (pane && open) load();
   return el("div", { class: "rq-og-wrap" }, box, btn, pane);
@@ -9377,12 +9416,16 @@ function ledgerCardNode(data, opts = {}) {
 // open in a new tab with rel=noopener. A frame like that cannot be measured from outside, so a hidden twin of it (sandbox allow-same-origin, still no
 // scripts) is loaded first, only to read the height; the visible frame gets that height. Heights and fetched bodies are cached per mail, so a redraw
 // of the timeline does not fetch or measure again.
-const MB = { cache: new Map(), max: 12, img: 20, imgBytes: 4_000_000 };
+const MB = { cache: new Map(), miss: new Set(), probe: new Map(), max: 16, missMax: 64, img: 20, imgBytes: 6_000_000 };
 const MB_LINK = /^(?:https?:|mailto:|tel:)/i;
-// No scrollbar of its own at all (owner 2026-10-27: the original shows whole): the frame is always exactly as tall as this document (mbMeasure),
-// so the page's one scroll moves it, and a table wider than the frame is scaled down to the frame's width (mbFitCss) instead of scrolling sideways.
+const MB_IMG_CUE = /\[image:[^\]]+\]|!\[[^\]]*\]\(|cid:/i;
+const MB_HYDRATE_KEY = /(?:^|-)[0-9a-f]{12,32}(?:\.\d+)?$/i;
+const mbHasImageCue = text => MB_IMG_CUE.test(String(text || ""));
+const mbHydratableKey = key => MB_HYDRATE_KEY.test(String(key || ""));
 const MB_CSS = "html{color-scheme:light;overflow:hidden}body{margin:0;padding:14px 16px;background:#fff;color:#1b1f24;font:15px/1.6 -apple-system,BlinkMacSystemFont,system-ui,'Apple SD Gothic Neo','Noto Sans KR',sans-serif;overflow-wrap:anywhere;word-break:break-word}img{max-width:100%;height:auto}table{max-width:100%}.mb-wide{max-width:100%;overflow:hidden}a{color:#1a5fd0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}blockquote,div,section,article{max-height:none!important;overflow-y:visible!important}pre{white-space:pre-wrap;overflow-x:auto}";
+const mbGet = k => { const v = MB.cache.get(k); if (!v) return undefined; MB.cache.delete(k); MB.cache.set(k, v); return v; };
 const mbPut = (k, v) => { MB.cache.delete(k); MB.cache.set(k, v); while (MB.cache.size > MB.max) MB.cache.delete(MB.cache.keys().next().value); return v; };
+const mbMiss = k => { MB.miss.delete(k); MB.miss.add(k); while (MB.miss.size > MB.missMax) MB.miss.delete(MB.miss.values().next().value); };
 
 async function mbDataUrl(src) {
   const r = await fetch(pqLink(src), { cache: "force-cache" });
@@ -9489,13 +9532,15 @@ function mbMeasure(srcdoc, width) {
 async function mbBody(st, key) {
   if (st.html !== null) return;
   const r = await fetch(pqLink(`/api/mail/${enc(key)}/body`), { cache: "no-store" });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  st.html = await r.text();
+  if (!r.ok || r.status === 204) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  if (!text.trim()) throw new Error("empty");
+  st.html = text;
 }
 // A mail body read ahead with its remote pictures on (rqWarm): the HTML and its own pictures land in the cache and the remote ones in the browser's, so the open
 // card that shows it next draws at once. A failure keeps nothing: the card's own load fetches again and says so.
 async function mbWarm(key) {
-  const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  const st = mbGet(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
   if ((st.own && !st.remote) || st.prep.has("r")) return;
   try { await mbBody(st, key); st.prep.set("r", await mbPrepare(st.html, true)); } catch { return; }
   for (const i of new DOMParser().parseFromString(st.prep.get("r").body, "text/html").querySelectorAll("img[src]")) {
@@ -9503,9 +9548,20 @@ async function mbWarm(key) {
     if (MB_LINK.test(src)) Object.assign(new Image(), { referrerPolicy: "no-referrer", src });
   }
 }
-// pics: the remote pictures show at once (빠른 처리's open card, owner 2026-12-01) unless he hid them on this mail with 이미지 숨기기.
+function mbProbe(key) {
+  const cached = mbGet(key);
+  if (cached && cached.html !== null) return Promise.resolve(true);
+  if (MB.miss.has(key)) return Promise.resolve(false);
+  if (MB.probe.has(key)) return MB.probe.get(key);
+  const st = cached || { html: null, remote: false, prep: new Map(), h: 0, w: 0 };
+  const job = mbBody(st, key)
+    .then(() => { mbPut(key, st); return true; }, () => { mbMiss(key); return false; })
+    .finally(() => MB.probe.delete(key));
+  MB.probe.set(key, job);
+  return job;
+}
 function mailHtmlNode(key, pics) {
-  const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  const st = mbGet(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
   if (pics && !st.own) st.remote = true;
   const bar = el("div", { class: "mb-bar", hidden: true }), note = el("span", { class: "mb-note" }), tog = el("button", { class: "btn text", type: "button" });
   bar.append(note, tog);
@@ -9560,7 +9616,20 @@ function mailHtmlNode(key, pics) {
 const mailSumNorm = s => String(s ?? "").replace(/\s+/g, " ").trim();
 const mailSumIsBody = (sum, ...bodies) => { const s = mailSumNorm(sum); return !!s && bodies.some(x => mailSumNorm(x).includes(s)); };
 // The original of one mail: the HTML frame when the hub kept an HTML body, else the text, without a repeat of the mail's header at its top (mailHeadBlock).
-const mailBodyNode = (key, html, raw, subject, pics) => html ? mailHtmlNode(key, pics) : mailTextNode(mailOwnBody(raw, subject));
+function mailBodyNode(key, html, raw, subject, pics, opts) {
+  if (html) return mailHtmlNode(key, pics);
+  const cached = key ? mbGet(key) : undefined;
+  if (cached && cached.html !== null) return mailHtmlNode(key, pics);
+  const textEl = mailTextNode(mailOwnBody(raw, subject));
+  const wants = !!key && !MB.miss.has(key) && (mbHasImageCue(raw) || mbHydratableKey(key) || !!(opts && (opts.hydratable || opts.hasInlineImages)));
+  if (!wants) return textEl;
+  const box = el("div", { class: "mb-hyd" }, textEl);
+  mbProbe(key).then(ok => {
+    if (!ok) return;
+    clear(box).append(mailHtmlNode(key, pics));
+  }, () => false);
+  return box;
+}
 
 /* ---------- a mail's original as text (no HTML kept): read top-down, laid out ---------- */
 // Plain-text mail is parsed once per message into blocks (mtParse, no DOM, cached by its text) and drawn from them when the original opens:
@@ -10140,7 +10209,7 @@ function hcBriefNode(text) {
 const TD = { by: {}, open: {}, timer: 0, calls: new Set() };
 const tdSeed = (t, todo) => { if (TD.by[t] === undefined && todo) TD.by[t] = todo; };   // a stored snapshot's plan, until the hub's arrives
 async function loadTodo(t = target) {
-  if (isFixedT(t) || isMailT(t) || isRelayT(t)) { TD.by[t] = []; if (t === target) { paintTodo(); if (CV.key && !CV.placed) renderAll(); } return; }   // no plan in 알림 / 작업 기록
+  if (isFixedT(t) || isMailT(t) || isRelayT(t)) { TD.by[t] = relayPlan(t); if (t === target) { paintTodo(); if (CV.key && !CV.placed) renderAll(); } return; }   // no plan in 알림 / 작업 기록
   let r;
   try { r = await api(`/api/todo?target=${enc(t)}`); } catch { TD.by[t] = TD.by[t] || []; r = null; }
   if (r) TD.by[t] = Array.isArray(r.phases) ? r.phases : [];
@@ -10539,7 +10608,8 @@ function msgNode(e, inRow) {
         // The hub summarizes after the mail is posted (hub/mail-summary.ts), so the summary is often on the record and not in the event's text.
         const rec = MAILS.get(`mail:${key}`) || {}, sp = rcSplit(text.split("\n").slice(1).join("\n").trim()), sum = sp.text || rec.summary || "";
         const noSum = e.dir === "out" || rec.dir === "out" || mailSumIsBody(sum, e.preview, rec.preview, sp.raw);
-        const card = resultCard({ src: mailSender(e.from) || SYS_LABEL.mail, at: e.ts, title: e.subject, text: noSum ? "" : sum, raw: sp.raw, rawOpen: !!key, rawNode: key ? raw => mailBodyNode(key, html, raw, e.subject) : undefined });
+        const hasInline = (Array.isArray(e.attachments) && e.attachments.some(a => a && a.inline)) || (Array.isArray(rec.attachments) && rec.attachments.some(a => a && a.inline));
+        const card = resultCard({ src: mailSender(e.from) || SYS_LABEL.mail, at: e.ts, title: e.subject, text: noSum ? "" : sum, raw: sp.raw, rawOpen: !!key, rawNode: key ? raw => mailBodyNode(key, html, raw, e.subject, false, { hasInlineImages: hasInline }) : undefined });
         // Gmail-like, top to bottom: the bar of icons (30-mail-box.js mailOpenBar, every action of the mail in it), the subject, the sender and time,
         // one muted line of 받는 사람 / 참조 that opens the full header (30-mail-thread.js), the summary, the attachments, then the original.
         if (card && key) {
@@ -10583,7 +10653,7 @@ function msgNode(e, inRow) {
       const head = el("div", { class: "mt" }, name ? el("span", { class: "mn", text: name }) : null, hm ? `${name ? " · " : ""}${hm}` : null);
       if (e.live || isNote) return el("div", { class: `bm${card}` }, head, liveNode(body, tone, isNote));
       const liveAttr = parked ? { "data-live-tone": "1", "data-live-of": fromLane ? e.source : e.kind === "lane_report" ? `lane:${e.lane}` : "" } : {};
-      const pc0 = !e.relay && (e.kind === "out" || e.kind === "lane_report") ? parseChoices(parsed) : null, pc = pc0 && choiceAsks(e, tone, pc0) ? pc0 : null;
+      const pc0 = (e.kind === "out" || e.kind === "lane_report") ? parseChoices(parsed) : null, pc = pc0 && choiceAsks(e, tone, pc0) ? pc0 : null;
       // A plain alert is drawn whole, once, as markdown; one that says a provider error as a sentence keeps its raw text under it (folded in the chat,
       // shown directly in an unfolded row, which is the fold). An alert that asks (a choice block) shows whole, and a tap on it opens
       // the decision sheet (30-notices.js) — the options themselves live there, never in the message body.
@@ -10597,7 +10667,7 @@ function msgNode(e, inRow) {
         return el("div", { class: `bm${card}` }, head, toneLead(am, tone), !said ? null : inRow ? el("div", { class: "more" }, raw) : el("details", { class: "more" }, el("summary", { text: TX("home.msg.details") }), raw));
       }
       // A result file of another computer's conversation lives on that computer: its chips and paths open through the peer proxy.
-      // A relayed line is another computer's text, not this gateway's: no file chips, no path chips, no choice card; its `[file]` lines stay text (e.relay, 42-relay-chat.js).
+      // A relayed line is another computer's text, not this gateway's: no file chips, no path chips; its `[file]` lines stay text (e.relay, 42-relay-chat.js).
       const fl = e.relay ? { text: body, files: [], spaces: [] } : fileLines(body), host = pqPc(eventTarget(e) || "");
       const spIds = Array.isArray(fl.spaces) ? fl.spaces : [];
       const spCards = !e.relay && spIds.length && typeof spaceCardsNode === "function" ? spaceCardsNode(spIds) : null;
@@ -11434,11 +11504,11 @@ async function targetRead(t, s) {
   const settle = (kind, got) => { if (snapSettle(s, kind, got)) s.settles = (s.settles || 0) + 1; };
   await Promise.all([
     api(`/api/history?target=${enc(t)}&limit=150`).then(r => {
-      const got = r.events || [];
-      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = got.length >= 150;
+      const got = r.events || [], full = got.length >= 150;
+      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = full;
       // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
       const top = s.msgs.at(-1)?.ts;
-      if (s.hmore && top && got[0].ts > top) s.gaps.add(top);
+      if (full && top && got[0].ts > top) s.gaps.add(top);
       for (const e of r.events || []) { const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
     isRowT(t) || isMailT(t) ? null : api(`/api/activity?source=${enc(sourceOf(t))}&limit=300`).then(r => { settle("acts", r.items || []); s.ahist = !!r.history; s.amore = !!r.more; for (const a of r.items || []) { const k = actKey(a); if (!s.ak.has(k) && !(a.type === "text" && isLaterText(a.text))) { s.ak.add(k); s.acts.push(a); } } s.acts.sort(byTs); }, () => {}),
   ]);
@@ -11826,7 +11896,7 @@ async function snapHomeSave() {
     db.close();
   } catch (e) { console.warn("snapshot", e); }
 }
-const snapHomeSoon = () => { if (Date.now() - snapHomeAt >= SNAP_HOME_EVERY_MS) snapHomeSave(); };
+const snapHomeSoon = () => { if (!relayCur() && Date.now() - snapHomeAt >= SNAP_HOME_EVERY_MS) snapHomeSave(); };
 // Before the first draw: S and the notices as last seen here. Nothing but the first real answers replaces them; the connection line and the build check wait for those.
 async function snapHomeSeed() {
   const rec = await Promise.race([window.__snapHome, new Promise(r => setTimeout(r, SNAP_HOME_WAIT_MS))]);
@@ -11834,7 +11904,7 @@ async function snapHomeSeed() {
   stateSet({ ...rec.state, seeded: true });
   if (!NT.loaded) ntSeed(rec.notices, rec.unread);
 }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { snapSave(target); snapHomeSave(); } });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { snapSave(target); if (!relayCur()) snapHomeSave(); } });
 
 /* ---------- a message sent while the gateway cannot be reached ---------- */
 // The owner's text is never lost and no error shows for an unreachable gateway (a reverse proxy's 502/503/504, or no answer at all): the message waits here as a dimmed bubble
@@ -11899,11 +11969,14 @@ async function outboxFlush() {
 /* ---------- slash commands: Discord-style menu above the composer (hub/control.ts COMMANDS) ---------- */
 // Each arg: n = placeholder, opts() = [value, label?] choices from live state, opt = may be left out, free = any text.
 const SL_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"];
-const slLanes = () => ((S && S.lanes) || []).filter(laneAlive).map(l => [l.name, TX("chat.sl.lane_sub", { status: statusKo(l.status) })]);
-const slProcs = () => [["orchestrator", botName], ...slLanes()];
-const slModelTargets = () => [["orchestrator", botName], ["lanes", TX("chat.sl.session_default")], ["workers", TX("common.subagent")], ...slLanes()];
+// While a relayed computer is the chosen one the choices are its sessions and models (44-relay-commands.js).
+const slThere = () => !!relayCur() && typeof rvcSessions === "function";
+const slBot = () => (relayCur() ? targetName(relayCur()) : botName);
+const slLanes = () => slThere() ? rvcSessions().map(s => [s.name, s.title || ""]) : ((S && S.lanes) || []).filter(laneAlive).map(l => [l.name, TX("chat.sl.lane_sub", { status: statusKo(l.status) })]);
+const slProcs = () => [["orchestrator", slBot()], ...slLanes()];
+const slModelTargets = () => [["orchestrator", slBot()], ["lanes", TX("chat.sl.session_default")], ["workers", TX("common.subagent")], ...slLanes()];
 // Every connected model except dated snapshots; newest versions first.
-const slModels = () => ((M && M.available) || []).filter(m => !/-\d{8}$/.test(m.selector)).sort((a, b) => b.selector.localeCompare(a.selector, "en", { numeric: true })).map(m => [m.selector, m.name || ""]);
+const slModels = () => slThere() ? rvcModels() : ((M && M.available) || []).filter(m => !/-\d{8}$/.test(m.selector)).sort((a, b) => b.selector.localeCompare(a.selector, "en", { numeric: true })).map(m => [m.selector, m.name || ""]);
 const slProviders = () => ((P && P.providers) || []).map(p => [p.id, p.name || ""]);
 const slAccounts = () => [["auto", TX("chat.sl.auto")], ...((ACC && ACC.accounts) || []).map(a => [a.name, a.label || a.alias || ""])];
 // dup: a 도구 row of the palette does the same job, so the palette shows this one only after "/" (one row per job); the composer always lists it.
@@ -11914,7 +11987,7 @@ const CMDS = [
   { c: "/lanes", d: TX("chat.cmd.lanes") },
   { c: "/model", d: TX("chat.cmd.model"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets, opt: true }, { n: TX("common.model"), opts: slModels, opt: true }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]), opt: true }] },
   { c: "/effort", d: TX("chat.cmd.effort"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]) }] },
-  { c: "/restart", d: TX("chat.cmd.restart"), args: [{ n: TX("chat.arg.target"), opts: () => [["orchestrator", botName], ["gateway", TX("chat.sl.gateway_all")], ...slLanes()] }] },
+  { c: "/restart", d: TX("chat.cmd.restart"), args: [{ n: TX("chat.arg.target"), opts: () => [["orchestrator", slBot()], ["gateway", TX("chat.sl.gateway_all")], ...slLanes()] }] },
   { c: "/stop", d: TX("chat.cmd.stop"), args: [{ n: TX("common.session"), opts: slLanes }] },
   { c: "/resume", d: TX("chat.cmd.resume"), args: [{ n: TX("common.session"), opts: slLanes }, { n: TX("chat.arg.text"), free: true, opt: true }] },
   { c: "/abort", d: TX("chat.cmd.abort"), args: [{ n: TX("chat.arg.target"), opts: slProcs, opt: true }] },
@@ -12195,6 +12268,7 @@ ta.addEventListener("input", () => { if (workingCanStop) syncStopBtn(); });
 // What the gateway found (hub/ownerstop.ts): nothing running, a turn that is still ending, or ended. A lane's answer has neither field: stopped.
 const stopToast = r => TX(r?.stopped === false ? "chat.send.nothing_to_stop" : r?.ended === false ? "chat.send.stopping" : "chat.send.stopped");
 async function stopTarget() {
+  if (isRelayT(target)) return rvlStop(target);
   if (workingBg.length && !$("#c-model").classList.contains("run")) return workCancel(workingBg[0].id, $("#send-btn"));
   try {
     toast(stopToast(await api(isLaneT(target) ? `/api/lanes/${enc(laneOf(target))}/abort` : "/api/orchestrator/abort", "POST", isLaneT(target) ? {} : { target })));
@@ -14170,7 +14244,7 @@ function prjPcLoad() {
   if (prjPcFlight || Date.now() - prjPcAt < 55000) return;
   prjPcFlight = api("/api/custom/computers").then(d => { PRJ_PC = Array.isArray(d) ? d : null; prjPcAt = Date.now(); }, () => {}).then(() => {
     prjPcFlight = null;
-    if (current === "projects" || (current === "project" && ppWide())) pjPaintRows();
+    if (current === "projects" || (current === "project" && ppWide())) renderProjects();
   });
 }
 // The work channel a session was started in (ch:<id>): the hub's lane list carries it as `home` (hub/laneviews.ts withHomes); the gateway's channel map is the fallback.
@@ -14275,23 +14349,28 @@ function pjChipCounts(rows) {
   return { all: rows.length, need: rows.filter(r => r.st.k === "need").length, run: rows.filter(pjRuns).length };
 }
 // Pinned rows lead before the page is cut (PJ.more), so a pinned project with no recent activity never falls behind 더 보기.
+// The rows of the chosen computer: this one's projects, or a relayed one's as it sent them (44-relay-views.js rvProjRows).
+const pjAll = () => { const t = relayCur(); return t ? rvProjRows(t) : projRows((PRJ && PRJ.projects) || []); };
 function pjFiltered() {
-  const q = PJ.q.trim().toLowerCase(), all = projRows((PRJ && PRJ.projects) || []), rows = [...all.filter(r => r.p.pinned), ...all.filter(r => !r.p.pinned)];
+  const q = PJ.q.trim().toLowerCase(), all = pjAll(), rows = [...all.filter(r => r.p.pinned), ...all.filter(r => !r.p.pinned)];
   return rows.filter(r => (PJ.view === "all" || (PJ.view === "run" ? pjRuns(r) : r.st.k === PJ.view)) && (!q || `${prjTitle(r.p)} ${prjPurpose(r.p)}`.toLowerCase().includes(q)));
 }
+// Why a project is in the list (hub/custom.ts projectFrom), then its line: the quiet second line of every project row. An older computer sends no reason.
+const PRJ_FROM = { pin: TX("project.from.pin"), ch: TX("project.from.ch"), dir: TX("project.from.dir"), unpin: TX("project.from.unpin") };
+const prjSub = (from, line) => [PRJ_FROM[from], line].filter(Boolean).join(" · ");
 // One row, the prototype's list row (s-work.js 프로젝트): a folder tile, the name with one quiet line under it, then the state tag at the right.
 function prjRow(r) {
   const { p, st } = r;
   const chat = prjChat(p), unread = chat ? ts(chat).unread : 0, at = prjLastAt(p), sel = current === "project" && ppCur === p.key;
-  const line = prjBlurb(prjPurpose(p)) || (st.lane ? (st.lane.title || st.lane.name) : ""), full = [line, prjAgo(at)].filter(Boolean).join(" · ");
+  const line = prjSub(p.from, prjBlurb(prjPurpose(p)) || (st.lane ? (st.lane.title || st.lane.name) : "")), full = [line, p.relay ? "" : prjAgo(at)].filter(Boolean).join(" · ");
   const tone = st.tone === "att" ? "warn" : st.tone;
-  return el("button", { class: `pl-row${sel ? " on" : ""}${unread ? " unread" : ""}`, type: "button", "data-key": p.key, "aria-label": [prjTitle(p), full, TX("project.open")].join(" · "), onclick: () => go("project", p.key) },
+  return el("button", { class: `pl-row${sel ? " on" : ""}${unread ? " unread" : ""}`, type: "button", "data-key": p.key, "aria-label": [prjTitle(p), full, TX("project.open")].join(" · "), onclick: p.open || (() => go("project", p.key)) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" },
       el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: prjTitle(p) })),
       el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: line }))),
     el("span", { class: "li-end" }, unread ? el("span", { class: "pl-nb", "aria-label": TX("project.unread_n", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null,
-      el("span", { class: `tag ${tone}`, text: st.word })));
+      st.word ? el("span", { class: `tag ${tone}`, text: st.word }) : icon("chev", "chev")));
 }
 // The prototype's section headers: 고정 first, then 프로젝트 (not 전체: that is the filter chip's word), the same rows sorted by what needs the owner (projRows).
 const prjGroups = rows => [[TX("project.group.pinned"), rows.filter(r => r.p.pinned)], [TX("common.projects"), rows.filter(r => !r.p.pinned)]].filter(g => g[1].length);
@@ -14323,19 +14402,23 @@ function prjStateTag(k) {
   return w ? el("span", { class: `tag ${w[1]}`.trim(), text: w[0] }) : null;
 }
 function pcRow(g, x) {
-  const line = prjBlurb(x.note || ""), tag = prjStateTag(x.state);
-  return el("button", { class: "pl-row", type: "button", "data-key": x.key, "aria-label": [g.name, x.name, tag ? tag.textContent : "", TX("project.open")].filter(Boolean).join(" · "), onclick: () => pcOpen(g, x) },
+  const line = prjSub(x.from, prjBlurb(x.note || "")), tag = prjStateTag(x.state), sel = current === "project" && !!g.relay && !!x.tag && ppCur === `${g.relay}@${x.tag}`;
+  return el("button", { class: `pl-row${sel ? " on" : ""}`, type: "button", "data-key": x.key, "aria-label": [g.name, x.name, tag ? tag.textContent : "", TX("project.open")].filter(Boolean).join(" · "), onclick: () => pcOpen(g, x) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: x.name })), el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: line }))),
     el("span", { class: "li-end" }, tag || icon("chev", "chev")));
 }
+// How many of a messenger-only computer's projects did not fit in its last status (hub/relay-snapshot.ts more).
+const prjMore = n => el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "sup", text: TX("relay.more_projects", { n }) })));
 // The rows of one page split by computer: [group, its local rows, its other-computer rows]. A filtered view hides groups with nothing in them.
 function pcSplit(pcs, page) {
   const q = PJ.q.trim().toLowerCase(), owner = {};
   for (const g of pcs) for (const k of g.keys || []) owner[k] = g.name;
   const me = pcs.find(g => g.self) || pcs[0], filtered = !!q || PJ.view !== "all";
   return pcs.map(g => {
-    const mine = page.filter(r => (owner[r.p.key] || me.name) === g.name);
+    // A pin kept here for a project that computer lists itself is that project's own row: this one would open an empty screen of this computer.
+    const twin = r => !g.self && !(r.p.lanes || []).length && (g.remote || []).some(x => x.key === r.p.key || x.name === prjTitle(r.p));
+    const mine = page.filter(r => (owner[r.p.key] || me.name) === g.name && !twin(r));
     const remote = PJ.view === "all" ? (g.remote || []).filter(x => !q || `${x.name} ${x.note || ""}`.toLowerCase().includes(q)) : [];
     return [g, [...mine.filter(r => r.p.pinned), ...mine.filter(r => !r.p.pinned)], remote];
   }).filter(([, mine, remote]) => !filtered || mine.length || remote.length);
@@ -14355,7 +14438,7 @@ function pjShell() {
 function pjPaintChips() {
   const box = $("#pl-chips");
   if (!box) return;
-  const counts = pjChipCounts(projRows((PRJ && PRJ.projects) || [])), had = $(".mr-f", box);
+  const counts = pjChipCounts(pjAll()), had = $(".mr-f", box);
   if (!had) { clear(box).append(pjChips(counts)); return; }
   // The chips stay put (a refresh never steals focus); only their state and counts follow the data.
   for (const b of box.querySelectorAll(".mr-f")) {
@@ -14369,8 +14452,8 @@ function pjPaintRows() {
   if (!box) return;
   const rows = pjFiltered(), page = rows.slice(0, PJ.more), rest = rows.length - page.length;
   const searching = !!PJ.q.trim();
-  const pcs = PRJ_PC && PRJ_PC.length > 1 ? PRJ_PC : null;
-  const sig = JSON.stringify([rows.map(r => [r.p.key, r.st.k, r.st.word, r.st.lane && r.st.lane.name, prjLastAt(r.p), prjChat(r.p) ? ts(prjChat(r.p)).unread : 0]), PJ.more, PJ.view, PJ.q, current === "project" ? ppCur : "", pcs, pcs ? [...PJ_FOLD] : 0]);
+  const t = relayCur(), pcs = !t && PRJ_PC && PRJ_PC.length > 1 ? PRJ_PC : null, left = t && PJ.view === "all" && !searching ? rvLeftOut(t) : 0;
+  const sig = JSON.stringify([t, left, rows.map(r => [r.p.key, r.st.k, r.st.word, r.st.lane && r.st.lane.name, prjLastAt(r.p), prjChat(r.p) ? ts(prjChat(r.p)).unread : 0, r.p.relay ? [r.p.name, r.p.note, r.p.from] : 0]), PJ.more, PJ.view, PJ.q, current === "project" ? ppCur : "", pcs, pcs ? [...PJ_FOLD] : 0]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   // Section headers and one card per group, as the prototype's 프로젝트 list; a group with no row after the filter is left out.
@@ -14380,7 +14463,7 @@ function pjPaintRows() {
     for (const [g, mine, remote] of pcSplit(pcs, page)) {
       nodes.push(pcHead(g, mine.length + remote.length));
       if (PJ_FOLD.has(g.name) || !(mine.length + remote.length)) continue;
-      const box = el("div", { class: "pl-list" }, ...mine.map(prjRow), ...remote.map(x => pcRow(g, x)));
+      const box = el("div", { class: "pl-list" }, ...mine.map(prjRow), ...remote.map(x => pcRow(g, x)), ...(g.more ? [prjMore(g.more)] : []));
       nodes.push(box);
       if (mine.length) card = box;
     }
@@ -14390,6 +14473,7 @@ function pjPaintRows() {
       nodes.push(card = el("div", { class: "pl-list" }, ...group.map(prjRow)));
     }
   }
+  if (left && card) card.append(prjMore(left));
   if (rest > 0 && card) card.append(moreRow(TX("project.more_n", { n: rest }), () => { PJ.more += PJ_PAGE; pjPaintRows(); }));
   if (!rows.length && !(pcs && nodes.length)) nodes.push(emptyNode(searching ? TX("project.empty.search") : PJ.view === "need" ? TX("project.empty.need") : PJ.view === "run" ? TX("project.empty.run") : PJ.view === "done" ? TX("project.empty.done") : TX("project.empty.none")));
   clear(box).append(...nodes);
@@ -14409,14 +14493,16 @@ function projectsAim() {
 }
 screenHooks("projects", { enter: projectsEnter, aim: projectsAim });
 function renderProjects() {
-  if (rvDrawView("projects")) return;   // a messenger-only computer is chosen: its projects, read-only (44-relay-views.js)
-  const box = $("#v-projects");
-  if (!PRJ) { delete box.dataset.sig; clear(box).append(emptyNode(PRJ_FAIL ? TX("project.load_failed") : TX("common.loading"), PRJ_FAIL ? () => prjLoad() : null)); return; }
-  const list = (PRJ.projects || []).filter(p => !p.builtin);
-  if (!list.length) {
+  const box = $("#v-projects"), t = relayCur();
+  if (t) {   // a messenger-only computer is chosen: this same screen from what it sent (44-relay-views.js)
+    if (typeof rvProjRows !== "function") { rvEnsure(renderProjects); return; }
+    const why = rvNothing(t);
+    if (why) { delete box.dataset.sig; clear(box).append(why); return; }
+  } else if (!PRJ) { delete box.dataset.sig; clear(box).append(emptyNode(PRJ_FAIL ? TX("project.load_failed") : TX("common.loading"), PRJ_FAIL ? () => prjLoad() : null)); return; }
+  if (!pjAll().length && !(!t && PRJ_PC && PRJ_PC.length > 1)) {
     delete box.dataset.sig;
     const none = emptyNode(TX("project.empty.first"));
-    none.append(el("div", { class: "pl-empty-a" }, el("button", { class: "btn tonal sm", type: "button", "data-k": "chat", onclick: () => openTarget(MAIN, lastChatView()) }, TX("project.chat_open"))));
+    none.append(el("div", { class: "pl-empty-a" }, el("button", { class: "btn tonal sm", type: "button", "data-k": "chat", onclick: () => (t ? relayOpenChat(t) : openTarget(MAIN, lastChatView())) }, TX("project.chat_open"))));
     clear(box).append(none);
     return;
   }
@@ -14568,8 +14654,8 @@ function pmOverview(q, D, rows) {
 const pmInfoRow = (text, tag, tone = "") => el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd pmv-clamp pmv-wrap", text })), tag ? el("span", { class: "li-end" }, el("span", { class: `tag ${tone}`, text: tag })) : null);
 const pmInfoRows = i => [...(i.blocked || []).map(t => pmInfoRow(t, TX("project.info.blocked_tag"), "warn")), ...(i.next || []).slice(0, 3).map(t => pmInfoRow(t, TX("project.info.next"))), ...(i.decided || []).slice(-3).toReversed().map(d => pmInfoRow(d.text, TX("project.info.decided_tag")))];
 const pmFileRow = f => el("button", { class: "li tap", type: "button", onclick: () => openPath(f.path) }, el("span", { class: "tx" }, el("div", { class: "hd", text: f.label })));
-// Next steps live in a project's info, which only a project with a work channel has (hub/projects.ts); another computer's when it takes requests.
-const pmCanNext = () => isRelayT(PM.key) ? !!(PM.D && PM.D.relay && PM.D.relay.supported) : /^ch:/.test((pmProject() || {}).recordKey || PM.key);
+// Next steps live in a project's info, which only a project with a work channel has (hub/projects.ts); another computer's when it takes requests (one too old to say whether it has a channel is asked anyway).
+const pmCanNext = () => isRelayT(PM.key) ? !!(PM.D && PM.D.relay && PM.D.relay.supported && (PM.D.relay.channel || !PM.D.relay.manage)) : /^ch:/.test((pmProject() || {}).recordKey || PM.key);
 function pmInfoBody(D) {
   const i = (D && D.info) || {}, part = (title, rows) => rows.length ? [el("div", { class: "pmv-day", text: title }), el("div", { class: "list" }, ...rows)] : [];
   const nodes = [
@@ -14676,7 +14762,7 @@ function pmHead(q, inChat) {
           at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
         ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
       chat || menu ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
-        chat && can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
+        chat && can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: relay && chat === relay.pc ? TX("relay.pc_chat", { pc: targetName(chat) }) : TX("project.chat") }) : null,
         menu)) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
@@ -14872,7 +14958,8 @@ function pmRoutine(x) {
 
 // The same session row as home (sessionRow, 18-lanes.js).
 // A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
-const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.D && PM.D.relay ? PM.D.relay.chat : PM.key)) : openTarget(`lane:${name}`, lastChatView());
+const pmRelayLane = name => { const D = PM.D || {}, l = (D.lanes || []).find(x => x.name === name); return l && l.chat ? relayProjT(D.relay.pc, { chat: l.chat, name: l.title }) : D.relay ? D.relay.chat : PM.key; };
+const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(pmRelayLane(name))) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {
@@ -15517,15 +15604,15 @@ function modelSource(provider) {
 }
 // Model picker rows from the server's choices: one "<Family> <version>" per model grouped by family, the latest two per
 // family shown and the rest folded under '이전 모델' (the current selection is never folded).
-function modelPickItems(avail, val) {
+function modelPickItems(avail, val, source = modelSource) {
   const items = [], groups = new Map(), older = [];
   for (const a of avail) { const g = a.family || providerName(a.provider); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); }
   // Each row says where the model is reached when its group mixes sources (Opus over a subscription and over an API key); a group from
   // one source says it once, in its header.
   const one = list => new Set(list.map(a => a.provider)).size === 1;
-  const row = (a, tag = true) => ({ value: a.selector, label: [a.name || a.selector, tag ? modelSource(a.provider) : ""].filter(Boolean).join(" · ") });
+  const row = (a, tag = true) => ({ value: a.selector, label: [a.name || a.selector, tag ? source(a.provider) : ""].filter(Boolean).join(" · ") });
   for (const [g, list] of groups) {
-    const now = list.filter(a => !a.older || a.selector === val), src = one(list) ? modelSource(list[0].provider) : "";
+    const now = list.filter(a => !a.older || a.selector === val), src = one(list) ? source(list[0].provider) : "";
     if (now.length) items.push({ header: src ? (g === list[0].provider || g === providerName(list[0].provider) ? src : `${g} · ${src}`) : g }, ...now.map(a => row(a, !src)));
     older.push(...list.filter(a => a.older && a.selector !== val));
   }
@@ -15593,12 +15680,13 @@ function mrResolveRuntime(modelSel, fallbackRt) {
   return (ready && ready.id) || (compat[0] && compat[0].id) || fallbackRt || "";
 }
 // PUT /api/models for one target (the 모델 view and the 홈 card menus share it); confirms first when `confirmText` is set and again when the cache would be rewritten.
-async function putModel(key, change, confirmText, label) {
-  const body = { target: key, ...change };
+// `send`: what carries it to another computer (44-relay-settings.js); then nothing of this one is read again.
+async function putModel(key, change, confirmText, label, send = null) {
+  const body = { target: key, ...change }, put = send || (b => api("/api/models", "PUT", b));
   if (confirmText && !await ask(TX("settings.model.apply_ask"), `${confirmText}\n${label}`, TX("settings.apply"))) return false;
   let r;
   try {
-    try { r = await api("/api/models", "PUT", body); }
+    try { r = await put(body); }
     catch (e) {
       if (e.data && e.data.verify_required && e.data.runtime) {
         toast(e.message || TX("settings.mr.rt_warn_verify", { rt: mrRuntimeLabel(e.data.runtime) }), true);
@@ -15607,9 +15695,10 @@ async function putModel(key, change, confirmText, label) {
       }
       if (!(e.data && e.data.requires_force)) throw e;
       if (!await ask(TX("settings.model.apply_ask"), TX("settings.model.cache_rewrite", { n: e.data.context_tokens, tokens: num(e.data.context_tokens), label }), TX("settings.apply"))) return false;
-      r = await api("/api/models", "PUT", { ...body, force: true });
+      r = await put({ ...body, force: true });
     }
   } catch (e) { toast(TX("settings.model.apply_failed", { error: e.message }), true); return false; }   // the choice stays on the screen, still unapplied
+  if (send) return true;
   delete pending[key];
   toast(applyKo[r.applied] || TX("settings.apply.done"));
   await loadModels(true); refreshState();
@@ -16518,10 +16607,11 @@ function paintQuota(q) {
 /* ---------- settings: the short list and its sub-pages (prototype #settings and #settings/<page>) ---------- */
 // 설정 is a short list of links in four groups; 앱과 알림, 표시, 업데이트 and 실행 하네스 are pages of their own. Their rows (title, icon,
 // the sub-screen flag that keeps the 설정 tab lit and sends 뒤로 to 설정) are in 03-screens.js; here is what each page draws and loads on entry.
+// build(R): R is the chosen relayed computer's settings (44-relay-settings.js), null for this computer's.
 const SET_PAGE = {
-  notifications: { build: () => pushSection() },
+  notifications: { build: R => pushSection(R) },
   display: { build: () => displayPage() },
-  update: { build: () => updateSection() },
+  update: { build: R => updateSection(R) },
   runtime: { build: () => { const s = hvSection(); return s.length ? s : [emptyNode(UPD.info && UPD.info.error ? TX("settings.runtime.check_failed") : TX("settings.runtime.checking"))]; } },
   schedules: { build: () => schedPage() },
   custom: { build: () => cuPage() },
@@ -16533,12 +16623,13 @@ for (const [id, s] of Object.entries(SCREENS)) if (!s.html)
 const inSettings = () => current === "settings" || Object.hasOwn(SET_PAGE, current);
 // Opening 설정 draws the list and refreshes what its rows summarise; each page draws its box, 업데이트 and 실행 하네스 asking again first.
 function settingsEnter() {
+  if (relaySettingsOpen()) return;
   if (!updFresh()) loadUpdate(); renderSettings(); loadMessengerIndex(); if (!provFresh()) loadProviderData().then(() => current === "settings" && renderSettings(), () => {}); loadRuntimes();
   loadDevices(); loadWebAccess();
   if (!ACC) loadAccounts();
 }
-function setPageEnter() { renderSettings(); }
-function updateEnter() { loadUpdate(); renderSettings(); }
+function setPageEnter() { relaySettingsOpen() || renderSettings(); }
+function updateEnter() { if (relaySettingsOpen()) return; loadUpdate(); renderSettings(); }
 function runtimeEnter() { loadUpdate(); loadRuntimes(); renderSettings(); }
 function customEnter() { renderSettings(); cuLoad(); }
 screenHooks("settings", { enter: settingsEnter });
@@ -16588,6 +16679,8 @@ const stToggle = (ic, title, sub, label, opts, value, onPick) => el("div", { cla
   el("span", { class: "lead" }, icon(ic)),
   el("span", { class: "tx" }, el("div", { class: "hd", text: title }), sub ? el("div", { class: "sup", text: sub }) : null),
   liEnd(rowToggle({ label, opts, value, onPick: (v, btn) => onPick(v, btn) })));
+// A row of another computer's setting that never crosses the room (hub/relay-settings.ts): its place stays, with where to change it.
+const stThere = R => (ic, title) => el("div", { class: "li", "data-there": "" }, el("span", { class: "lead" }, icon(ic)), el("span", { class: "tx" }, el("div", { class: "hd", text: title }), el("div", { class: "sup", text: TX("relay.set_there", { pc: R.pc }) })));
 const stTag = (text, tone = "warn") => el("span", { class: `tag ${tone}${tone === "warn" ? " upd-new" : ""}`, text });
 
 /* ---------- one-line summaries under the link rows ---------- */
@@ -16862,6 +16955,7 @@ function stBindDropImport(viewId, labelText, onPayloads) {
 }
 
 /* ---------- Settings v2 (Stitch v2 #settings: desktop 2-col category nav + detail card, mobile 3 stacked cards) ---------- */
+// Every builder takes R: the chosen relayed computer's settings (44-relay-settings.js rvSettings), or null for this computer's own.
 const ST2 = { tab: "model" };
 const MM = { data: null, loading: false, saving: false, provKey: "" };
 
@@ -16930,11 +17024,11 @@ function st2MediaView() {
   };
 }
 
-function st2MediaBlock(cls) {
-  void st2LoadMedia(false);
-  const mv = st2MediaView();
+function st2MediaBlock(cls, R) {
+  if (!R) void st2LoadMedia(false);
+  const mv = R ? R.v.media : st2MediaView(), save = R ? patch => R.put("media", patch) : st2SaveMedia;
   const cfg = mv.config;
-  const provOpts = mv.providers.filter(p => p.available || p.id === cfg.provider).map(p => ({ value: p.id, label: p.name }));
+  const provOpts = mv.providers.filter(p => R || p.available || p.id === cfg.provider).map(p => ({ value: p.id, label: p.name }));
   const curProv = mv.providers.find(p => p.id === cfg.provider);
 
   const provPicker = selectButton({
@@ -16942,7 +17036,7 @@ function st2MediaBlock(cls) {
     text: curProv ? curProv.name : cfg.provider,
     items: () => provOpts,
     value: cfg.provider,
-    onPick: v => (v && v !== cfg.provider ? st2SaveMedia({ provider: v }) : undefined),
+    onPick: v => (v && v !== cfg.provider ? save({ provider: v }) : undefined),
   });
   provPicker.setAttribute("data-media-picker", "provider");
 
@@ -16957,7 +17051,7 @@ function st2MediaBlock(cls) {
       text: curImg ? curImg.label : cfg.flowImageModel,
       items: () => imgOpts,
       value: cfg.flowImageModel,
-      onPick: v => (v && v !== cfg.flowImageModel ? st2SaveMedia({ flowImageModel: v }) : undefined),
+      onPick: v => (v && v !== cfg.flowImageModel ? save({ flowImageModel: v }) : undefined),
     });
     imgPicker.setAttribute("data-media-picker", "flow-image");
     const vidPicker = selectButton({
@@ -16965,7 +17059,7 @@ function st2MediaBlock(cls) {
       text: curVid ? curVid.label : cfg.flowVideoModel,
       items: () => vidOpts,
       value: cfg.flowVideoModel,
-      onPick: v => (v && v !== cfg.flowVideoModel ? st2SaveMedia({ flowVideoModel: v }) : undefined),
+      onPick: v => (v && v !== cfg.flowVideoModel ? save({ flowVideoModel: v }) : undefined),
     });
     vidPicker.setAttribute("data-media-picker", "flow-video");
     subBlk = el("div", { class: "st2-sub-blk", "data-media-sub": "google-flow" },
@@ -16983,7 +17077,7 @@ function st2MediaBlock(cls) {
       text: curGpt ? curGpt.label : cfg.gptImageModel,
       items: () => gptOpts,
       value: cfg.gptImageModel,
-      onPick: v => (v && v !== cfg.gptImageModel ? st2SaveMedia({ gptImageModel: v }) : undefined),
+      onPick: v => (v && v !== cfg.gptImageModel ? save({ gptImageModel: v }) : undefined),
     });
     gptPicker.setAttribute("data-media-picker", "gpt-image");
     subBlk = el("div", { class: "st2-sub-blk", "data-media-sub": "gpt-image" },
@@ -17051,7 +17145,41 @@ function st2QuotaBlock(goFn) {
       el("button", { type: "button", class: "btn text sm st2-qgo", text: TX("settings.v2.quota_detail"), onclick: () => goFn("usage") })));
 }
 
-function st2ModelPane(goFn) {
+// A role's model and level, a row each. `fixed`: the model takes no other level.
+function st2ModelRows({ title, sub, tag, cur, name = modelName, models, levels, fixed, setModel, setLevel }) {
+  const modelPicker = selectButton({ label: title, text: cur.model ? name(cur.model) : "–", items: models, value: cur.model, onPick: v => (v && v !== cur.model ? setModel(v) : undefined) });
+  const effPicker = selectButton({ label: TX("settings.v2.reasoning"), text: v => (v ? thinkKo(v) : "–"), items: levels, value: cur.thinking, onPick: v => (v && v !== cur.thinking ? setLevel(v) : undefined) });
+  effPicker.disabled = !cur.model || fixed;
+  return [
+    el("div", { class: "st2-ctl-row" },
+      el("div", { class: "st2-ctl-tx" },
+        el("div", { class: "st2-ctl-t" }, el("span", { text: title }), tag),
+        el("div", { class: "sup", text: sub })),
+      el("div", { class: "st2-ctl-end" }, modelPicker)),
+    el("div", { class: "st2-ctl-row" },
+      el("div", { class: "st2-ctl-tx" },
+        el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
+      el("div", { class: "st2-ctl-end" }, effPicker))];
+}
+const ST2_ROLES = [["orchestrator", "settings.v2.default_model", "settings.v2.default_model_sub"], ["lanes", "settings.fb.lanes_title", "settings.fb.lanes_sub"], ["workers", "settings.mr.rt_use_workers", "settings.fb.workers_sub"]];
+// A relayed computer's three roles in place: its 전체 모델 page (fallbacks, bindings, providers) does not cross the room.
+function st2RelayModels(R, cls) {
+  return ST2_ROLES.map(([key, title, sub]) => {
+    const cur = R.v.models[key], levels = () => effortItems(cur.model, cur.thinking, R.levels(cur.model)), name = R.modelName;
+    const put = (change, label) => putModel(key, change, key === "orchestrator" ? TX("settings.fb.confirm_restart") : "", label, R.putModel);
+    return el("div", { class: cls, "data-role": key }, ...st2ModelRows({ title: TX(title), sub: TX(sub), cur, name, models: () => R.modelItems(cur.model), levels, fixed: levels().length <= 1,
+      setModel: v => put({ model: v }, name(v)), setLevel: v => put({ thinking: v }, `${name(cur.model)} · ${thinkKo(v)}`) }));
+  });
+}
+
+function st2ModelPane(goFn, R) {
+  if (R) {
+    const there = stThere(R);
+    return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "model", hidden: ST2.tab !== "model" },
+      el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_model") }), R.v.version ? el("span", { class: "st2-ver", text: TX("settings.v2.ver_label", { version: R.v.version }) }) : null),
+      ...st2RelayModels(R, "st2-blk"), st2MediaBlock("st2-blk", R),
+      stList(there("key", TX("common.accounts")), there("model", TX("settings.v2.all_models")), there("usage", TX("settings.row.usage")), there("context", TX("common.context"))));
+  }
   const cur = st2ModelCur();
   const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
   const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
@@ -17065,51 +17193,18 @@ function st2ModelPane(goFn) {
   const hasM = typeof M !== "undefined" && !!M;
   const effItems = hasM && cur.model ? effortItems(cur.model, cur.thinking) : [];
 
-  const modelPicker = selectButton({
-    label: TX("settings.v2.default_model"),
-    text: cur.model ? modelName(cur.model) : "–",
-    items: () => {
-      if (typeof M === "undefined" || !M) {
-        if (typeof loadModels === "function") loadModels(true);
-        return [];
-      }
-      return modelItems("orchestrator", cur.model, "", curRt);
-    },
-    value: cur.model,
-    onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
-  });
-
-  const effPicker = selectButton({
-    label: TX("settings.v2.reasoning"),
-    text: v => (v ? thinkKo(v) : "–"),
-    items: () => {
-      if (typeof M === "undefined" || !M) {
-        if (typeof loadModels === "function") loadModels(true);
-        return [];
-      }
-      return effortItems(cur.model, cur.thinking);
-    },
-    value: cur.thinking,
-    onPick: v => (v && v !== cur.thinking ? putModel("orchestrator", { thinking: v }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(v)}`) : undefined),
-  });
-  effPicker.disabled = !cur.model || (hasM && effItems.length <= 1);
-
+  // The pickers' lists need the model list; an opening before it is in asks for it.
+  const listed = f => () => { if (typeof M !== "undefined" && M) return f(); if (typeof loadModels === "function") loadModels(true); return []; };
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "model", hidden: ST2.tab !== "model" },
     el("div", { class: "st2-hd" },
       el("h2", { class: "st2-title", text: TX("settings.v2.cat_model") }),
       ver ? el("span", { class: "st2-ver", text: TX("settings.v2.ver_label", { version: ver }) }) : null),
-    el("div", { class: "st2-blk" },
-      el("div", { class: "st2-ctl-row" },
-        el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t" },
-            el("span", { text: TX("settings.v2.default_model") }),
-            curRtLabel ? el("span", { class: `tag st2-rt-tag${curRtTone ? ` ${curRtTone}` : ""}`, "data-st2-rt": curRt, title: curRtSt ? `${curRtLabel} · ${curRtSt.label}` : curRtLabel, text: curRtLabel }) : null),
-          el("div", { class: "sup", text: TX("settings.v2.default_model_sub") })),
-        el("div", { class: "st2-ctl-end" }, modelPicker)),
-      el("div", { class: "st2-ctl-row" },
-        el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
-        el("div", { class: "st2-ctl-end" }, effPicker))),
+    el("div", { class: "st2-blk" }, ...st2ModelRows({
+      title: TX("settings.v2.default_model"), sub: TX("settings.v2.default_model_sub"), cur, fixed: hasM && effItems.length <= 1,
+      tag: curRtLabel ? el("span", { class: `tag st2-rt-tag${curRtTone ? ` ${curRtTone}` : ""}`, "data-st2-rt": curRt, title: curRtSt ? `${curRtLabel} · ${curRtSt.label}` : curRtLabel, text: curRtLabel }) : null,
+      models: listed(() => modelItems("orchestrator", cur.model, "", curRt)), levels: listed(() => effortItems(cur.model, cur.thinking)),
+      setModel: v => putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)),
+      setLevel: v => putModel("orchestrator", { thinking: v }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(v)}`) })),
     st2MediaBlock("st2-blk"),
     st2QuotaBlock(goFn),
     stList(
@@ -17119,47 +17214,49 @@ function st2ModelPane(goFn) {
       stRow("context", TX("common.context"), stContextSub(), () => goFn("context"))));
 }
 
-function st2ApprovalPane(goFn) {
+function st2ApprovalPane(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "approval", hidden: ST2.tab !== "approval" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_approval") })),
     stList(
-      msHubRow(),
-      stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
+      R ? row("chat", TX("connect.ms.title")) : msHubRow(),
+      row("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); })));
 }
 
-function st2AlertsPane(goFn) {
+function st2AlertsPane(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "alerts", hidden: ST2.tab !== "alerts" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_alerts") })),
     stList(
-      stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
-      stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
-      stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
+      stRow("bell", TX("settings.page.notifications"), R ? "" : stPushSub(), () => goFn("notifications")),
+      row("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
+      R ? null : stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
 }
 
-function st2SecurityPane() {
+// This computer's name, reach and screen: on another one these stay where they are, each saying so.
+const st2ReachRows = R => { const there = stThere(R); return [there("term", TX("relay.pc_name")), there("open", TX("connect.wa.title")), there("desktop", TX("connect.dev.title")), there("open", TX("misc.dsk.share"))]; };
+function st2SecurityPane(R) {
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "security", hidden: ST2.tab !== "security" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_security") })),
-    stList(
-      mnRow(),
-      webAccessRow(stRow),
-      devicesRow(stRow)),
-    ...dskSettings());
+    stList(...(R ? st2ReachRows(R) : [mnRow(), webAccessRow(stRow), devicesRow(stRow)])),
+    ...(R ? [] : dskSettings()));
 }
 
-function st2SystemPane(goFn) {
+function st2SystemPane(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
   const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "system", hidden: ST2.tab !== "system" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_system") })),
     stList(
-      stRow("download", TX("settings.page.update"), stUpdateSub(), () => goFn("update"), updTag),
-      stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
-      stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
-      stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
-      stRow("harness", TX("common.system"), "", () => goFn("harness"))));
+      stRow("download", TX("settings.page.update"), R ? R.v.version || "" : stUpdateSub(), () => goFn("update"), R ? undefined : updTag),
+      row("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
+      row("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+      row("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
+      row("harness", TX("common.system"), "", () => goFn("harness"))));
 }
 
 function st2PickTab(k) {
@@ -17170,8 +17267,8 @@ function st2PickTab(k) {
   else renderSettings();
 }
 
-function st2Desktop(goFn) {
-  const sysBadge = updRestartPending()
+function st2Desktop(goFn, R) {
+  const sysBadge = R ? null : updRestartPending()
     ? stTag(TX("settings.tag.restart_needed"))
     : (updAvailable() || hvNew())
       ? stTag(TX("settings.tag.new_version"))
@@ -17196,15 +17293,16 @@ function st2Desktop(goFn) {
       }, el("span", { class: "tx" }, el("div", { class: "hd", text: label })), badge ? el("span", { class: "li-end" }, badge) : null);
     }));
   const main = el("div", { class: "st2-main" },
-    st2ModelPane(goFn),
-    st2ApprovalPane(goFn),
-    st2AlertsPane(goFn),
-    st2SecurityPane(),
-    st2SystemPane(goFn));
+    st2ModelPane(goFn, R),
+    st2ApprovalPane(goFn, R),
+    st2AlertsPane(goFn, R),
+    st2SecurityPane(R),
+    st2SystemPane(goFn, R));
   return [el("div", { class: "st2-desk" }, nav, main)];
 }
 
-function st2Mobile(goFn) {
+function st2Mobile(goFn, R) {
+  const row = R ? stThere(R) : stRow;
   const cur = st2ModelCur();
   const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
   const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
@@ -17223,7 +17321,7 @@ function st2Mobile(goFn) {
       q && typeof bar === "function" ? bar(q.l) : el("div", { class: "bar" }, el("i")),
       q && q.reset ? el("div", { class: "sup", text: q.reset }) : null));
 
-  const cardModel = stList(
+  const cardModel = R ? stList(row("key", TX("common.accounts")), row("model", TX("settings.v2.all_models")), row("usage", TX("settings.row.usage")), row("context", TX("common.context"))) : stList(
     stRow("model", TX("settings.v2.default_model"), omSummary, () => openModels("orchestrator")),
     qRow,
     stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
@@ -17233,33 +17331,31 @@ function st2Mobile(goFn) {
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
     st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
     stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
-    stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
-    msHubRow(),
-    webAccessRow(stRow),
-    devicesRow(stRow),
-    mnRow(),
-    stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
-    stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")));
+    stRow("bell", TX("settings.page.notifications"), R ? "" : stPushSub(), () => goFn("notifications")),
+    ...(R ? [row("chat", TX("connect.ms.title")), ...st2ReachRows(R)] : [msHubRow(), webAccessRow(stRow), devicesRow(stRow), mnRow()]),
+    row("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
+    row("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")));
 
   const cardSys = stList(
-    stRow("download", TX("settings.v2.version"), stUpdateSub(), () => goFn("update"), updTag),
-    stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
-    stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
-    stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
-    stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
-    stRow("harness", TX("common.system"), "", () => goFn("harness")));
+    stRow("download", TX("settings.v2.version"), R ? R.v.version || "" : stUpdateSub(), () => goFn("update"), R ? undefined : updTag),
+    row("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
+    row("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+    row("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
+    R ? null : stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
+    row("harness", TX("common.system"), "", () => goFn("harness")));
 
-  const cardMedia = el("div", { class: "card st2-mob-blk" }, st2MediaBlock("st2-blk st2-blk-plain"));
+  const cardMedia = el("div", { class: "card st2-mob-blk" }, st2MediaBlock("st2-blk st2-blk-plain", R));
+  const cardRoles = R ? st2RelayModels(R, "st2-blk st2-blk-plain").map(b => el("div", { class: "card st2-mob-blk" }, b)) : [];
 
-  return [el("div", { class: "st2-mob" }, cardModel, cardMedia, cardRules, ...dskSettings(), cardSys)];
+  return [el("div", { class: "st2-mob" }, ...cardRoles, cardModel, cardMedia, cardRules, ...(R ? [] : dskSettings()), cardSys)];
 }
 
 function st2OpenTab(k) {
   ST2.tab = k;
 }
 
-function st2Build(goFn) {
-  return st2IsMobile() ? st2Mobile(goFn) : st2Desktop(goFn);
+function st2Build(goFn, R = null) {
+  return st2IsMobile() ? st2Mobile(goFn, R) : st2Desktop(goFn, R);
 }
 
 matchMedia("(max-width: 1023px)").addEventListener("change", () => {
@@ -17958,7 +18054,8 @@ async function installApp() {
       : [TX("settings.app.desk_icon"), TX("settings.app.desk_menu")];
   dialog({ classic: true, title: TX("settings.app.install"), body: el("div", {}, el("ol", { class: "steps" }, ...steps.map(s => el("li", { text: s }))), el("p", { class: "note", text: TX("settings.app.reinstall_note", { bot: botName }) })), actions: [{ label: TX("common.ok"), kind: "pri", onclick: c => c() }] });
 }
-function pushSection() {
+function pushSection(R) {
+  if (R) return [el("div", { class: "sec", text: TX("settings.app.kinds") }), el("div", { class: "list" }, ...appNotifyRows(R))];
   const li = (ic, title, ...trail) => el("div", { class: "li" }, el("span", { class: "lead" }, icon(ic)), el("span", { class: "tx" }, el("div", { class: "hd", text: title })), trail.length ? liEnd(...trail) : null);
   const ios = isIOS(), standalone = isStandalone();
   const rows = [];
@@ -18259,10 +18356,11 @@ function hvSection() {
   return [el("div", { class: "sec sec-act" }, el("span", { text: TX("settings.upd.rt_versions") }), hvNew() ? el("span", { class: "tag warn upd-new", text: TX("settings.tag.new_version") }) : null,
     el("button", { class: "btn tonal sm", type: "button", disabled: HV.press || !!(HV.info && HV.info.checking), onclick: ev => hvCheck(ev.currentTarget) }, HV.press ? TX("settings.upd.checking") : TX("settings.upd.check"))), el("div", { class: "list" }, ...list), ...modelsLink, ...notes];
 }
-function updateSection() {
+function updateSection(R) {
   const i = UPD.info;
   const liDot = (title, sub) => el("div", { class: "li" }, el("span", { class: "lead" }, el("span", { class: "dot pri", "aria-hidden": "true" })), el("span", { class: "tx" }, el("div", { class: "hd", text: title }), sub ? el("div", { class: "sup", text: sub }) : null));
   const li = (title, sub, ...trail) => el("div", { class: "li" }, el("span", { class: "lead" }, icon("download")), el("span", { class: "tx" }, el("div", { class: "hd", text: title }), sub ? el("div", { class: "sup", text: sub }) : null), trail.length ? liEnd(...trail) : null);
+  if (R) return [el("div", { class: "list", id: "upd-sec" }, li(TX("settings.upd.app_version"), [R.v.version ? TX("settings.upd.running", { version: R.v.version }) : "", TX("relay.update_there", { pc: R.pc })].filter(Boolean).join(" · ")), ...updPrefRows(R.v.update, v => R.put("update", v)))];
   if (!i || i.error) return [el("div", { class: "list", id: "upd-sec" }, li(TX("settings.upd.app_version"), i ? i.error : TX("common.loading")))];
   const { running: run, disk, job, settings: s } = i;
   const jobRunning = job && job.status === "running";
@@ -18288,11 +18386,13 @@ function updateSection() {
   else if (job && job.status !== "current" && !(job.status === "updated" && !pending)) rows.push(el("div", { class: `upd-box ${job.status === "updated" ? "ok" : "err"}` }, el("div", { class: "upd-msg", text: job.keep && !(c && c.keep) ? job.keep.line : job.message }), job.keep && !(c && c.keep) ? updKeepBox(job.keep) : null));
   if (UPD.wait) rows.push(liDot(TX("settings.upd.wait_title"), UPD.wait.when === "now" ? TX("settings.upd.wait_now") : i.busy.length ? TX("settings.upd.wait_idle_busy", { busy: i.busy.join(", ") }) : TX("settings.upd.wait_idle")));
   else if (pending) rows.push(li(TX("settings.upd.got", { version: disk.commit.short }), TX("settings.upd.restart_to_apply"), el("button", { class: "btn inrow", type: "button", onclick: () => updRestart() }, TX("common.restart"))));
-  const prefs = [el("div", { class: "li" }, el("span", { class: "lead" }, icon("bell")), el("span", { class: "tx" }, el("div", { class: "hd", text: TX("settings.upd.auto_check") }), el("div", { class: "sup", text: s.auto_apply ? TX("settings.upd.auto_check_apply") : TX("settings.upd.auto_check_note") })),
-    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(s.auto_check), "aria-label": TX("settings.upd.auto_check"), onclick: () => updSet({ auto_check: !s.auto_check }) }))),
+  return [el("div", { class: "list", id: "upd-sec" }, ...rows, ...updPrefRows(s, updSet))];
+}
+function updPrefRows(s, set) {
+  return [el("div", { class: "li" }, el("span", { class: "lead" }, icon("bell")), el("span", { class: "tx" }, el("div", { class: "hd", text: TX("settings.upd.auto_check") }), el("div", { class: "sup", text: s.auto_apply ? TX("settings.upd.auto_check_apply") : TX("settings.upd.auto_check_note") })),
+    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(s.auto_check), "aria-label": TX("settings.upd.auto_check"), onclick: () => set({ auto_check: !s.auto_check }) }))),
     el("div", { class: "li" }, el("span", { class: "lead" }, icon("download")), el("span", { class: "tx" }, el("div", { class: "hd", text: TX("settings.upd.auto_apply") }), el("div", { class: "sup", text: TX("settings.upd.auto_apply_note") })),
-    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(!!s.auto_apply), "aria-label": TX("settings.upd.auto_apply"), onclick: () => updSet({ auto_apply: !s.auto_apply }) })))];
-  return [el("div", { class: "list", id: "upd-sec" }, ...rows, ...prefs)];
+    liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(!!s.auto_apply), "aria-label": TX("settings.upd.auto_apply"), onclick: () => set({ auto_apply: !s.auto_apply }) })))];
 }
 
 /* ---------- settings: 앱 알림 per class (hub/notify-route.ts pushClasses; GET/PUT /api/push/classes) ---------- */
@@ -18313,18 +18413,23 @@ async function appNotifySet(k, on) {
   try { APPN.v = (await api("/api/push/classes", "PUT", { classes: { [k]: on } })).classes; } catch (e) { APPN.v = { ...APPN.v, [k]: was }; toast(e.message, true); }
   appNotifyFlip(APPN.v);
 }
-function appNotifyRows() {
+function appNotifyRows(R) {
+  if (R) return notifyRows(k => R.v.notify[k], (k, on) => R.put("notify", { [k]: on }));
   if (!APPN.v && !APPN.asked) appNotifyLoad();
   if (!APPN.v) return [];
   return [...notifyRows(k => APPN.v[k] === true, appNotifySet), el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "sup", text: TX("settings.notify.stays") })))];
 }
 
 function renderSettings() {
-  if (rvDrawView("settings")) return;   // a messenger-only computer is chosen: this computer's settings give way to a note (44-relay-views.js)
   const page = Object.hasOwn(SET_PAGE, current) ? SET_PAGE[current] : null;
   const box = $(page ? `#${current}` : "#settings");
   if (box.contains(document.activeElement) && openMenu) return;
-  clear(box).append(...(page ? page.build() : settingsCols(settingsList(go))));
+  // A messenger-only computer is chosen: the same screens from its settings (44-relay-settings.js), never this computer's.
+  const t = relayCur();
+  if (t && typeof rvSettings !== "function") { clear(box).append(emptyNode(TX("common.loading"))); return; }
+  const R = t ? rvSettings(t) : null;
+  if (R) clear(box).append(...R.head, ...(!R.v ? [] : page ? page.build(R) : st2Build(go, R)));
+  else clear(box).append(...(page ? page.build(null) : settingsCols(settingsList(go))));
 }
 
 /* ---------- settings: 계정 (/api/accounts: aliases, current account and why, switch rules, script) ---------- */
@@ -21504,6 +21609,7 @@ const CN = { items: [], scheduled: false, fetchedMs: false, seq: 0 };
 
 const cnIsMobile = () => matchMedia("(max-width: 1099px)").matches;
 const cnSelfName = () => {
+  if (NM.other) return pqSelf();
   const s = typeof prSelf === "function" ? prSelf() : null;
   if (s && s.name) return s.name;
   if (typeof MN !== "undefined" && MN.info && MN.info.name) return MN.info.name;
@@ -21673,12 +21779,12 @@ function cnPaint(liveItems, targetSide) {
 
   const mob = cnIsMobile();
   const tab = typeof monTab === "function" ? monTab() : "channels";
-  const ms = cnMessengers();
+  const ms = NM.other ? [] : cnMessengers();
   const items = CN.items.length ? CN.items : (typeof monItems === "function" ? monItems() : []);
   const attn = cnAttentionItems(ms, items, tab);
 
   const top = el("div", { class: "cn-top", ...(isChatSide ? {} : { id: "cn-top" }) });
-  top.append(cnTabSwitcher(items, tab));
+  if (!NM.other) top.append(cnTabSwitcher(items, tab));
   if (attn.length) {
     for (const a of (mob ? attn.slice(0, 1) : attn)) top.append(cnAttentionCard(a));
   }
@@ -23252,6 +23358,7 @@ async function intgFetch() {
   clearTimeout(INTG.timer);   // a refetch queued by intgWatch is this one
   try {
     const r = await api("/api/integrations");
+    if (NM.other) return;   // 모니터링 shows another computer's (30-monitoring.js monUse)
     INTG.items = Array.isArray(r.items) ? r.items : []; INTG.loaded = true;
     INTG.available = Array.isArray(r.available) ? r.available : [];
     for (const it of INTG.available) if (it.iconPath && !ICONS[it.icon]) ICONS[it.icon] = it.iconPath;
@@ -23260,6 +23367,8 @@ async function intgFetch() {
   monSchedule();
   homeSoon();
 }
+// Without this computer's apps while 모니터링 shows another computer's (30-monitoring.js monUse), and read again after.
+function intgUse(own) { INTG.items = []; INTG.loaded = !own; if (own) loadIntegrations(); }
 // Refetch when the notices or a conversation's unread count changed (cheap signature, checked on every list build).
 function intgWatch() {
   const sig = `${NT.items.length}:${NT.unread}:${[...CONV.keys()].map(t => ts(t).unread).join(",")}:${[...MAILS.values()].filter(m => m && m.unreplied).length}`;
@@ -26435,6 +26544,7 @@ function mxTeachShow() {
 // A monitor opens like a chat (owner 2026-11-06): the list of monitors on the left, its conversation on the right. An app's own watch never gets here: monItems
 // folds it into the app (monOwner). A schedule has no conversation (hub isSettingsTarget): its reports open in the same place. So does a peer's watch named like one of this computer's has no conversation here (34-peer-monitoring.js keeps the name local).
 const monChatOf = it => {
+  if (NM.other) return "";   // its conversation is that computer's chat (44-relay-monitors.js rvmTalk)
   const a = it && it.mon ? monSettingsApp(it) : "", t = a.startsWith("w:") ? asConv(a) : "";
   return t && it.pc && (PQ.of.get(t) || {}).key !== it.key ? "" : t;
 };
@@ -27415,7 +27525,7 @@ function monTopNodes(it) {
 function monConvBtn(it) {
   const app = monSettingsApp(it);
   if (!app || monMailList(it) || kkItem(it)) return null;
-  return el("button", { class: "btn tonal sm mon-continue", type: "button", "data-k": "continue", title: TX("mon.conv.title"), text: TX("mon.conv.btn"), onclick: () => go("monitoring", `c:${asConv(app)}`) });
+  return el("button", { class: "btn tonal sm mon-continue", type: "button", "data-k": "continue", title: TX("mon.conv.title"), text: TX("mon.conv.btn"), onclick: () => (NM.other ? rvmTalk(app) : go("monitoring", `c:${asConv(app)}`)) });
 }
 const monOvLine = m => { const t = m.connection === "disconnected" ? monConnLine(m) : monClean(m.last_summary || ""); return t ? el("span", { class: "mon-ov-s", text: t }) : null; };
 function monOverview(it) {
@@ -27475,7 +27585,7 @@ function monFineSum(calm, now) {
 }
 function monFoldSet(g, on) { if (on) MONL.fold.add(g); else MONL.fold.delete(g); monDirty(true); }
 
-const monTab = () => MONL.tab;
+const monTab = () => NM.other ? "monitors" : MONL.tab;   // a relayed computer's apps and messengers stay on it: it has the monitors only
 function monTabSet(tab) {
   const next = tab === "monitors" ? "monitors" : "channels";
   if (MONL.tab === next) return;
@@ -27546,7 +27656,7 @@ function monRows(items, sel) {
     };
     return base;
   };
-  if (MONL.tab === "monitors") {
+  if (monTab() === "monitors") {
     const feed = items.find(i => i.key === "notice"), mons = items.filter(i => i.mon || i.off);
     const pcOf = i => (i.pc ? i.pc.url : "");
     const group = g => {
@@ -27581,7 +27691,7 @@ function monAccSig(acc) {
 }
 function monSideSig(rows, hu, items) {
   const cnSig = typeof cnSideSig === "function" ? cnSideSig(items) : 0;
-  return JSON.stringify([hu, MONL.tab, monWideAcc(), cnSig, rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, !!r.draftBadge, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig, r.fold ? !!r.expanded : 0, r.acc ? [r.acc.expanded, MONL.showAll.has(r.k), monAccSig(r.acc)] : 0])]);
+  return JSON.stringify([hu, monTab(), monWideAcc(), cnSig, rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, !!r.draftBadge, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig, r.fold ? !!r.expanded : 0, r.acc ? [r.acc.expanded, MONL.showAll.has(r.k), monAccSig(r.acc)] : 0])]);
 }
 function monAccBodyNode(acc) {
   if (!acc || !acc.expanded) return null;
@@ -27603,7 +27713,7 @@ function monSideNodes(rows) {
   for (const r of rows) {
     if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
     if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
-    if (!list || r.split) { list = el("div", { class: MONL.tab === "monitors" ? "mon-grp mon-monitors" : "mon-grp" }); out.push(list); }
+    if (!list || r.split) { list = el("div", { class: monTab() === "monitors" ? "mon-grp mon-monitors" : "mon-grp" }); out.push(list); }
     const rowNode = convRow(r);
     if (r.acc) {
       rowNode.classList.add("mon-acc-hd");
@@ -27616,7 +27726,7 @@ function monSideNodes(rows) {
         "aria-label": TX(r.acc.expanded ? "mon.acc.collapse" : "mon.acc.expand", { name: r.name }),
         onclick: ev => { ev.stopPropagation(); r.acc.onChev(); },
       }, icon("chev", "chev")));
-    } else if (!r.fold && MONL.tab === "channels") {
+    } else if (!r.fold && monTab() === "channels") {
       rowNode.classList.add("mon-row-go");
       rowNode.append(el("span", { class: "mon-row-chev", "aria-hidden": "true" }, icon("chev", "chev")));
     }
@@ -27932,7 +28042,7 @@ function mailMenuBtn(t, extra = () => []) {
 function monBack() { return (typeof cnBack === "function" && cnBack()) || asBack() || rqBack() || (typeof kkBack === "function" && kkBack()) || cmBack() || mxsBack(); }
 // 모니터링 opening, or a conversation opening inside it (13-data.js chatEnter): the list is drawn and its reads refreshed when stale.
 // A conversation reads the app list kept fresh already; the read it sends asks again, so it asks only before the first one.
-function monEnter() { renderMonitoring(); if (!monitorsFresh()) loadMonitors(); if (!noticesFresh()) loadNotices(); if (current === "monitoring" || !INTG.loaded) loadIntegrations(); }
+function monEnter() { renderMonitoring(); if (NM.other && typeof rvmAsk === "function") rvmAsk(relayCur(), true); if (!monitorsFresh()) loadMonitors(); if (!noticesFresh()) loadNotices(); if (current === "monitoring" || !INTG.loaded) loadIntegrations(); }
 // The routes behind 모니터링 (32-history-nav.js routeChain): an open item sits on the list, a mailbox settings screen on its box (30-mailboxes-set.js mxChain).
 function monChain(hash) { return !MON.list ? ["home", "monitoring", ...mxChain(hash)] : ["home", hash]; }
 screenHooks("monitoring", { back: monBack, enter: monEnter, chain: monChain, conv: monConvOf, aim: monRoute, hash: monHash });
@@ -28030,10 +28140,11 @@ const monItemOf = t => {
 };
 // Callers that ask while a read is out share it (the page's first read and the home's ask for it at the same time).
 let monFlight = null;
-async function loadMonitors() { return monFlight || (monFlight = monFetch().finally(() => { monFlight = null; })); }
+async function loadMonitors() { if (NM.other) return typeof rvmShow === "function" ? rvmShow(relayCur()) : undefined; return monFlight || (monFlight = monFetch().finally(() => { monFlight = null; })); }
 async function monFetch() {
   try {
     const r = await api("/api/monitors");
+    if (NM.other) return;
     NM.items = Array.isArray(r.items) ? r.items : [];
     NM.loaded = true; NM.failed = false; NM.at = Date.now();
   } catch { NM.failed = !NM.loaded; }
@@ -28041,6 +28152,20 @@ async function monFetch() {
   if (current === "schedules") schedLoad();
   homeSoon();
 }
+// The chosen relayed computer's monitors in the place of this computer's (44-relay-monitors.js rvmShow), without this computer's apps, peers and drafts; null: this computer's, read again.
+function monUse(items, loaded = true) {
+  const was = NM.other, before = NM.pc || "";
+  NM.other = !!items; NM.pc = items ? relayCur() : "";
+  const moved = before !== NM.pc;   // a monitor of the same name on another computer has settings and a run of its own
+  if (moved) for (const by of [AS.by, AS.none, AS.load, AS.busy, AS.turn, AS.rm]) for (const app of Object.keys(by)) if (asOwn(app)) delete by[app];
+  if (items) { NM.items = items; NM.loaded = loaded; NM.failed = false; NM.at = Date.now(); if (!was) intgUse(false); }
+  else if (was) { NM.items = []; NM.loaded = false; loadMonitors(); intgUse(true); }
+  if (moved) MON.running.clear();
+  monDirty(true); homeSoon();
+}
+// A request about one monitor, to the computer that has it: `at`, the one chosen when the owner asked for it ("": this computer), whichever is on screen when it leaves.
+const monAt = () => NM.pc || "";
+const monApi = (path, method, body, at = monAt()) => (at ? rvmCall(at, path, method, body) : api(path, method, body));
 // Failed ones first, then the soonest next run.
 const ntMons = () => NM.items.slice().sort((a, b) => (b.last_result === "fail") - (a.last_result === "fail") || (Date.parse(a.next_run) || Infinity) - (Date.parse(b.next_run) || Infinity));
 const monTime = t => kstDay(t) === kstDay(Date.now()) ? kstHM(t) : `${dayLabel(t)} ${kstHM(t)}`;
@@ -28211,12 +28336,13 @@ function monItems() {
       msig: [m.last_run, m.next_run, m.last_result, m.paused, m.connection, running].join("|"),
       badge: (st => [st.text, st.tone])(monStatus(m)) });
   }
-  mxMerge(items); items.splice(0, items.length, ...appsOrder([...items, ...appsMonItems()]), ...monGrouped(proj, plain));
+  mxMerge(items); items.splice(0, items.length, ...appsOrder([...items, ...(NM.other ? [] : appsMonItems())]), ...monGrouped(proj, plain));
   // A report the hub marked as an app's (n.app, hub/notices.ts) is never here, even before the app list below has loaded.
   const feed = ntWithRepeats(NT.items).filter(n => n.kind === "watch" && !n.app && !shown.has(n.id)), need = feed.filter(monNeed).length;
   // The feed's row: what waits on the owner as its chip (counted apart from the plain reports, like an app row), the head line under the name (monFeedHead).
   const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   items.unshift({ key: "notice", group: "", name: MON_FEED, ic: "list", notices: feed, mails: [], unread: hu ? 0 : monUnread(feed), need, chips: monNeedChips(need), ...monFeedHead(feed) });
+  if (NM.other) return items;
   items.splice(1, 0, rqMonItem());
   return pqMerge(items);
 }
@@ -28381,11 +28507,11 @@ const monRunNow = (btn, m) => {
   if (!m || !m.watch || MON.running.has(m.watch)) return Promise.resolve();
   return busy(btn, async () => {
     MON.running.add(m.watch); monDirty(true);
-    const was = btn && btn.textContent;
+    const at = monAt(), was = btn && btn.textContent;
     if (btn) btn.textContent = TX("mon.running");
     try {
-      const r = await api(`/api/watches/${enc(m.watch)}/run`, "POST", {});
-      if (r && r.item && r.item.watch) {
+      const r = await monApi(`/api/watches/${enc(m.watch)}/run`, "POST", {});
+      if (r && r.item && r.item.watch && at === monAt()) {
         const i = NM.items.findIndex(x => x.watch === r.item.watch);
         if (i >= 0) NM.items[i] = r.item; else NM.items.push(r.item);
       }
@@ -28394,7 +28520,8 @@ const monRunNow = (btn, m) => {
       const still = !!(r && !r.approved && r.item && r.item.connection === "disconnected");
       toast(r && r.approved ? MON_RECONNECT : still ? monStillDown(r.item) : TX("mon.run.checked"), still);
     } finally {
-      MON.running.delete(m.watch); monDirty(true);
+      if (at === monAt()) MON.running.delete(m.watch);
+      monDirty(true);
       if (btn) btn.textContent = was;
     }
   });
@@ -28482,9 +28609,9 @@ const monReadAll = (btn, list) => busy(btn, async () => {
     for (const n of mine) n.read = true;
     ntReadDown(ids.length); ntPaint(); homeSoon();
     let r;
-    try { r = await api("/api/notices/read", "POST", { ids }); }
+    try { r = await ntCall("read", { ids }); }
     catch (err) { for (const n of mine) n.read = false; ntReadUndo(ids.length); ntPaint(); homeSoon(); loadNotices(); throw err; }
-    if (r) ntUnreadSet(r.unread);
+    if (r && r.unread !== undefined) ntUnreadSet(r.unread);
     ntPaint();
   }
   toast(TX("mon.read_done", { n: list.length }));
@@ -28509,7 +28636,7 @@ function monStatNode(m) {
     st.tone === "err" ? el("span", { class: "tag err", text: st.text }) : null);
 }
 // A peer's app is `<its key>~<computer hash>`: the same key may exist on this computer too (34-peer-monitoring.js pqApp).
-const monSettingsApp = it => !it || it.off ? "" : it.app && !it.pc ? (it.accounts && MX.acct !== "all" ? MX.acct : it.key.slice(2)) : it.app && it.pc ? pqApp(it.inst, it.pc) : it.mon && it.mon.kind === "watch" && it.mon.watch ? `w:${it.mon.watch}` : it.mon && it.mon.kind === "schedule" && it.mon.schedule && !it.pc ? `s:${it.mon.schedule}` : "";
+const monSettingsApp = it => !it || it.off || (it.mon && it.mon.here) ? "" : it.app && !it.pc ? (it.accounts && MX.acct !== "all" ? MX.acct : it.key.slice(2)) : it.app && it.pc ? pqApp(it.inst, it.pc) : it.mon && it.mon.kind === "watch" && it.mon.watch ? `w:${it.mon.watch}` : it.mon && it.mon.kind === "schedule" && it.mon.schedule && !it.pc ? `s:${it.mon.schedule}` : "";
 // A connection that is down says so at the top of the conversation, whether or not an alert went out, with the way to check again.
 // Two states, two banners: kind "down" (the connection is gone: err tone, 연결이 끊겼어요) and "fail" (connected, the last check failed: err tone too,
 // 확인 실패). The head is passed in, never guessed from the detail text.
@@ -28519,7 +28646,7 @@ function monBannerNode(kind, detail, btn, head = kind === "down" ? TX("mon.banne
 }
 // The app hint the hub writes for a down app starts with the row word ("연결 끊김 · ..."); the banner has its own head, so only the why is kept.
 const monHintWhy = h => String(h || "").replace(/^\s*연결\s*(끊김|이 끊겼어요)\s*(·\s*)?/, "");
-const monRunnable = it => !!it.mon && (!!it.mon.watch || (!!it.mon.schedule && !it.pc));
+const monRunnable = it => !!it.mon && !it.mon.here && (!!it.mon.watch || (!!it.mon.schedule && !it.pc));
 const monRunBtn = (m, text) => el("button", { class: "btn tonal sm mon-run", type: "button", "data-run": m.watch || m.schedule, disabled: !!(m.watch && MON.running.has(m.watch)), text: text || (m.watch ? TX("mon.run_btn") : TX("sched.run_btn")), onclick: ev => (m.watch ? monRunNow : schedRunNow)(ev.currentTarget, m) });
 const monRecheckBtn = (watch, onclick, text = TX("mon.recheck_btn"), disabled = false) => el("button", { class: "btn tonal sm mon-recheck", type: "button", "data-watch": watch, disabled: !!disabled, text, onclick });
 // One re-check control per conversation: a down or failing monitor, and a down app, get the banner and its button; a healthy one gets 지금 확인
@@ -28533,7 +28660,7 @@ function monBannerOf(it) {
     if (!kind) return null;
     const detail = down ? monConnWhy(m) : streak ? [m.since ? TX("mon.conn.since", { t: monTime(m.since) }) : "", monClean(m.last_summary || "")].filter(Boolean).join(" · ")
       : m.kind === "schedule" ? monRunLine(m) : [m.fails > 1 ? TX("mon.fail_streak", { n: m.fails }) : TX("mon.run.fail"), monClean(m.last_summary || "")].filter(Boolean).join(" · ");
-    return monBannerNode(kind, detail, m.watch ? monRecheckBtn(m.watch, ev => monRunNow(ev.currentTarget, m), down ? TX("mon.reconnect") : undefined, MON.running.has(m.watch)) : monRunnable(it) ? monRunBtn(m, TX("sched.rerun_btn")) : null, streak ? TX("mon.conn.failing") : undefined);
+    return monBannerNode(kind, detail, m.here ? null : m.watch ? monRecheckBtn(m.watch, ev => monRunNow(ev.currentTarget, m), down ? TX("mon.reconnect") : undefined, MON.running.has(m.watch)) : monRunnable(it) ? monRunBtn(m, TX("sched.rerun_btn")) : null, streak ? TX("mon.conn.failing") : undefined);
   }
   if (!it.conn) return null;
   const names = (it.owned || []).map(m => m.watch).filter(Boolean);
@@ -28651,7 +28778,7 @@ function renderMonitoring() {
   mailLand(sel); mxPaint(sel);
   asPaneSync();
   // The wide home (the list, nothing opened): the item list at the left and the 답장 대기 queue at the right (10-conversations.css, the frame); the address stays 모니터링.
-  const homeQ = MON.list && !narrowChat(), qSel = sel && sel.rq ? sel : homeQ ? rqMonItem() : null;
+  const homeQ = MON.list && !narrowChat() && !NM.other, qSel = sel && sel.rq ? sel : homeQ ? rqMonItem() : null;
   $("#v-monitoring").classList.toggle("mon-home", homeQ);
   $("#v-monitoring").classList.toggle("rq-on", !!qSel);   // the screen's own head is its tabs: no item head above them (the prototype's #queue)
   if (qSel) { rqScreen(qSel, box, tl); return; }   // 답장 대기: the queue, or the open row's card (30-replies.js)
@@ -30453,20 +30580,28 @@ function ntClean(n) {
   if (ntQuotes(n)) NT_QUOTED.add(n.title);
   return ntHoldView(n);
 }
-let ntLoads = 0, ntWant = null;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
+let ntLoads = 0, ntWant = null, ntOther = false;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
+// The chosen relayed computer's notices in the place of this computer's (44-relay-notices.js rvnShow), whose own stream changes nothing here meanwhile; null: this computer's, read again.
+function ntUse(items, more = 0, loaded = true) {
+  if (!items && !ntOther) return;
+  ntOther = !!items; Object.assign(NT, { items: (items || []).map(ntClean), more, loaded: !!items && loaded, failed: false }); NT.unread = NT.items.filter(n => !n.read && !n.dismissed).length + more;
+  if (!items) return void loadNotices();
+  ntPaint(); homeSoon(); ntSheetPaint(); if (current === "home") hubSync();
+}
+const ntCall = (tail, body = {}) => (ntOther ? rvnCall(tail, body) : api(`/api/notices/${tail}`, "POST", body));   // an act on a notice, on the computer that has it
 async function loadNotices() {
-  ntLoads++;
+  if (ntOther) return; ntLoads++;
   try {
     // The hub keeps 300 (hub/notices.ts NOTICE_CAP) and lists open decisions, then unread, then newest: reading only 100 left a busy day's
     // reports out of 감시 소식 and the monitors' counts. The lists page what they draw, so the whole set is cheap to hold.
     const m = NT.mut;
     const r = await api("/api/notices?limit=300");
-    // A dismiss that landed while this list was on its way makes it stale (it would bring the alert back): read it again.
-    if (NT.mut !== m) return loadNotices();
+    if (ntOther) return; if (NT.mut !== m) return loadNotices();
     NT.items = (Array.isArray(r.items) ? r.items : []).map(ntClean);
     NT.unread = r.unread | 0; NT.loaded = true; NT.failed = false; NT.at = Date.now();
     if (Array.isArray(r.gone)) NT.gone = new Set(r.gone);
-  } catch { NT.failed = !NT.loaded; } finally { ntLoads--; }
+  } catch { if (!ntOther) NT.failed = !NT.loaded; } finally { ntLoads--; }
+  if (ntOther) return;
   // A read already out may have left before the count moved: when its answer still disagrees with the state's count, read again.
   if (!ntLoads && ntWant != null) { const want = ntWant; ntWant = null; if (want !== NT.unread) loadNotices(); }
   ntPaint();
@@ -30482,7 +30617,7 @@ const NOTICES_FRESH_MS = 60000;
 const noticesFresh = () => NT.loaded && Date.now() - NT.at < NOTICES_FRESH_MS;
 // /api/state carries notices_unread: a count that disagrees with ours means a frame was missed, so refetch.
 function ntSync(s) {
-  if (!s) return;
+  if (!s || ntOther) return;
   const lanes = (s.lanes || []).map(l => `${l.name}\t${laneProject(l)}`).join("\n");
   if (lanes !== NT.lanes) { NT.lanes = lanes; ntPaint(); ntSheetPaint(); }
   if (typeof s.notices_unread !== "number" || s.notices_unread === NT.unread) return;
@@ -30501,7 +30636,7 @@ function closePushTags(tags) {
   navigator.serviceWorker.ready.then(r => r.getNotifications()).then(ns => { for (const n of ns) if (tags.includes(n.tag)) n.close(); }).catch(e => console.warn(`notifications not closed: ${e.message}`));
 }
 function noticeLive(e) {
-  if (e.kind === "notice" && e.item && e.item.id != null) {
+  if (ntOther) return; else if (e.kind === "notice" && e.item && e.item.id != null) {
     ntClean(e.item);
     raCardNotice(e.item);
     const i = NT.items.findIndex(x => x.id === e.item.id), wasOpen = i >= 0 && ntOpenDec(NT.items[i]);
@@ -30543,7 +30678,7 @@ function noticeLive(e) {
 // Returns the hub's answer (an object), or null after showing the failure.
 async function ntMarkRead(body) {
   try {
-    const r = await api("/api/notices/read", "POST", body);
+    const r = await ntCall("read", body);
     if (r && typeof r.unread === "number") { NT.unread = r.unread; ntPaint(); }
     return r || {};
   } catch (err) { toast(err.message, true); loadNotices(); return null; }
@@ -30589,7 +30724,7 @@ function noticeKindAction(n) {
 }
 async function noticeOpen(n, here = false) {
   if (!n) return;
-  const a = noticeKindAction(n);
+  const a = noticeKindAction(n); if (n.relay && a !== "sheet") return rvnOpen(n);
   if (!["sheet", "ask", "worklog", "message"].includes(a)) ntRead(n);
   switch (a) {
     case "sheet": {
@@ -30633,7 +30768,7 @@ function ntSeen(n, t) {
   if (NT_SEEN_SENT.has(k)) return;
   NT_SEEN_SENT.add(k);
   n.read = true; ntReadDown(1); ntPaint(); homeSoon();
-  api("/api/notices/seen", "POST", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
+  ntCall("seen", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
 }
 // The unread count: k read here before the hub answers, k put back when that read failed, the hub's own count when its answer carries one.
 const ntReadDown = k => { NT.unread = Math.max(0, NT.unread - k); };
@@ -30768,7 +30903,7 @@ function dkFollowOn(item) {
 function dkOpen(dc, draft, nid, ign) {
   dkClose(false);
   DK.nid = nid || "";
-  const waits = !!ign && !!ign.id && ntNeeds(ign) && !ntLoginCard(ign);
+  const waits = !!ign && !!ign.id && ntNeeds(ign) && !ntLoginCard(ign) && !(ign.decision && ign.decision.here);
   DK.ign = waits ? String(ign.id) : "";
   DK.dc = { ...dc, close: dkClose, draft: draft || null, ignore: waits ? () => ntIgnore(ign) : null };
   const h = fsOpen({ label: draft ? TX("conv.nt.check_send") : TX("decision.needs_decision"), cls: draft ? (draft.toLabel === "받는이" ? "mid rq-sheet" : "tall") : "", onClose: () => { if (DK.h === h) { DK.h = DK.node = DK.box = DK.dc = null; DK.nid = DK.ign = ""; } } });
@@ -30872,6 +31007,7 @@ const NT_STALE = "카드 선택지가 바뀌었어요. 다시 확인하고 골�
 async function ntPost(n, num, note, files, label) {
   const o = (n.decision && n.decision.options || []).find(x => x.n === num) || {}, seen = label || o.label, hash = n.decision && n.decision.hash ? { hash: n.decision.hash } : {};
   try {
+    if (n.relay) return await rvlAnswer(n, num, seen, note);
     if (n.pc) { await pqNotice(n, "answer", { id: String(n.id), n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...hash }); return; }   // a peer's question: answered on that computer (34-peer-monitoring.js)
     const r = await api(`/api/notices/${enc(n.id)}/answer`, "POST", { n: num, ...(seen ? { label: seen } : {}), ...(note ? { note } : {}), ...(files && files.length ? { files } : {}), ...hash, ...(n.decision.draft || o.action || /^(?:auth|schedule):/.test(n.decision.to) ? {} : { hold: true }) });
     ntApply(r.item, r.unread);
@@ -30894,7 +31030,7 @@ async function ntIgnore(n, btn) {
   try {
     if (n.pc) await pqNotice(n, "notice", { op: "ignore", id });
     else {
-      const r = await api(`/api/notices/${enc(id)}/ignore`, "POST", {});
+      const r = await ntCall(`${enc(id)}/ignore`);
       await Promise.all([...document.querySelectorAll(`.hr[data-nid="${CSS.escape(id)}"]`)].map(row => motionGone(row)));
       ntApply(r.item, r.unread);
       if (r.ids && r.ids.length > 1) loadNotices();
@@ -30908,13 +31044,13 @@ async function ntIgnore(n, btn) {
 async function ntUnignore(id, n) {
   try {
     if (n && n.pc) { await pqNotice(n, "notice", { op: "unignore", id: String(id) }); if (n.decision) dcForget(n.decision.to, id); }
-    else { const r = await api(`/api/notices/${enc(id)}/unignore`, "POST", {}), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
+    else { const r = await ntCall(`${enc(id)}/unignore`), it = r.item || n || ntById(id); if (it && ntIsDec(it)) dcForget(it.decision.to, it.id); ntApply(r.item, r.unread); if (r.ids && r.ids.length > 1) loadNotices(); }
     toast(TX("conv.nt.unignored"));
   } catch (err) { toast(err.message, true); }
 }
 // The 44px x of a row. It stops the click and key events so the row behind it does not open.
 function ntIgnoreBtn(n) {
-  return ntLoginCard(n) ? null : el("button", { type: "button", class: "ib nt-x", title: TX("misc.ignore"), "aria-label": TX("conv.nt.ignore_aria", { title: ntPlain(n.title) || TX("misc.nsc.one") }),
+  return ntLoginCard(n) || (n && n.decision && n.decision.here) ? null : el("button", { type: "button", class: "ib nt-x", title: TX("misc.ignore"), "aria-label": TX("conv.nt.ignore_aria", { title: ntPlain(n.title) || TX("misc.nsc.one") }),
     onclick: ev => { ev.stopPropagation(); ntIgnore(n, ev.currentTarget); }, onkeydown: ev => ev.stopPropagation() }, icon("close"));
 }
 
@@ -31133,7 +31269,7 @@ function ntSheetPaint() {
   const fold = d.draft ? { head: parts.rest, rest: "" } : (d.options.length && ntEvFold(n, parts.rest)) || ntFold(d.options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest);
   const kids = [
     fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)],
-      { ignore: open && !ntLoginCard(n) ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
+      { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
     el("div", { class: "fs-body" },
       el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }),
       el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }),
@@ -31155,7 +31291,7 @@ function ntSheetPaint() {
       el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), el("span", { class: "ds-lt", safeHtml: choiceInline(o.label) })),
       o.desc ? el("span", { class: "ds-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
     if (askFixed(n)) foot.append(...askLines(n).map(t => el("div", { class: "ds-st", role: "status", text: t })), askBtns(n, "ds"));
-    else foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
+    else if (!d.here) foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
     const nx = ntNextOpen(n);
     if (nx) foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "next", disabled: NS.busy, onclick: () => ntSheetGo(nx.id), text: TX("conv.nt.next_q") }));
     if (NS.busy) foot.append(el("div", { class: "ds-st", role: "status", text: TX("decision.pending.send") }));
@@ -31702,7 +31838,7 @@ function rqItemRow(i) {
 }
 // The one number: what waits on the owner (답 필요 + 실패 as the screen shows them), of every computer.
 const rqOwed = r => r.state !== "sent" && r.state !== "sending" && r.state !== "leaving" && !r.slow;
-const rqWaiting = () => rqRows().filter(rqOwed).length;
+const rqWaiting = () => NM.other ? 0 : rqRows().filter(rqOwed).length;
 const rqAskCount = () => rqRows().filter(r => r.state === "ask" && !r.slow).length;
 
 function rqMonItem() {
@@ -32354,7 +32490,7 @@ const schedDay = t => kstDay(t) === kstDay(Date.now()) ? kstHM(t) : new Date(t).
 const schedStarts = m => TX("sched.starts", { d: schedDay(m.next_run) });
 const schedRunLine = m => !m.last_run ? (m.next_run ? schedStarts(m) : TX("mon.run.unchecked")) : [TX("sched.last", { t: monTime(m.last_run) }), SCHED_RUN[m.run_state] || ""].filter(Boolean).join(" · ");
 const schedRunNow = (btn, m) => busy(btn, async () => {
-  await api(`/api/schedules/${enc(m.schedule)}/run`, "POST", {});
+  await monApi(`/api/schedules/${enc(m.schedule)}/run`, "POST", {});
   await loadMonitors();
   toast(TX("sched.ran_now", { name: monTitle(m) }));
 });
@@ -35255,10 +35391,35 @@ function crvAttachList(item) {
   const d = item.draft, st = crvEnsureFiles(item, d, item.ref);
   const live = st && !st.failed && st.tracked !== false && Array.isArray(st.files);
   const list = live ? st.files : Array.isArray(d.attachments) ? d.attachments : [];
-  return list.map(f => ({
+  return list.map((f, at) => ({
+    at,
     name: String(f.name || ""),
     size: typeof f.size === "number" ? (typeof mailSize === "function" ? mailSize(f.size) : "") : String(f.size || ""),
+    ...(typeof f.bytes === "number" ? { bytes: f.bytes } : typeof f.size === "number" ? { bytes: f.size } : {}),
   })).filter(f => f.name);
+}
+
+function crvCanEditFiles(item) {
+  if (!item || item.pc || !(item.kind === "mail" || item.kind === "webmail") || !(item.can && item.can.edit)) return false;
+  if (item.send && item.send.state !== "failed" && !item.send.slow) return false;
+  const st = typeof DRF !== "undefined" ? DRF.st[item.ref] : null;
+  return !!st && !st.failed && st.tracked !== false && !!st.editable;
+}
+
+async function crvRemoveAtt(item, f) {
+  if (!item || RA.busy.has(item.ref)) return;
+  const rem = { at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) };
+  const args = { files: { remove: [rem] }, ...(item.draft && item.draft.hash ? { hash: item.draft.hash } : {}) };
+  const ok = await raAct(item, "edit", args);
+  if (ok) {
+    if (typeof drForget === "function") drForget(item.ref);
+    CRV.hashes.delete(item.ref);
+    CRV.sig = "";
+    crvSync();
+  } else {
+    const fail = RA.fail.get(item.ref);
+    if (fail && fail.text) toast(fail.why ? `${fail.text} · ${fail.why}` : fail.text, true);
+  }
 }
 
 function crvOrigInfo(item) {
@@ -35282,6 +35443,7 @@ function crvOrigInfo(item) {
       sender: [rqWho(m.from) || m.from || fbWho, m.date ? kstStamp(m.date) : ""].filter(Boolean).join(" · "),
       subject: String(m.subject || item.draft.subject || ""),
       body: String(m.text || "").trim() || fbText,
+      mail: m,
       loading: false,
       canLoad: false,
     };
@@ -35491,15 +35653,25 @@ function crvMailNode(item, fx) {
   return null;
 }
 
+function crvOrigBodyNode(orig) {
+  if (orig && orig.mail && orig.mail.key && typeof mailBodyNode === "function") {
+    const m = orig.mail;
+    const hasInline = !!(m.hasInlineImages || (Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline)));
+    return el("div", { class: "crv-orig-box crv-orig-mail" }, mailBodyNode(m.key, m.html, m.text, m.subject, false, { hydratable: !!m.hydratable, hasInlineImages: hasInline }));
+  }
+  const text = orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty");
+  return el("p", { class: "crv-orig-box", text });
+}
+
 function crvDesktopPaint(item, idx, items, undos) {
   const atts = crvAttachList(item);
   const chan = crvChannel(item);
   const orig = crvOrigInfo(item);
   if (orig && orig.canLoad) orgLoad(item.ref, item.conv, () => { CRV.sig = ""; crvSchedule(); });
   const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
-  const origBody = orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty");
   const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
   const draftMeta = fx ? [] : crvDraftMetaRows(item);
+  const canRem = crvCanEditFiles(item), busy = RA.busy.has(item.ref);
   const bodyNodes = fx
     ? [fx.card && fx.card.recv, fx.card && fx.card.subject, fx.body, fx.card && fx.card.attach, crvWarnNode(item), ...crvNotesNodes(item), crvMailNode(item, fx)].filter(Boolean)
     : [
@@ -35509,7 +35681,8 @@ function crvDesktopPaint(item, idx, items, undos) {
         el("div", { class: "crv-att" },
           el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
           el("span", { class: "crv-att-name", text: f.name }),
-          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null,
+          canRem ? el("button", { class: "hub-att-x", type: "button", "data-k": "crv-att-remove", disabled: busy, "aria-label": TX("decision.remove_named", { name: f.name }), onclick: () => crvRemoveAtt(item, f) }, icon("close")) : null))) : null,
       crvWarnNode(item),
       ...crvNotesNodes(item),
       crvMailNode(item, null),
@@ -35529,7 +35702,7 @@ function crvDesktopPaint(item, idx, items, undos) {
         el("div", { class: "crv-sec crv-sec-orig" },
           el("span", { class: "crv-sec-lbl", text: TX("chat.crv.orig_label") }),
           origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
-          el("p", { class: "crv-orig-box", text: origBody })),
+          crvOrigBodyNode(orig)),
         el("div", { class: "crv-sec crv-sec-draft" },
           el("span", { class: "crv-sec-lbl", text: TX("chat.crv.draft_label") }),
           el("div", { class: "crv-body-wrap" }, ...bodyNodes))),
@@ -35569,6 +35742,7 @@ function crvMobilePaint(item, idx, items, undos) {
   const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
   const draftMeta = fx ? [] : crvDraftMetaRows(item);
   const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
+  const canRem = crvCanEditFiles(item), busy = RA.busy.has(item.ref);
   const draftPanelKids = fx
     ? [fx.card && fx.card.recv, fx.card && fx.card.subject, fx.body, fx.card && fx.card.attach, crvWarnNode(item), ...crvNotesNodes(item), crvMailNode(item, fx)].filter(Boolean)
     : [
@@ -35579,7 +35753,8 @@ function crvMobilePaint(item, idx, items, undos) {
           el("span", { class: "crv-m-att-l" },
             el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
             el("span", { class: "crv-att-name", text: f.name })),
-          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null,
+          canRem ? el("button", { class: "hub-att-x", type: "button", "data-k": "crv-att-remove", disabled: busy, "aria-label": TX("decision.remove_named", { name: f.name }), onclick: () => crvRemoveAtt(item, f) }, icon("close")) : null))) : null,
       crvWarnNode(item),
       ...crvNotesNodes(item),
       crvMailNode(item, null),
@@ -35600,7 +35775,7 @@ function crvMobilePaint(item, idx, items, undos) {
     el("div", { class: "crv-panel", hidden: !isDraft }, ...draftPanelKids),
     el("div", { class: "crv-panel", hidden: isDraft },
       origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
-      el("p", { class: "crv-orig-box", text: orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty") })),
+      crvOrigBodyNode(orig)),
     fx ? fx.foot : crvActionsNode(item, items));
 
   const collapsed = el("section", { class: "crv-bar", "aria-label": TX("chat.crv.bar_aria"), hidden: !CRV.collapsed },
@@ -35637,6 +35812,7 @@ function crvMount() {
 function crvSync(force) {
   crvMount();
   const vc = $("#v-chat");
+  if (!vc || vc.hidden) return;
   const items = crvItems();
   const undos = crvUndoItems();
   const has = items.length > 0 || undos.length > 0;
@@ -35674,8 +35850,9 @@ function crvSync(force) {
   }
   const item = items[idx];
   const os = orgSt(item.ref);
-  const drfSig = typeof DRF !== "undefined" ? [DRF.st[item.ref]?.files || null, item.draft.mail?.ref ? DRF.st[item.draft.mail.ref]?.files || null : null] : null;
-  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.to, item.draft.cc || null, item.draft.account || "", !!item.draft.accountHeld, item.draft.subject || "", item.draft.text, item.draft.recipientWarning || "", item.draft.attachIssues || null, item.draft.notes || null, item.draft.mail || null, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), RA.linking.has(item.ref), RA.checking.has(item.ref), RA.fix.has(item.ref), (RA.fail.get(item.ref) || {}).text || "", drfSig, os.load, undoSig]);
+  const drfSig = typeof DRF !== "undefined" ? [DRF.st[item.ref]?.files || null, !!DRF.st[item.ref]?.editable, item.draft.mail?.ref ? DRF.st[item.draft.mail.ref]?.files || null : null] : null;
+  const fixSt = RA.fix.get(item.ref);
+  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.to, item.draft.cc || null, item.draft.account || "", !!item.draft.accountHeld, item.draft.subject || "", item.draft.text, item.draft.recipientWarning || "", item.draft.attachIssues || null, item.draft.notes || null, item.draft.mail || null, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), RA.linking.has(item.ref), RA.checking.has(item.ref), !!fixSt, fixSt ? [fixSt.part, !!fixSt.busy] : null, (RA.fail.get(item.ref) || {}).text || "", drfSig, os.load, undoSig]);
   if (!force && sig === CRV.sig) return;
   CRV.sig = sig;
   if (mobile) crvMobilePaint(item, idx, items, undos);
@@ -36136,7 +36313,7 @@ function convCards(rows) {
   for (const r of rows) {
     if (r.read) { const b = convReadBtn(); if (b) nodes.push(b); continue; }
     if (r.split) { box = null; continue; }
-    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen()) }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
+    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen(isRelayT(String(r.add)) ? r.add : undefined)) }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
     if (!box) nodes.push(box = el("div", { class: "cv-card" }));
     box.append(convRow(r));
     if (r.more) box = null; // 더 보기 is its card's last line: rows after it start their own card
@@ -36192,7 +36369,7 @@ function convRow(r) {
   const sel = r.sel !== undefined ? r.sel : r.t === target && current === "chat";
   // 채팅 목록은 시제품의 채팅 행 (proto .li): 아이콘, 제목·미리보기, 오른쪽에 시각과 대기 표시. 모니터링 목록은 시각 없이 그대로예요.
   const when = !monCtx && r.last && r.last.ts ? prjAgo(Date.parse(r.last.ts)) : "";
-  const badge = r.badge || (r.t && isRelayT(r.t) ? [TX("misc.pr.relay"), "ok"] : null);
+  const badge = r.badge || null;
   const needPill = !monCtx && r.need && r.unread > 0 && !r.draftBadge && !r.chips && !r.k && !badge;
   const pjTone = r.pj ? (r.need ? "warn" : r.pj.tone) : "";
   const dot = needPill ? null
@@ -36217,7 +36394,7 @@ convHead.after(monChatTop);
 function convPaintHead() {
   asSync();
   if (isProjT(target) && !PRJ && !PRJ_FAIL) prjLoad().then(convSchedule);
-  const i = targetInfo(target), state = isRelayT(target) ? RELAY.note[target] || "" : isRowT(target) ? FIXED_DESC[target] : isMailT(target) ? mailSender((MAILS.get(target) || {}).from) || TX("common.mail") : isSettingsT(target) ? TX("conv.settings_hint") : targetState(target)[0], k = monCtx && !isSettingsT(target) ? monItemOf(target) : "", app = k ? monSettingsApp(monItems().find(x => x.key === k)) : "", pv = pvTogBtn(), sig = `${target}|${targetName(target)}|${state}|${monCtx ? pqSelf() : ""}|${!!pjMenuOn()}|${app}|${!!AS.by[app]}|${monCtx ? MON.sel : ""}|${!!pv}`;
+  const i = targetInfo(target), state = isRelayT(target) ? (relayRun(target) ? targetState(target)[0] : RELAY.note[target] || "") : isRowT(target) ? FIXED_DESC[target] : isMailT(target) ? mailSender((MAILS.get(target) || {}).from) || TX("common.mail") : isSettingsT(target) ? TX("conv.settings_hint") : targetState(target)[0], k = monCtx && !isSettingsT(target) ? monItemOf(target) : "", app = k ? monSettingsApp(monItems().find(x => x.key === k)) : "", pv = pvTogBtn(), sig = `${target}|${targetName(target)}|${state}|${monCtx ? pqSelf() : ""}|${!!pjMenuOn()}|${app}|${!!AS.by[app]}|${monCtx ? MON.sel : ""}|${!!pv}`;
   if (sig === convHeadSig) return;
   convHeadSig = sig;
   // 시제품의 대화 머리 (proto .cv-hd): 제목 16/22 600 한 줄, 그 아래 상태 한 줄, 오른쪽에 그 대화의 동작.
@@ -36711,14 +36888,14 @@ function nscX(n, group, btn) {
 // ✕ on a failure: "확인했어요". It leaves 처리할 것 and stays as a past notice.
 async function nscHandled(n) {
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/handled`, "POST", {});
+    const r = await ntCall(`${enc(n.id)}/handled`);
     return () => ntApply(r.item, r.unread);
   } catch (err) { toast(err.message, true); return null; }
 }
 // ✕ on a past notice: gone from every list and count, and the toast takes it back.
 async function nscDismiss(n) {
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/dismiss`, "POST", {});
+    const r = await ntCall(`${enc(n.id)}/dismiss`);
     if (!r || !r.ok) throw new Error(TX("misc.nsc.clear_failed"));
     return () => {
       ntDismissed(n, r.unread);
@@ -36728,7 +36905,7 @@ async function nscDismiss(n) {
 }
 async function nscUndo(n) {
   try {
-    const r = await api(`/api/notices/${enc(n.id)}/undismiss`, "POST", {});
+    const r = await ntCall(`${enc(n.id)}/undismiss`);
     ntUndismissed(n);
     ntApply(r.item, r.unread);
     if (current === "notices") requestAnimationFrame(() => requestAnimationFrame(() => { const row = nscRowOf(n.id); if (row) motionIn(row, "top"); }));
@@ -36821,13 +36998,17 @@ const asSave = () => { try { localStorage.setItem(AS_KEY, JSON.stringify(AS.done
 // An app is "mail", "kakao"...; a monitor is "w:<watch name>" (hub/watch-settings.ts), a schedule "s:<id>" (hub/schedule-settings.ts): same schema,
 // same screen, a different URL. asOwn: the settings of one monitor or schedule (its own status row and 삭제, no app features).
 const asOwn = app => /^[ws]:/.test(app);
+const asCall = (app, at, method, values) => (asOwn(app) ? monApi(asUrl(app), method, values && { values }, at) : api(asUrl(app), method, values && { values }));
 const asUrl = app => app.startsWith("w:") ? `/api/watches/${enc(app.slice(2))}/settings` : app.startsWith("s:") ? `/api/schedules/${enc(app.slice(2))}/settings` : `/api/integrations/${enc(app)}/settings`;
 
 function asLoad(app, again) {
   if (AS.load[app] && !again) return AS.load[app];
+  const at = monAt();
   return AS.load[app] = (async () => {
-    try { AS.by[app] = (await api(asUrl(app))).fields || []; delete AS.none[app]; }
-    catch { AS.none[app] = true; }
+    let fields;
+    try { fields = (await asCall(app, at)).fields || []; } catch { /* said below: the screen offers to try again */ }
+    if (at !== monAt() && asOwn(app)) return;   // another computer's by now: its monitor of that name has settings of its own
+    if (fields) { AS.by[app] = fields; delete AS.none[app]; } else AS.none[app] = true;
     asPaint();
     monDirty();
     if (typeof KK !== "undefined" && KK.loaded && app === "kakao") kkPaintAll();
@@ -36842,12 +37023,13 @@ async function asFeatLoad(app) {
 }
 const asFeatSave = (app, v) => { if (v && Array.isArray(v.features) && Array.isArray(v.internal) && Array.isArray(v.approvals)) AS.feat[app] = v; };
 function asTurn(app, key, job) {
-  const t = AS.turn[app] || (AS.turn[app] = { last: Promise.resolve(), keys: new Set() });
+  const t = AS.turn[app] || (AS.turn[app] = { last: Promise.resolve(), keys: new Set() }), at = monAt();
   if (t.keys.has(key)) return t.last;
   t.keys.add(key);
   AS.busy[app] = true;
-  return t.last = t.last.then(job).catch(e => toast(e.message || TX("appset.set.fail"), true)).then(() => {
+  return t.last = t.last.then(() => job(at)).catch(e => toast(e.message || TX("appset.set.fail"), true)).then(() => {
     t.keys.delete(key);
+    if (AS.turn[app] !== t) return;   // another computer was chosen meanwhile
     AS.busy[app] = t.keys.size > 0;
     asPaint();
   });
@@ -36921,8 +37103,9 @@ function asFeatRow(app, f) {
     el("span", { class: "as-b" }, el("span", { class: "as-n", text: f.name }), asEcho(f.name, f.status) ? null : el("span", { class: "as-h", text: f.status })),
     kkSwitch(f.on, f.name, `feat:${f.id}`, on => asFeatSet(app, f.id, on)));
 }
-async function asPatch(app, values) {
-  const r = await api(asUrl(app), "PATCH", { values });
+async function asPatch(app, values, at = monAt()) {
+  const r = await asCall(app, at, "PATCH", values);
+  if (asOwn(app) && at !== monAt()) return r;
   // The answer changes the rows it names; a row it does not name stays (a switch must not make sections vanish).
   const got = new Map((r.fields || []).map(f => [f.key, f])), prev = AS.by[app] || [];
   AS.by[app] = [...prev.map(f => got.get(f.key) || f), ...[...got.values()].filter(f => !prev.some(p => p.key === f.key))];
@@ -36938,15 +37121,16 @@ async function asPatch(app, values) {
 /* ---- 감시 삭제: a monitor's settings screen deletes the watch for good (DELETE /api/watches/<name>, on the computer that owns it); a schedule's
    the same way through DELETE /api/schedules/<id> (예약 삭제) ---- */
 const asSched = app => app.startsWith("s:");
-const asWatchRmGo = app => asTurn(app, "rm", async () => {
-  const name = monSettingsName(`settings:${app}`), peer = !!pqPc(`settings:${app}`);
+const asWatchRmGo = app => asTurn(app, "rm", async pc => {
+  const name = monSettingsName(`settings:${app}`), peer = !!pqPc(`settings:${app}`), at = MON.sel;
   try {
-    await api(`/api/${asSched(app) ? "schedules" : "watches"}/${enc(app.slice(2))}`, "DELETE");
+    await monApi(`/api/${asSched(app) ? "schedules" : "watches"}/${enc(app.slice(2))}`, "DELETE", undefined, pc);
     toast(TX("appset.deleted", { name }));
+    if (pc !== monAt()) return;
     AS.rm[app] = null; AS.load[app] = null;
     if (peer) await pqLoad(); else await loadMonitors();
-    if (ASC.h) ASC.h.close(false);
-    go("monitoring");
+    if (ASC.h && ASC.app === app) ASC.h.close(false);
+    if (MON.list || MON.sel === at) go("monitoring");   // another item opened meanwhile stays open
   } catch (e) {
     // A watch a project's work channel set up comes back from that setup (hub/workchannels.ts), so the hub refuses it (409).
     toast(/work channel/.test(e.message || "") ? TX("appset.rm.bound") : e.message || TX("appset.delete.fail"), true);
@@ -37260,8 +37444,8 @@ function asSettingRow(app, f, feat, box) {
   return el("div", { class: f.lines ? "as-row as-col" : "as-row", "data-setting": f.key },
     el("span", { class: "as-b" }, el("span", { class: "as-n", text: f.type === "number" && !f.blocked ? f.label.replace(/\s*\([^)]+\)\s*$/, "") : f.label }), f.blocked || (f.help && !asEcho(f.label, f.help)) ? el("span", { class: "as-h", text: f.blocked || f.help }) : null, wait ? el("span", { class: "as-h", "data-wait": "1", text: wait }) : null),
     // A list is edited in the conversation (a change card); here it only says how many.
-    f.type === "list" ? el("span", { class: "as-v", text: asFmt(f, f.value) }) : f.blocked ? Object.assign(kkSwitch(false, f.label, f.key, () => {}), { disabled: true }) : asControl(f, v => asTurn(app, `${f.key}=${JSON.stringify(v)}`, async () => {
-      try { await asPatch(app, { [f.key]: v }); } catch (e) { toast(e.message || TX("appset.set.fail")); }
+    f.type === "list" ? el("span", { class: "as-v", text: asFmt(f, f.value) }) : f.blocked ? Object.assign(kkSwitch(false, f.label, f.key, () => {}), { disabled: true }) : asControl(f, v => asTurn(app, `${f.key}=${JSON.stringify(v)}`, async at => {
+      try { await asPatch(app, { [f.key]: v }, at); } catch (e) { toast(e.message || TX("appset.set.fail")); }
       delete box.dataset.sig;
     })));
 }
@@ -37391,7 +37575,7 @@ function asSync() {
 }
 
 /* ---- a failing monitor's quick actions: chips that only fill the composer of its conversation (the owner reads and sends) ---- */
-const asMon = app => { const pe = PQ.of.get(`settings:${app}`); return pe ? pe.mon : NM.items.find(x => app.startsWith("s:") ? x.schedule === app.slice(2) : x.watch === app.slice(2)); };
+const asMon = app => { const pe = !NM.other && PQ.of.get(`settings:${app}`); return pe ? pe.mon : NM.items.find(x => app.startsWith("s:") ? x.schedule === app.slice(2) : x.watch === app.slice(2)); };
 const asChipTexts = m => m && m.last_result === "fail" ? [...(m.keeper ? [TX("appset.chip.relogin")] : []), TX("appset.chip.cause"), m.paused ? TX("appset.chip.resume") : TX("appset.chip.pause")] : [];
 // Every monitor and app has its own settings conversation, also a monitor a project created (it is not the project's).
 const asConv = app => `settings:${app}`;
@@ -37404,6 +37588,7 @@ function asSend(text) {
   saveDraft(); autosize(); updateHints();
 }
 function asAsk(app, text) {
+  if (NM.other) return rvmTalk(app, text);
   const t = asConv(app);
   if (target !== t || current !== "monitoring") go("monitoring", `c:${t}`);
   asSend(text);
@@ -37421,14 +37606,14 @@ function asChipPaint() {
 }
 
 /* ---- the entries of a detail's title bar (the head on a wide screen, the app bar on a phone): 대화 opens its settings conversation, ⋯ the settings screen ---- */
-function asOpen(ev) { go("monitoring", `c:${asConv(ev.currentTarget.dataset.asOpen)}`); }
+function asOpen(ev) { const app = ev.currentTarget.dataset.asOpen; if (NM.other) rvmTalk(app); else go("monitoring", `c:${asConv(app)}`); }
 const asBtn = (app, label = TX("common.conversation")) => el("button", { class: "ib as-hd", type: "button", "aria-label": label, title: label, "data-as-open": app, onclick: asOpen }, icon("chat"));
 // The two buttons of `app` ("mail", "w:<watch>"): 대화 and ⋯; none while its settings are not loaded (an app without any shows no button).
 // A schedule ("s:<id>") has no settings conversation: only ⋯. chat=false leaves 대화 out where the row already has the labeled 대화로 이어가기 button.
 function asEntry(app, chat = true) {
   if (!app) return [];
-  if (!AS.load[app]) asLoad(app);
-  return !AS.by[app] ? [] : asSched(app) || !chat ? [asMoreBtn(app)] : [asBtn(app), asMoreBtn(app)];
+  if (!AS.load[app] && !NM.other) asLoad(app);   // another computer is asked for them when the screen opens
+  return !AS.by[app] && !NM.other ? [] : asSched(app) || !chat ? [asMoreBtn(app)] : [asBtn(app), asMoreBtn(app)];
 }
 // Whether `app` has the 대화 icon: the phone's app bar shows it, so a detail's own 대화로 이어가기 button stays out of the way there.
 const asChatOn = app => !!app && !asSched(app) && !!asEntry(app).length;
@@ -37442,7 +37627,7 @@ var asMoreBar = asMoreBtn("");   // var: convTitle runs before this file
 asMoreBar.id = "as-more-bar"; asMoreBar.hidden = true;
 $("#vtog").before(asMoreBar);
 function asMoreSync(app) {
-  asMoreBar.hidden = !app || !(isSettingsT(target) || AS.by[app]);
+  asMoreBar.hidden = !app || !(isSettingsT(target) || AS.by[app] || NM.other);
   if (app) asMoreBar.dataset.asMore = app;
 }
 function asBarSync(app) {
@@ -38296,7 +38481,7 @@ if (kbdAuto) setTimeout(kbdUploadRing, 5000);
 // of: conversation target ("mail:<key>") -> {pc, key: the list item it sits under}; seen: the last unread/read pair taken from a snapshot.
 // PQ itself is declared in 08-home.js beside MAILS: api() (02) and the first monitoring paint (30) run before this file.
 
-const pqSelf = () => (prSelf() || {}).name || (MN.info || {}).name || "";
+const pqSelf = () => NM.other ? targetName(relayCur()) : (prSelf() || {}).name || (MN.info || {}).name || "";
 // The small muted machine name next to a detail title: the peer's for a peer item, this computer's otherwise.
 const pqLabel = it => { const n = it && it.pc ? it.pc.name : pqSelf(); return n ? el("span", { class: "mon-pc", text: n }) : null; };
 const pqSig = sel => [pqSelf(), sel.pc ? sel.pc.name : ""];
@@ -39452,7 +39637,7 @@ const waitsOnOwner = r => r.kind === "waiting" && (r.reason === "ask" || r.reaso
 // A conversation waiting on work it handed off is progressing: blue on every row that shows it, like this line. One whose turn or whose
 // only worker is still queued has not started, so it is gray and counts as running nowhere; a session held by the limits is the same (S.lanes waiting).
 // A session is keyed by its primary target in /api/state runs (hub/convsessions.ts primaryTarget): the quick chat's is web:quick.
-const runOf = t => (S && S.runs && S.runs[t === MAIN ? "main" : isQuickT(t) ? "web:quick" : t]) || null;
+const runOf = t => isRelayT(t) ? relayRun(t) : (S && S.runs && S.runs[t === MAIN ? "main" : isQuickT(t) ? "web:quick" : t]) || null;
 const runQueued = r => !!r && r.kind === "waiting" && (!!r.queued || r.reason === "capacity");
 const laneQueued = t => ((S && S.lanes) || []).some(l => l.waiting && `lane:${l.name}` === t);
 const runBusy = t => { const r = runOf(t); return !!r && r.kind === "waiting" && !waitsOnOwner(r) && !runQueued(r); };
@@ -39476,7 +39661,8 @@ function runStatus(t, status, ask) {
 const targetState = t => { const i = targetInfo(t); return i.alive ? runStatus(t, i.status, i.ask) : [TX("common.status.ended"), ""]; };
 const RUN_MEMO = { sig: "" };
 const runStateOf = () => {
-  if (isFixedT(target) || isSettingsT(target) || isRelayT(target)) return null;
+  if (isRelayT(target)) return runOf(target);
+  if (isFixedT(target) || isSettingsT(target)) return null;
   const runs = (S && S.runs) || {};
   if (isQuickT(target)) return runOf(target);
   // A mail conversation's run state is the background worker its request was deferred to (hub/routes.ts stateRuns): this
@@ -39515,7 +39701,7 @@ function runText(r) {
 // that computer's to act on, so its line offers no button here.
 function runAction(r, t = target) {
   if (r.kind === "waiting" && r.reason === "ask") return { label: TX("misc.run.go_ask"), run: () => runAskGo() };
-  if (isFixedT(t)) return null;
+  if (isFixedT(t) || isRelayT(t)) return null;
   const peer = isMailT(t) && typeof pqPc === "function" && !!pqPc(t);
   if (r.work && !peer) {
     // 중단 is the send button itself while work runs (14-slash-commands.js renderWorking: send turns into stop), not a second button here.
@@ -39706,7 +39892,8 @@ function introStart() {
 // ts(target).msgs as ordinary events (the owner's lines as "message", the computer's replies as "out" with relay: true, which msgNode draws as plain text),
 // polled while the page is visible; the composer sends through POST .../send, its files uploaded to this gateway first (POST /api/upload) and sent with the
 // text, which the messenger carries as files of their own. Nothing of it goes to this gateway's own chat API.
-// What a messenger cannot carry (a running turn, tool cards, choices, the other computer's settings) is hidden by body.rl (css/11-peers.css).
+// Its decision card, run line, stop and plan come from what that computer says of itself (44-relay-live.js). What a messenger cannot carry (tool cards, the model
+// chips, the context ring) is hidden by body.rl (css/11-peers.css).
 // Function declarations, not arrows: prPaint (33-peers.js) and setBrand (04-state.js) call these while the bundle is still running, before a const of this file exists.
 const RELAY_POLL_MS = 4000, RELAY_PEND_MS = 90_000;
 function relayTargetOf(p) { return `relay:${p.via}:${p.key}`; }
@@ -39718,13 +39905,37 @@ function relayProjT(t, p, tag = p.chat) {
   return pt;
 }
 const relayApi = t => { const [, adapter, ...key] = t.split(":"); return `/api/relay/${enc(adapter)}/${enc(key.join(":"))}`; };
+// The run of a relayed conversation as the status every list and the composer read, and its plan; nothing before that computer's chunk is in.
+function relayRun(t) { return typeof rvlRun === "function" ? rvlRun(t) : null; }
+function relayUnread() { return typeof rvlUnread === "function" ? rvlUnread(relayCur()) : 0; }
+function relayStatus(t) { const r = relayRun(t); return !r ? "" : r.kind === "working" ? "working" : r.kind === "limited" ? "rate-limited" : "idle"; }
+function relayPlan(t) { return typeof rvlPlan === "function" ? rvlPlan(t) : []; }
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
 function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
-const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
+const rvDraw = () => ({ home: renderHome, notices: nscSchedule, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, notifications: renderSettings, display: renderSettings, update: renderSettings, chat: () => { convRepaint(); } });
 function rvEnsure(cb) {
   if (typeof rvPaint === "function") return cb ? cb() : Promise.resolve();
   return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(e => { toast(e.message, true); });
+}
+// 설정 and its pages while that computer is chosen are that computer's (44-relay-settings.js): a page it has no data for opens 설정, never this computer's page.
+function relayRoute(name, tgt) { return relayCur() && SUB.has(name) && !SCREENS[name].relay ? ["settings", undefined] : [name, tgt]; }
+function relaySettingsOpen() {
+  const t = relayCur();
+  if (!t) return false;
+  renderSettings();
+  rvEnsure(() => { renderSettings(); rvsOpen(t); });
+  return true;
+}
+// The chosen computer outlives a reload of this tab, like the screen in the address does: without it a reloaded 설정 was this computer's.
+const RELAY_KEEP = "dotz-relay";
+function relayKeep() { try { RELAY.cur ? sessionStorage.setItem(RELAY_KEEP, JSON.stringify([RELAY.cur, targetName(RELAY.cur)])) : sessionStorage.removeItem(RELAY_KEEP); } catch { /* no storage here: a reload starts on this computer */ } }
+function relayRestore() {
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(RELAY_KEEP)); } catch { /* nothing kept that can be read */ }
+  if (!Array.isArray(kept) || !isRelayT(String(kept[0]))) return;
+  relayPick(kept[0], String(kept[1]));
+  setTarget(kept[0], true);
 }
 async function relayShow(t, name, view, project) {
   relayPick(t, name);
@@ -39736,7 +39947,7 @@ async function relayShow(t, name, view, project) {
   await rvEnsure();
   if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
   const s = RV.by[t].snap;
-  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
+  relayProjectScreen(t, (s && s.projects.find(p => (project.tag ? p.tag === project.tag : p.key === project.key))) || project);
 }
 function rvDrawView(name) {
   if (!relayCur()) {
@@ -39758,13 +39969,18 @@ function relayPick(t, name) { RELAY.name[t] = name; if (!isRelayT(target)) RELAY
 function relayPaint() {
   const on = relayOn();
   if (on) { RELAY.cur = relayPc(target); rvEnsure(); } else if (RELAY.cur && relayPc(target) !== RELAY.cur) RELAY.cur = "";   // another conversation took the target: the computer is no longer the chosen one
-  const note = $("#relaynote"), line = on ? RELAY.note[target] || "" : "";
   document.body.classList.toggle("rl", on);
-  if (note) { note.hidden = !line; note.textContent = line ? TX("misc.rl.note", { line }) : ""; }
   const name = relayBrand();
   if ($("#brand-name").textContent !== name) $("#brand-name").textContent = name;
-  if (on) { ta.placeholder = TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
-  if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { RELAY.on = on; RELAY.drawn = RELAY.cur; prPaint(); }
+  if (on) { ta.placeholder = DC.cur ? TX("chat.ph.pick_number") : TX("misc.rl.ph", { name: targetName(target) }); ta.disabled = false; $("#send-btn").disabled = false; }
+  if (on !== RELAY.on || RELAY.cur !== RELAY.drawn) { if (RELAY.cur !== RELAY.drawn) relayNotices(); RELAY.on = on; RELAY.drawn = RELAY.cur; relayKeep(); prPaint(); }
+}
+// The bell, 알림, 홈 and 모니터링 list what the chosen computer has (44-relay-notices.js, 44-relay-monitors.js), or this computer's again.
+function relayNotices() {
+  const pc = RELAY.cur;
+  if (!pc) { monUse(null); return ntUse(null); }
+  ntUse([], 0, false); monUse([], false);
+  rvEnsure(() => { if (relayCur() === pc) { rvmStart(pc); rvnStart(pc); } });
 }
 function relayEnter(p) {
   const t = relayTargetOf(p);
@@ -39786,7 +40002,7 @@ function relayEvents(t, lines) {
   return lines.map(l => {
     last = l.at > 0 ? l.at : last;
     const ts = new Date(last).toISOString();
-    return l.me ? { ts, kind: "message", source: "web", text: l.text } : { ts, kind: "out", source: "relay", target: t, relay: true, text: l.text };
+    return l.me ? { ts, kind: "message", source: "web", text: l.text, ...(l.pick ? { picks: [l.pick] } : {}) } : { ts, kind: "out", source: "relay", target: t, relay: true, text: l.text };
   });
 }
 const relaySig = s => JSON.stringify([s.rids, s.rerr, s.serr, (s.rpend || []).length]);
@@ -39805,6 +40021,7 @@ async function relayLoad(t, quiet) {
     s.hLoaded = s.aLoaded = true;
   });
   if (t === target && (!quiet || relaySig(s) !== before)) renderAll();
+  if (t === target) rvEnsure(() => { rvlHistory(t); rvlRead(t); });
 }
 // After the lines (renderAll0): what was sent and is not in the room yet, and the last error of a read or a send.
 function relayTail(s) {
@@ -39832,7 +40049,11 @@ async function relaySend(text, att = []) {
   await relayLoad(t, true);
 }
 // A poll while the room's read is still out skips: that read is fresh enough, and asking again would queue polls back to back on a slow gateway.
-const relayTick = () => { if (relayOn() && !document.hidden && !latestOut(targetKey(target))) relayLoad(target, true); };
+const relayTick = () => {
+  if (!relayOn() || document.hidden) return;
+  if (typeof rvSoon === "function") rvSoon(relayPc(target));
+  if (!latestOut(targetKey(target))) relayLoad(target, true);
+};
 setInterval(relayTick, RELAY_POLL_MS);
 document.addEventListener("visibilitychange", relayTick);
 
@@ -40698,31 +40919,405 @@ function paneStash() {
 }
 screenHooks("chat", { leave: paneStash });
 
-const RV_POLL_MS = 30_000, RV_FRESH_MS = 10_000;
-const RV = { by: {} };
+/* ---------- the command palette while a relayed computer is the chosen one: its commands and its sessions (hub/relay-reply.ts) ---------- */
+// What may be run there is ROOM_COMMANDS of hub/relay-reply.ts, which that computer checks again; accounts, logins and this page's own commands are not in it.
+const RVC_CMDS = new Set(["/help", "/status", "/context", "/lanes", "/compact", "/model", "/effort", "/restart", "/stop", "/resume", "/abort"]);
+const rvcSessions = (pc = relayCur()) => { const s = (RV.by[pc] || {}).snap; return s ? s.sessions.filter(x => x.live) : []; };
+const rvcModels = (pc = relayCur()) => { const r = (RVS[pc] || {}).r, v = r && r.settings; return v ? v.choices.map(c => [c[0], c[1]]) : []; };
+// /abort is the stop button's own request: it names the turn it stops, so one that comes late never stops the next.
+async function rvcAbort(pc, name) {
+  const s = name && name !== "orchestrator" ? rvcSessions(pc).find(x => x.name === name && x.chat) : null, t = s ? relayProjT(pc, rvSessChat(s)) : pc, run = rvlRun(t);
+  if ((name && name !== "orchestrator" && !s) || !run || run.kind !== "working") throw new Error(TX("chat.send.nothing_to_stop"));
+  await rvlTap(pc, { action: "stop", c: rvlRef(t), since: run.since });
+  return { card: { title: TX("chat.send.stopped"), tone: "ok", facts: [] } };
+}
+// POST /api/command for that computer: the card its own window would show.
+async function rvcRun(text, pc = relayCur()) {
+  const line = text.startsWith("/") ? text : `/${text}`, [cmd, first] = line.trim().split(/\s+/);
+  if (!RVC_CMDS.has(cmd.toLowerCase())) throw new Error(TX("relay.cmd_there", { pc: targetName(pc) }));
+  if (cmd.toLowerCase() === "/abort") return rvcAbort(pc, first);
+  return rvlTap(pc, { action: "command", c: "main", text: line });
+}
 
+/* ---------- what runs and what waits on a relayed computer, for the app's own chat parts (hub/relay-live.ts) ---------- */
+// The decision card, the run line, the stop button, the plan and the list's counts are this computer's own code; they ask here for the data when the
+// conversation is a relayed computer's. Its live line comes with its snapshot (44-relay-views.js rvLoad: RV.by[t].live, .convs). A tap goes to that computer
+// as a request and counts as done only when its live line says so; until then the card says it is being sent.
+const RVL_TRUST_MS = 25 * 60_000, RVL_POLL_MS = 1500, RVL_SILENT_MS = 2 * 60_000;
+// gone: cards answered from here that its last live line still lists; asked: when a conversation's history was last asked for.
+const RVL = { gone: new Set(), asked: {} };
+const rvlRef = t => (t === relayPc(t) ? "main" : t.slice(relayPc(t).length + 1));
+// A computer that said nothing for longer than it would while watched is not shown as working.
+function rvlNow(t) { const c = RV.by[relayPc(t)]; return c && c.live && Date.now() - c.liveAt < RVL_TRUST_MS ? c.live : null; }
+function rvlRun(t) { const l = rvlNow(t); return (l && l.runs.find(r => r.c === rvlRef(t))) || null; }
+function rvlPlan(t) { const l = rvlNow(t), p = l && l.plans.find(x => x.c === rvlRef(t)); return p ? p.phases : []; }
+const rvlOpen = t => { const l = rvlNow(t); return l ? l.cards.filter(c => c.c === rvlRef(t) && !RVL.gone.has(c.id)) : []; };
+// A card of that computer as the notice the card code answers (30-notices.js ntPost sends it there by `relay`).
+const rvlNotice = (t, c, group) => ({ id: c.id, kind: "decision", title: c.title, text: c.title, relay: relayPc(t), decision: { to: t, options: c.options, state: "open", group, reply_to: c.at, ref: c.c } });
+// The question that waits in conversation t, in decisionGroup's shape (10-decision-card.js): one that only that computer may answer says so and has no options.
+function rvlDecision(t) {
+  const open = rvlOpen(t);
+  if (!open.length) return null;
+  const at = open.map(c => c.at).sort().pop(), mine = open.filter(c => c.at === at), there = TX("relay.answer_there", { pc: targetName(relayPc(t)) });
+  return { key: `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone: mine.length === 1, question: mine.length === 1 ? mine[0].title : "",
+    blocks: mine.map(c => ({ title: c.title, evidence: [...(c.evidence || []), ...(c.here ? [there] : [])], options: c.here ? [] : c.options, nd: rvlNotice(t, c, mine.length) })) };
+}
+// One request and its end: resolves with that computer's answer (hub/relay-reply.ts) or, without one of its own, its time when it did it; throws its reason when
+// it did not, or that no answer came.
+async function rvlTap(pc, act) {
+  const { id } = await api(`${relayApi(pc)}/act`, "POST", act), from = Date.now();
+  for (;;) {
+    await new Promise(r => setTimeout(r, RVL_POLL_MS));
+    await rvLoad(pc, true);
+    const l = RV.by[pc].live, r = RV.by[pc].replies.find(x => x.re === id), d = r || (l && l.done.find(x => x.re === id));
+    if (d && d.error) throw new Error(d.error);
+    if (d) return r || l.at;
+    if (Date.now() - from > RVL_SILENT_MS) throw new Error(TX("relay.tap_silent", { pc: targetName(pc) }));
+  }
+}
+async function rvlAnswer(n, num, label, note) {
+  await rvlTap(n.relay, { action: "answer", card: String(n.id), c: n.decision.ref, q: n.title, ...(num === undefined ? {} : { n: num, label }), ...(note ? { note } : {}) });
+  RVL.gone.add(n.id);
+  rvnShow(n.relay);
+  relayLoad(n.decision.to, true);
+}
+async function rvlStop(t) {
+  const r = rvlRun(t);
+  if (!r || r.kind !== "working") return toast(TX("chat.send.nothing_to_stop"));
+  toast(TX("chat.send.stopping"));
+  try { await rvlTap(relayPc(t), { action: "stop", c: rvlRef(t), since: r.since }); toast(TX("chat.send.stopped")); } catch (e) { toast(e.message, true); }
+}
+
+const rvlConv = t => ((RV.by[relayPc(t)] || {}).convs || []).find(x => x.c === rvlRef(t));
+// A row of the chat list with what this computer knows of the conversation: its last line, how many are unread (none while it is on screen), a question that waits.
+function rvlRow(t, row) {
+  const c = rvlConv(t), l = c && c.last, run = rvlRun(t), seen = relayOn() && target === t;
+  return { ...row, t, hint: (l && convPreview(statedTone(l.text, true).text)) || (run && run.kind === "working" ? runText(run) : row.hint) || "", last: l && l.at ? { ts: new Date(l.at).toISOString() } : row.last || null, unread: seen || !c ? 0 : c.unread, need: rvlOpen(t).length > 0 };
+}
+// How many of its conversations the 채팅 tab counts: its own chat and its projects, as this computer's tab does.
+function rvlUnread(pc) {
+  const c = RV.by[pc], tags = new Set(c && c.snap ? c.snap.projects.map(p => p.chat) : []);
+  return c ? c.convs.filter(x => x.unread > 0 && (x.c === "main" ? !(relayOn() && target === pc) : tags.has(x.c) && !(relayOn() && rvlRef(target) === x.c))).length : 0;
+}
+// Conversations that moved last come first, as in this computer's own list.
+const rvlLast = t => { const c = rvlConv(t); return (c && c.last && c.last.at) || 0; };
+// The open conversation is read up to its last line here; only this computer keeps that (hub/relay-reads.ts).
+function rvlRead(t) {
+  const c = rvlConv(t), last = Math.max(0, ...String(ts(t).rids || "").split(",").map(Number).filter(Number.isFinite));
+  if (!c || !c.unread || !last || t !== target || !relayOn() || !chatStick || document.visibilityState !== "visible") return;
+  c.unread = 0;
+  api(`${relayApi(t)}/read`, "POST", { id: last }).catch(() => { /* the count comes back with the next read of that computer and is cleared then */ });
+}
+// A session's chat holds more than the room does: what was said in it is asked for as it opens.
+function rvlHistory(t) {
+  if (t === relayPc(t) || Date.now() - (RVL.asked[t] || 0) < 60_000) return;
+  RVL.asked[t] = Date.now();
+  api(`${relayApi(t)}/history`, "POST", {}).then(r => { if (r.sent) for (const ms of RV_SOON_MS) setTimeout(() => { if (target === t) relayLoad(t, true); }, ms); }, () => { delete RVL.asked[t]; });
+}
+// The parts of the open chat that follow the live line.
+function rvlPaint() {
+  if (!relayOn()) return;
+  const l = rvlNow(target), ids = new Set(l ? l.cards.map(c => c.id) : []);
+  for (const id of RVL.gone) if (!ids.has(id)) RVL.gone.delete(id);
+  convRepaint(); loadTodo(target); renderWorking(); paintRunState(); paintDecision(); rvlRead(target);
+}
+
+/* ---------- a relayed computer's monitors: 모니터링 while it is the chosen one (hub/relay-reply.ts) ---------- */
+// They are put in the place of this computer's own (30-monitoring.js monUse) in the shape GET /api/monitors gives, so the list, an item's screen and its
+// settings are drawn by the code they always are. The whole list is asked for when 모니터링 opens and when it is old; what changes in between comes with that
+// computer's live line. Running, changing or deleting one goes there as a request (monApi -> rvmCall).
+const RVM_OLD_MS = 10 * 60_000, RVM_AGAIN_MS = 60_000, RVM_ENTER_MS = 10_000;
+const RVM = { asked: {}, sig: "" };
+const rvmSame = (a, b) => a.name === b.name && a.kind === b.kind;
+function rvmRow(m, at) {
+  const due = Date.parse(m.next || ""), stale = due < Date.now() && at < due;   // it ran since, and how that went is not known yet
+  return { name: m.name, kind: m.kind, scope: m.group ? "project" : "plain", ...(m.id ? { [m.kind === "schedule" ? "schedule" : "watch"]: m.id } : {}), ...(m.group ? { project: m.group, project_title: m.group } : {}), ...(m.here ? { here: true } : {}),
+    last_run: m.last, last_result: m.result, next_run: stale ? undefined : m.next, every: m.every, connection: m.conn, since: m.since, conn_reason: m.why, paused: !!m.paused, last_summary: m.summary, last_output: m.summary, run_state: m.run, fails: m.fails || 0, last_ok: m.ok };
+}
+// Its last list with what the status line says since; before there is a list, the ones the status line has room for (without their buttons).
+function rvmItems(pc) {
+  const c = RV.by[pc], s = c && c.snap, list = c && c.monitors;
+  if (!s) return null;
+  if (!list) return s.monitors.map(m => rvmRow(m, s.at));
+  return list.items.map(m => {
+    const now = s.at > list.at && s.monitors.find(x => rvmSame(x, m));
+    return now ? rvmRow({ ...m, ...now, paused: now.paused, conn: now.conn }, s.at) : rvmRow(m, list.at);
+  });
+}
+// `enter`: the owner just opened the screen, so what was added there meanwhile is wanted too.
+function rvmAsk(pc, enter) {
+  const c = RV.by[pc], list = c && c.monitors, since = Date.now() - (RVM.asked[pc] || 0);
+  if (!c || !c.snap || !c.snap.live || since < (enter ? RVM_ENTER_MS : RVM_AGAIN_MS)) return;
+  const missing = !list || c.snap.monitors.some(m => !list.items.some(x => rvmSame(x, m)));
+  if (!enter && !missing && Date.now() - Math.max(list.at, RVM.asked[pc] || 0) < RVM_OLD_MS) return;
+  RVM.asked[pc] = Date.now();
+  rvlTap(pc, { action: "monitor", c: "main", op: "list" }).catch(() => { /* the rows of the status line stay; it is asked again a minute later */ });
+}
+function rvmShow(pc) {
+  if (relayCur() !== pc) return;
+  const items = rvmItems(pc), sig = JSON.stringify([pc, items]);
+  if (sig !== RVM.sig) { RVM.sig = sig; monUse(items || [], !!items); }
+  if (items && current === "monitoring") rvmAsk(pc);
+}
+function rvmStart(pc) { RVM.sig = ""; rvmShow(pc); }
+const RVM_PATH = /^\/api\/(watches|schedules)\/([^/]+)(?:\/(run|settings))?$/;
+// One request of 모니터링 about a monitor of that computer, with the answer this computer's route would give.
+async function rvmCall(pc, path, method = "GET", body = {}) {
+  const [, kinds, id, what] = RVM_PATH.exec(path), op = method === "DELETE" ? "remove" : what === "run" ? "run" : method === "PATCH" ? "set" : "get";
+  const r = await rvlTap(pc, { action: "monitor", c: "main", op, kind: kinds === "watches" ? "watch" : "schedule", mon: decodeURIComponent(id), ...(op === "set" ? { values: body.values } : {}) });
+  return { ok: true, ...(r.fields ? { fields: r.fields } : {}), ...(r.one ? { item: rvmRow(r.one, r.at) } : {}) };
+}
+// 대화로 이어가기 and a quick instruction (`text`, sent as it is): that computer's chat, with the monitor named.
+function rvmTalk(app, text) {
+  const m = asMon(app), about = m ? TX("relay.mon_talk", { name: monTitle(m) }) : "";
+  relayOpenChat(relayCur());
+  if (text) return asSend(about + text);
+  if (!about || ta.value.trim()) return;
+  ta.value = about;
+  saveDraft(); autosize(); ta.focus();
+}
+
+/* ---------- a relayed computer's notices: its bell, 알림 and 홈 while it is the chosen one (hub/relay-notices.ts) ---------- */
+// They are put in the place of this computer's own (30-notices.js ntUse) in the shape GET /api/notices gives, so the bell, the 알림 screen, the question
+// sheet and 홈 draw them with the code they always use. What the owner does to one goes to that computer (ntCall -> rvnCall) and shows at once; the list it
+// sends next replaces it.
+const RVN_READ_MS = 2000;
+// patch: id -> { v: what was done here, at: that computer's clock when it said so (0: not yet) }; reads: ids waiting to go out together.
+const RVN = { patch: new Map(), gone: new Map(), reads: new Map(), sig: "" };
+const rvnTarget = (pc, c) => (c === "main" ? pc : c === "alert" || c === "worklog" ? c : `${pc}@${c}`);
+const rvnKey = (pc, id) => `${pc}\0${id}`;
+const rvnMerge = (n, v) => {
+  const { decision, ...rest } = v;
+  return { ...n, ...rest, ...(n.decision && decision ? { decision: { ...n.decision, ...decision } } : {}) };
+};
+// A question of the live line as a notice: its options are there, and one the list does not name yet shows all the same.
+function rvnCard(pc, c, n) {
+  const t = rvnTarget(pc, c.c), there = c.here ? TX("relay.answer_there", { pc: targetName(pc) }) : "";
+  return { id: c.id, relay: pc, kind: "decision", cls: "ask", tone: "ask", title: c.title, ts: c.at, updated: (n && n.at) || c.at, at: c.at, src: t, open: t, read: !!(n && n.read),
+    text: [(n && n.text) || (c.evidence || []).join("\n"), there].filter(Boolean).join("\n\n"),
+    decision: { to: t, options: c.here ? [] : c.options, state: "open", group: 1, reply_to: c.at, ref: c.c, ...(c.evidence ? { evidence: c.evidence } : {}), ...(c.here ? { here: true } : {}) } };
+}
+function rvnItems(pc) {
+  const c = RV.by[pc], list = c && c.notices, live = rvlNow(pc);
+  if (!list) return null;
+  const cards = new Map((live ? live.cards : []).filter(x => !RVL.gone.has(x.id)).map(x => [x.id, x])), named = new Set(list.items.map(n => n.id));
+  const items = list.items.map(n => {
+    if (n.state === "open" && cards.has(n.id)) return rvnCard(pc, cards.get(n.id), n);
+    const t = rvnTarget(pc, n.c), state = n.state === "open" ? "answered" : n.state;   // the live line no longer has it: it was closed since
+    return { id: n.id, relay: pc, kind: n.kind, cls: n.cls || "", tone: n.tone || "", title: n.title, text: n.text || "", ts: n.at, updated: n.at, at: n.at, src: t, open: t, read: !!n.read || state === "answered",
+      ...(n.waits ? { waits: n.waits } : {}), ...(n.ignored ? { ignored: n.at } : {}), ...(n.wk ? { wk: n.wk } : {}), ...(n.wst ? { wst: n.wst } : {}),
+      ...(state ? { decision: { to: t, options: [], state, group: 1, reply_to: n.at, ...(n.answer ? { answer: n.answer } : {}) } } : {}) };
+  });
+  for (const [id, x] of cards) if (!named.has(id)) items.push(rvnCard(pc, x));
+  for (const [k, p] of RVN.patch) if (k.startsWith(`${pc}\0`) && p.at && list.at > p.at) RVN.patch.delete(k);
+  return items.map(n => { const p = RVN.patch.get(rvnKey(pc, n.id)); return p ? rvnMerge(n, p.v) : n; });
+}
+// That computer's list on screen; before it is in, the places say they are loading.
+function rvnShow(pc) {
+  if (relayCur() !== pc) return;
+  const items = rvnItems(pc), more = items ? RV.by[pc].notices.more || 0 : 0, sig = JSON.stringify([pc, items, more]);
+  if (sig === RVN.sig) return;
+  RVN.sig = sig;
+  ntUse(items || [], more, !!items);
+}
+function rvnStart(pc) { RVN.sig = ""; rvnShow(pc); rvFresh(pc); }
+const rvnPatch = (pc, id, v) => { RVN.patch.set(rvnKey(pc, id), { v, at: 0 }); };
+async function rvnDo(pc, act, ids) {
+  const at = await rvlTap(pc, { action: "notice", c: "main", ...act });
+  for (const id of ids) { const p = RVN.patch.get(rvnKey(pc, id)); if (p) p.at = at; }
+  return at;
+}
+function rvnRead(pc, ids) {
+  let q = RVN.reads.get(pc);
+  if (!q) { q = { ids: new Set(), timer: 0 }; RVN.reads.set(pc, q); }
+  for (const id of ids) { q.ids.add(id); rvnPatch(pc, id, { read: true }); }
+  clearTimeout(q.timer);
+  q.timer = setTimeout(() => {
+    const all = [...q.ids];
+    RVN.reads.delete(pc);
+    for (let i = 0; i < all.length; i += 40) {
+      const part = all.slice(i, i + 40);
+      rvnDo(pc, { op: "read", ids: part }, part).catch(e => { for (const id of part) RVN.patch.delete(rvnKey(pc, id)); toast(e.message, true); rvnShow(pc); });
+    }
+  }, RVN_READ_MS);
+}
+const RVN_DONE = {
+  handled: () => ({ read: true, waits: undefined, handled: new Date().toISOString() }), dismiss: () => ({ dismissed: true }), undismiss: () => ({ dismissed: false }),
+  ignore: () => ({ read: true, ignored: new Date().toISOString(), decision: { state: "ignored" } }), unignore: () => ({ read: false, ignored: undefined, decision: { state: "open" } }),
+  later: body => ({ read: true, decision: { later_until: new Date(Date.now() + (body.for === "hour" ? 3600_000 : 12 * 3600_000)).toISOString() } }), more: () => ({ decision: { more_at: new Date().toISOString() } }),
+};
+// POST /api/notices/<tail> for a notice of that computer, with the answer this computer's route would give; what may not be done from here says where it is.
+async function rvnCall(tail, body) {
+  const pc = relayCur(), [id, op] = tail.split("/");
+  if (tail === "seen") return { ok: true, read: true };
+  if (tail === "read") { rvnRead(pc, (body.ids || []).map(String)); return { ok: true }; }
+  if (!RVN_DONE[op]) throw new Error(TX("relay.set_there", { pc: targetName(pc) }));
+  const nid = decodeURIComponent(id), key = rvnKey(pc, nid), n = ntById(nid) || RVN.gone.get(key), v = RVN_DONE[op](body);
+  const at = await rvnDo(pc, { op, ids: [nid], ...(op === "later" ? { for: body.for } : {}) }, []);
+  if (op === "dismiss" && n) {
+    if (RVN.gone.size >= 32) RVN.gone.delete(RVN.gone.keys().next().value);
+    RVN.gone.set(key, n);
+  }
+  if (op === "undismiss") RVN.gone.delete(key);
+  RVN.patch.set(key, { v, at });
+  RVN.sig = "";
+  return { ok: true, ...(n ? { item: rvnMerge(n, v) } : {}) };
+}
+// A tap on one of them that is no question: its conversation there, or the notice itself when it has none.
+function rvnOpen(n) {
+  ntRead(n);
+  return isRelayT(n.src) ? relayOpenChat(n.src) : ntDetailOpen(n);
+}
+
+/* ---------- 홈 of a relayed computer: what the home of this computer asks S for ---------- */
+// What runs there, in homeRunning's shape (08-home.js): its own chat and its sessions at work; one that waits on the owner stands on top.
+function rvhRunning() {
+  const pc = relayCur(), s = (RV.by[pc] || {}).snap, all = [pc, ...(s ? s.sessions : []).filter(x => x.live && x.chat).map(x => relayProjT(pc, rvSessChat(x)))];
+  const waits = t => rvlOpen(t).length > 0 || (r => !!r && waitsOnOwner(r))(rvlRun(t)), runs = t => { const r = rvlRun(t); return !!r && r.kind === "working"; };
+  const waitT = all.filter(t => t !== pc && waits(t)), runT = all.filter(t => !waitT.includes(t) && runs(t));
+  return { all, runT, waitT, convWork: [], runW: [], n: runT.length, ask: all.some(waits) };
+}
+
+/* ---------- a relayed computer's settings, drawn by this app's own 설정 screens (hub/relay-settings.ts) ---------- */
+// GET /api/relay/<adapter>/<key>/settings -> { settings, asked_at?, waiting?, supported, known }; POST asks that computer for them or for one change -> { id }.
+// While that computer is chosen, renderSettings (24-settings-update.js) hands its builders rvSettings(t): that computer's values and the one way to change
+// them. Nothing there reads or writes this computer's settings. A change shows only once the answer to that very request is in (`settings.re`); a refusal or
+// no answer within RVS_SILENT_MS is an error on the screen, with the value that computer last answered.
+const RVS_ASK_MS = 60_000, RVS_WAIT_MS = 3000, RVS_SILENT_MS = 2 * 60_000;
+// Per computer: r the last GET, err why it failed, asked when a fresh copy was asked for, out the change on its way { at, id, done }, fail what became of the last one, late the id of one given up on (its answer may still come).
+const RVS = {};
+const rvsOf = t => (RVS[t] ||= { r: null, err: "", asked: 0, out: null, fail: "", late: "", timer: 0, sig: "" });
+const rvsSilent = r => !!(r && r.waiting) && Date.now() - r.asked_at >= RVS_SILENT_MS;
+
+function rvsPaint(t) {
+  const s = rvsOf(t), sig = JSON.stringify([s.r, s.err, s.fail, !!s.out, rvsSilent(s.r)]);
+  if (sig === s.sig) return;
+  s.sig = sig;
+  if (relayCur() === t && inSettings()) renderSettings();
+}
+function rvsEnd(t, res) {
+  const s = rvsOf(t), out = s.out;
+  s.out = null;
+  s.fail = res.error && !res.force ? res.error : "";
+  rvsPaint(t);
+  out.done(res);
+}
+async function rvsRead(t) {
+  const s = rvsOf(t);
+  clearTimeout(s.timer); s.timer = 0;
+  try { s.r = await api(`${relayApi(t)}/settings`); s.err = ""; } catch (e) { s.err = e.message; }
+  const v = s.r && s.r.settings, out = s.out, pc = targetName(t);
+  const said = () => (v.error ? { error: TX("relay.set_refused", { pc, error: v.error }), force: v.force } : {});
+  if (out && out.id && v && v.re === out.id) rvsEnd(t, said());
+  else if (out && Date.now() - out.at >= RVS_SILENT_MS) { s.late = out.id; rvsEnd(t, { error: TX("relay.write_silent", { pc }) }); }
+  else if (s.late && v && v.re === s.late) { s.late = ""; s.fail = said().error || ""; }
+  rvsPaint(t);
+  if ((s.out || (s.r && s.r.waiting && !rvsSilent(s.r) && relayCur() === t && inSettings() && !document.hidden)) && !s.timer) s.timer = setTimeout(() => rvsRead(t), RVS_WAIT_MS);
+}
+async function rvsAsk(t) {
+  rvsOf(t).asked = Date.now();
+  try { await api(`${relayApi(t)}/settings`, "POST", { op: "get" }); } catch (e) { rvsOf(t).err = e.message; rvsPaint(t); return; }
+  await rvsRead(t);
+}
+// A settings screen opens: what is known at once, then a fresh copy from that computer, at most once a minute.
+async function rvsOpen(t) {
+  await rvsRead(t);
+  const s = rvsOf(t);
+  if (s.r && s.r.supported && !s.out && Date.now() - s.asked > RVS_ASK_MS) await rvsAsk(t);
+}
+// One change, one at a time: resolves to {} once that computer says it is made, else { error } (`force`: only the owner's yes to that many tokens is missing).
+async function rvsPut(t, key, value) {
+  const s = rvsOf(t);
+  if (s.out) { toast(TX("relay.set_busy"), true); return { error: TX("relay.set_busy") }; }
+  const out = s.out = { at: Date.now(), id: "" }, done = new Promise(resolve => { out.done = resolve; });
+  s.fail = "";
+  rvsPaint(t);
+  try { out.id = (await api(`${relayApi(t)}/settings`, "POST", { op: "set", key, value })).id; rvsRead(t); } catch (e) { rvsEnd(t, { error: e.message }); }
+  const res = await done;
+  if (!res.error) toast(TX("relay.set_done", { pc: targetName(t) }));
+  return res;
+}
+
+function rvsModelItems(v, val) {
+  const list = v.choices.map(([selector, name, family, , older]) => ({ selector, name, family, provider: selector.split("/")[0], older: !!older }));
+  return [...(val && !list.some(a => a.selector === val) ? [{ header: TX("settings.model.current") }, { value: val, label: modelShort(val) }] : []), ...modelPickItems(list, val, p => p)];
+}
+// What 24-settings-update.js, 22-settings-v2.js and 23-installable-app-web.js draw that computer's settings from: head (whose settings these are, and what is
+// on its way), v its values (null: head says why), put(key, value) -> true once that computer confirmed it.
+function rvSettings(t) {
+  const s = rvsOf(t), r = s.r, pc = targetName(t), v = (r && r.supported && r.settings) || null;
+  const acts = () => el("div", { class: "rv-acts" },
+    el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }));
+  const why = () => !r ? (s.err ? emptyNode(s.err, () => rvsOpen(t)) : emptyNode(TX("relay.loading")))
+    : !r.known ? emptyNode(TX("relay.none_title", { name: pc }), null, { more: [el("div", { class: "sup", text: TX("relay.none_hint") }), acts()] })
+    : !r.supported ? emptyNode(TX("relay.settings_old", { pc }), null, { more: [acts()] })
+    : s.err || rvsSilent(r) ? emptyNode(s.err || TX("relay.project_silent", { pc }), () => rvsAsk(t))
+    : emptyNode(TX("relay.settings_asking", { pc }));
+  const bad = s.fail || (v && (s.err || (rvsSilent(r) && !s.out ? TX("relay.project_silent", { pc }) : "")));
+  const head = [
+    el("div", { class: "rv-head rvs-head" }, el("span", { class: "rv-n", text: TX("relay.settings_of", { pc }) }), v ? el("span", { class: "sup", text: TX("relay.updated", { when: prjAgo(v.at) }) }) : null,
+      el("button", { class: "btn text sm", type: "button", "data-k": "relay-leave", onclick: () => relayLeave(), text: TX("relay.back_here") })),
+    s.out ? el("div", { class: "note", role: "status", text: TX("relay.write_sent", { pc }) }) : null,
+    bad ? el("div", { class: "note err", role: "alert", text: bad }) : null,
+    v ? null : why()];
+  return {
+    pc, v, head: head.filter(Boolean),
+    put: async (key, value) => !(await rvsPut(t, key, value)).error,
+    // The sender of putModel (20-models.js): a refusal is thrown the way api() throws one, so the confirm for a costly switch is the same.
+    putModel: async body => {
+      const res = await rvsPut(t, "model", body);
+      if (res.error) throw Object.assign(new Error(res.error), { data: res.force ? { requires_force: true, context_tokens: res.force } : {} });
+      return {};
+    },
+    modelItems: val => rvsModelItems(v, val),
+    modelName: sel => (v.choices.find(c => c[0] === sel) || [])[1] || modelShort(sel),
+    levels: sel => { const c = v.choices.find(x => x[0] === sel); return c ? v.levels[c[3]] || [] : []; },
+  };
+}
+
+const RV_POLL_MS = 10_000, RV_FRESH_MS = 8000, RV_SOON_MS = [4000, 9000];
+const RV = { by: {}, told: {} };
+
+const rvOf = t => (RV.by[t] ||= { snap: null, live: null, liveAt: 0, convs: [], notices: null, monitors: null, replies: [], rcv: 0, at: 0, loaded: false, err: "", flight: null });
+// What is known of that computer now; a copy older than RV_FRESH_MS is read again behind it.
+function rvFresh(t) {
+  const c = rvOf(t);
+  if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  return c;
+}
 async function rvLoad(t, quiet) {
-  const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
+  const c = rvOf(t);
   if (c.flight) return c.flight;
   c.flight = (async () => {
     try {
       const r = await api(`${relayApi(t)}/status`);
       c.snap = r && r.snapshot ? r.snapshot : null; c.rcv = (r && r.received_at) || 0; c.err = "";
+      c.live = (r && r.live) || null; c.liveAt = (r && r.live_at) || 0; c.convs = (r && r.convs) || []; c.notices = (r && r.notices) || null; c.monitors = (r && r.monitors) || null; c.replies = (r && r.replies) || [];
       for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) {
         if (p.chat) relayProjT(t, p);
         if (p.tag) relayProjT(t, p, p.tag);
       }
     } catch (e) { c.err = e.message; }
     c.loaded = true; c.at = Date.now();
+    if (c.snap && c.snap.list && relayCur() === t && !document.hidden) rvWatch(t);
   })().finally(() => { c.flight = null; });
   await c.flight;
-  if (relayCur() === t) rvRefresh();
+  if (relayCur() === t) { rvnShow(t); rvmShow(t); rvRefresh(); rvlPaint(); paintAttn(); }
+}
+// The open chat follows that computer as closely as its lines do (relayTick).
+function rvSoon(t) { const c = rvOf(t); if (!c.flight && Date.now() - c.at > RELAY_POLL_MS - 500) rvLoad(t, true); }
+// Tells that computer a screen of it is open (hub/relay-list.ts; the gateway asks at most every few minutes): what changed, and the projects its last status
+// had no room for, come within seconds, so they are read again soon.
+function rvWatch(t) {
+  if (Date.now() - (RV.told[t] || 0) < RV_POLL_MS) return;
+  RV.told[t] = Date.now();
+  api(`${relayApi(t)}/status`, "POST", {}).then(r => { if (r.sent) for (const ms of RV_SOON_MS) setTimeout(() => { if (relayCur() === t) rvLoad(t, true); }, ms); }, () => { /* the next read says why the room cannot be reached */ });
 }
 function rvRefresh() {
   const draw = rvDraw()[current];
   if (draw) draw();
 }
-const rvTick = () => { const t = relayCur(); if (t && !document.hidden && RELAY_VIEWS.has(current)) rvLoad(t, true); };
+const rvTick = () => { const t = relayCur(); if (t && !document.hidden && RELAY_VIEWS.has(current)) inSettings() ? rvsRead(t) : rvLoad(t, true); };
 setInterval(rvTick, RV_POLL_MS);
 document.addEventListener("visibilitychange", rvTick);
 
@@ -40731,12 +41326,11 @@ function rvPaint(name) {
   const sec = $(`#v-${name}`);
   if (!sec || current !== name) return false;
   const t = relayCur();
-  if (!t) {
+  if (!t || (rvFresh(t).snap || {}).live) {   // that computer says what runs and asks there: 홈 and 모니터링 draw it as their own (08-home.js, 30-monitoring.js)
     if (sec.classList.contains("rv-on")) { sec.classList.remove("rv-on"); const old = sec.querySelector(":scope > .rv"); if (old) old.remove(); }
     return false;
   }
-  const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
-  if (name !== "settings" && !c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  const c = rvFresh(t);
   sec.classList.add("rv-on");
   let node = sec.querySelector(":scope > .rv");
   if (!node) { node = el("div", { class: "rv" }); sec.append(node); }
@@ -40751,16 +41345,21 @@ function rvPaint(name) {
 // like any other). Never this computer's conversations, not even before the snapshot is in.
 function rvSessChat(x) { return { chat: x.chat, name: x.title || x.name }; }
 function rvConvRows(t) {
-  const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
-  if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
+  const c = rvFresh(t);
   const who = targetName(t), show = view => () => relayShow(t, who, view);
-  const rows = [{ t, name: who, hint: RELAY.note[t] || "", open: () => relayOpenChat(t) }];
+  const rows = [rvlRow(t, { name: who, hint: RELAY.note[t] || "", open: () => relayOpenChat(t) })];
   const s = c.snap;
   if (!s) return [...rows, { split: true }, { empty: !c.loaded ? TX("relay.loading") : c.err ? TX("relay.failed") : TX("relay.conv_none", { name: who }) }];
   const av = ic => el("span", { class: "cv-av", "aria-hidden": "true" }, icon(ic));
-  const live = s.sessions.filter(x => x.live);
-  if (live.length) rows.push({ header: TX("home.sys.running"), sec: true }, ...live.map(x => ({ k: `rv:s:${x.name}`, ...(x.chat ? { t: relayProjT(t, rvSessChat(x)) } : {}), name: x.title || x.name, hint: x.waiting ? "" : x.status, last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: x.chat ? () => relayOpenProject(t, rvSessChat(x)) : show("home") })));
-  if (s.projects.length) rows.push({ header: TX("common.projects"), sec: true }, ...s.projects.map(p => ({ k: `rv:p:${p.key}`, ...(p.chat ? { t: relayProjT(t, p) } : {}), name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) })));
+  const live = s.sessions.filter(x => x.live), own = new Set(live.map(x => x.chat)), projects = s.projects.filter(p => !p.chat || !own.has(p.chat));   // a folder known only by its session is that session's row
+  if (live.length) rows.push({ header: TX("conv.sec.other"), sec: true }, ...live.map(x => {
+    const row = { k: `rv:s:${x.name}`, name: x.title || x.name, hint: x.waiting ? "" : statusKo(x.status), last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: x.chat ? () => relayOpenProject(t, rvSessChat(x)) : show("home") };
+    return x.chat ? rvlRow(relayProjT(t, rvSessChat(x)), row) : row;
+  }));
+  if (projects.length || s.manage) rows.push({ header: TX("common.projects"), sec: true, add: s.manage && t }, ...projects.map(p => {
+    const row = { k: `rv:p:${p.key}`, name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) };
+    return p.chat ? rvlRow(relayProjT(t, p), row) : row;
+  }).map((r, i) => ({ r, i, at: r.t ? rvlLast(r.t) : 0 })).sort((a, b) => b.at - a.at || a.i - b.i).map(x => x.r));
   if (!live.length && !s.projects.length) rows.push({ split: true }, { empty: TX("relay.no_sessions") });
   return rows;
 }
@@ -40772,15 +41371,16 @@ function relayOpenProject(t, p) {
 }
 function relayProjectScreen(t, p) {
   const tag = p.tag || p.chat;
-  if (!tag) { relayOpenChat(t); return; }
+  if (!tag) { toast(TX("relay.project_old"), true); relayOpenChat(t); return; }   // its dotz is too old to be asked about one project
   go("project", relayProjT(t, p, tag));
 }
 
 /* ---------- one of its projects on the project screen (hub/relay-project.ts) ---------- */
-// GET .../project -> { detail, received_at?, asked_at?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
-// screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 5 s until it is in.
-const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 5000, RVP_SILENT_MS = 2 * 60_000;
-const RVP = { asked: {}, fail: {}, out: {}, wait: {} };
+// GET .../project -> { detail, received_at?, asked_at?, waiting?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
+// screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 2 s until it is in.
+const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 2000, RVP_SILENT_MS = 2 * 60_000;
+// RVP.wrote: a write went out and no newer answer is in yet, so what the screen shows may be the value before it.
+const RVP = { asked: {}, fail: {}, out: {}, wait: {}, wrote: {} };
 // One pending re-read per project, so repeated reads while waiting do not stack timers.
 function rvpLater(t) {
   clearTimeout(RVP.wait[t]);
@@ -40788,36 +41388,40 @@ function rvpLater(t) {
 }
 function rvpAsk(t, body) {
   RVP.asked[t] = Date.now(); RVP.out[t] = true;
-  return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
+  return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; if (body.op === "set") RVP.wrote[t] = true; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
 }
 async function rvpDetail(t) {
   const pc = relayPc(t);
   if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);
   const r = await api(`${relayApi(t)}/project`);
   if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
-  const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
-  if (waiting && Date.now() - r.asked_at < RVP_SILENT_MS) rvpLater(t);
+  const waiting = !!r.waiting || (!r.detail && !!RVP.out[t]);   // nothing to show yet: the first request counts from when it leaves
+  if (!waiting) RVP.wrote[t] = false;
+  if (r.waiting && Date.now() - r.asked_at < RVP_SILENT_MS) rvpLater(t);
   return rvpView(t, r, waiting);
 }
 // The project screen's detail (hub/custom.ts projectDetailView's shape) from that computer's answer; nothing of this computer's own goes in.
-// Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
+// Silent matters when no answer ever came or a write is out: with an answer kept, an unanswered read (the sender skips a repeat within a minute) is just older.
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
   const d = r.detail, pc = relayPc(t), snap = (RV.by[pc] || {}).snap, tag = t.slice(pc.length + 1);
   const sp = snap && snap.projects.find(p => p.tag === tag || p.chat === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
-  const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, wrote: waiting && !!RVP.wrote[t], silent: !!r.waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
-    lanes: d.sessions.map(s => ({ name: s.name, title: s.title || s.name, status: s.status, live: s.live, waiting: !!s.waiting, ask: s.ask || "", line: s.line || "", tone: s.tone, finishedAt: s.at })),
+    lanes: d.sessions.map(s => ({ name: s.name, ...(s.chat ? { chat: s.chat } : {}), title: s.title || s.name, status: s.status, live: s.live, waiting: !!s.waiting, ask: s.ask || "", line: s.line || "", tone: s.tone, finishedAt: s.at })),
     results: d.reports.map(x => ({ kind: "report", at: x.at, lane: x.lane, tone: x.tone, title: x.title })),
     linked: { threads: d.threads } };
 }
 // What the screen says under its head for that computer: an older dotz that does not answer, a request still out, a write it refused.
 function rvpNotes(D) {
-  const r = D.relay;
-  if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
-  return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
+  const r = D.relay, pc = targetName(r.pc), again = () => rvpAsk(PM.key, { op: "get" }).then(pmLoad, pmLoad);
+  if (!r.supported) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
+  const err = r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null;
+  if (r.silent && (r.wrote || !D.record)) return [err, emptyNode(TX(r.wrote ? "relay.write_silent" : "relay.project_silent", { pc }), again, { compact: true })].filter(Boolean);
+  if (r.wrote) return [err, el("div", { class: "note", role: "status", text: TX("relay.write_sent", { pc }) })].filter(Boolean);
+  return [err, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
 }
 function rvpDeletePlan(p) {
   const D = PM.D || {};
@@ -40843,22 +41447,18 @@ const rvDotTone = tone => (/^(ask|warn|need)/.test(tone) ? "warn" : /^(err|fail)
 
 function rvBody(name, t, c) {
   const who = targetName(t);
-  if (name === "settings") return [emptyNode(TX("relay.settings_off"), null, { more: [el("div", { class: "rv-acts" },
-    el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }),
-    el("button", { class: "btn text sm", type: "button", "data-k": "relay-leave", onclick: () => relayLeave(), text: TX("relay.back_here") }))] })];
-  if (!c.loaded) return [emptyNode(TX("relay.loading"))];
-  if (c.err && !c.snap) return [emptyNode(TX("relay.failed"), () => rvLoad(t))];
-  if (!c.snap) return [emptyNode(TX("relay.none_title", { name: who }), null, { more: [el("div", { class: "sup", text: TX("relay.none_hint") })] }), rvFoot(t, null)];
+  const why = rvNothing(t);
+  if (why) return [why, ...(c.loaded && !c.err ? [rvFoot(t, null)] : [])];
   const s = c.snap;
   const head = el("div", { class: "rv-head" }, name === "home" ? null : el("span", { class: "rv-n", text: who }), el("span", { class: "sup", text: TX("relay.updated", { when: rvWhen(c) }) }));
-  const body = name === "projects" ? rvProjects(t, s) : name === "monitoring" ? rvMonitors(s) : rvHome(s);
-  return [head, ...body, rvFoot(t, s, name === "projects" && !!s.manage)];
+  const body = name === "monitoring" ? rvMonitors(s) : rvHome(s);
+  return [head, ...body, rvFoot(t, s)];
 }
 
-function rvFoot(t, s, editable) {
+function rvFoot(t, s) {
   return el("div", { class: "rv-foot" },
     s && s.cut ? el("div", { class: "sup", text: TX("relay.cut") }) : null,
-    editable ? null : el("div", { class: "sup", text: TX("relay.readonly") }),
+    el("div", { class: "sup", text: TX("relay.readonly") }),
     el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }));
 }
 
@@ -40884,13 +41484,22 @@ function rvHome(s) {
   }
   return nodes;
 }
-function rvProjects(t, s) {
-  const add = s.manage ? el("div", { class: "sec sec-act" }, el("span", { text: TX("common.projects") }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen(t)) }, icon("add"), TX("conv.pj.new"))) : null;
-  if (!s.projects.length) return [add, emptyNode(TX("relay.no_projects"))].filter(Boolean);
-  return [add, el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
-    el("span", { class: "ico" }, icon("projects")),
-    el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: p.note })) : null),
-    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))].filter(Boolean);
+// Its projects as the rows of 프로젝트 (18-lanes.js pjAll): the state word it sent as this computer's own rows say it, what waits first, then what runs.
+const RV_WORD = { ask: ["need", "att", TX("project.word.asks")], run: ["run", ...SESSION_WORD.run.toReversed()], idle: ["idle", "", TX("home.word.resting")], none: ["idle", "", TX("project.word.no_sessions")], paused: ["paused", "", TX("project.paused")] };
+function rvProjRows(t) {
+  const s = rvFresh(t).snap;
+  return (s ? s.projects : []).map(p => {
+    const tag = p.tag || p.chat, [k, tone, word] = RV_WORD[p.state] || (p.live > 0 ? RV_WORD.run : ["idle", "", ""]);
+    return { p: { key: tag ? `${t}@${tag}` : `${t}#${p.key}`, name: p.name, note: p.note || "", from: p.from, pinned: p.from === "pin", lanes: [], relay: true, open: () => relayProjectScreen(t, p) }, st: { k, tone, word } };
+  }).sort((a, b) => prjRank(a.st) - prjRank(b.st));
+}
+/** How many of its projects it named only by number: more than even the longer list holds, or not in yet. */
+const rvLeftOut = t => (rvFresh(t).snap || {}).more || 0;
+// Why nothing of that computer can be drawn yet, or null.
+function rvNothing(t) {
+  const c = rvFresh(t), name = targetName(t);
+  return c.snap ? null : !c.loaded ? emptyNode(TX("relay.loading")) : c.err ? emptyNode(TX("relay.failed"), () => rvLoad(t))
+    : emptyNode(TX("relay.none_title", { name }), null, { more: [el("div", { class: "sup", text: TX("relay.none_hint") })] });
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");
@@ -40927,6 +41536,7 @@ function rvMonitors(s) {
   if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
   const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
   if (bootJump && h.view === "chat") cvReserveJump(h.t || target, bootJump);
+  relayRestore();
   go(h.view || "home", h.t);
   if (PUSH_FOLLOW) pushLand(PUSH_ADDR, { cold: true });
   if (bootJump && current === "chat") cvJump(bootJump);
