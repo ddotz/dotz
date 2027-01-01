@@ -289,8 +289,9 @@ function hubRefreshStale(item) {
 }
 
 async function hubSaveDraft(entry, item, andSend) {
-  if (!HUB.draftText.trim()) return;
   const ed = hubEditArgs(item);
+  if ((andSend && !HUB.draftText.trim()) || (ed.textChanged && !ed.text)) return;
+  if (!andSend && !ed.changed) { hubResetEdit(); hubRepaint(true); return; }
   await hubRunBusy(entry.id, async () => {
     if (ed.changed) {
       let filesPayload = ed.remove.length ? { remove: ed.remove } : null;
@@ -304,7 +305,7 @@ async function hubSaveDraft(entry, item, andSend) {
         hubToastFail(item.ref);
         return;
       }
-      if (args.files) { if (typeof drForget === "function") drForget(ed.sg ? ed.sg.ref : item.ref); HUB.drfLoaded.delete(item.ref); HUB.drfPending.delete(item.ref); }
+      if (args.files) { const fr = ed.sg ? ed.sg.ref : item.ref; if (typeof drForget === "function") drForget(fr); for (const r of [item.ref, fr]) { HUB.drfLoaded.delete(r); HUB.drfPending.delete(r); } }
     }
     let latest = (typeof raLiveItem === "function" && raLiveItem(item)) || item;
     if (item.pc && ed.changed && typeof raSeen === "function") {
@@ -484,15 +485,16 @@ function hubDetailApproval(entry, idx, total, nav) {
   const busy = HUB.busyId === entry.id || (typeof RA !== "undefined" && (RA.busy.has(item.ref) || RA.linking.has(item.ref) || RA.checking.has(item.ref)));
   const orig = hubOrigText(item), origBody = orig.text || (orig.loading ? TX("decision.org.loading") : TX("decision.org.none"));
   const mailKind = item.kind === "mail" || item.kind === "webmail", sg = editing ? HUB.stage : null;
+  let syncEditBtns = () => {};
   const canRemoveAtt = editing && !item.pc && mailKind && !!(item.can && item.can.edit);
   const attNode = sg && mailKind && typeof draftFilesNode === "function"
-    ? draftFilesNode({ ref: item.ref, toLabel: d.toLabel, attachments: entry.atts, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+    ? draftFilesNode({ ref: item.ref, toLabel: d.toLabel, attachments: entry.atts, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => syncEditBtns() })
     : hubAttChips(entry.atts, canRemoveAtt);
   const issues = Array.isArray(d.attachIssues) && d.attachIssues.length ? el("div", { class: "hub-warn-line", role: "alert", text: d.attachIssues.join(" · ") }) : null;
   const rcptWarn = d.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: d.recipientWarning }) }) : null;
   const ccList = Array.isArray(d.cc) ? d.cc : typeof drrSplit === "function" ? drrSplit(d.cc) : [];
   const rcptNode = sg && mailKind && typeof draftToNode === "function"
-    ? draftToNode({ ref: item.ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+    ? draftToNode({ ref: item.ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => syncEditBtns() })
     : (mailKind || ccList.length || d.account || d.accountHeld) && typeof rqRcptNode === "function"
       ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: mailKind }) : null;
   const noteNodes = Array.isArray(d.notes) ? d.notes.map(n => el("div", { class: "dr-wn", text: n })) : [];
@@ -508,7 +510,7 @@ function hubDetailApproval(entry, idx, total, nav) {
   const lmEdit = !!(sg && !mailKind && lm && lm.ref && sg.ref === lm.ref && typeof draftToNode === "function");
   const linkedMailNode = lm ? el("div", { class: "hub-linked-mail" },
     el("div", { class: "hub-linked-hd" }, icon("mail"), el("span", { text: TX("home.hub.linked_mail") })),
-    lmEdit ? draftToNode({ ref: lm.ref, toLabel: TX("decision.to"), to: lm.to, cc: lm.cc, account: lm.account, accountHeld: lm.accountHeld, accounts: lm.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+    lmEdit ? draftToNode({ ref: lm.ref, toLabel: TX("decision.to"), to: lm.to, cc: lm.cc, account: lm.account, accountHeld: lm.accountHeld, accounts: lm.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => syncEditBtns() })
       : el("div", { class: "hub-linked-meta" },
         lm.to ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.to") }), el("span", { class: "hub-linked-v", text: rqClean(lm.to) || lm.to })) : null,
         lmCc ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.cc") }), el("span", { class: "hub-linked-v", text: lmCc })) : null,
@@ -517,23 +519,20 @@ function hubDetailApproval(entry, idx, total, nav) {
     lmEdit && lm.subject ? el("div", { class: "hub-linked-meta" }, el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.subject") }), el("span", { class: "hub-linked-v", text: lm.subject }))) : null,
     lm.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: lm.recipientWarning }) }) : null,
     lm.text ? el("div", { class: "hub-linked-body", text: lm.text }) : null,
-    lmEdit && typeof draftFilesNode === "function" ? draftFilesNode({ ref: lm.ref, toLabel: TX("decision.to"), attachments: lmAtts, attachIssues: lm.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+    lmEdit && typeof draftFilesNode === "function" ? draftFilesNode({ ref: lm.ref, toLabel: TX("decision.to"), attachments: lmAtts, attachIssues: lm.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => syncEditBtns() })
       : lmAtts.length ? hubAttChips(lmAtts, false) : null,
     Array.isArray(lm.attachIssues) && lm.attachIssues.length && !lmEdit ? el("div", { class: "hub-warn-line", role: "alert", text: lm.attachIssues.join(" · ") }) : null) : null;
 
   let rightCol, foot;
   if (editing) {
-    const emptyDraft = !HUB.draftText.trim();
-    const saveBtn = el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) });
-    const sendEditBtn = el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) });
+    const canSave = () => { const ed = hubEditArgs(item); return !busy && !(ed.textChanged && !ed.text) && (!!HUB.draftText.trim() || ed.changed); };
+    const saveBtn = el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: !canSave(), text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) });
+    const sendEditBtn = el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy || !HUB.draftText.trim(), text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) });
+    syncEditBtns = () => { saveBtn.disabled = !canSave(); sendEditBtn.disabled = busy || !HUB.draftText.trim(); };
     const ta = el("textarea", {
       id: "hub-draft-editor", class: "hub-editor", rows: "5", disabled: busy, "data-esc": "field",
-      oninput: ev => { HUB.draftText = ev.currentTarget.value; saveBtn.disabled = sendEditBtn.disabled = busy || !HUB.draftText.trim(); },
-      onkeydown: ev => {
-        if (imeKey(ev)) return;
-        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hubResetEdit(); hubRepaint(true); }
-        else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); }
-      },
+      oninput: ev => { HUB.draftText = ev.currentTarget.value; syncEditBtns(); },
+      onkeydown: ev => { if (imeKey(ev)) return; if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hubResetEdit(); hubRepaint(true); } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); } },
     });
     ta.value = HUB.draftText;
     rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues, ...noteNodes, linkMailNode, linkedMailNode);

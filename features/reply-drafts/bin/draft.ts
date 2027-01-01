@@ -353,22 +353,32 @@ export async function runDraft(args: string[], stdin: string, deps: DraftDeps = 
 				return { lines: [askText(getDraft(rec.id)!, [], EVICTED_LATER(basename(src)))], code: 0 };
 			}
 			const cleaned = withoutNoFileClaims(rec);
-			if (rec.libraryMiss || cleaned.length !== (rec.questions ?? []).length) patchDraft(rec.id, { ...(rec.libraryMiss ? { libraryMiss: undefined } : {}), ...(cleaned.length !== (rec.questions ?? []).length ? { questions: cleaned } : {}) });
+			const patch: Parameters<typeof patchDraft>[1] = {
+				...(rec.libraryMiss ? { libraryMiss: undefined } : {}),
+				...(rec.fileChangeMissed ? { fileChangeMissed: undefined } : {}),
+				...(rec.fileChangeWhy ? { fileChangeWhy: undefined } : {}),
+				...(cleaned.length !== (rec.questions ?? []).length ? { questions: cleaned } : {}),
+			};
+			if (Object.keys(patch).length) patchDraft(rec.id, patch);
 			return { lines: [askText(getDraft(rec.id)!, [], "파일을 붙였어요")], code: 0 };
 		}
 		case "detach": {
 			if (!pos[0] || !pos[1]) return { lines: [USAGE], code: 2 };
 			const rec = editable(pos[0], false);
 			if (typeof rec === "string") return { lines: [rec], code: 1 };
-			// A file still waited for (wantFiles) that will not come is taken off by its name too.
+			const clearMissed: Parameters<typeof patchDraft>[1] = {
+				...(rec.fileChangeMissed ? { fileChangeMissed: undefined } : {}),
+				...(rec.fileChangeWhy ? { fileChangeWhy: undefined } : {}),
+			};
 			const wanted = (rec.wantFiles ?? []).filter(w => nfc(w.name) !== nfc(pos[1]!));
 			if (wanted.length < (rec.wantFiles ?? []).length) {
-				patchDraft(rec.id, { wantFiles: wanted.length ? wanted : undefined });
+				patchDraft(rec.id, { wantFiles: wanted.length ? wanted : undefined, ...clearMissed });
 				return { lines: [askText(getDraft(rec.id)!, [], "파일을 뺐어요")], code: 0 };
 			}
 			const files = stagedFiles(rec.id);
 			const at = /^\d+$/.test(pos[1]) ? Number(pos[1]) - 1 : files.findIndex(f => nfc(f.name) === nfc(pos[1]!));
 			if (!removeStagedFile(rec.id, at)) return { lines: [`없는 파일이에요: ${pos[1]} (붙은 파일: ${files.map((f, i) => `${i + 1}) ${f.name}`).join(", ") || "없음"})`], code: 1 };
+			if (Object.keys(clearMissed).length) patchDraft(rec.id, clearMissed);
 			return { lines: [askText(getDraft(rec.id)!, [], "파일을 뺐어요")], code: 0 };
 		}
 		case "drop":

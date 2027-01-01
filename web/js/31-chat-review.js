@@ -93,10 +93,35 @@ function crvAttachList(item) {
   const d = item.draft, st = crvEnsureFiles(item, d, item.ref);
   const live = st && !st.failed && st.tracked !== false && Array.isArray(st.files);
   const list = live ? st.files : Array.isArray(d.attachments) ? d.attachments : [];
-  return list.map(f => ({
+  return list.map((f, at) => ({
+    at,
     name: String(f.name || ""),
     size: typeof f.size === "number" ? (typeof mailSize === "function" ? mailSize(f.size) : "") : String(f.size || ""),
+    ...(typeof f.bytes === "number" ? { bytes: f.bytes } : typeof f.size === "number" ? { bytes: f.size } : {}),
   })).filter(f => f.name);
+}
+
+function crvCanEditFiles(item) {
+  if (!item || item.pc || !(item.kind === "mail" || item.kind === "webmail") || !(item.can && item.can.edit)) return false;
+  if (item.send && item.send.state !== "failed" && !item.send.slow) return false;
+  const st = typeof DRF !== "undefined" ? DRF.st[item.ref] : null;
+  return !!st && !st.failed && st.tracked !== false && !!st.editable;
+}
+
+async function crvRemoveAtt(item, f) {
+  if (!item || RA.busy.has(item.ref)) return;
+  const rem = { at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) };
+  const args = { files: { remove: [rem] }, ...(item.draft && item.draft.hash ? { hash: item.draft.hash } : {}) };
+  const ok = await raAct(item, "edit", args);
+  if (ok) {
+    if (typeof drForget === "function") drForget(item.ref);
+    CRV.hashes.delete(item.ref);
+    CRV.sig = "";
+    crvSync();
+  } else {
+    const fail = RA.fail.get(item.ref);
+    if (fail && fail.text) toast(fail.why ? `${fail.text} · ${fail.why}` : fail.text, true);
+  }
 }
 
 function crvOrigInfo(item) {
@@ -338,6 +363,7 @@ function crvDesktopPaint(item, idx, items, undos) {
   const origBody = orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty");
   const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
   const draftMeta = fx ? [] : crvDraftMetaRows(item);
+  const canRem = crvCanEditFiles(item), busy = RA.busy.has(item.ref);
   const bodyNodes = fx
     ? [fx.card && fx.card.recv, fx.card && fx.card.subject, fx.body, fx.card && fx.card.attach, crvWarnNode(item), ...crvNotesNodes(item), crvMailNode(item, fx)].filter(Boolean)
     : [
@@ -347,7 +373,8 @@ function crvDesktopPaint(item, idx, items, undos) {
         el("div", { class: "crv-att" },
           el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
           el("span", { class: "crv-att-name", text: f.name }),
-          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null,
+          canRem ? el("button", { class: "hub-att-x", type: "button", "data-k": "crv-att-remove", disabled: busy, "aria-label": TX("decision.remove_named", { name: f.name }), onclick: () => crvRemoveAtt(item, f) }, icon("close")) : null))) : null,
       crvWarnNode(item),
       ...crvNotesNodes(item),
       crvMailNode(item, null),
@@ -407,6 +434,7 @@ function crvMobilePaint(item, idx, items, undos) {
   const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
   const draftMeta = fx ? [] : crvDraftMetaRows(item);
   const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
+  const canRem = crvCanEditFiles(item), busy = RA.busy.has(item.ref);
   const draftPanelKids = fx
     ? [fx.card && fx.card.recv, fx.card && fx.card.subject, fx.body, fx.card && fx.card.attach, crvWarnNode(item), ...crvNotesNodes(item), crvMailNode(item, fx)].filter(Boolean)
     : [
@@ -417,7 +445,8 @@ function crvMobilePaint(item, idx, items, undos) {
           el("span", { class: "crv-m-att-l" },
             el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
             el("span", { class: "crv-att-name", text: f.name })),
-          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null,
+          canRem ? el("button", { class: "hub-att-x", type: "button", "data-k": "crv-att-remove", disabled: busy, "aria-label": TX("decision.remove_named", { name: f.name }), onclick: () => crvRemoveAtt(item, f) }, icon("close")) : null))) : null,
       crvWarnNode(item),
       ...crvNotesNodes(item),
       crvMailNode(item, null),
@@ -512,8 +541,9 @@ function crvSync(force) {
   }
   const item = items[idx];
   const os = orgSt(item.ref);
-  const drfSig = typeof DRF !== "undefined" ? [DRF.st[item.ref]?.files || null, item.draft.mail?.ref ? DRF.st[item.draft.mail.ref]?.files || null : null] : null;
-  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.to, item.draft.cc || null, item.draft.account || "", !!item.draft.accountHeld, item.draft.subject || "", item.draft.text, item.draft.recipientWarning || "", item.draft.attachIssues || null, item.draft.notes || null, item.draft.mail || null, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), RA.linking.has(item.ref), RA.checking.has(item.ref), RA.fix.has(item.ref), (RA.fail.get(item.ref) || {}).text || "", drfSig, os.load, undoSig]);
+  const drfSig = typeof DRF !== "undefined" ? [DRF.st[item.ref]?.files || null, !!DRF.st[item.ref]?.editable, item.draft.mail?.ref ? DRF.st[item.draft.mail.ref]?.files || null : null] : null;
+  const fixSt = RA.fix.get(item.ref);
+  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.to, item.draft.cc || null, item.draft.account || "", !!item.draft.accountHeld, item.draft.subject || "", item.draft.text, item.draft.recipientWarning || "", item.draft.attachIssues || null, item.draft.notes || null, item.draft.mail || null, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), RA.linking.has(item.ref), RA.checking.has(item.ref), !!fixSt, fixSt ? [fixSt.part, !!fixSt.busy] : null, (RA.fail.get(item.ref) || {}).text || "", drfSig, os.load, undoSig]);
   if (!force && sig === CRV.sig) return;
   CRV.sig = sig;
   if (mobile) crvMobilePaint(item, idx, items, undos);

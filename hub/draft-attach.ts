@@ -11,7 +11,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { expand, paths } from "./config.ts";
 import { sentFiles, tailEvents } from "./events.ts";
-import { attachFolders, dataDir, draftAttachIssues, webmailSite } from "../features/reply-drafts/lib/flow.ts";
+import { attachFolders, dataDir, draftAttachIssues, webmailSite, withoutNoFileClaims } from "../features/reply-drafts/lib/flow.ts";
 // The gateway posts a mail draft's card with the text the CLI prints, and checks a card against the recipient it shows (reply-wire.ts); one hub file holds the edge to flow.ts.
 export { askText, withRecipient } from "../features/reply-drafts/lib/flow.ts";
 import { libraryFile, listLibraries, rankLibrary } from "../features/reply-drafts/lib/library.ts";
@@ -100,21 +100,39 @@ export async function stageCardFiles(rec: DraftRec, files: string[], opts: Stage
 	const existing = files.filter(p => existsSync(p));
 	const existingNames = new Set(existing.map(p => stagedName(basename(p))));
 	const named = new Set(existing.map(p => key(stagedName(basename(p)), p)));
-	for (const [i, f] of [...stagedFiles(rec.id).entries()].reverse()) if (!names.has(f.name) || (existingNames.has(f.name) && !named.has(key(f.name, f.path)))) removeStagedFile(rec.id, i);
+	let removedAny = false;
+	for (const [i, f] of [...stagedFiles(rec.id).entries()].reverse()) {
+		if (!names.has(f.name) || (existingNames.has(f.name) && !named.has(key(f.name, f.path)))) {
+			removeStagedFile(rec.id, i);
+			removedAny = true;
+		}
+	}
 	const held = new Set(stagedFiles(rec.id).map(f => key(f.name, f.path)));
 	const want = (rec.wantFiles ?? []).filter(w => names.has(stagedName(w.name)));
 	const wantChanged = want.length !== (rec.wantFiles ?? []).length;
 	const add = files.filter(p => (existsSync(p) ? !held.has(key(stagedName(basename(p)), p)) : !want.some(w => w.path === p)));
 	if (!add.length) {
-		if (wantChanged) patchDraft(rec.id, { wantFiles: want.length ? want : undefined });
+		const clearPatch: Parameters<typeof patchDraft>[1] = {
+			...(wantChanged ? { wantFiles: want.length ? want : undefined } : {}),
+			...((removedAny || wantChanged) && rec.fileChangeMissed ? { fileChangeMissed: undefined } : {}),
+			...((removedAny || wantChanged) && rec.fileChangeWhy ? { fileChangeWhy: undefined } : {}),
+		};
+		if (Object.keys(clearPatch).length) patchDraft(rec.id, clearPatch);
 		return getDraft(rec.id) ?? rec;
 	}
 	const stage: StageOpts = { tries: 3, changed: syncCardFiles, ...opts };
 	await stageFiles(rec.id, add, want, stage);
-	if (want.length || wantChanged) {
-		patchDraft(rec.id, { wantFiles: want.length ? want : undefined });
-		if (want.length) retryWanted(rec.id, stage);
-	}
+	const hasStaged = stagedFiles(rec.id).length > 0;
+	const cleaned = hasStaged ? withoutNoFileClaims(rec) : rec.questions;
+	const addPatch: Parameters<typeof patchDraft>[1] = {
+		...(want.length || wantChanged ? { wantFiles: want.length ? want : undefined } : {}),
+		...(rec.fileChangeMissed ? { fileChangeMissed: undefined } : {}),
+		...(rec.fileChangeWhy ? { fileChangeWhy: undefined } : {}),
+		...(hasStaged && rec.libraryMiss ? { libraryMiss: undefined } : {}),
+		...(hasStaged && cleaned.length !== (rec.questions ?? []).length ? { questions: cleaned } : {}),
+	};
+	if (Object.keys(addPatch).length) patchDraft(rec.id, addPatch);
+	if (want.length) retryWanted(rec.id, stage);
 	return getDraft(rec.id) ?? rec;
 }
 export function pendingDraftFiles(id: string): DraftFileIn[] | undefined {
@@ -209,6 +227,7 @@ export async function draftAttachRoute(req: Request, url: URL, ref: string, tail
 				const block = draftEditBlock(cur.id);
 				if (block) return { status: 409, code: block.code, error: block.error } as const;
 				if (!Number.isInteger(b.remove) && !canAttach(cur.source)) return { status: 409, error: "이 메일은 파일을 붙여 보낼 수 없어요" } as const;
+				let added = false;
 				if (Number.isInteger(b.remove)) {
 					const marked = typeof b.name === "string" ? stagedFiles(cur.id)[b.remove] : undefined;
 					if (typeof b.name === "string" && (marked?.name !== b.name || (typeof b.size === "number" && marked?.size !== b.size))) return { conflict: true, cur } as const;
@@ -217,15 +236,25 @@ export async function draftAttachRoute(req: Request, url: URL, ref: string, tail
 					const f = roots?.length ? libraryFile(roots, b.library) : undefined;
 					if (!f) return { status: 404, error: "첨부 파일 폴더에서 그 파일을 찾지 못했어요" } as const;
 					addStagedFile(cur.id, f.path);
+					added = true;
 				} else if (b.upload && typeof b.upload === "object") {
 					const up = messageFiles([b.upload])[0];
 					if (!up) return { status: 404, error: "올린 파일을 찾지 못했어요" } as const;
-					// Not the stored file's own name: that has the timestamp in front and the safe spelling of what he picked.
 					addStagedBytes(cur.id, up.original ?? up.name, readFileSync(up.path));
+					added = true;
 				} else if (typeof b.name === "string" && typeof b.data === "string") {
 					addStagedBytes(cur.id, b.name, Buffer.from(b.data, "base64"));
+					added = true;
 				} else return { status: 400, error: "upload, library, or name and data required" } as const;
-				return { ok: true, cur } as const;
+				const cleaned = added ? withoutNoFileClaims(cur) : cur.questions;
+				const patch: Parameters<typeof patchDraft>[1] = {
+					...(cur.fileChangeMissed ? { fileChangeMissed: undefined } : {}),
+					...(cur.fileChangeWhy ? { fileChangeWhy: undefined } : {}),
+					...(added && cur.libraryMiss && stagedFiles(cur.id).length ? { libraryMiss: undefined } : {}),
+					...(added && cleaned.length !== (cur.questions ?? []).length ? { questions: cleaned } : {}),
+				};
+				if (Object.keys(patch).length) patchDraft(cur.id, patch);
+				return { ok: true, cur: getDraft(cur.id) ?? cur } as const;
 			});
 			if ("response" in result && result.response) return result.response;
 			if ("conflict" in result) return json({ error: "첨부 파일이 바뀌었어요. 목록을 다시 불러왔어요", code: "changed", ...(await view(result.cur, ref)) }, 409);

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
+import { withFileWords } from "../../../hub/auto-attach.ts";
 import { withLock } from "../../../hub/file-lock.ts";
 import { addressesOf, gmailKey, untag } from "../../../hub/reply-draft.ts";
 import type { EditFiles, EditRecipients, ReasonCode } from "../../../hub/reply-types.ts";
@@ -11,6 +12,15 @@ import { canAttach } from "./senders.ts";
 import { addStagedBytes, addStagedFile, cloudPlaceholder, type Download, EMPTY_FILE, removeStagedFile, requestDownload, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, TOTAL_LIMIT } from "./staged.ts";
 import { claimFile, getDraft, patchDraft, type DraftRec } from "./store.ts";
 import { LINT_REFUSED } from "../../../hub/draft-approval.ts";
+
+const FILE_WORD = "파일|첨부|attach|file";
+const fileWord = withFileWords(({ document }) => new RegExp(`${FILE_WORD}${document}`, "i"));
+const CANNOT = /못|없|불가|can'?not|can'?t|unable|not able|no access|don'?t have|do not have/i;
+export const claimsNoFile = (q: string): boolean => fileWord().test(q) && CANNOT.test(q);
+export const withoutNoFileClaims = (rec: DraftRec): string[] => {
+	const all = rec.questions ?? [];
+	return stagedFiles(rec.id).length ? all.filter(q => !claimsNoFile(q)) : all;
+};
 
 export type BundleCtx = {
 	attachFolders: (rec: DraftRec) => Promise<string[]>;
@@ -175,21 +185,30 @@ export async function editDraftBundle(id: string, input: MailBundleInput, ctx: B
 			...(nextAccount !== undefined ? { account: accountPatch } : {}),
 			...(rcpt ? { to: rcpt.to, cc: rcpt.cc, ...(rcpt.mode ? { mode: rcpt.mode } : {}), ...(rcpt.ownerRecipients ? { ownerRecipients: true as const } : rcpt.clearOwnerRecipients ? { ownerRecipients: undefined } : {}), ...(rcpt.ownerCc ? { ownerCc: true as const } : rcpt.clearOwnerCc ? { ownerCc: undefined } : {}), ...(rcpt.self ? { item: { ...d.item, self: rcpt.self } } : {}) } : {}),
 		};
-		const check = checkText(proposed, []);
-		if (check.refuse.length) {
+		const textOrMetaChanged = bodyChanged || subjChanged || Boolean(rcpt) || nextAccount !== undefined;
+		const check = textOrMetaChanged ? checkText(proposed, []) : undefined;
+		if (check?.refuse.length) {
 			const lint = check.refuse.map(ownerWarning);
 			return { ok: false, code: lintCode(check.refuse[0]!).code as ReasonCode, status: 422, text: `${LINT_REFUSED} ${lint.join(" · ")}`, lint };
 		}
+		const filesChanged = Boolean(files && (files.plan.removeIdx.length || files.plan.libraryPaths.length || files.plan.uploads.length));
+		const filesAdded = Boolean(files && (files.plan.libraryPaths.length || files.plan.uploads.length));
 		if (files) {
 			const committed = commitFiles(id, files.plan);
 			if (!committed.ok) return { ok: false, code: "bad_request", status: 400, text: committed.error };
 		}
+		const cleanedQuestions = !bodyChanged && filesAdded ? withoutNoFileClaims(d) : undefined;
+		const dropNoFileQs = cleanedQuestions !== undefined && cleanedQuestions.length !== (d.questions ?? []).length;
 		const patch: Parameters<typeof patchDraft>[1] = {
 			...(subjChanged ? { subject: subj, subjectEdited: true as const } : {}),
 			...(bodyChanged ? { body, questions: [], ...(d.editedFrom === undefined ? { editedFrom: d.body } : {}) } : {}),
 			...(nextAccount !== undefined ? { account: accountPatch } : {}),
 			...(rcpt ? { to: rcpt.to, cc: rcpt.cc, ...(rcpt.mode ? { mode: rcpt.mode } : {}), ...(rcpt.ownerRecipients ? { ownerRecipients: true as const } : rcpt.clearOwnerRecipients ? { ownerRecipients: undefined } : {}), ...(rcpt.ownerCc ? { ownerCc: true as const } : rcpt.clearOwnerCc ? { ownerCc: undefined } : {}), ...(rcpt.self ? { item: { ...d.item, self: rcpt.self } } : {}) } : {}),
-			...(bodyChanged || subjChanged || rcpt ? { check } : {}),
+			...(check && (bodyChanged || subjChanged || rcpt) ? { check } : {}),
+			...(filesChanged && d.fileChangeMissed ? { fileChangeMissed: undefined } : {}),
+			...(filesChanged && d.fileChangeWhy ? { fileChangeWhy: undefined } : {}),
+			...(filesAdded && d.libraryMiss && stagedFiles(id).length ? { libraryMiss: undefined } : {}),
+			...(dropNoFileQs ? { questions: cleanedQuestions } : {}),
 		};
 		if (Object.keys(patch).length) patchDraft(id, patch);
 		return { ok: true };

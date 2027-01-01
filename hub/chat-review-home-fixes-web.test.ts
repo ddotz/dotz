@@ -267,3 +267,79 @@ test("Home Hub renders metadata & linked mail details, guards sends with drfSure
 	await run(`HUB.selectedId = "ap:|DHHCLM"; hubRepaint(true)`);
 	expect(await ev(`document.querySelector('#home-hub button[data-k="send-as-is"]').textContent`)).toBe("답글만 그대로 보내기");
 });
+
+test("Chat Review (desktop & mobile) and Home Hub allow direct attachment removal and attachment-only edit when body is unchanged", async () => {
+	filesMap.RATT1 = {
+		files: [
+			{ name: "a.pdf", size: "10KB", bytes: 10240 },
+			{ name: "b.pdf", size: "20KB", bytes: 20480 },
+		],
+		canAttach: true,
+		library: false,
+		editable: true,
+		tracked: true,
+		attachIssues: [],
+	};
+	const mailDraft = {
+		item: "mail:RATT1",
+		ref: "RATT1",
+		kind: "mail",
+		app: "mail",
+		label: "메일",
+		conv: "mail:RATT1",
+		at: NOW,
+		can,
+		draft: {
+			state: "pending",
+			toLabel: "받는이",
+			to: "kim@example.com",
+			subject: "Re: 자료",
+			text: "자료 보내드립니다.",
+			hash: "h-att-1",
+			attachments: [{ name: "a.pdf", size: "10KB" }, { name: "b.pdf", size: "20KB" }],
+		},
+	};
+	items = [mailDraft];
+	await view.evaluate(`(async () => { await raLoad(); go("chat", MAIN); $("#v-chat").classList.remove("mail-open", "canvas-open", "in-pane", "pv-on"); CRV.ref = "RATT1"; CRV.sig = ""; crvSync(true); })()`);
+	await waitFor(`DRF.st.RATT1 && document.querySelectorAll('#chat-review-pane [data-k="crv-att-remove"]').length === 2`);
+
+	const pDesk = nextPost();
+	await run(`document.querySelector('#chat-review-pane [data-k="crv-att-remove"]').click()`);
+	await pDesk;
+	await waitFor(`!RA.busy.has("RATT1")`);
+	expect(posts.at(-1)).toMatchObject({
+		path: "/api/reply/act",
+		body: { ref: "RATT1", action: "edit", files: { remove: [{ at: 0, name: "a.pdf", size: 10240 }] }, hash: "h-att-1" },
+	});
+	expect(posts.at(-1)!.body.text).toBeUndefined();
+
+	const vMob = await hub.view({ width: 390, height: 844 });
+	await vMob.navigate(`${hub.origin}/`);
+	await waitOn(vMob, `typeof crvSync === "function" && RA.loaded`);
+	const mOn = on(vMob);
+	await vMob.evaluate(`(async () => { await raLoad(); go("chat", MAIN); $("#v-chat").classList.remove("mail-open", "canvas-open", "in-pane", "pv-on"); CRV.ref = "RATT1"; CRV.sig = ""; crvSync(true); })()`);
+	await mOn.waitFor(`DRF.st.RATT1 && document.querySelectorAll('#chat-review-sheet [data-k="crv-att-remove"]').length === 2`);
+	const pMob = nextPost();
+	await mOn.run(`document.querySelector('#chat-review-sheet [data-k="crv-att-remove"]').click()`);
+	await pMob;
+	expect(posts.at(-1)).toMatchObject({
+		path: "/api/reply/act",
+		body: { ref: "RATT1", action: "edit", files: { remove: [{ at: 0, name: "a.pdf", size: 10240 }] }, hash: "h-att-1" },
+	});
+
+	items = [{ ...mailDraft, draft: { ...mailDraft.draft, text: "" } }];
+	await view.evaluate(`(async () => { await raLoad(); go("home"); HUB.filter = "approval"; HUB.selectedId = "ap:|RATT1"; hubRepaint(true); })()`);
+	await waitFor(`DRF.st.RATT1 && !!document.querySelector("#home-hub .hub-btn-edit")`);
+	await run(`document.querySelector("#home-hub .hub-btn-edit").click()`);
+	await waitFor(`document.querySelectorAll("#home-hub .dr-x").length === 2`);
+	await run(`document.querySelector("#home-hub .dr-x").click()`);
+	expect(await ev(`document.querySelector("#home-hub .hub-btn-save").disabled`)).toBe(false);
+	const pHome = nextPost();
+	await run(`document.querySelector("#home-hub .hub-btn-save").click()`);
+	await pHome;
+	expect(posts.at(-1)).toMatchObject({
+		path: "/api/reply/act",
+		body: { ref: "RATT1", action: "edit", files: { remove: [{ at: 0, name: "a.pdf", size: 10240 }] }, hash: "h-att-1" },
+	});
+	expect(posts.at(-1)!.body.text).toBeUndefined();
+});

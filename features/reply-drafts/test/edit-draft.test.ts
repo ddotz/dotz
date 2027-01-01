@@ -293,3 +293,36 @@ test("revise past default limit (1243 chars) warns on card and sends via 이대�
 	const chatRefuse = checkText(rec({ kind: "chat", body: "가".repeat(3001), item: { kind: "chat", from: "peer", text: "문의" } }), []);
 	expect(chatRefuse).toEqual({ refuse: ["the body is 3001 characters; the limit is 3000"], warn: [], judged: [] });
 });
+
+test("file-only saveDraftBundle succeeds even when body triggers checkText refusal and clears stale fileChangeMissed, fileChangeWhy, libraryMiss, and no-file questions", async () => {
+	const libDir = join(env.dir, "lib-file-only");
+	mkdirSync(libDir, { recursive: true });
+	writeFileSync(join(libDir, "새자료.pdf"), "pdf-new");
+	writeFileSync(join(env.dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: libDir } }));
+
+	addDraft(rec({
+		id: "RFONLY1",
+		body: "[이름]님께 자료 보내드립니다.",
+		fileChangeMissed: ["기존A.pdf", "기존B.pdf"],
+		fileChangeWhy: "undecided",
+		libraryMiss: true,
+		questions: ["첨부 폴더를 볼 수 없어 파일을 붙이지 못했습니다", "일정은 언제인가요?"],
+	}));
+	addStagedBytes("RFONLY1", "기존A.pdf", Buffer.from("a"));
+	addStagedBytes("RFONLY1", "기존B.pdf", Buffer.from("b"));
+
+	const removed = await saveDraftBundle("RFONLY1", { files: { remove: [{ at: 0, name: "기존A.pdf" }] } });
+	expect(removed).toEqual({ ok: true });
+	expect(stagedFiles("RFONLY1").map(f => f.name)).toEqual(["기존B.pdf"]);
+	const afterRemove = getDraft("RFONLY1")!;
+	expect(afterRemove.fileChangeMissed).toBeUndefined();
+	expect(afterRemove.fileChangeWhy).toBeUndefined();
+	expect(afterRemove.body).toBe("[이름]님께 자료 보내드립니다.");
+
+	const added = await saveDraftBundle("RFONLY1", { files: { library: ["새자료.pdf"] } });
+	expect(added).toEqual({ ok: true });
+	expect(stagedFiles("RFONLY1").map(f => f.name)).toEqual(["기존B.pdf", "새자료.pdf"]);
+	const afterAdd = getDraft("RFONLY1")!;
+	expect(afterAdd.libraryMiss).toBeUndefined();
+	expect(afterAdd.questions).toEqual(["일정은 언제인가요?"]);
+});

@@ -311,7 +311,7 @@ function draftFilesNode(d, o = {}) {
       add, photo, again, menu, lib, ...(o.warn ? [] : warns), pickers, photos].filter(Boolean));
   }
   paint();
-  if (ref && (o.edit !== false || o.live || (d.attachments || []).length) && d.toLabel === "받는이" && !DRF.st[ref]) drfLoad(ref).then(paint);
+  if (ref && (o.edit !== false || o.live || (d.attachments || []).length) && (d.toLabel === "받는이" || !!sg) && !DRF.st[ref]) drfLoad(ref).then(paint);
   return box;
 }
 /* ---------- 받는 사람·참조 of a mail reply draft (hub/draft-recipients.ts) ---------- */

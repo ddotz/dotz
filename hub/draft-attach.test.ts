@@ -147,4 +147,44 @@ describe("plugin load before canAttach and SSE reply broadcast on file edit", ()
 			await loadPlugins(dir);
 		}
 	});
+
+	test("draftAttachRoute clears stale fileChangeMissed, fileChangeWhy, libraryMiss, and no-file questions when staged files change", async () => {
+		const a = join(srcDir, "one.pdf");
+		const b = join(srcDir, "two.pdf");
+		writeFileSync(a, "one");
+		writeFileSync(b, "two");
+		mkdirSync(join(dir, "custom", "reply-drafts"), { recursive: true });
+		writeFileSync(join(dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: srcDir } }));
+		const rec = makeDraft("RCLEAR1", {
+			fileChangeMissed: ["one.pdf", "two.pdf"],
+			fileChangeWhy: "undecided",
+			libraryMiss: true,
+			questions: ["첨부 폴더를 볼 수 없어 파일을 붙이지 못했습니다", "확인 부탁드려요"],
+		});
+		addDraft(rec);
+		addStagedFile(rec.id, a);
+		addStagedFile(rec.id, b);
+
+		const remRes = await draftAttachRoute(
+			new Request(`http://x/api/drafts/${rec.id}/files`, { method: "POST", body: JSON.stringify({ remove: 0, name: "one.pdf" }) }),
+			new URL(`http://x/api/drafts/${rec.id}/files`),
+			rec.id,
+			"files",
+		);
+		expect(remRes.status).toBe(200);
+		const afterRem = getDraft(rec.id)!;
+		expect(afterRem.fileChangeMissed).toBeUndefined();
+		expect(afterRem.fileChangeWhy).toBeUndefined();
+
+		const addRes = await draftAttachRoute(
+			new Request(`http://x/api/drafts/${rec.id}/files`, { method: "POST", body: JSON.stringify({ library: "one.pdf" }) }),
+			new URL(`http://x/api/drafts/${rec.id}/files`),
+			rec.id,
+			"files",
+		);
+		expect(addRes.status).toBe(200);
+		const afterAdd = getDraft(rec.id)!;
+		expect(afterAdd.libraryMiss).toBeUndefined();
+		expect(afterAdd.questions).toEqual(["확인 부탁드려요"]);
+	});
 });

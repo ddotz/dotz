@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { banHit, parseBan } from "./ban.ts";
-import { ADAPT, addressesOf, asksFileOff, automatedSender, budgetedLines, buildPrompt, changeDirective, CHANNELS, examplesUse, FAMILIAR_AT, fitCorrections, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
+import { ADAPT, addressesOf, asksFileOff, automatedSender, budgetedLines, buildPrompt, changeDirective, CHANNELS, examplesUse, FAMILIAR_AT, fitCorrections, generateReply, isAdditiveFileChange, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
 import { replyExclusion } from "./mail-state.ts";
 
 const item: ReplyItem = { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "회의 일정 문의", text: "다음 주 회의 일정을 알려 주실 수 있을까요?" };
@@ -732,4 +732,51 @@ test("human display names mentioning Marketing are not suppressed as automated s
 	expect(automatedSender("Jane Doe (Marketing) <jane@client.com>")).toBe(false);
 	expect(automatedSender("team-marketing@example.com")).toBe(true);
 	expect(automatedSender("marketing@example.com")).toBe(true);
+});
+
+test("keep-only directives set asksFileOff=true, isAdditiveFileChange=false, and reviseReply keeps only the selected file", async () => {
+	for (const keepOnly of [
+		"겨울모음2탄만 첨부로 넣으면 됨.",
+		"겨울모음2탄만 넣어줘",
+		"2탄만 남기고",
+		"2탄만 유지해줘",
+		"이것만 보내줘",
+		"이거만 첨부해줘",
+		"하나만 첨부",
+		"첨부는 겨울모음2탄만",
+		"only keep winter2",
+	]) {
+		expect(asksFileOff(keepOnly)).toBe(true);
+		expect(isAdditiveFileChange(keepOnly)).toBe(false);
+	}
+	for (const bodyOnly of ["본문만 고쳐줘", "줄바꿈만 맞춰줘", "짧게만 해줘", "감사하다고만 보내줘", "조금만 수정해줘"]) {
+		expect(asksFileOff(bodyOnly)).toBe(false);
+	}
+	expect(isAdditiveFileChange("신규 파일도 같이 보내줘")).toBe(true);
+	expect(isAdditiveFileChange("2탄도 붙여줘")).toBe(true);
+
+	const pdfs = [
+		"(마크 추가)겨울모음_난이도중_공유용 (1).pdf",
+		"(마크 추가)겨울모음2탄_자료집(공유).pdf",
+		"(마크추가)겨울모음 3탄(감성편)_공유용.pdf",
+	];
+	const seriesItem: ReplyItem = {
+		kind: "mail",
+		from: "Kim <kim@example.com>",
+		subject: "겨울모음 자료집 부탁드립니다",
+		text: "겨울모음 2탄 자료집 부탁드립니다.",
+		files: pdfs,
+		candidates: pdfs,
+	};
+	const m1 = fake([j({ ...good, subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 2탄 자료집 보내드립니다.", files: [pdfs[1]!] })]);
+	const r1 = await reviseReply(seriesItem, style, { to: "kim@example.com", subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 자료집 보내드립니다." }, "겨울모음2탄만 첨부로 넣으면 됨.", m1.call);
+	expect(r1).toMatchObject({ action: "draft", tries: 1, files: [pdfs[1]!] });
+
+	const m2 = fake([
+		j({ ...good, subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 2탄 자료집 보내드립니다." }),
+		j({ ...good, subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 2탄 자료집 보내드립니다.", files: [pdfs[1]!] }),
+	]);
+	const r2 = await reviseReply(seriesItem, style, { to: "kim@example.com", subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 자료집 보내드립니다." }, "겨울모음2탄만 보내줘", m2.call);
+	expect(m2.calls).toHaveLength(2);
+	expect(r2).toMatchObject({ action: "draft", tries: 2, files: [pdfs[1]!] });
 });

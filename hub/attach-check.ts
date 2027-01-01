@@ -199,3 +199,132 @@ export function attachIssues(d: AttachCheck): AttachIssue[] {
 	if (cuts.length) out.push({ kind: "variants", text: `같은 파일의 다른 판이 함께 붙었어요: ${cuts.join(", ")}` });
 	return out;
 }
+
+const BODY_HEADER = /(?:본문|글자|줄바꿈|개행|문단|문구|표현|내용|텍스트|말투|어투|서식|아래\s*(?:글|내용|텍스트|처럼|대로)|그대로|통째로|복붙|\b(?:body|text|wording|line\s*breaks?|paragraphs?|format(?:ting)?|verbatim)\b)/i;
+const BODY_TARGET = /(?:본문|글자|줄바꿈|개행|문단|문구|문장|표현|말투|어투|존댓말|반말|서식|오타|맞춤법|\b(?:body|wording|tone|phrasing|line\s*breaks?|paragraphs?|format(?:ting)?|typo)\b)/i;
+const VERBATIM_BODY_HEAD = /(?:(?:본문|글자|내용|텍스트)\s*(?:을|은|를|는)?\s*(?:아래\s*(?:글|내용|텍스트)?\s*)?(?:그대로|통째로)|글자(?:는|를)?\s*그대로\s*두고\s*(?:줄바꿈|개행|문단)|(?:줄바꿈|개행|문단)만\s*아래(?:처럼|대로)|아래\s*(?:글|내용|텍스트)\s*(?:그대로|처럼\s*통째로)|통째로\s*(?:바꿔|교체|덮어)|\b(?:replace\s+(?:the\s+)?(?:whole\s+)?body|body\s+verbatim|verbatim\s+body)\b)/i;
+const FILE_OFF = /빼|제외|없애|지워|지우|삭제|말고|상관\s*없|관계\s*없|바꿔|바꾸|교체|(?:첨부|파일)\s*(?:은|는)?\s*없이|\b(?:remove|drop|delete|clear|without|instead|swap|replace)\b/i;
+const KEEP_ONLY = /(?:하나만|(?:이것|이거|요것|요거|그것|그거|저것|저거)만|(?<!조금|살짝|잠깐|잠시|좀|[게고])만\s*(?:첨부|넣|남|유지|보내|붙|있|됨|되|돼|해|줘|주|전달|발송|송부)|\bonly\b)/i;
+const EXCLUSIVE_MAN = /(?:^|\s)\S+(?<!조금|살짝|잠깐|잠시|좀|[게고])만(?:요|이면|으로)?(?:\s|$|[.,!?~])/;
+const SWAP_WORD = /말고|대신|바꿔|바꾸|교체|다시\s*골라|\b(?:instead|swap|replace)\b/i;
+const ADD_MORE = /추가|더\s*(?:붙|넣|첨부|보내)|(?:같이|함께)\s*(?:보내|넣|붙|첨부)|동봉|\b(?:also|add|plus)\b/i;
+const PURE_DROP = /빼|제외|없애|지워|지우|삭제|상관\s*없|관계\s*없|(?:첨부|파일)\s*(?:은|는)?\s*없이|\b(?:remove|drop|delete|clear|without)\b/i;
+const KO_TAIL = /(?:으로|에서|까지|부터|이나|처럼|하고|이랑|에게|한테|이면|[은는이가을를의도만에로와과랑요])$/;
+const NUMBERED_PART = /^\d+(?:탄|부|권|편|호|차)$/;
+const FILE_MATCH_NOISE = new Set([
+	"파일", "자료", "문서", "첨부", "첨부파일", "추가", "수정", "변경", "삭제", "제거", "제외", "교체",
+	"보내", "보내줘", "보내주세요", "보내드립니다", "넣어", "넣어줘", "넣으면", "남겨", "남기고", "유지",
+	"붙여", "붙여줘", "공유", "공유용", "버전", "전체", "부분", "마크", "본문", "제목", "내용", "답장",
+	"메일", "문장", "표현", "말투", "단어", "줄바꿈", "글자", "하나", "이것", "이거", "그것", "그거",
+	"저것", "저거", "다시", "그대로", "같이", "함께", "상관", "관계", "없이", "만", "됨", "돼", "해줘",
+	"부탁", "부탁드려요", "부탁드립니다", "감사합니다", "안녕하세요", "pdf", "mp3", "wav", "zip",
+	"doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "png", "jpg", "jpeg", "only", "keep",
+	"remove", "drop", "delete", "file", "files", "attach", "attachment",
+]);
+
+export const fileTopic = withFileWords(({ document, audio }) => new RegExp(`파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file${document}${audio}`, "i"));
+
+function splitBodyChange(change: string): { head: string; tail: string } | undefined {
+	const trimmed = change.trim();
+	const nl = trimmed.indexOf("\n");
+	const firstLine = nl >= 0 ? trimmed.slice(0, nl) : trimmed;
+	const colon = firstLine.search(/[:：](?!\d|\/\/)/);
+	if (colon > 0) {
+		const head = firstLine.slice(0, colon).trim();
+		const tail = trimmed.slice(colon + 1).trim();
+		if (head && tail && BODY_HEADER.test(head)) return { head, tail };
+	}
+	if (nl > 0 && BODY_HEADER.test(firstLine)) {
+		const head = firstLine.trim();
+		const tail = trimmed.slice(nl + 1).trim();
+		if (tail) return { head, tail };
+	}
+	return undefined;
+}
+
+export function changeDirective(change: string): string {
+	return splitBodyChange(change)?.head ?? change.trim();
+}
+
+export function isVerbatimBodyRewrite(change: string): boolean {
+	const parts = splitBodyChange(change);
+	if (!parts) return false;
+	const { head, tail } = parts;
+	if (VERBATIM_BODY_HEAD.test(head)) return true;
+	const nonEmptyLines = tail.split("\n").map(l => l.trim()).filter(Boolean);
+	if (nonEmptyLines.length >= 2 && tail.length >= 40) return true;
+	const sentences = tail.split(/[.!?。\n]+|:\)|😊|🙏/).map(s => s.trim()).filter(Boolean);
+	return tail.length >= 80 && sentences.length >= 2;
+}
+
+const stripKoTail = (w: string): string => {
+	const stripped = w.replace(KO_TAIL, "");
+	return stripped.length >= 2 ? stripped : w;
+};
+
+function queryFileTokens(s: string): string[] {
+	const raw = s.normalize("NFC").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+	const out: string[] = [];
+	for (const r of raw) {
+		const w = stripKoTail(r);
+		if (w.length < 2 || /^\d+$/.test(w) || FILE_MATCH_NOISE.has(w) || FILE_MATCH_NOISE.has(r)) continue;
+		out.push(w);
+	}
+	return out;
+}
+
+function fileStemTokens(name: string): { stem: string; tokens: string[]; pairs: string[] } {
+	const base = name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name;
+	const stem = base.replace(/\.[^.]+$/, "").normalize("NFC").toLowerCase();
+	const raw = stem.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+	const tokens = raw.filter(w => w.length >= 2 && !/^\d+$/.test(w) && !FILE_MATCH_NOISE.has(w));
+	const pairs: string[] = [];
+	for (let i = 0; i + 1 < tokens.length; i++) pairs.push(`${tokens[i]}${tokens[i + 1]}`);
+	return { stem, tokens, pairs };
+}
+
+function tokenMatchesFile(q: string, f: { tokens: string[]; pairs: string[] }): boolean {
+	if (NUMBERED_PART.test(q)) return f.tokens.some(t => t === q || t.includes(q));
+	const hasDigit = /\d/.test(q);
+	if (f.tokens.some(t => t === q || (q.length >= 3 && t.includes(q)) || (!hasDigit && t.length >= 3 && q.includes(t)))) return true;
+	return f.pairs.some(p => p === q || (q.length >= 4 && p.includes(q)) || (!hasDigit && p.length >= 4 && q.includes(p)));
+}
+
+export function fileNameMentioned(text: string, name: string): boolean {
+	const dir = text.normalize("NFC").toLowerCase();
+	const f = fileStemTokens(name);
+	if (f.stem.length >= 2 && dir.includes(f.stem)) return true;
+	const cStem = norm(f.stem);
+	if (cStem.length >= 2 && norm(dir).includes(cStem)) return true;
+	const qTokens = queryFileTokens(dir);
+	if (!qTokens.length) return false;
+	const qAll = [...qTokens];
+	for (let i = 0; i + 1 < qTokens.length; i++) qAll.push(`${qTokens[i]}${qTokens[i + 1]}`);
+	return qAll.some(q => tokenMatchesFile(q, f));
+}
+
+const isKeepOnly = (dir: string): boolean => KEEP_ONLY.test(dir) || (fileTopic().test(dir) && EXCLUSIVE_MAN.test(dir));
+
+export function isHeldOnlyFileChange(change: string, held: readonly string[]): boolean {
+	if (!held.length) return false;
+	const dir = changeDirective(change);
+	if (SWAP_WORD.test(dir) || ADD_MORE.test(dir)) return false;
+	if (PURE_DROP.test(dir) && !/(?:붙[여이]|넣|첨부\s*(?:해|하))/i.test(dir)) return true;
+	if (!isKeepOnly(dir)) return false;
+	const qTokens = queryFileTokens(dir);
+	if (!qTokens.length) return true;
+	const parsed = held.map(fileStemTokens);
+	return qTokens.every(q => parsed.some(f => tokenMatchesFile(q, f)));
+}
+
+export const asksFileOff = (change: string): boolean => {
+	const dir = changeDirective(change);
+	if (!FILE_OFF.test(dir) && !isKeepOnly(dir)) return false;
+	if (BODY_TARGET.test(dir) && !fileTopic().test(dir)) return false;
+	return true;
+};
+
+export const isAdditiveFileChange = (change: string): boolean => {
+	const dir = changeDirective(change);
+	return !asksFileOff(change) && !SWAP_WORD.test(dir) && !PURE_DROP.test(dir) && !KEEP_ONLY.test(dir);
+};

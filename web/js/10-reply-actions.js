@@ -494,17 +494,23 @@ function rqFixNodes(item, lead) {
   const edits = () => (hand ? parts.filter(p => moved("text", p) || moved("subject", p)) : []);
   const marked = () => !!rows && Object.keys(rows.recv).length + rows.files.remove.length + rows.files.add.length > 0;
   // A card with no text of its own to edit (a hand-written card, hub/reply-actions.ts cardItem) has only the line to the AI: its empty text never holds 반영 back.
-  const ready = () => !off() && (!hand || parts.every(p => st.text[p].trim() && (!was.subject[p] || st.subject[p].trim()))) && (edits().length > 0 || !!st.note.trim() || marked());
-  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (typeof crvSchedule === "function") crvSchedule(); if (onClose) onClose(); };
+  const ready = () => {
+    if (off()) return false;
+    const todo = edits();
+    if (hand && todo.some(p => !st.text[p].trim() || (was.subject[p] && !st.subject[p].trim()))) return false;
+    return todo.length > 0 || !!st.note.trim() || marked();
+  };
+  const syncFixUi = () => { raPaint(ref); if (typeof crvSchedule === "function") crvSchedule(); };
+  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); syncFixUi(); if (onClose) onClose(); };
   const save = async () => {
     if (!ready()) return;
     const todo = edits(), change = st.note.trim(), hasRows = marked();
     if (todo.length || hasRows) {
       let filesPayload;
       if (hasRows && (rows.files.remove.length || rows.files.add.length)) {
-        st.busy = true; RA.fail.delete(ref); raPaint(ref);
+        st.busy = true; RA.fail.delete(ref); syncFixUi();
         try { filesPayload = await raPrepareFiles(rowRef, rows.files); }
-        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : raErrKo(e.message) }); raPaint(ref); return; }
+        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : raErrKo(e.message) }); syncFixUi(); return; }
         st.busy = false;
       }
       const editPart = p => ({ text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}) });
@@ -544,7 +550,7 @@ function rqFixNodes(item, lead) {
   const subject = p => (hand && was.subject[p] !== null ? field("input", "fix-subject", st.subject, p, { class: "ra-sub", type: "text", maxlength: "300", autocomplete: "off", placeholder: TX("decision.subject"), "aria-label": TX("decision.subject") }) : null);
   const note = item.can.revise ? field("input", "fix-note", st, "note", { class: "kk-rv", type: "text", maxlength: "500", autocomplete: "off", placeholder: TX("reply.fix.note_ph"), "aria-label": TX("reply.fix.note") }) : null;
   const seg = d.mail ? el("div", { class: "seg dr-seg", role: "group", "aria-label": TX("mon.cm.part") }, ...[["reply", TX("mon.cm.reply")], ["mail", TX("common.mail")]].map(([k, text]) =>
-    el("button", { class: st.part === k ? "on" : "", type: "button", "data-k": `part-${k}`, "aria-pressed": String(st.part === k), disabled: off(), text, onclick: () => { st.part = k; raPaint(ref); } }))) : null;
+    el("button", { class: st.part === k ? "on" : "", type: "button", "data-k": `part-${k}`, "aria-pressed": String(st.part === k), disabled: off(), text, onclick: () => { st.part = k; syncFixUi(); } }))) : null;
   return { body: hand ? el("div", { class: "ra-editbox" }, seg, field("textarea", "fix-text", st.text, st.part, { class: "ra-edit", rows: "6", "aria-label": TX("reply.edit_label") })) : null,
     // The AI changes one part: with a mail riding along, the line names the part the switch shows.
     foot: el("div", { class: "rq-edit" }, hand ? null : seg,

@@ -9,7 +9,7 @@ import { autoAttach, withFileWords } from "../../../hub/auto-attach.ts";
 import { claimsAttachment, ownClaimText } from "../../../hub/attach-claim.ts";
 import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, approvalHash, asksForFile, briefLines, draftApprovalBlock, draftVerdict, type DraftVerdict, recipientCheck, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
 import type { ReplyCall } from "../../../hub/reply-model.ts";
-import { addressesOf, asksFileOff, asksRecipientChange, changeDirective, fileNameKey, generateChatReply, gmailKey, isAdditiveFileChange, learnedOf, NO_RECIPIENT, RECIPIENT_FAILURE, reviseReply, SENT_CLAIM_FAILURE, withSenderAddress, type LessonScope, type ModelCall, type Recipient, type ReplyItem, type ReplyKind, type ReplyStyle } from "../../../hub/reply-draft.ts";
+import { addressesOf, asksFileOff, asksRecipientChange, changeDirective, fileNameKey, fileNameMentioned, generateChatReply, gmailKey, isAdditiveFileChange, isHeldOnlyFileChange, learnedOf, NO_RECIPIENT, RECIPIENT_FAILURE, reviseReply, SENT_CLAIM_FAILURE, withSenderAddress, type LessonScope, type ModelCall, type Recipient, type ReplyItem, type ReplyKind, type ReplyStyle } from "../../../hub/reply-draft.ts";
 import { lintCode, ownerWarning } from "./lint-findings.ts";
 import { styleJudgeOn } from "../../../hub/config.ts";
 import { judgeAsk, type JudgeAsk } from "../../../hub/style-judge.ts";
@@ -29,7 +29,7 @@ import { lessonOfEdit } from "./edit-lesson.ts";
 import { defaultKakaoReader, defaultKakaoRooms, KAKAO_APP, kakaoOwnTexts, type OwnerReader, type RoomsReader } from "./kakao-tone.ts";
 import { maybeRefine } from "./persona.ts";
 import { addPair } from "./pairs.ts";
-import { editDraftBundle, type BundleCtx, type BundleResult, type MailBundleInput } from "./edit-bundle.ts";
+import { claimsNoFile, editDraftBundle, withoutNoFileClaims, type BundleCtx, type BundleResult, type MailBundleInput } from "./edit-bundle.ts";
 import { parseRecipients, recipientText } from "./recipients.ts";
 import { addRevision, answerDraftById, claimEditLearned, claimFile, draftViews, getDraft, listDrafts, newId, patchDraft, type RevisionConflict, setStatus, type DraftRec } from "./store.ts";
 import { realRunner, type Runner } from "./tone.ts";
@@ -192,23 +192,20 @@ const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B\u200E\u200F
 /** `text` without control characters (all of C0 but tab, newline and carriage return), bidi marks, overrides and isolates, and zero-width spaces: none of them may reach a saved draft or a send. The zero-width joiner and non-joiner stay: emoji sequences and scripts are built with them. */
 export const stripControl = (text: string): string => text.replace(CONTROL, "");
 
-// A question the model wrote because it could not see any file to attach ("첨부 폴더를 볼 수 없어 파일을 붙이지 못했습니다"). Once files are on the draft it is false and only confuses the card.
+export { claimsNoFile, withoutNoFileClaims };
 const FILE_WORD = "파일|첨부|attach|file";
-const fileWord = withFileWords(({ document }) => new RegExp(`${FILE_WORD}${document}`, "i"));
-const CANNOT = /못|없|불가|can'?not|can'?t|unable|not able|no access|don'?t have|do not have/i;
-export const claimsNoFile = (q: string): boolean => fileWord().test(q) && CANNOT.test(q);
-// The owner's change is about the files of the draft (not its wording): the model then chooses the files again.
 const fileChange = withFileWords(({ document, audio }) => new RegExp(`${FILE_WORD}|음원|자료|사진${document}${audio}`, "i"));
 const FILE_MENTION = /문서|가사|영상|pdf|mp3|wav/i;
 const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
-type Revision = { lib: LibraryFile[]; names: string[]; hasFolder: boolean; changeHits: boolean };
+type Revision = { lib: LibraryFile[]; names: string[]; hasFolder: boolean; changeHits: boolean; heldOnly: boolean };
 
 async function revisionCandidates(old: DraftRec, change: string): Promise<Revision | undefined> {
 	if (old.kind !== "mail" || !canAttach(old.source)) return undefined;
-	const roots = await attachFolders(old);
 	const staged = stagedFiles(old.id).map(f => f.name);
 	const wanted = (old.wantFiles ?? []).map(w => stagedName(w.name)).filter(n => !staged.includes(n));
 	const held = [...staged, ...wanted];
+	if (isHeldOnlyFileChange(change, held)) return { lib: [], names: held, hasFolder: false, changeHits: true, heldOnly: true };
+	const roots = await attachFolders(old);
 	const rules = autoAttach();
 	const library = roots.length && !rules.error ? listLibraries(roots).filter(f => !isWithheld(f.rel, rules)) : [];
 	const seen = new Set(held);
@@ -224,7 +221,7 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 		return narrow ? raw.filter(r => narrow.only.test(r.file.rel.normalize("NFC"))) : raw;
 	};
 	const fromChange = library.length ? [...rankFor({ subject: withoutKindWords(change), text: withoutKindWords(change) }), ...rankFor({ subject: change, text: change })] : [];
-	const changeHits = fromChange.some(r => r.score >= MIN_SCORE) || held.some(h => { const stem = h.replace(/\.[^.]+$/, "").toLowerCase(); return stem.length >= 2 && change.toLowerCase().includes(stem); });
+	const changeHits = fromChange.some(r => r.score >= MIN_SCORE) || held.some(h => fileNameMentioned(change, h));
 	for (const r of fromChange) add(r.file);
 	if (library.length) {
 		const subj = [old.subject, old.item.subject, old.item.context].filter(Boolean).join(" ");
@@ -232,12 +229,8 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 		for (const r of [...rankFor({ subject: withoutKindWords(subj), text: withoutKindWords(body) }), ...rankFor({ subject: subj, text: body })]) add(r.file);
 	}
 	const names = [...held, ...lib.map(f => f.rel)];
-	return names.length || roots.length ? { lib, names, hasFolder: roots.length > 0, changeHits } : undefined;
+	return names.length || roots.length ? { lib, names, hasFolder: roots.length > 0, changeHits, heldOnly: false } : undefined;
 }
-export const withoutNoFileClaims = (rec: DraftRec): string[] => {
-	const all = rec.questions ?? [];
-	return stagedFiles(rec.id).length ? all.filter(q => !claimsNoFile(q)) : all;
-};
 
 // The files on a draft and those chosen for it that are still downloading: what a 고치기 about the files is expected to change.
 const heldAndWanted = (rec: DraftRec): string => sortedNames([...stagedFiles(rec.id).map(f => f.name), ...(rec.wantFiles ?? []).map(f => stagedName(f.name))]);
@@ -515,10 +508,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	const held = stagedFiles(old.id).map(f => f.name);
 	const before = heldAndWanted(old);
 	const directive = changeDirective(change);
-	const mentionsHeld = held.some(h => {
-		const stem = h.replace(/\.[^.]+$/, "").toLowerCase();
-		return stem.length >= 2 && directive.toLowerCase().includes(stem);
-	});
+	const mentionsHeld = held.some(h => fileNameMentioned(directive, h));
 	const hasFileChange = fileChange().test(directive);
 	const hasAddsFile = ADDS_FILE.test(directive);
 	const hasFileOff = asksFileOff(change);
@@ -591,8 +581,17 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	const skipLibraryScan = !fileChoice && !fallbackAdds && !needsClaimedFile;
 	const restageNotes: string[] = [];
 	const notStaged = await restageForRevision(rec, change, traced, fileChoice, skipLibraryScan, restageNotes).catch(e => [(e as Error).message]);
+	if (hasFileOff && fileChoice && !stagedFiles(rec.id).length && !rec.wantFiles?.length && !r.edits?.missingFiles?.length) delete rec.libraryMiss;
 	if (r.edits?.missingFiles?.length) notStaged.push(`첨부 파일 폴더에서 찾지 못했어요: ${r.edits.missingFiles.join(", ")}`);
-	if (rec.kind === "mail" && canAttach(rec.source) && ((hasFileChange && (r.edits?.fileAction !== "keep" || (hasFileOff && held.length > 0))) || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && hasFileOff ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
+	const wantedFileOp = hasFileChange || (mentionsHeld && hasFileOff);
+	if (rec.kind === "mail" && canAttach(rec.source) && ((wantedFileOp && (r.edits?.fileAction !== "keep" || (hasFileOff && held.length > 0))) || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) {
+		const why = r.edits?.missingFiles?.length
+			? (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" as const }
+			: hasFileOff && (!r.files || rev?.heldOnly)
+				? { fileChangeWhy: "undecided" as const }
+				: (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" as const };
+		Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, why);
+	}
 	await checkDraft(rec, undefined, r.judged ?? []);
 	keepCallNotes(rec, r.warnings, old.notes);
 	for (const n of restageNotes) if (!rec.notes?.includes(n)) rec.notes = [...(rec.notes ?? []), n];

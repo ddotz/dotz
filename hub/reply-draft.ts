@@ -5,11 +5,12 @@
 // Pure: no fs, no network, no config import.
 
 import type { LessonScope } from "./reply-types.ts";
-import { type AttachIssueKind, attachIssues, subjectOutrunsBody } from "./attach-check.ts";
-import { withFileWords } from "./auto-attach.ts";
+import { type AttachIssueKind, asksFileOff, attachIssues, changeDirective, fileNameMentioned, fileTopic, isAdditiveFileChange, isHeldOnlyFileChange, isVerbatimBodyRewrite, subjectOutrunsBody } from "./attach-check.ts";
 import { banFinding, banHit, banKey, banLabel, contentBan, literalBan, parseBan, WORDING_RULES, wordingRule } from "./ban.ts";
 import { cleanChoices, cleanQuestion } from "./choices.ts";
 import { type JudgeAsk, judgeStyle, styleFailure, styleWarnings, type Violation } from "./style-judge.ts";
+
+export { asksFileOff, changeDirective, fileNameMentioned, isAdditiveFileChange, isHeldOnlyFileChange, isVerbatimBodyRewrite };
 
 export type ModelCall = (system: string, user: string) => Promise<string>;
 export type ReplyKind = "mail" | "comment" | "chat";
@@ -413,7 +414,7 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 				? [
 					"",
 					`Currently attached files: ${item.files?.length ? item.files.map(f => `"${f.replace(/"/g, "'")}"`).join(", ") : "(none)"}.`,
-					`Files that can go with this reply (data, exact names): ${item.candidates.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Only change files when the user's change asks to add, remove, or swap them: use "attach":["exact names"] and/or "detach":["exact names"], or "files":["exact final names"] ("files":[] removes all); to keep the current files as they are when only changing wording, set "fileAction":"keep". When asked to remove unrelated or uncertain files and you cannot confirm which attached file belongs (e.g. an image you cannot view), detach every unconfirmed file ("files":[]) instead of keeping guessed files, and do not promise to send a file in the body. If the user asked for a file not in this list, add "missingFiles":["requested name"] and state clearly that it was not found in the attachment folder; never claim you cannot see or check files.`,
+					`Files that can go with this reply (data, exact names): ${item.candidates.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Only change files when the user's change asks to add, remove, keep only specific ones, or swap them: use "attach":["exact names"] and/or "detach":["exact names"], or "files":["exact final names"] ("files":[] removes all); for keep-only requests ("X만 첨부/남겨/보내"), set "files" to only the requested file(s) so all others are removed; to keep the current files as they are when only changing wording, set "fileAction":"keep". When asked to remove unrelated or uncertain files and you cannot confirm which attached file belongs (e.g. an image you cannot view), detach every unconfirmed file ("files":[]) instead of keeping guessed files, and do not promise to send a file in the body. If the user asked for a file not in this list, add "missingFiles":["requested name"] and state clearly that it was not found in the attachment folder; never claim you cannot see or check files.`,
 				]
 				: ["", `Files that can go with this reply (data, exact names): ${item.candidates.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Choose exactly what this message asks for and what the user's rules allow. A name that merely shares a common word with the message is not a match: the message must name that work. Never choose extra cuts or versions of one file unless asked. If none fits, or if you cannot tell which candidate the sender wants (e.g. multiple versions match or the sender points to an image you cannot view), choose none ("files":[]), do not promise a file, and put what the user must check in "questions". The body says it sends only what is chosen. Never say that files cannot be seen or attached. Add \"files\":[\"exact names from the list\"] to the JSON object (\"files\":[] when none fits).`]
 			: extra.change && item.kind === "mail" && item.librarySearched
@@ -585,61 +586,11 @@ function unfoundedRecipient(r: Recipient | undefined, item: ReplyItem): boolean 
 	const seen = squash(`${item.subject ?? ""}\n${item.text}\n${item.context ?? ""}`);
 	return r.evidence.split(/[/…]|\.{3}/).map(squash).some(q => q && !seen.includes(q));
 }
-// A change that takes a file off the reply or swaps one ("음원은 빼 줘", "상관없는 파일", "다른 파일로 바꿔"). With candidates, a draft that names no files would leave every
-// file on: it is asked once for its "files".
-const FILE_OFF = /빼|제외|없애|지워|지우|삭제|말고|상관\s*없|관계\s*없|바꿔|바꾸|교체|\b(?:remove|drop|delete|clear|without|instead|swap|replace)\b/i;
-const BODY_HEADER = /(?:본문|글자|줄바꿈|개행|문단|문구|표현|내용|텍스트|말투|어투|서식|아래\s*(?:글|내용|텍스트|처럼|대로)|그대로|통째로|복붙|\b(?:body|text|wording|line\s*breaks?|paragraphs?|format(?:ting)?|verbatim)\b)/i;
-const BODY_TARGET = /(?:본문|글자|줄바꿈|개행|문단|문구|문장|표현|말투|어투|존댓말|반말|서식|오타|맞춤법|\b(?:body|wording|tone|phrasing|line\s*breaks?|paragraphs?|format(?:ting)?|typo)\b)/i;
-const VERBATIM_BODY_HEAD = /(?:(?:본문|글자|내용|텍스트)\s*(?:을|은|를|는)?\s*(?:아래\s*(?:글|내용|텍스트)?\s*)?(?:그대로|통째로)|글자(?:는|를)?\s*그대로\s*두고\s*(?:줄바꿈|개행|문단)|(?:줄바꿈|개행|문단)만\s*아래(?:처럼|대로)|아래\s*(?:글|내용|텍스트)\s*(?:그대로|처럼\s*통째로)|통째로\s*(?:바꿔|교체|덮어)|\b(?:replace\s+(?:the\s+)?(?:whole\s+)?body|body\s+verbatim|verbatim\s+body)\b)/i;
-const fileTopic = withFileWords(({ document, audio }) => new RegExp(`파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file${document}${audio}`, "i"));
-function splitBodyChange(change: string): { head: string; tail: string } | undefined {
-	const trimmed = change.trim();
-	const nl = trimmed.indexOf("\n");
-	const firstLine = nl >= 0 ? trimmed.slice(0, nl) : trimmed;
-	const colon = firstLine.search(/[:：](?!\d|\/\/)/);
-	if (colon > 0) {
-		const head = firstLine.slice(0, colon).trim();
-		const tail = trimmed.slice(colon + 1).trim();
-		if (head && tail && BODY_HEADER.test(head)) return { head, tail };
-	}
-	if (nl > 0 && BODY_HEADER.test(firstLine)) {
-		const head = firstLine.trim();
-		const tail = trimmed.slice(nl + 1).trim();
-		if (tail) return { head, tail };
-	}
-	return undefined;
-}
-export function changeDirective(change: string): string {
-	return splitBodyChange(change)?.head ?? change.trim();
-}
-export function isVerbatimBodyRewrite(change: string): boolean {
-	const parts = splitBodyChange(change);
-	if (!parts) return false;
-	const { head, tail } = parts;
-	if (VERBATIM_BODY_HEAD.test(head)) return true;
-	const nonEmptyLines = tail.split("\n").map(l => l.trim()).filter(Boolean);
-	if (nonEmptyLines.length >= 2 && tail.length >= 40) return true;
-	const sentences = tail.split(/[.!?。\n]+|:\)|😊|🙏/).map(s => s.trim()).filter(Boolean);
-	return tail.length >= 80 && sentences.length >= 2;
-}
-export const asksFileOff = (change: string): boolean => {
-	const dir = changeDirective(change);
-	if (!FILE_OFF.test(dir)) return false;
-	if (BODY_TARGET.test(dir) && !fileTopic().test(dir)) return false;
-	return true;
-};
-export const isAdditiveFileChange = (change: string): boolean => {
-	const dir = changeDirective(change);
-	return !asksFileOff(change) && !/(?:말고|대신|바꿔|교체|빼|제외|지워|삭제|하나만|만\s*(?:보내|붙)|다시\s*골라|\bonly\b)/i.test(dir);
-};
 export const asksRecipientChange = (change: string): boolean =>
 	addressesOf(change).length > 0 || /받는\s*(?:이|사람)|수신자|참조|\b(?:to|cc|recipient)\b/i.test(change);
 const changeTouchesFiles = (change: string, item: ReplyItem): boolean => {
 	const dir = changeDirective(change);
-	return fileTopic().test(dir) || [...(item.files ?? []), ...(item.candidates ?? [])].some(name => {
-		const stem = name.replace(/\.[^.]+$/, "").toLowerCase();
-		return stem.length >= 2 && dir.toLowerCase().includes(stem);
-	});
+	return fileTopic().test(dir) || [...(item.files ?? []), ...(item.candidates ?? [])].some(name => fileNameMentioned(dir, name));
 };
 const FILES_UNNAMED = 'the change takes a file off or swaps one: add "files":[...] ("files":[] to remove all) or "attach"/"detach" with the files that stay; if you cannot tell which attached file belongs, detach every unconfirmed file ("files":[]) and take any file-sending promise out of the body';
 const unfoundedSend = (body: string, item: ReplyItem, base: PromptExtras): boolean => SENT_CLAIM.test(body) && !item.files?.length && !item.candidates?.length && !item.instruction?.trim() && !item.configured?.trim() && !item.choice && !base.change;

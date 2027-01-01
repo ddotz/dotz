@@ -563,4 +563,74 @@ describe("(h) follow-up thread candidates and file removal revisions", () => {
 		expect(m2.calls).toHaveLength(2);
 		expect(draftAttachIssues(getDraft(r2.id!)!)).toContain(FILE_CHANGE_UNDECIDED);
 	});
+
+	test("3-PDF keep-only repro keeps only selected index, skips library scan, matches partial stem without '첨부', emits undecided when unchanged, and clears libraryMiss on drop-all", async () => {
+		const seriesDir = mkdtempSync(join(tmpdir(), "rd-choice-winter-"));
+		const pdfs = [
+			"(마크 추가)겨울모음_난이도중_공유용 (1).pdf",
+			"(마크 추가)겨울모음2탄_자료집(공유).pdf",
+			"(마크추가)겨울모음 3탄(감성편)_공유용.pdf",
+		];
+		for (const f of pdfs) writeFileSync(join(seriesDir, f), `bytes-${f}`);
+		const scan = spyOn(library, "listLibraries");
+		try {
+			enable(env, { attachFolders: { mail: seriesDir } });
+			const seedDraft = (id: string, extra: Partial<DraftRec> = {}) => {
+				const rec: DraftRec = {
+					id,
+					kind: "mail",
+					app: "mail",
+					source: "zele",
+					mailId: id,
+					ref: `zele-${id}`,
+					to: "kim@example.com",
+					subject: "Re: 겨울모음 자료집 부탁드립니다",
+					body: "겨울모음 자료집 보내드립니다.",
+					status: "pending",
+					created: new Date().toISOString(),
+					changes: [],
+					questions: [],
+					item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "겨울모음 자료집 부탁드립니다", text: "겨울모음 자료집 부탁드립니다." },
+					...extra,
+				};
+				addDraft(rec);
+				for (const f of pdfs) addStagedFile(rec.id, join(seriesDir, f));
+				return rec;
+			};
+
+			const d1 = seedDraft("RWINT1");
+			const m1 = fakeModel([j(answer({ subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 2탄 자료집 보내드립니다.", files: [pdfs[1]!] }))]);
+			const r1 = await reviseDraft(d1.id, "겨울모음2탄만 첨부로 넣으면 됨.", { call: m1.call });
+			expect(r1.ok).toBe(true);
+			expect(names(r1.id!)).toEqual([pdfs[1]!]);
+			expect(draftAttachIssues(getDraft(r1.id!)!)).toEqual([]);
+			expect(scan).toHaveBeenCalledTimes(0);
+
+			const d2 = seedDraft("RWINT2");
+			const m2 = fakeModel([j(answer({ subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 2탄 자료집 보내드립니다.", files: [pdfs[1]!] }))]);
+			const r2 = await reviseDraft(d2.id, "겨울모음2탄만 보내줘", { call: m2.call });
+			expect(r2.ok).toBe(true);
+			expect(names(r2.id!)).toEqual([pdfs[1]!]);
+			expect(draftAttachIssues(getDraft(r2.id!)!)).toEqual([]);
+			expect(scan).toHaveBeenCalledTimes(0);
+
+			const d3 = seedDraft("RWINT3");
+			const m3 = fakeModel([j(answer({ subject: "Re: 겨울모음 자료집 부탁드립니다", body: "겨울모음 자료집 보내드립니다.", files: pdfs }))]);
+			const r3 = await reviseDraft(d3.id, "겨울모음2탄만 첨부로 넣으면 됨.", { call: m3.call });
+			expect(r3.ok).toBe(true);
+			const issues3 = draftAttachIssues(getDraft(r3.id!)!);
+			expect(issues3).toContain(FILE_CHANGE_UNDECIDED);
+			expect(issues3).not.toContain(FILE_CHANGE_MISSED);
+
+			const d4 = seedDraft("RWINT4", { libraryMiss: true });
+			const m4 = fakeModel([j(answer({ subject: "Re: 겨울모음 자료집 부탁드립니다", body: "확인했습니다.", files: [] }))]);
+			const r4 = await reviseDraft(d4.id, "첨부파일 다 빼줘", { call: m4.call });
+			expect(r4.ok).toBe(true);
+			expect(names(r4.id!)).toEqual([]);
+			expect(getDraft(r4.id!)?.libraryMiss).toBeUndefined();
+		} finally {
+			scan.mockRestore();
+			rmSync(seriesDir, { recursive: true, force: true });
+		}
+	});
 });
