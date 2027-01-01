@@ -296,3 +296,55 @@ test("svg and avif files count as image attachments", () => {
 	expect(attachIssues({ body: "로고 이미지 보내드립니다.", files: ["로고.svg"] })).toEqual([]);
 	expect(attachIssues({ body: "로고 사진 첨부합니다.", files: ["로고.avif"] })).toEqual([]);
 });
+
+test("compound Korean filename without spaces matches separated topic and modifier words in single and sibling attachments", () => {
+	const draft = {
+		subject: "[합동]달빛 소나타 2부(안내자료, 문서 공유) 자료 보내드립니다",
+		body: "요청주신 달빛 소나타 합동 2부 문서와 배경 트랙 음원 보내드립니다.",
+	};
+	const audioOnly = {
+		subject: "[합동]달빛 소나타 2부 자료 보내드립니다",
+		body: "요청주신 달빛 소나타 합동 2부 배경 트랙 음원 보내드립니다.",
+	};
+	expect(kinds({ ...draft, files: ["달빛소나타배경트랙_작업실_작성자.mp3", "(표시)달빛소나타 합동 2부문서.pdf"] })).toEqual([]);
+	expect(kinds({ ...audioOnly, files: ["달빛소나타배경트랙_작업실_작성자.mp3"] })).toEqual([]);
+	expect(kinds({ ...audioOnly, files: ["배경트랙달빛소나타_작업실_작성자.mp3"] })).toEqual([]);
+	expect(kinds({ subject: "달빛 소나타", body: "달빛 소나타 보내드립니다.", files: ["달빛소나타음원.mp3"] })).toEqual([]);
+	expect(kinds({ subject: "상반기 보고서", body: "2026 상반기 매출 분석 보고서와 요약본 보내드립니다.", files: ["매출분석요약본.pdf"] })).toEqual([]);
+	expect(kinds({ subject: "달빛소나타안내", body: "달빛소나타안내와 배경 트랙 음원 보내드립니다.", files: ["달빛소나타배경트랙.mp3"] })).toEqual([]);
+});
+
+test("compound Korean filename with a different title still flags unrelated despite shared modifiers, kind words, prefixes or author names", () => {
+	const draft = {
+		subject: "[합동]달빛 소나타 2부(안내자료, 문서 공유) 자료 보내드립니다",
+		body: "요청주신 달빛 소나타 합동 2부 문서와 배경 트랙 음원 보내드립니다.",
+	};
+	const audioOnly = {
+		subject: "[합동]달빛 소나타 2부 자료 보내드립니다",
+		body: "요청주신 달빛 소나타 합동 2부 배경 트랙 음원 보내드립니다.",
+	};
+	const sibling = attachIssues({ ...draft, files: ["겨울동화배경트랙_작업실_작성자.mp3", "(표시)달빛소나타 합동 2부문서.pdf"] });
+	expect(sibling.map(i => i.kind)).toEqual(["unrelated"]);
+	expect(sibling[0]!.text).toContain("겨울동화배경트랙_작업실_작성자.mp3");
+	expect(kinds({ ...audioOnly, files: ["겨울동화배경트랙_작업실_작성자.mp3"] })).toEqual(["unrelated"]);
+	expect(kinds({
+		...draft,
+		body: `${draft.body}\n작성자 드림.`,
+		files: ["겨울동화배경트랙_작업실_작성자.mp3", "(표시)달빛소나타 합동 2부문서_작업실_작성자.pdf"],
+	})).toEqual(["unrelated"]);
+	for (const file of [
+		"겨울동화트랙_작업실_작성자.mp3",
+		"겨울동화음원.mp3",
+		"배경트랙겨울동화.mp3",
+		"달빛행진곡음원.mp3",
+		"달빛별배경트랙.mp3",
+		"요청배경트랙.mp3",
+		"자료음원.mp3",
+	]) {
+		expect([file, kinds({ ...audioOnly, files: [file] })]).toEqual([file, ["unrelated"]]);
+	}
+	expect(kinds({ subject: "달빛 소나타 문서", body: "달빛 소나타 문서 보내드립니다.", files: ["겨울동화문서.pdf"] })).toEqual(["unrelated"]);
+	expect(kinds({ subject: "달빛 소나타 요약", body: "달빛 소나타 요약 자료 보내드립니다.", files: ["겨울동화요약.pdf"] })).toEqual(["unrelated"]);
+	expect(kinds({ subject: "아름다운 세상", body: "아름다운 세상 문서 보내드립니다.", files: ["아름다운푸른하늘.pdf"] })).toEqual(["unrelated"]);
+	expect(kinds({ subject: "달빛 소나타", body: "달빛 소나타 배경 트랙 음원 보내드립니다. 다른 문의 있으시면 말씀해 주세요.", files: ["문의배경트랙.mp3"] })).toEqual(["unrelated"]);
+});

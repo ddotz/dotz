@@ -120,6 +120,13 @@ describe("the install's own file words", () => {
 		expect(asksForFile("쿼크회 부탁드립니다")).toBe(false);
 	});
 
+	test("a compound filename whose suffix is in the install's noise or audio words matches the title without letting another title pass", () => {
+		setRules({ noiseWords: ["키보드"], audioWords: ["배경트랙"] });
+		const draft = { subject: "달빛 소나타", body: "달빛 소나타 음원 보내드립니다." };
+		expect(attachIssues({ ...draft, files: ["달빛소나타키보드배경트랙_작업실_작성자.mp3"] })).toEqual([]);
+		expect(attachIssues({ ...draft, files: ["겨울동화키보드배경트랙_작업실_작성자.mp3"] }).map(i => i.kind)).toEqual(["unrelated"]);
+	});
+
 	test("a generic word of the install ranks no library file", async () => {
 		expect(keywords("쿼크본 alpha")).toEqual(["쿼크본", "alpha"]);
 		setRules({ genericWords: ["쿼크본"] });

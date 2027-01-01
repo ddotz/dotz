@@ -30,7 +30,8 @@ const words = withFileWords(extra => {
 	const own: Partial<Record<FileKind, string>> = { document: extra.document, audio: extra.audio };
 	const kinds = KIND_WORD.map(([k, re]): [FileKind, RegExp] => [k, new RegExp(`${re.source}${own[k] ?? ""}`, re.flags)]);
 	const any = kinds.map(([, re]) => re.source).join("|");
-	return { kinds, file: new RegExp(`${any}|파일|자료|첨부`, "i"), kind: new RegExp(any, "gi"), noise: new RegExp(`^(?:${NOISE_WORDS}${extra.document}${extra.audio}${extra.noise})$`, "i") };
+	const wholeKind = new RegExp(`^(?:${kinds.map(([, re]) => `(?:${re.source})`).join("|")})$`, "i");
+	return { kinds, file: new RegExp(`${any}|파일|자료|첨부`, "i"), kind: new RegExp(any, "gi"), wholeKind, noise: new RegExp(`^(?:${NOISE_WORDS}${extra.document}${extra.audio}${extra.noise})$`, "i") };
 });
 const NEGATIVE = /못\s*보내|보내\s*(?:드리지|지)\s*못|보내\s*드릴 수 없|보낼 수 없|첨부\s*(?:파일)?\s*(?:은|는|이|가)?\s*(?:없|못|불가)|첨부(?:하지|할 수 없)|\bnot\s+(?:be\s+)?attach|\bno\s+attach/i;
 const WRAPPED = new RegExp(`(${CONDITION_END},?)[ \\t]*\\n(?!\\s*\\n)`, "g");
@@ -102,27 +103,109 @@ const LATIN_TITLE = /^[a-z]{4,}$/;
 // What a name adds to a title without being another work: the same work as instrumental, score or lyrics.
 const VARIANT_WORD = /^(?:inst|instrumental|karaoke|score|lyrics|가사)$/;
 const letters = (words: string[]) => words.join("").length;
+const COPULA_TAIL = /(?:입니다|이에요|예요)$/;
+const stripDraftTail = (w: string): string => {
+	const base = w.replace(COPULA_TAIL, "");
+	return stripKoTail(base.length >= 2 ? base : w);
+};
+const isGenericToken = (w: string): boolean => GENERIC_STEM.test(w) || GENERIC_END.test(w) || GENERIC_ENGLISH.test(w);
+
+function buildCompoundMatcher(raw: string, maxLen: number): (word: string) => boolean {
+	const { noise, wholeKind } = words();
+	const phrases = new Set<string>();
+	const prefixes = new Set<string>();
+	for (const clause of raw.normalize("NFC").toLowerCase().split(/[\n.!?。()[\]]+/)) {
+		const toks = clause
+			.replace(/([가-힣])([a-z])|([a-z])([가-힣])/g, "$1$3 $2$4")
+			.split(/[^\p{L}\p{N}]+/u)
+			.filter(Boolean);
+		for (let i = 0; i < toks.length; i++) {
+			const rawFirst = toks[i]!;
+			const first = stripDraftTail(rawFirst);
+			const firstGeneric = isGenericToken(first);
+			if (!firstGeneric) {
+				if (rawFirst.length >= 2 && rawFirst.length <= maxLen && !isGenericToken(rawFirst)) phrases.add(rawFirst);
+				if (first.length >= 2 && first.length <= maxLen) phrases.add(first);
+				if (first.length >= 6) {
+					const lim = Math.min(first.length - 1, maxLen);
+					for (let k = SHARED_TITLE_MIN; k <= lim; k++) prefixes.add(first.slice(0, k));
+				}
+			}
+			let joined = rawFirst;
+			let hasContent = !firstGeneric;
+			for (let j = i + 1; j < toks.length && j - i < 6; j++) {
+				const rawNext = toks[j]!;
+				const next = stripDraftTail(rawNext);
+				if (!isGenericToken(next)) hasContent = true;
+				const withStripped = joined + next;
+				joined += rawNext;
+				if (withStripped.length > maxLen && joined.length > maxLen) break;
+				if (hasContent) {
+					if (joined.length >= 2 && joined.length <= maxLen) phrases.add(joined);
+					if (withStripped.length >= 2 && withStripped.length <= maxLen) phrases.add(withStripped);
+				}
+			}
+		}
+	}
+	const isSupportOnly = (seg: string) => noise.test(seg) || wholeKind.test(seg) || VARIANT_WORD.test(seg);
+	const isSubstantive = (seg: string) => (phrases.has(seg) || prefixes.has(seg)) && !isSupportOnly(seg) && !isGenericToken(seg);
+	const isSupport = (seg: string) => phrases.has(seg) || isSupportOnly(seg);
+	return (word: string): boolean => {
+		const n = word.length;
+		if (n < SHARED_TITLE_MIN || !/[가-힣]/.test(word)) return false;
+		const any = new Array<boolean>(n + 1).fill(false);
+		const sub = new Array<boolean>(n + 1).fill(false);
+		any[0] = true;
+		for (let pos = 0; pos <= n - 2; pos++) {
+			if (!any[pos]) continue;
+			for (let end = pos + 2; end <= n; end++) {
+				if (pos === 0 && end === n) continue;
+				const seg = word.slice(pos, end);
+				if (isSubstantive(seg)) {
+					any[end] = true;
+					sub[end] = true;
+				} else if (isSupport(seg)) {
+					any[end] = true;
+					if (sub[pos]) sub[end] = true;
+				}
+			}
+		}
+		return sub[n]!;
+	};
+}
+
 function offTopic(files: readonly string[], text: string, raw: string): string[] {
-	const words = files.map(f => [...new Set(nameWords(f).map(norm))]);
-	const seen = words.flat();
+	const { noise, wholeKind } = words();
+	const fileTokens = files.map(f => [...new Set(nameWords(f).map(norm))]);
+	const seen = fileTokens.flat();
 	// A short shared abbreviation the draft says on its own ("MR") is the thing it sends, not a name that happens to match.
 	const said = (w: string) => /^[a-z]{2,3}$/.test(w) && new RegExp(`(?:^|[^A-Za-z0-9])${w.toUpperCase()}(?:[^A-Za-z0-9]|$)`).test(raw);
 	const telling = (w: string) => w.length >= SHARED_TITLE_MIN || seen.indexOf(w) === seen.lastIndexOf(w) || said(w);
-	const says = (w: string) => wordVariants(w).some(v => v.length >= 2 && text.includes(v));
+	const says = (w: string) => wordVariants(w).some(v => v.length >= 2 && (v === w || (!noise.test(v) && !wholeKind.test(v))) && text.includes(v));
+	let compound: ((w: string) => boolean) | undefined;
+	const compoundSays = (w: string) => {
+		if (w.length < SHARED_TITLE_MIN || !/[가-힣]/.test(w)) return false;
+		if (!compound) {
+			let maxLen = 0;
+			for (const list of fileTokens) for (const x of list) if (x.length > maxLen) maxLen = x.length;
+			compound = buildCompoundMatcher(raw, maxLen);
+		}
+		return compound(w);
+	};
 	// Several short words the files share and the draft says ("김철수 바람결") are the title they have in common, as one long word is; one alone (an author's name) is not.
 	const sharedTitle = (i: number) => {
-		const shared = words[i]!.filter(w => !telling(w) && says(w));
+		const shared = fileTokens[i]!.filter(w => !telling(w) && says(w));
 		return shared.length >= 2 && letters(shared) >= SHARED_TITLE_MIN;
 	};
-	const onTopic = (i: number) => words[i]!.some(w => telling(w) && says(w)) || sharedTitle(i);
+	const onTopic = (i: number) => fileTokens[i]!.some(w => telling(w) && (says(w) || compoundSays(w))) || sharedTitle(i);
 	// A file with no telling word but variant markers ("달빛 inst", or just "달빛" once the install's noise words are dropped) is that work: judged by its short shared title, if the draft says it. Another work by the same author ("홍길동 새벽") has a telling word of its own, so it is not.
 	const byTitle = (i: number) => {
-		const own = words[i]!.filter(telling);
-		return own.every(w => VARIANT_WORD.test(w)) && words[i]!.some(w => !telling(w) && says(w));
+		const own = fileTokens[i]!.filter(telling);
+		return own.every(w => VARIANT_WORD.test(w)) && fileTokens[i]!.some(w => !telling(w) && says(w));
 	};
 	// A title in another script ("Comet" for "혜성") is known from a file of that work that carries both.
-	const titles = new Set(words.flatMap((w, i) => (onTopic(i) ? w.filter(x => LATIN_TITLE.test(x)) : [])));
-	return files.filter((_, i) => !onTopic(i) && !byTitle(i) && !words[i]!.some(w => titles.has(w)));
+	const titles = new Set(fileTokens.flatMap((w, i) => (onTopic(i) ? w.filter(x => LATIN_TITLE.test(x)) : [])));
+	return files.filter((_, i) => !onTopic(i) && !byTitle(i) && !fileTokens[i]!.some(w => titles.has(w)));
 }
 
 // The words of a name that say which file it is: "노래 음원 (1).mp3" and "노래 음원 (2).mp3" share all of theirs and are one file twice, "alpha song" and "beta song"
