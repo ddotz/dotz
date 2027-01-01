@@ -145,6 +145,7 @@ function crvOrigInfo(item) {
       sender: [rqWho(m.from) || m.from || fbWho, m.date ? kstStamp(m.date) : ""].filter(Boolean).join(" · "),
       subject: String(m.subject || item.draft.subject || ""),
       body: String(m.text || "").trim() || fbText,
+      mail: m,
       loading: false,
       canLoad: false,
     };
@@ -354,13 +355,22 @@ function crvMailNode(item, fx) {
   return null;
 }
 
+function crvOrigBodyNode(orig) {
+  if (orig && orig.mail && orig.mail.key && typeof mailBodyNode === "function") {
+    const m = orig.mail;
+    const hasInline = !!(m.hasInlineImages || (Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline)));
+    return el("div", { class: "crv-orig-box crv-orig-mail" }, mailBodyNode(m.key, m.html, m.text, m.subject, false, { hydratable: !!m.hydratable, hasInlineImages: hasInline }));
+  }
+  const text = orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty");
+  return el("p", { class: "crv-orig-box", text });
+}
+
 function crvDesktopPaint(item, idx, items, undos) {
   const atts = crvAttachList(item);
   const chan = crvChannel(item);
   const orig = crvOrigInfo(item);
   if (orig && orig.canLoad) orgLoad(item.ref, item.conv, () => { CRV.sig = ""; crvSchedule(); });
   const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
-  const origBody = orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty");
   const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
   const draftMeta = fx ? [] : crvDraftMetaRows(item);
   const canRem = crvCanEditFiles(item), busy = RA.busy.has(item.ref);
@@ -394,7 +404,7 @@ function crvDesktopPaint(item, idx, items, undos) {
         el("div", { class: "crv-sec crv-sec-orig" },
           el("span", { class: "crv-sec-lbl", text: TX("chat.crv.orig_label") }),
           origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
-          el("p", { class: "crv-orig-box", text: origBody })),
+          crvOrigBodyNode(orig)),
         el("div", { class: "crv-sec crv-sec-draft" },
           el("span", { class: "crv-sec-lbl", text: TX("chat.crv.draft_label") }),
           el("div", { class: "crv-body-wrap" }, ...bodyNodes))),
@@ -467,7 +477,7 @@ function crvMobilePaint(item, idx, items, undos) {
     el("div", { class: "crv-panel", hidden: !isDraft }, ...draftPanelKids),
     el("div", { class: "crv-panel", hidden: isDraft },
       origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
-      el("p", { class: "crv-orig-box", text: orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty") })),
+      crvOrigBodyNode(orig)),
     fx ? fx.foot : crvActionsNode(item, items));
 
   const collapsed = el("section", { class: "crv-bar", "aria-label": TX("chat.crv.bar_aria"), hidden: !CRV.collapsed },

@@ -73,6 +73,7 @@
 .crv-mk { flex: none; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-mv { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-orig-box { margin: 0; padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 400 var(--fs-body)/var(--lh-body) var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.crv-orig-box.crv-orig-mail { padding: 0; overflow: hidden; white-space: normal; }
 .crv-both { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .crv-sec { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; }
 .crv-sec-lbl { color: var(--fg-3); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); }

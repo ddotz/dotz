@@ -150,6 +150,7 @@ const rqHasOrig = o => !!o && (!!o.nodeType || !!o.text || !!o.ref);
 function rqOrigHasInlineImg(o) {
   if (!o) return false;
   if (mbHasImageCue(o.text)) return true;
+  if (o.ref && typeof DRF !== "undefined" && DRF.st[o.ref]?.originalHasInline) return true;
   const m = o.t && String(o.t).startsWith("mail:") && typeof MAILS !== "undefined" ? MAILS.get(o.t) : null;
   if (m && (m.hasInlineImages || (Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline)) || mbHasImageCue(m.preview) || mbHasImageCue(m.summary))) return true;
   const s = o.ref ? orgSt(o.ref) : null;

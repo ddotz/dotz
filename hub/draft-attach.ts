@@ -27,6 +27,7 @@ import { fileLinePaths, messageFiles, resolveAllowed, secretPath } from "./files
 import { commentDraftOf, commentOriginalOf } from "./comments/gateway.ts";
 import type { CommentOriginal } from "./comments/original.ts";
 import { attachmentList, mailByKey } from "./mail.ts";
+import { hasInlineCue, isZeleHydratable } from "./zele-body.ts";
 import { draftEditBlock, emitDraftReply, sendHold } from "./draft-recipients.ts";
 import { reasonOf } from "./reply-reasons.ts";
 import { json } from "./routes-util.ts";
@@ -154,6 +155,7 @@ async function view(rec: DraftRec | undefined, ref: string) {
 	const editable = !!rec && rec.kind === "mail" && rec.status === "pending";
 	if (rec) await ensurePlugins(rec.source);
 	const asked = rec ? undefined : askedFiles(ref);
+	const mailOrig = rec?.kind === "mail" ? mailOriginalOf(rec) : undefined;
 	return {
 		files: asked ? asked.map(f => ({ name: f.name, size: f.size })) : stagedFiles(rec?.id ?? ref).map(f => ({ name: f.name, size: fileSizeText(f.size), bytes: f.size })),
 		canAttach: !!rec && canAttach(rec.source),
@@ -167,6 +169,7 @@ async function view(rec: DraftRec | undefined, ref: string) {
 		tracked: !!rec || !!asked,
 		// false: nothing behind this card to open as 원문 (a block a session wrote), so the sheet offers no such tab. A comment draft whose comment is gone keeps it: the tab says so.
 		original: original(rec, ref).ok || !!commentDraftOf(ref),
+		...(mailOrig?.hasInlineImages ? { originalHasInline: true } : {}),
 	};
 }
 
@@ -197,7 +200,10 @@ export function mailOriginalOf(rec: DraftRec) {
 	if (rec.kind !== "mail" || rec.compose) return undefined;
 	const mail = mailByKey(rec.ref);
 	if (!mail && !rec.item.text.trim()) return undefined;
-	return { kind: "mail" as const, key: rec.ref, from: mail?.from ?? rec.item.from, ...(mail?.to ? { to: mail.to } : {}), ...(mail?.cc ? { cc: mail.cc } : {}), date: mail?.at ?? rec.created, ...(mail?.subject || rec.item.subject ? { subject: mail?.subject ?? rec.item.subject } : {}), text: rec.item.text, html: !!mail?.html, attachments: mail ? attachmentList(mail) : [] };
+	const attachments = mail ? attachmentList(mail) : [];
+	const hasInlineImages = attachments.some(a => a.inline) || hasInlineCue(rec.item.text);
+	const hydratable = Boolean(mail && isZeleHydratable(mail));
+	return { kind: "mail" as const, key: rec.ref, from: mail?.from ?? rec.item.from, ...(mail?.to ? { to: mail.to } : {}), ...(mail?.cc ? { cc: mail.cc } : {}), date: mail?.at ?? rec.created, ...(mail?.subject || rec.item.subject ? { subject: mail?.subject ?? rec.item.subject } : {}), text: rec.item.text, html: !!mail?.html, ...(hasInlineImages ? { hasInlineImages: true } : {}), ...(hydratable ? { hydratable: true } : {}), attachments };
 }
 
 export async function draftAttachRoute(req: Request, url: URL, ref: string, tail: string, isAgent = false): Promise<Response> {

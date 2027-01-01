@@ -187,4 +187,28 @@ describe("plugin load before canAttach and SSE reply broadcast on file edit", ()
 		expect(afterAdd.libraryMiss).toBeUndefined();
 		expect(afterAdd.questions).toEqual(["확인 부탁드려요"]);
 	});
+
+	test("draftAttachRoute exposes originalHasInline and mail original hasInlineImages when item.text carries an inline image cue", async () => {
+		const rec = makeDraft("RINLINE1", {
+			item: { kind: "mail", from: "sender@example.com", to: ["me@example.com"], subject: "Re: 자료 요청", text: "[image: sample\\_photo.jpeg]\n이 버전이요!" },
+		});
+		addDraft(rec);
+		const filesRes = await draftAttachRoute(
+			new Request(`http://x/api/drafts/${rec.id}/files`),
+			new URL(`http://x/api/drafts/${rec.id}/files`),
+			rec.id,
+			"files",
+		);
+		expect(filesRes.status).toBe(200);
+		expect(((await filesRes.json()) as { originalHasInline?: boolean }).originalHasInline).toBe(true);
+
+		const origRes = await draftAttachRoute(
+			new Request(`http://x/api/drafts/${rec.id}/original`),
+			new URL(`http://x/api/drafts/${rec.id}/original`),
+			rec.id,
+			"original",
+		);
+		expect(origRes.status).toBe(200);
+		expect(((await origRes.json()) as { hasInlineImages?: boolean }).hasInlineImages).toBe(true);
+	});
 });

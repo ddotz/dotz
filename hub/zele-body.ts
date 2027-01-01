@@ -82,7 +82,9 @@ const NEGATIVE_TTL_MS = 5 * 60 * 1000;
 const NEGATIVE_MAX = 500;
 const INLINE_IMG_MIME = /^image\/(?:png|jpe?g|gif|webp|bmp)$/i;
 const INLINE_IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
-const INLINE_CUE_RE = /\[image:[^\]]+\]|cid:/i;
+export const INLINE_CUE_RE = /\[image:[^\]]+\]|!\[[^\]]*\]\(|cid:/i;
+export const hasInlineCue = (text: string | undefined): boolean => Boolean(text && INLINE_CUE_RE.test(text));
+export const isZeleHydratable = (rec: Pick<MailRecord, "id" | "source">): boolean => parseTarget(rec.id, rec.source) !== undefined;
 
 let customProvider: ZeleBodyProvider | undefined;
 let zeleModPromise: Promise<ZeleModule | undefined> | undefined;
@@ -203,11 +205,16 @@ function defaultProvider(): ZeleBodyProvider | undefined {
 		getGmailAttachment: async (account, messageId, attachmentId) => {
 			const mod = await loadZeleModule();
 			if (!mod) return undefined;
-			const clients = await mod.getClients([account]);
-			const entry = clients[0];
-			if (!entry || entry.accountType !== "google" || !entry.client.getAttachment) return undefined;
-			const res = await entry.client.getAttachment({ messageId, attachmentId });
-			return res instanceof Error ? undefined : res;
+			try {
+				const clients = await mod.getClients([account]);
+				const entry = clients[0];
+				if (!entry || entry.accountType !== "google" || !entry.client.getAttachment) return undefined;
+				const res = await entry.client.getAttachment({ messageId, attachmentId });
+				return res instanceof Error ? undefined : res;
+			} catch (error) {
+				log(`zele-body: getAttachment ${messageId} failed: ${(error as Error).message}`);
+				return undefined;
+			}
 		},
 		getImapRaw: async (account, threadId) => {
 			const mod = await loadZeleModule();

@@ -301,4 +301,29 @@ describe("inline images hydrate and display immediately", () => {
 		expect(txt.hasFrame).toBe(false);
 		expect(txt.hasFail).toBe(false);
 	}, 20_000);
+
+	test("DRF originalHasInline auto-opens card even when MAILS preview is empty, and Chat Review renders inline images", async () => {
+		const v = await hub.view({ width: 1280, height: 800 });
+		await v.navigate(`${hub.origin}/`);
+		await waitFor(v, `typeof rqOrigHasInlineImg === "function" && typeof crvOrigBodyNode === "function"`);
+		const ok = await ev<{ autoByDrf: boolean; crvHasMailBox: boolean }>(
+			v,
+			`(() => {
+				DRF.st["RDRF1"] = { files: [], editable: true, original: true, originalHasInline: true };
+				const autoByDrf = rqOrigHasInlineImg({ ref: "RDRF1", t: "mail:no-preview-key", text: "Re: 자료 요청" });
+				const node = crvOrigBodyNode({
+					mail: { key: ${JSON.stringify(MAIL_KEY)}, html: false, text: "[image: sample_photo.jpeg]\\n이 버전이요", subject: "Re: 자료 요청", hydratable: true, hasInlineImages: true, attachments: [] },
+				});
+				document.body.append(node);
+				return { autoByDrf, crvHasMailBox: node.classList.contains("crv-orig-mail") };
+			})()`,
+		);
+		expect(ok.autoByDrf).toBe(true);
+		expect(ok.crvHasMailBox).toBe(true);
+		await waitFor(
+			v,
+			`(() => { const f = document.querySelector(".crv-orig-mail .mb-frame"); return !!f && f.srcdoc.includes('src="data:image/png;base64,'); })()`,
+			12_000,
+		);
+	}, 30_000);
 });
