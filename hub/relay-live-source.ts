@@ -87,7 +87,7 @@ async function ask(method: string, path: string, body?: object): Promise<Record<
 /** A run that takes longer than this is answered while it goes on; the monitor's row says how it ended when the list is read again. */
 const RUN_WAIT_MS = 25_000;
 /** A monitor that keeps a login, waits for an approval or belongs to an app: running, changing or deleting it is done on this computer. */
-const monitorHere = (m: Monitor): boolean => m.scope === "app" || m.kind === "watch" && allWatches().some(w => w.name === m.watch && !!(w.session || w.approval_minutes || w.state.twoFactor));
+const monitorHere = (m: Monitor): boolean => m.scope === "app" || m.kind === "watch" && allWatches().some(w => w.name === m.watch && !!(w.session || w.approval_minutes || w.state.twoFactor || w.state.paused || w.state.approvalAskedAt));
 const monitorId = (m: Monitor): string => (m.kind === "watch" ? m.watch : m.schedule) ?? "";
 const monitorRow = (m: Monitor): RelayMonitor => ({
 	id: monitorId(m), kind: m.kind, name: m.name, last: m.last_run, result: m.last_result, next: m.next_run, every: m.every, conn: m.connection, since: m.since, why: m.conn_reason,

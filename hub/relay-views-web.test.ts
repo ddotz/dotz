@@ -88,6 +88,8 @@ const hub = fakeHub({
 		if (p === "/api/custom") return json({ dir: "~/.dotz/custom", cards: [], routines: [], links: [], projects: [{ key: "dir:~/Code/own", name: OWN, pinned: true, lanes: [], record: { title: OWN, purpose: OWN, updated: "2026-10-25T09:00:00.000Z" } }] });
 		if (p === "/api/custom/computers") return json(groups);
 		if (p === "/api/monitors") return json({ items: [{ name: OWN_MON, watch: "own", kind: "web", last_run: new Date().toISOString(), last_result: "ok" }] });
+		if (p === "/api/accounts") return json({ accounts: [{ name: "local-secret-acct", label: "로컬 계정" }] });
+		if (p === "/api/providers") return json({ providers: [{ id: "local-prov", name: "로컬 제공사" }] });
 		return undefined;
 	},
 });
@@ -700,4 +702,36 @@ describe("relayed notices edge cases", () => {
 		await waitFor(`!!document.querySelector(".fs-body #ds-t")`);
 		expect(await ev<number>(`document.querySelectorAll('.fs-hd [aria-label*="무시"], .fs-ft [data-k="direct"]').length`)).toBe(0);
 	});
+});
+
+describe("relayed command palette guards", () => {
+	test("typing disallowed command arguments while a relayed computer is chosen does not list local accounts or providers", async () => {
+		snap = { ...snapshot(), live: true };
+		relayLive.work = { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] };
+		await relayOpen();
+		await run(`ACC = { accounts: [{ name: "local-secret-acct", label: "로컬 계정" }] }; P = { providers: [{ id: "local-prov", name: "로컬 제공사" }] };`);
+		try {
+			await run(`openPalette(); { const i = document.querySelector(".pal-in"); i.value = "/account "; i.dispatchEvent(new Event("input")); }`);
+			expect(await ev<string>(`document.querySelector(".pal-list").textContent`)).not.toContain("local-secret-acct");
+			await run(`{ const i = document.querySelector(".pal-in"); i.value = "/login "; i.dispatchEvent(new Event("input")); }`);
+			expect(await ev<string>(`document.querySelector(".pal-list").textContent`)).not.toContain("local-prov");
+		} finally {
+			await run(`document.querySelector("dialog.pal")?.close()`);
+		}
+	});
+
+	test("command palette stays bound to the relayed computer it opened for even if the chosen computer changes", async () => {
+		snap = { ...snapshot(), live: true };
+		relayLive.work = { v: 1, at: Date.now(), runs: [], cards: [], plans: [], done: [] };
+		await relayOpen();
+		try {
+			await run(`openPalette(); { const i = document.querySelector(".pal-in"); i.value = "/lanes"; i.dispatchEvent(new Event("input")); }`);
+			await run(`RELAY.cur = ""; target = "main";`);
+			await run(`document.querySelector(".pal-in").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
+			await waitFor(`!!document.querySelector(".pal-out .pal-res .tag, .pal-out .pal-res.err")`, 10_000);
+			expect(relayActs).toContainEqual({ pc: "work", body: { action: "command", c: "main", text: "/lanes" } });
+		} finally {
+			await run(`document.querySelector("dialog.pal")?.close()`);
+		}
+	}, 15_000);
 });

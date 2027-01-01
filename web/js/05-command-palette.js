@@ -35,8 +35,8 @@ function openPalette() {
   const mark = () => {
     [...list.querySelectorAll(".pal-i")].forEach((n, i) => { n.classList.toggle("on", i === idx); n.setAttribute("aria-selected", i === idx ? "true" : "false"); if (i === idx) n.scrollIntoView({ block: "nearest" }); });
   };
-  const there = !!relayCur();   // a relayed computer is the chosen one: its commands and its card (44-relay-commands.js)
-  if (there) rvEnsure();
+  const pc = relayCur(), there = !!pc;
+  if (there) rvEnsure(() => { if (d.open) build(); });
   const runCmd = async text => {
     // /terminal and /screen live in this page, not in the gateway: the same way the composer opens them.
     const sh = SH_CMD.exec(text);
@@ -45,7 +45,8 @@ function openPalette() {
     list.hidden = true; out.hidden = false;
     clear(out).append(el("div", { class: "pal-res", role: "status" }, el("div", { class: "pal-rh" }, el("span", { class: "dot pri" }), el("span", { class: "pal-rt", text: TX("base.pal.running") }))));
     try {
-      const r = await (there ? rvcRun(text) : api("/api/command", "POST", { text }));
+      if (there) await rvEnsure();
+      const r = await (there ? rvcRun(text, pc) : api("/api/command", "POST", { text }));
       clear(out).append(palResult(r.card || { title: firstLine(String(r.output ?? "")) || TX("base.mark.done"), tone: "ok", facts: [], note: String(r.output ?? "").split("\n").slice(1).join("\n").trim() }, runCmd));
       if (!there && /^\/(model|effort|compact|restart|resume|stop|abort)\b/i.test(text)) { refreshState(); loadModels(true); loadContext(true); }
     } catch (e) { clear(out).append(palResult(e.data && e.data.card ? e.data.card : { title: TX("base.mark.fail"), tone: "err", facts: [], note: e.message }, runCmd)); }
@@ -59,13 +60,14 @@ function openPalette() {
     const base = `${p.cmd.c} ${p.done.length ? `${p.done.join(" ")} ` : ""}`;
     for (const [val, lab] of a.opts()) if (!q || val.toLowerCase().includes(q) || (lab || "").toLowerCase().includes(q)) items.push({ kind: "cmd", ic: "chev", label: `${base}${val}`, desc: lab, run: `${base}${val}`, fill: !!(next && !next.opt) });
   };
-  const cmds = () => (there && typeof RVC_CMDS === "object" ? hintList.filter(x => RVC_CMDS.has(x.c)) : hintList);
+  const cmds = () => (there ? (typeof RVC_CMDS === "object" ? hintList.filter(x => RVC_CMDS.has(x.c)) : []) : hintList);
   const build = () => {
     const raw = inp.value.trim(), v = raw.toLowerCase();
     items = [];
     let pick = 0;
     if (v.startsWith("/")) {
-      const p = slParse(inp.value.trimStart()), args = p && p.stage === "arg" ? p.cmd.args || [] : [], spaced = /\s/.test(v);
+      const p = slParse(inp.value.trimStart()), allowed = !there || !p || !p.cmd || (typeof RVC_CMDS === "object" && RVC_CMDS.has(p.cmd.c));
+      const args = allowed && p && p.stage === "arg" ? p.cmd.args || [] : [], spaced = /\s/.test(v);
       if (spaced || (args[0] && args[0].opt)) items.push({ kind: "cmd", ic: "send", label: raw, run: raw });
       // Choosing an argument can act at once (/restart, /stop), so a command that still needs one preselects nothing: one more Enter never runs the first choice.
       else if (args.length) pick = -1;
@@ -76,7 +78,7 @@ function openPalette() {
       for (const id of views) if (SCREENS[id].palette !== false && (!there || !SUB.has(id) || SCREENS[id].relay) && (!v || titles[id].toLowerCase().includes(v) || id.includes(v) || (PAL_WORDS[id] || "").includes(v))) items.push({ kind: "nav", ic: VIEW_ICON[id], label: titles[id], desc: navKeyHint(id), go: id === "chat" ? lastChatView() : id });
       // Ended lanes stay folded: one row without a query, each lane once the query names it (or "종료").
       const ended = there ? [] : endedLanes();
-      if (there && v && typeof rvcSessions === "function") for (const s of rvcSessions()) if (s.chat && `${s.name} ${s.title || ""}`.toLowerCase().includes(v)) items.push({ kind: "act", ic: "lanes", label: s.title || s.name, act: () => relayOpenChat(relayProjT(relayCur(), rvSessChat(s))) });
+      if (there && v && typeof rvcSessions === "function") for (const s of rvcSessions(pc)) if (s.chat && `${s.name} ${s.title || ""}`.toLowerCase().includes(v)) items.push({ kind: "act", ic: "lanes", label: s.title || s.name, act: () => relayOpenChat(relayProjT(pc, rvSessChat(s))) });
       if (ended.length && !v) items.push({ kind: "act", ic: "lanes", label: TX("base.ended.label", { n: ended.length }), act: () => { putEndedOpen(true); go("chat", "list"); } });
       else for (const l of ended) if (v && (l.name.toLowerCase().includes(v) || TX("base.pal.words.ended").includes(v))) items.push({ kind: "act", ic: "lanes", label: `${TX("common.ended_sessions")} · ${l.name}`, act: () => openTarget(`lane:${l.name}`, lastChatView()) });
       if (!there && (!v || TX("base.pal.words.terminal").includes(v))) items.push({ kind: "act", ic: "shell", label: TX("base.pal.open_terminal"), act: () => openShell() });

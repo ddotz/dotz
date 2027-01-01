@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { msg } from "./i18n.ts";
 import { toAct } from "./relay-live.ts";
 import { createLiveSender } from "./relay-live-send.ts";
+import { actHere } from "./relay-live-source.ts";
 import { decodeReply, encodeReply, type RelayMonitor, takeReplies } from "./relay-reply.ts";
 import { MAX_SNAPSHOT_CHARS } from "./relay-snapshot.ts";
+import { addWatch, removeWatch } from "./watch.ts";
 
 const RE = "0a1b2c3d";
 const mon = (i: number, extra: Partial<RelayMonitor> = {}): RelayMonitor => ({ id: `check-${i}`, kind: "watch", name: `점검 ${i}`, last: "2027-01-01T00:00:00.000Z", next: "2027-01-01T01:00:00.000Z", every: "1시간마다", conn: "connected", result: "ok", ...extra });
@@ -64,5 +67,18 @@ describe("the answer to a request", () => {
 		expect(await sender.take("[pc]", RE, act)).toBeUndefined();
 		expect(ran).toBe(1);
 		expect(read((await sender.take("[pc]", "0a1b2c3e", act))!)).toEqual([{ v: 1, at: 9, re: "0a1b2c3e", error: "거절" }]);
+	});
+
+	test("a watch paused for owner approval is marked here-only and refused on remote run", async () => {
+		const w = addWatch({ name: "paused-approval", command: "echo hi", every_minutes: 10 }, "");
+		try {
+			w.state.paused = "password";
+			const listed = await actHere({ action: "monitor", c: "main", op: "list" });
+			expect(listed?.monitors?.find(m => m.id === "paused-approval")?.here).toBe(true);
+			await expect(actHere({ action: "monitor", c: "main", op: "run", kind: "watch", mon: "paused-approval", seen: Date.now() })).rejects.toThrow(msg().relay.act_here);
+			expect(w.state.paused).toBe("password");
+		} finally {
+			removeWatch(w.id);
+		}
 	});
 });
