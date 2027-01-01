@@ -31,6 +31,7 @@
 /* the original of a mail (11-mailbody.js): the HTML frame (white page, auto height, no inner scroll) or the laid-out text */
 .rc-rawbody.own { padding: 0; max-height: none; overflow: visible; background: none; }
 .mb { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; }
+.mb-hyd { min-width: 0; width: 100%; }
 .mb-bar { display: flex; align-items: center; gap: var(--sp-2); min-height: 28px; color: var(--fg-3); font-size: 12px; line-height: 16px; }
 .mopen .mb-bar .btn { min-height: 32px; height: 32px; padding: 0 var(--sp-3); font-size: 13px; }
 .mb-bar .mb-note { min-width: 0; flex: 1; }

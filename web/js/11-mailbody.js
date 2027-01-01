@@ -4,12 +4,16 @@
 // open in a new tab with rel=noopener. A frame like that cannot be measured from outside, so a hidden twin of it (sandbox allow-same-origin, still no
 // scripts) is loaded first, only to read the height; the visible frame gets that height. Heights and fetched bodies are cached per mail, so a redraw
 // of the timeline does not fetch or measure again.
-const MB = { cache: new Map(), max: 12, img: 20, imgBytes: 4_000_000 };
+const MB = { cache: new Map(), miss: new Set(), probe: new Map(), max: 16, missMax: 64, img: 20, imgBytes: 6_000_000 };
 const MB_LINK = /^(?:https?:|mailto:|tel:)/i;
-// No scrollbar of its own at all (owner 2026-10-27: the original shows whole): the frame is always exactly as tall as this document (mbMeasure),
-// so the page's one scroll moves it, and a table wider than the frame is scaled down to the frame's width (mbFitCss) instead of scrolling sideways.
+const MB_IMG_CUE = /\[image:[^\]]+\]|!\[[^\]]*\]\(|cid:/i;
+const MB_HYDRATE_KEY = /(?:^|-)[0-9a-f]{12,32}(?:\.\d+)?$/i;
+const mbHasImageCue = text => MB_IMG_CUE.test(String(text || ""));
+const mbHydratableKey = key => MB_HYDRATE_KEY.test(String(key || ""));
 const MB_CSS = "html{color-scheme:light;overflow:hidden}body{margin:0;padding:14px 16px;background:#fff;color:#1b1f24;font:15px/1.6 -apple-system,BlinkMacSystemFont,system-ui,'Apple SD Gothic Neo','Noto Sans KR',sans-serif;overflow-wrap:anywhere;word-break:break-word}img{max-width:100%;height:auto}table{max-width:100%}.mb-wide{max-width:100%;overflow:hidden}a{color:#1a5fd0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}blockquote,div,section,article{max-height:none!important;overflow-y:visible!important}pre{white-space:pre-wrap;overflow-x:auto}";
+const mbGet = k => { const v = MB.cache.get(k); if (!v) return undefined; MB.cache.delete(k); MB.cache.set(k, v); return v; };
 const mbPut = (k, v) => { MB.cache.delete(k); MB.cache.set(k, v); while (MB.cache.size > MB.max) MB.cache.delete(MB.cache.keys().next().value); return v; };
+const mbMiss = k => { MB.miss.delete(k); MB.miss.add(k); while (MB.miss.size > MB.missMax) MB.miss.delete(MB.miss.values().next().value); };
 
 async function mbDataUrl(src) {
   const r = await fetch(pqLink(src), { cache: "force-cache" });
@@ -116,13 +120,15 @@ function mbMeasure(srcdoc, width) {
 async function mbBody(st, key) {
   if (st.html !== null) return;
   const r = await fetch(pqLink(`/api/mail/${enc(key)}/body`), { cache: "no-store" });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  st.html = await r.text();
+  if (!r.ok || r.status === 204) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  if (!text.trim()) throw new Error("empty");
+  st.html = text;
 }
 // A mail body read ahead with its remote pictures on (rqWarm): the HTML and its own pictures land in the cache and the remote ones in the browser's, so the open
 // card that shows it next draws at once. A failure keeps nothing: the card's own load fetches again and says so.
 async function mbWarm(key) {
-  const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  const st = mbGet(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
   if ((st.own && !st.remote) || st.prep.has("r")) return;
   try { await mbBody(st, key); st.prep.set("r", await mbPrepare(st.html, true)); } catch { return; }
   for (const i of new DOMParser().parseFromString(st.prep.get("r").body, "text/html").querySelectorAll("img[src]")) {
@@ -130,9 +136,20 @@ async function mbWarm(key) {
     if (MB_LINK.test(src)) Object.assign(new Image(), { referrerPolicy: "no-referrer", src });
   }
 }
-// pics: the remote pictures show at once (빠른 처리's open card, owner 2026-12-01) unless he hid them on this mail with 이미지 숨기기.
+function mbProbe(key) {
+  const cached = mbGet(key);
+  if (cached && cached.html !== null) return Promise.resolve(true);
+  if (MB.miss.has(key)) return Promise.resolve(false);
+  if (MB.probe.has(key)) return MB.probe.get(key);
+  const st = cached || { html: null, remote: false, prep: new Map(), h: 0, w: 0 };
+  const job = mbBody(st, key)
+    .then(() => { mbPut(key, st); return true; }, () => { mbMiss(key); return false; })
+    .finally(() => MB.probe.delete(key));
+  MB.probe.set(key, job);
+  return job;
+}
 function mailHtmlNode(key, pics) {
-  const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  const st = mbGet(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
   if (pics && !st.own) st.remote = true;
   const bar = el("div", { class: "mb-bar", hidden: true }), note = el("span", { class: "mb-note" }), tog = el("button", { class: "btn text", type: "button" });
   bar.append(note, tog);
@@ -187,4 +204,17 @@ function mailHtmlNode(key, pics) {
 const mailSumNorm = s => String(s ?? "").replace(/\s+/g, " ").trim();
 const mailSumIsBody = (sum, ...bodies) => { const s = mailSumNorm(sum); return !!s && bodies.some(x => mailSumNorm(x).includes(s)); };
 // The original of one mail: the HTML frame when the hub kept an HTML body, else the text, without a repeat of the mail's header at its top (mailHeadBlock).
-const mailBodyNode = (key, html, raw, subject, pics) => html ? mailHtmlNode(key, pics) : mailTextNode(mailOwnBody(raw, subject));
+function mailBodyNode(key, html, raw, subject, pics, opts) {
+  if (html) return mailHtmlNode(key, pics);
+  const cached = key ? mbGet(key) : undefined;
+  if (cached && cached.html !== null) return mailHtmlNode(key, pics);
+  const textEl = mailTextNode(mailOwnBody(raw, subject));
+  const wants = !!key && !MB.miss.has(key) && (mbHasImageCue(raw) || mbHydratableKey(key) || !!(opts && (opts.hydratable || opts.hasInlineImages)));
+  if (!wants) return textEl;
+  const box = el("div", { class: "mb-hyd" }, textEl);
+  mbProbe(key).then(ok => {
+    if (!ok) return;
+    clear(box).append(mailHtmlNode(key, pics));
+  }, () => false);
+  return box;
+}

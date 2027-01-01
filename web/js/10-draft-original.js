@@ -49,8 +49,9 @@ function orgFill(pane, d, t, retry) {
   const pp = mailPeople(m, m.text, m.subject), blank = v => !String(v || "").replace(/[\s\-–—]+/g, "");   // a lone "-" names nobody
   const people = mailHeadNode({ ...m, from: blank(m.from) ? "" : m.from, to: blank(pp.to) ? "" : pp.to, cc: blank(pp.cc) ? "" : pp.cc });   // no 보낸 사람 / 받는 사람 / 참조 known: no box at all
   if (!people.childElementCount && !m.date && !m.subject && !m.html && !String(m.text || "").trim() && !files.length) { note(TX("decision.org.none")); return; }   // nothing known: say so, not a few empty rows
+  const hasInline = Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline);
   pane.append(...[people.childElementCount ? people : null, orgRow(TX("decision.org.date"), kstStamp(m.date)), orgRow(TX("decision.subject"), m.subject),
-    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject, d.pics)),
+    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject, d.pics, { hydratable: !!m.hydratable, hasInlineImages: !!(m.hasInlineImages || hasInline) })),
     files.length ? el("div", { class: "od-files" }, ...files.map(({ f, i }) => el("a", { class: "dr-att", href: mailFileUrl(m.key, i), target: "_blank", rel: "noopener", title: TX("decision.file.open", { name: f.name }) },
       icon("clip"), el("span", { class: "dr-fn", text: f.name }), f.size ? el("span", { class: "dr-fs", text: mailSize(f.size) }) : null))) : null].filter(Boolean));
 }
@@ -79,8 +80,9 @@ async function orgMailOf(t) {
   const e = (r.events || []).filter(x => x.kind === "mail" && x.subject).pop();
   const text = e ? mailOrigOf(e.text) : rec.preview || "", html = !!(rec.html || (e && e.html));
   if (!e && !html && !text.trim()) throw new Error("HTTP 404");
+  const atts = rec.attachments || (e && e.attachments) || [];
   return { kind: "mail", key: t.slice(5), from: rec.from || (e && e.from) || "", to: rec.to || (e && e.to) || "", cc: rec.cc || (e && e.cc) || "", date: rec.at || (e && e.ts),
-    subject: rec.subject || (e && e.subject) || "", text, html, attachments: rec.attachments || (e && e.attachments) || [] };
+    subject: rec.subject || (e && e.subject) || "", text, html, hasInlineImages: !!(rec.hasInlineImages || atts.some(a => a && a.inline)), attachments: atts };
 }
 // 원문 보기 of a mail row (owner 2026-11-04): an item of the row's ⋯ menu (a row keeps no other right-side button, owner 2026-10-27) folds the original open under
 // the summary, without leaving the list. Open rows are kept across repaints; the first open fetches once (orgLoad), and a click inside the original does not open the mail's conversation.

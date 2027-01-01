@@ -14,7 +14,8 @@ import { afterSent } from "./after-sent.ts";
 import { parseFollowup, triggerFollowup } from "./followup.ts";
 import { draftFileRoute } from "./draft-files.ts";
 import { draftRecipientsRoute } from "./draft-recipients.ts";
-import { composeMail, deleteMail, mailTargets, sentReplyRefs, unrepliedMails, mailKey, MailError, syncMailStates, type MailSourceState, mailBodyRoute, settleMailDrafts, mailStateOf, mailByKey, mailFileRoute, mailTarget, postMail, setMailFyi, setMailNoReply, setMailsFyi, mailKeep, setMailSuggest, setMailReply, type MailDeps } from "./mail.ts";
+import { composeMail, deleteMail, mailTargets, sentReplyRefs, unrepliedMails, mailKey, MailError, syncMailStates, type MailSourceState, settleMailDrafts, mailStateOf, mailByKey, mailFileRoute, mailTarget, postMail, setMailFyi, setMailNoReply, setMailsFyi, mailKeep, setMailSuggest, setMailReply, type MailDeps } from "./mail.ts";
+import { mailBodyResponse } from "./zele-body.ts";
 import { moveMailRoute } from "./mail-move.ts";
 import { applyMailboxFlags, deleteLine, isMailAction, mailAction, mailActions, spawnExec, type SyncDeps } from "./mail-sync.ts";
 import { originalDeleteRoute, originalDeps } from "./mail-delete.ts";
@@ -286,7 +287,7 @@ export async function routeMail(req: Request, url: URL, { peer, isAgent = false,
 		return json({ ok: true, started: true }, 202);
 	}
 	const mailBody = req.method === "GET" && /^\/api\/mail\/([a-z0-9._-]+)\/body$/.exec(url.pathname);
-	if (mailBody) return mailBodyRoute(mailBody[1]!);
+	if (mailBody) return await mailBodyResponse(mailBody[1]!);
 	// A mail from an outside poster (a webmail watcher, a custom plugin): one conversation per mail (hub/mail.ts, docs/custom-plugins.md).
 	// The reply and KakaoTalk CLIs report an approved send here; the gateway wakes the bot once when that app has a 이어서 할 일 rule (hub/followup.ts).
 	if (req.method === "POST" && url.pathname === "/api/followup") {

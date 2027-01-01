@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync
 import { isAbsolute, join, sep } from "node:path";
 import { cfg, DATA_DIR, log, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { FileError, replyFilesOf, safeName, serveFile, type ReplyFile } from "./files.ts";
-import { MAIL_HTML_MAX, sanitizeMailHtml } from "./mailhtml.ts";
+import { htmlCids, MAIL_HTML_MAX, normCid, sanitizeMailHtml } from "./mailhtml.ts";
 import { addressesOf, addressKey, cardSendOf, directionOf, EXCLUSION_LABEL, evictSurplus, migrateMails, nextReply, noteOwnSender, ownAddresses, recipientKeys, replyExclusion, replyExpected, replyOf, selfSent, setOwnAddresses, setToOnlyDir, type CardSend, type MailReply, type MailReplyEvent, type ReplyBy, type StoredMail } from "./mail-state.ts";
 import { setStoredMailAccount, srcKey } from "./integrations.ts";
 import { mailUnreplied } from "./unreplied.ts";
@@ -477,7 +477,7 @@ async function saveHtml(key: string, html: string | undefined, attachments: Mail
 	if (!html?.trim()) return false;
 	try {
 		const cids: Record<string, string> = {};
-		for (const [n, a] of attachments.entries()) if (a.cid) cids[a.cid] = `/api/mail/${key}/files/${n}`;
+		for (const [n, a] of attachments.entries()) if (a.cid) cids[normCid(a.cid)] = `/api/mail/${key}/files/${n}`;
 		const clean = await sanitizeMailHtml(html, cids);
 		if (!clean) return false;
 		mkdirSync(join(MAIL_FILES, key), { recursive: true });
@@ -488,32 +488,30 @@ async function saveHtml(key: string, html: string | undefined, attachments: Mail
 		return false;
 	}
 }
-
-/** The text of a mail's stored HTML body (tags dropped); undefined when none is kept. */
+export async function storeMailBody(key: string, html: string, inputs: AttachmentInput[] = []): Promise<boolean> {
+	const known = byKey.get(key);
+	if (!known || !html.trim()) return false;
+	const had = known.attachments ?? [], seen = new Set(had.map(a => (a.cid ? normCid(a.cid) : "")).filter(Boolean));
+	const all = markInline([...had, ...saveAttachments(key, inputs.filter(a => !a.cid || !seen.has(normCid(a.cid))), had.length)], html);
+	if (!(await saveHtml(key, html, all))) return false;
+	recordMail({ ...known, html: true, ...(all.length ? { attachments: all } : {}) });
+	return true;
+}
 export function storedBodyText(key: string): string | undefined {
 	try {
 		const path = insideMailFiles(BODY_FILE(key));
 		if (!path) return undefined;
 		return readFileSync(path, "utf8").replace(/<(?:style|script)[\s\S]*?<\/(?:style|script)>/gi, " ").replace(/<br\s*\/?>|<\/(?:p|div|li|tr)>/gi, "\n").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim() || undefined;
-	} catch {
-		return undefined;
-	}
+	} catch { return undefined; }
 }
-
-/** GET /api/mail/<key>/body: the stored, sanitized HTML of a known mail. The CSP header keeps even a direct visit inert. */
 export function mailBodyRoute(key: string): Response {
-	const rec = mailByKey(key);
-	const path = rec?.html ? insideMailFiles(BODY_FILE(key)) : undefined;
+	const rec = mailByKey(key), path = rec?.html ? insideMailFiles(BODY_FILE(key)) : undefined;
 	if (!path) return Response.json({ error: "메일 본문을 찾을 수 없어요" }, { status: 404 });
 	return new Response(Bun.file(path), { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300" } });
 }
-
-/** The public face of a mail's files for the web: no stored paths. */
 export const attachmentList = (m: Pick<MailRecord, "attachments">) => (m.attachments ?? []).map(({ name, type, size, inline }) => ({ name, type, size, ...(inline ? { inline } : {}) }));
-/** The files a reply can mention or forward: the mail's attachments without the pictures of its body. */
 const realFiles = (atts: MailAttachment[]) => attachmentList({ attachments: atts.filter(a => !a.inline) });
-// A cid: picture the HTML body shows is part of the body (drawn in place), not a file of the mail.
-const markInline = (atts: MailAttachment[], html: string | undefined): MailAttachment[] => atts.map(a => (a.cid && html && html.toLowerCase().includes(`cid:${a.cid.toLowerCase()}`) ? { ...a, inline: true as const } : a));
+const markInline = (atts: MailAttachment[], html: string | undefined): MailAttachment[] => { const used = html ? htmlCids(html) : undefined; return atts.map(a => (a.cid && used?.has(normCid(a.cid)) ? { ...a, inline: true as const } : a)); };
 
 /** The direction and reply state a row shows (`sent` = a dotz send of a draft for this mail is on record); `card` = it went out with a card. */
 export const mailStateOf = (m: MailRecord, sent: boolean) => {
@@ -543,6 +541,8 @@ export function mailFileRoute(req: Request, url: URL, key: string, index: string
 		// The file's own name, as RFC 5987 wants it: a Korean name survives, and ' ( ) * (which encodeURIComponent leaves) are percent-encoded too.
 		const kind = res.headers.get("content-disposition")?.startsWith("attachment") ? "attachment" : "inline";
 		res.headers.set("Content-Disposition", `${kind}; filename="${a.name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(a.name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
+		res.headers.set("X-Content-Type-Options", "nosniff");
+		res.headers.set("Cache-Control", "private, max-age=86400");
 		return req.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
 	} catch (error) {
 		return Response.json({ error: (error as Error).message }, { status: error instanceof FileError ? error.status : 400 });
@@ -642,7 +642,8 @@ async function completeKnown(known: MailRecord, m: MailInput, now: string): Prom
 	if (m.replyTo && !known.replyTo) next.replyTo = m.replyTo;
 	if (m.from && m.from.includes("@") && !known.from.includes("@")) next.from = m.from;
 	const had = known.attachments ?? [];
-	const pics = (m.attachments ?? []).filter(a => a.cid && m.html?.toLowerCase().includes(`cid:${a.cid.toLowerCase()}`));
+	const used = m.html ? htmlCids(m.html) : undefined;
+	const pics = (m.attachments ?? []).filter(a => a.cid && used?.has(normCid(a.cid)));
 	if (pics.length && m.html && !had.some(a => a.inline)) {
 		const added = markInline(saveAttachments(known.key, pics, had.length), m.html);
 		if (added.length) {

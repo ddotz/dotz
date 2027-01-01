@@ -32,7 +32,31 @@ export function cleanStyle(s: string): string {
 }
 
 /** Sanitizes a mail's HTML. `cids` maps a Content-ID (without `cid:`) to the route that serves that attachment. */
+export function normCid(raw: string): string {
+	let s = raw.trim().replace(/^cid:/i, "").trim().replace(/^<+|>+$/g, "").trim();
+	try {
+		s = decodeURIComponent(s);
+	} catch {
+		return s.toLowerCase();
+	}
+	return s.replace(/^<+|>+$/g, "").trim().toLowerCase();
+}
+
+export function htmlCids(html: string): Set<string> {
+	const out = new Set<string>();
+	for (const m of html.matchAll(/cid:([^\s"'<>)]+>?|<[^>"'\s]+>)/gi)) {
+		const cid = normCid(m[1]!);
+		if (cid) out.add(cid);
+	}
+	return out;
+}
+
 export async function sanitizeMailHtml(html: string, cids: Record<string, string> = {}): Promise<string> {
+	const cidMap = new Map<string, string>();
+	for (const [k, url] of Object.entries(cids)) {
+		const nk = normCid(k);
+		if (nk) cidMap.set(nk, url);
+	}
 	const rewriter = new HTMLRewriter()
 		.onDocument({
 			comments(c) {
@@ -67,7 +91,7 @@ export async function sanitizeMailHtml(html: string, cids: Record<string, string
 					} else if (n === "src") {
 						if (tag !== "img") el.removeAttribute(name);
 						else if (DATA_IMG.test(v)) el.setAttribute("src", v.replace(/\s+/g, ""));
-						else if (/^cid:/i.test(v) && cids[v.slice(4).replace(/^<|>$/g, "")]) el.setAttribute("src", cids[v.slice(4).replace(/^<|>$/g, "")]!);
+						else if (/^cid:/i.test(v) && cidMap.has(normCid(v))) el.setAttribute("src", cidMap.get(normCid(v))!);
 						else {
 							el.removeAttribute(name);
 							if (/^https?:\/\//i.test(v)) el.setAttribute("data-rsrc", v);

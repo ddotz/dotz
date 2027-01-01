@@ -145,9 +145,22 @@ const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code"
 // whole body, or the original comment (owner 2026-11-04), loaded through the 원문 panel's own loader and pane (10-draft-original.js orgLoad / orgFill).
 // With no text to quote (the original is not on this page) the button stands alone: nothing else is ever shown in the quote's place.
 const RQ_OG = new Set();
+const RQ_OG_CLOSED = new Set();
 const rqHasOrig = o => !!o && (!!o.nodeType || !!o.text || !!o.ref);
+function rqOrigHasInlineImg(o) {
+  if (!o) return false;
+  if (mbHasImageCue(o.text)) return true;
+  const m = o.t && String(o.t).startsWith("mail:") && typeof MAILS !== "undefined" ? MAILS.get(o.t) : null;
+  if (m && (m.hasInlineImages || (Array.isArray(m.attachments) && m.attachments.some(a => a && a.inline)) || mbHasImageCue(m.preview) || mbHasImageCue(m.summary))) return true;
+  const s = o.ref ? orgSt(o.ref) : null;
+  const d = s && s.data;
+  return !!(d && (d.hasInlineImages || (Array.isArray(d.attachments) && d.attachments.some(a => a && a.inline)) || mbHasImageCue(d.text)));
+}
 function rqOrigNode(key, o, alwaysOpen) {
-  const text = String(o.text || ""), long = !alwaysOpen && ([...text].length > 84 || text.includes("\n")), open = !!alwaysOpen || RQ_OG.has(key), full = !!o.ref;
+  const full = !!o.ref;
+  const autoOpen = !alwaysOpen && full && rqOrigHasInlineImg(o) && !RQ_OG_CLOSED.has(key);
+  if (autoOpen && !RQ_OG.has(key)) RQ_OG.add(key);
+  const text = String(o.text || ""), long = !alwaysOpen && ([...text].length > 84 || text.includes("\n")), open = !!alwaysOpen || RQ_OG.has(key);
   const box = text ? el("div", { class: `rq-orig${long && !open ? " clamp" : ""}`, title: text },
     el("div", { class: "rq-oh" }, el("span", { class: "rq-ow", text: o.who || TX("decision.org.original") })),
     el("span", { class: "rq-ot", text })) : null;
@@ -157,7 +170,7 @@ function rqOrigNode(key, o, alwaysOpen) {
   const paint = () => {
     if (!alwaysOpen && !RQ_OG.has(key)) return;
     orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); });
-    if (alwaysOpen && box) box.hidden = s.load === "ok" && !pane.querySelector(".od-note");
+    if ((alwaysOpen || autoOpen) && box) box.hidden = s.load === "ok" && !pane.querySelector(".od-note");
   };
   const load = () => { (s.subs ||= new Set()).add(paint); orgLoad(o.ref, o.t, paint); paint(); };
   if (alwaysOpen) {
@@ -166,10 +179,12 @@ function rqOrigNode(key, o, alwaysOpen) {
   }
   const btn = el("button", { class: "btn text rq-og", type: "button", "aria-expanded": String(open), text: open ? TX("decision.org.hide") : TX("decision.org.show"), onclick: ev => {
     ev.stopPropagation();
-    const on = !RQ_OG.has(key); if (on) RQ_OG.add(key); else RQ_OG.delete(key);
-    if (box) box.classList.toggle("clamp", long && !on);
+    const on = !RQ_OG.has(key);
+    if (on) { RQ_OG.add(key); RQ_OG_CLOSED.delete(key); }
+    else { RQ_OG.delete(key); RQ_OG_CLOSED.add(key); }
+    if (box) { box.hidden = false; box.classList.toggle("clamp", long && !on); }
     btn.setAttribute("aria-expanded", String(on)); btn.textContent = on ? TX("decision.org.hide") : TX("decision.org.show");
-    if (pane) { pane.hidden = !on; if (on) { load(); motionIn(pane, "fade", M_MS.fast); } }   // the opened original fades in (opacity only; reduced motion: none)
+    if (pane) { pane.hidden = !on; if (on) { load(); motionIn(pane, "fade", M_MS.fast); } }
   } });
   if (pane && open) load();
   return el("div", { class: "rq-og-wrap" }, box, btn, pane);
