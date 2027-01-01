@@ -17,6 +17,17 @@ two separate paths under their own chips and a long one ends in an ellipsis. */
 .mfiles .fatt.off { cursor: default; opacity: .55; padding-right: var(--sp-3); }
 @media (hover: hover) { .mfiles .fatt.off:hover { background: var(--layer); } }
 @media (pointer: coarse) { .fdl { width: 36px; height: 36px; border-radius: 18px; } .fbox > .fatt ~ .fdl { top: 10px; } }
+.fedit { position: absolute; right: var(--sp-15); bottom: var(--sp-15); display: inline-flex; align-items: center; justify-content: center; height: var(--chip-h); padding: 0 var(--sp-2); border: 0; border-radius: var(--r-pill); background: rgb(0 0 0 / .62); color: #fff; font-size: var(--fs-meta); font-weight: 600; line-height: 1; white-space: nowrap; transition: opacity var(--m-fast) var(--m-ease); }
+@media (hover: hover) { .fedit:hover { background: rgb(0 0 0 / .8); } }
+.fbox.has-vid { position: relative; display: block; width: 100%; max-width: min(320px, 100%); }
+.vwrap { display: block; width: 100%; max-width: 100%; border-radius: var(--r-card); overflow: hidden; background: #000; }
+.vthumb { display: block; width: 100%; max-width: 100%; max-height: 240px; background: #000; }
+.vacts { position: absolute; top: var(--sp-15); right: var(--sp-15); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1); max-width: calc(100% - var(--sp-3)); }
+.vacts .fedit { position: static; height: var(--ctl-h); }
+.vacts .vexp, .vacts .fdl { position: static; display: grid; place-items: center; width: var(--ctl-h); height: var(--ctl-h); padding: 0; border: 0; border-radius: var(--r-pill); background: rgb(0 0 0 / .58); color: #fff; }
+@media (hover: hover) { .vacts .vexp:hover, .vacts .fdl:hover { background: rgb(0 0 0 / .78); } }
+@media (pointer: coarse) { .fedit { min-height: var(--btn-h); } .vacts .fedit, .vacts .vexp, .vacts .fdl { height: var(--btn-h); } .vacts .vexp, .vacts .fdl { width: var(--btn-h); } }
+@media (prefers-reduced-motion: reduce) { .fedit { transition: none; } }
 .bm .md code.path.fp { cursor: pointer; }
 .bm .md code.path.fp:hover { text-decoration: underline; text-underline-offset: 3px; }
 dialog.lbox { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; background: rgb(0 0 0); color: #fff; }
@@ -30,6 +41,9 @@ dialog.lbox::backdrop { background: transparent; }
 .lbox .lb-img:focus { outline: 0; }
 .lbox .lb-img { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-width: 0; max-width: 100%; min-height: 0; padding: 0 var(--sp-4) var(--sp-6); overflow: hidden; }
 .lbox .lb-img img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; touch-action: none; cursor: zoom-in; user-select: none; -webkit-user-select: none; }
+.lbox .lb-img .lb-vid { max-width: 100%; max-height: 100%; border-radius: var(--r-ctl); background: #000; }
+.lbox .lb-bar .lb-edit { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+@media (hover: hover) { .lbox .lb-bar .lb-edit:hover { opacity: .9; } }
 .lbox .lb-img.zoomed img { cursor: grab; }
 .lbox .lb-nav { position: absolute; top: 50%; display: grid; place-items: center; width: 40px; height: 40px; margin-top: calc(var(--sp-5) * -1); padding: 0; border: 0; border-radius: var(--r-sheet); background: rgb(255 255 255 / .16); color: #fff; cursor: pointer; }
 @media (hover: hover) { .lbox .lb-nav:hover { background: rgb(255 255 255 / .28); } }

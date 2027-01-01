@@ -218,6 +218,9 @@
 .mfiles-grid .fbox { width: 100%; }
 .mfiles-grid .thumb { width: 100%; aspect-ratio: 4 / 3; }
 .mfiles-grid .thumb img { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
+.mfiles-grid .fbox.has-vid { width: 100%; max-width: none; }
+.mfiles-grid .vwrap { width: 100%; aspect-ratio: 4 / 3; }
+.mfiles-grid .vthumb { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
 @container tlcol (max-width: 440px) { .mfiles-grid[data-count="3"] .mfiles-grid-in { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .fbox.has-sp > .fatt { padding-right: calc(var(--sp-12) + var(--sp-8)); }
