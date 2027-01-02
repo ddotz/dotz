@@ -78,7 +78,7 @@ export function getPalette(index: number): PaletteDef {
 export function resolveScenePalette(palette: PaletteDef, opts: { flip?: boolean; silhouette?: boolean } = {}): Record<ColorToken, string> {
 	const c = palette.colors;
 	if (opts.silhouette) return { bg: c.accent, bgAlt: c.primary, surface: c.highlight, ink: c.ink, primary: c.ink, accent: c.ink, highlight: c.bg, muted: c.ink };
-	if (opts.flip) return { bg: c.primary, bgAlt: c.ink, surface: c.bg, ink: c.bg, primary: c.highlight, accent: c.accent, highlight: c.surface, muted: c.bgAlt };
+	if (opts.flip) return { bg: c.primary, bgAlt: c.ink, surface: c.bg, ink: c.bg, primary: c.highlight, accent: c.accent, highlight: c.ink, muted: c.bgAlt };
 	return { ...c };
 }
 `;
@@ -421,17 +421,26 @@ export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, p
 	const accentColor = isSil ? palette.ink : mode === "colorswap" ? palette.highlight : palette.accent;
 	const strokeW = ENGINE_PRESET === "doodle" ? STROKE_WIDTH + 1 : STROKE_WIDTH;
 	const renderSprite = renderer === "sprite-sheet" && Boolean(spriteManifest && spriteSheetFile);
+	const cols = Math.max(1, spriteManifest?.cols ?? spriteManifest?.frameCount ?? 1);
+	const rows = Math.max(1, spriteManifest?.rows ?? 1);
+	const frameW = Math.max(1, spriteManifest?.frameWidth ?? 1);
+	const frameH = Math.max(1, spriteManifest?.frameHeight ?? 1);
+	const frameScale = Math.min(charSize / frameW, charSize / frameH);
+	const drawW = Math.round(frameW * frameScale);
+	const drawH = Math.round(frameH * frameScale);
 	const spriteIdx = renderSprite ? bpmLoopIndex(frame, fps, bpm, 2, spriteManifest!.frameCount) : 0;
+	const colIdx = spriteIdx % cols;
+	const rowIdx = Math.floor(spriteIdx / cols);
 
 	return (
 		<div style={{ position: "absolute", left: leftPx, bottom: groundBottom, width: charSize, height: charSize, transformOrigin: "50% 100%", transform: \`translateY(-\${bounceY}px) scaleX(\${sq.scaleX.toFixed(4)}) scaleY(\${sq.scaleY.toFixed(4)})\`, pointerEvents: "none" }}>
 			<div style={{ position: "absolute", left: "18%", right: "18%", bottom: -6, height: 18, borderRadius: "9999px", backgroundColor: palette.ink, opacity: 0.22, transform: \`scaleX(\${Math.max(0.7, 1 - bounceY * 0.01)})\` }} />
 			{renderSprite ? (
-				<div style={{ position: "relative", width: charSize, height: charSize, overflow: "hidden", filter: isSil ? "brightness(0)" : mode === "colorswap" ? "hue-rotate(120deg) saturate(1.2)" : "none" }}>
-					<img src={staticFile(spriteSheetFile!)} alt="" style={{ position: "absolute", left: -spriteIdx * charSize, top: 0, width: spriteManifest!.frameCount * charSize, height: charSize, maxWidth: "none" }} />
+				<div style={{ position: "absolute", left: Math.round((charSize - drawW) / 2), bottom: 0, width: drawW, height: drawH, overflow: "hidden", filter: isSil ? "brightness(0)" : mode === "colorswap" ? "hue-rotate(120deg) saturate(1.2)" : "none" }}>
+					<img src={staticFile(spriteSheetFile!)} alt="" style={{ position: "absolute", left: 0, top: 0, width: \`\${cols * 100}%\`, height: \`\${rows * 100}%\`, maxWidth: "none", objectFit: "contain", transform: \`translate3d(\${((-colIdx * 100) / cols).toFixed(6)}%, \${((-rowIdx * 100) / rows).toFixed(6)}%, 0)\` }} />
 				</div>
 			) : (
-				<svg viewBox="0 0 320 320" width={charSize} height={charSize} style={{ overflow: "visible", transformOrigin: "50% 100%", transform: \`rotate(\${bodyLeanDeg.toFixed(2)}deg)\` }}>
+				<svg data-flat2d-placeholder="svg-rig" viewBox="0 0 320 320" width={charSize} height={charSize} style={{ overflow: "visible", transformOrigin: "50% 100%", transform: \`rotate(\${bodyLeanDeg.toFixed(2)}deg)\` }}>
 					<path d={\`M 122 206 Q \${84 + scarfLagPx} 226 \${56 + scarfLagPx} 214 L \${64 + scarfLagPx} 236 Q \${96 + scarfLagPx} 248 134 224 Z\`} fill={accentColor} stroke={palette.ink} strokeWidth={strokeW} strokeLinejoin="round" />
 					<rect x="126" y="262" width="26" height="48" rx="12" fill={palette.ink} />
 					<rect x="168" y="262" width="26" height="48" rx="12" fill={palette.ink} />

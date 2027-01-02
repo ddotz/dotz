@@ -265,6 +265,34 @@ test("flat2d init는 보편 모드(explainer/story/music)·프리셋(flat-cel/do
 	expect(expCel.bpm).toBeNull();
 	expect(lintFlat2dProject(expCel.outDir).errorCount).toBe(0);
 	expect(lintFlat2dProject(expCel.outDir).warnCount).toBe(0);
+	const expCelSb = JSON.parse(readFileSync(join(expCel.outDir, "storyboard.json"), "utf8")) as {
+		characterRenderer: string;
+		scenes: Array<{ characterPlacement: string }>;
+	};
+	expect(expCelSb.characterRenderer).toBe("svg-rig");
+	expect(expCelSb.scenes.every(s => s.characterPlacement === "none")).toBe(true);
+
+	const placeholderProj = initFlat2dProject(join(dir, "exp-placeholder"), {
+		preset: "flat-cel",
+		mode: "explainer",
+		placeholderSvg: true,
+	});
+	const placeholderSb = JSON.parse(readFileSync(join(placeholderProj.outDir, "storyboard.json"), "utf8")) as {
+		scenes: Array<{ characterPlacement: string }>;
+	};
+	expect(placeholderSb.scenes.some(s => s.characterPlacement !== "none")).toBe(true);
+	const placeholderLint = lintFlat2dProject(placeholderProj.outDir);
+	expect(placeholderLint.ok).toBe(true);
+	expect(placeholderLint.errorCount).toBe(0);
+	expect(placeholderLint.warnCount).toBe(1);
+	expect(placeholderLint.findings[0]?.code).toBe("F2D-WARN-PLACEHOLDER-SVG");
+
+	const customRigPath = join(placeholderProj.outDir, "src", "engine", "layers", "L3Character.tsx");
+	writeFileSync(
+		customRigPath,
+		readFileSync(customRigPath, "utf8").replace('data-flat2d-placeholder="svg-rig" ', ""),
+	);
+	expect(lintFlat2dProject(placeholderProj.outDir).warnCount).toBe(0);
 
 	const grainTile = decodePngRgba(readFileSync(join(expCel.outDir, "public", "textures", "paper-grain-0.png")));
 	expect(grainTile.width).toBe(256);
@@ -286,6 +314,11 @@ test("flat2d init는 보편 모드(explainer/story/music)·프리셋(flat-cel/do
 		title: "이야기 에피소드",
 	});
 	expect(lintFlat2dProject(storyProj.outDir).errorCount).toBe(0);
+	expect(lintFlat2dProject(storyProj.outDir).warnCount).toBe(0);
+	const storySb = JSON.parse(readFileSync(join(storyProj.outDir, "storyboard.json"), "utf8")) as {
+		scenes: Array<{ characterPlacement: string }>;
+	};
+	expect(storySb.scenes.every(s => s.characterPlacement === "none")).toBe(true);
 
 	const wrappedSyncPath = join(dir, "wrapped-sync.json");
 	const rhythm: RhythmSyncInput = {
@@ -323,6 +356,12 @@ test("flat2d init는 보편 모드(explainer/story/music)·프리셋(flat-cel/do
 	expect(musicDoodle.mode).toBe("music");
 	expect(existsSync(join(musicDoodle.outDir, "public", "sprite", "manifest.json"))).toBe(true);
 	expect(existsSync(join(musicDoodle.outDir, "public", "sprite", "sprite-sheet.png"))).toBe(true);
+	const musicDoodleSb = JSON.parse(readFileSync(join(musicDoodle.outDir, "storyboard.json"), "utf8")) as {
+		characterRenderer: string;
+		scenes: Array<{ characterPlacement: string }>;
+	};
+	expect(musicDoodleSb.characterRenderer).toBe("sprite-sheet");
+	expect(musicDoodleSb.scenes.every(s => s.characterPlacement === "center")).toBe(true);
 	expect(lintFlat2dProject(musicDoodle.outDir).errorCount).toBe(0);
 	expect(lintFlat2dProject(musicDoodle.outDir).warnCount).toBe(0);
 
@@ -442,6 +481,16 @@ test("cli-flat2d 핸들러와 카탈로그·문서 계약이 정상 동작해요
 	const lintRes = await handleFlat2d(lintParsed.pos, lintParsed.flags, {}, true);
 	expect(lintRes.code).toBe(0);
 	expect(lintRes.json.errorCount).toBe(0);
+	expect(lintRes.json.warnCount).toBe(0);
+
+	const phParsed = parseVideoArgs(["flat2d", "init", join(dir, "cli-ph"), "--mode", "music", "--placeholder-svg", "--json"]);
+	const phInit = await handleFlat2d(phParsed.pos, phParsed.flags, {}, true);
+	expect(phInit.code).toBe(0);
+	const phLintParsed = parseVideoArgs(["flat2d", "lint", join(dir, "cli-ph"), "--json"]);
+	const phLint = await handleFlat2d(phLintParsed.pos, phLintParsed.flags, {}, true);
+	expect(phLint.code).toBe(0);
+	expect(phLint.json.errorCount).toBe(0);
+	expect(phLint.json.warnCount).toBe(1);
 
 	const snap = catalogSnapshot();
 	expect(snap.codeStyles.some(c => c.id === "flat2d-rhythm")).toBe(true);

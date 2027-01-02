@@ -19,6 +19,7 @@ $V flat2d qa ./my-video --json
 
 - `--preset`: `flat-cel` (기본, 깔끔한 셀/리소그래프) | `doodle` (노트·마커·손그림 FX 버스트)
 - `--mode`: `explainer` (기본) | `story` | `music` (`--sync`에 비트·킥이 있으면 기본 `music`)
+- `--sprite <manifest.json>`: Track B 스프라이트 시트 연결(권장). 생략 시 기본값은 모든 씬 `characterPlacement: "none"`(깔끔한 타이포·무대 그래픽, 린트 0/0). 와이어프레임/테스트용으로 기본 SVG 리그를 켜려면 `--placeholder-svg`를 명시해요(`F2D-WARN-PLACEHOLDER-SVG` 경고 발생).
 - 씬별로 `storyboard.json`의 `mode`, `stageVariant`, `characterPlacement`를 자유롭게 혼합할 수 있어요.
 - 무음 프로젝트는 `--audio`/`--sync` 없이 `storyboard.json`의 `cues`(`pop | reveal | callout | flip | tilt`)만으로 구동해요.
 
@@ -41,8 +42,8 @@ $V flat2d qa ./my-video --json
 
 ## 4. Track A / Track B 캐릭터 정규화
 
-- **Track A (`svg-rig`)**: 별도 설치 없이 즉시 구동하는 벡터 마스코트(몸통+머리+2~4f 지연 귀/스카프+12fps 포즈+`vocalEnvelope` 립싱크+Normal/Silhouette/ColorSwap).
-- **Track B (`sprite-sheet`)**: `sprite normalize`가 순수 TypeScript(`node:zlib`)로 다중 PNG 또는 그리드 시트의 배경을 자동 제거(`--chroma-bg auto|#hex`)하고, 동일 스케일 비율로 **알파 바운딩 박스 하단 중앙**을 `(frameWidth/2, frameHeight - padBottom)`에 고정해 `sprite-sheet.png` + `manifest.json`을 출력해요.
+- **Track A (`svg-rig`)**: 별도 설치 없이 즉시 구동하는 자리표시 벡터 마스코트(몸통+머리+2~4f 지연 귀/스카프+12fps 포즈+`vocalEnvelope` 립싱크+Normal/Silhouette/ColorSwap). `--sprite` 미지정 시 기본 `characterPlacement: "none"`으로 비활성화되며, `--placeholder-svg`로 켜거나 수동 활성화하면 `F2D-WARN-PLACEHOLDER-SVG` 경고가 나와요(커스텀 SVG 리그로 교체해 `data-flat2d-placeholder="svg-rig"` 마커를 제거하면 경고 없음).
+- **Track B (`sprite-sheet`, 본편 기본 권장)**: Flow 스튜디오로 플랫 2D 포즈 시트를 생성한 뒤 `sprite normalize`가 순수 TypeScript(`node:zlib`)로 다중 PNG 또는 그리드 시트의 배경을 자동 제거(`--chroma-bg auto|#hex`)하고, 동일 스케일 비율로 **알파 바운딩 박스 하단 중앙**을 `(frameWidth/2, frameHeight - padBottom)`에 고정해 `sprite-sheet.png` + `manifest.json`을 출력해요.
 
 ## 5. Constitution 정적 린트 (`flat2d lint`)
 
@@ -53,6 +54,7 @@ $V flat2d qa ./my-video --json
 - `F2D-BAN-PPT`: `backdrop-filter`, `blur(>=12px)`, `Easing.linear` 차단
 - `F2D-REQ-ANCHOR`: `L3Character`의 `50% 100%` 접지 앵커 필수
 - `F2D-REQ-5LAYER`: `Composition.tsx` 내 5개 레이어 전체 합성 필수
+- `F2D-WARN-PLACEHOLDER-SVG` (warn): `characterRenderer === "svg-rig"`이면서 `characterPlacement !== "none"` 씬이 있고 `L3Character.tsx`에 기본 자리표시 SVG 마커가 남아 있을 때 경고
 
 ## 6. `remotion still` Vision QA (`flat2d qa`)
 

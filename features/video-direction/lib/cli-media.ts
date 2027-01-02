@@ -59,6 +59,7 @@ const BOOL_OPTIONS = new Set([
 	"animal",
 	"retarget-eyes",
 	"retarget-lip",
+	"placeholder-svg",
 ]);
 
 const OPTIONAL_VALUE_OPTIONS = new Set(["decision-card"]);

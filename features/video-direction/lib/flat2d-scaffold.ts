@@ -40,6 +40,7 @@ export type InitFlat2dOptions = {
 	title?: string;
 	syncPath?: string;
 	spriteManifestPath?: string;
+	placeholderSvg?: boolean;
 	audioPath?: string;
 	seed?: number;
 	force?: boolean;
@@ -196,9 +197,12 @@ function buildDefaultStoryboard(opts: {
 	durationSec: number;
 	audioFile?: string;
 	hasSprite: boolean;
+	placeholderSvg: boolean;
 }) {
 	const third = round3(opts.durationSec / 3);
 	const twoThird = round3((opts.durationSec * 2) / 3);
+	const showCharacter = opts.hasSprite || opts.placeholderSvg;
+	const place = (p: "center" | "host-left" | "host-right" | "none") => (showCharacter ? p : "none");
 
 	const scenes =
 		opts.mode === "music"
@@ -212,7 +216,7 @@ function buildDefaultStoryboard(opts: {
 						paletteIndex: 0,
 						stageVariant: "stripes",
 						headline: opts.title,
-						characterPlacement: "center",
+						characterPlacement: place("center"),
 						cloneStack: 1,
 						cues: [{ atSec: 0.4, kind: "pop", label: "intro-pop" }],
 					},
@@ -225,7 +229,7 @@ function buildDefaultStoryboard(opts: {
 						paletteIndex: 1,
 						stageVariant: "parallax-city",
 						headline: "RHYTHM ON TWOS",
-						characterPlacement: "center",
+						characterPlacement: place("center"),
 						cloneStack: 2,
 						cues: [{ atSec: 0.5, kind: "tilt", label: "verse-tilt" }],
 					},
@@ -239,7 +243,7 @@ function buildDefaultStoryboard(opts: {
 						flipPalette: true,
 						stageVariant: "checkerboard",
 						headline: "HIT THE BEAT",
-						characterPlacement: "center",
+						characterPlacement: place("center"),
 						characterMode: "normal",
 						cloneStack: 4,
 						cues: [
@@ -261,7 +265,7 @@ function buildDefaultStoryboard(opts: {
 							headline: opts.title,
 							subline: "작은 아이디어에서 시작된 이야기",
 							narration: "모든 변화는 한 장의 스케치에서 시작돼요.",
-							characterPlacement: "host-left",
+							characterPlacement: place("host-left"),
 							cues: [{ atSec: 0.45, kind: "reveal", label: "open" }],
 						},
 						{
@@ -275,7 +279,7 @@ function buildDefaultStoryboard(opts: {
 							headline: "결정적 전환점",
 							subline: "실루엣과 색면 대비로 집중도를 높여요",
 							narration: "순간을 멈추면 핵심 구조가 선명하게 보여요.",
-							characterPlacement: "center",
+							characterPlacement: place("center"),
 							characterMode: "silhouette",
 							cues: [{ atSec: 0.4, kind: "tilt", label: "turn" }],
 						},
@@ -290,7 +294,7 @@ function buildDefaultStoryboard(opts: {
 							headline: "다음 장면으로",
 							subline: "12fps 스텝 캐릭터와 부드러운 카메라의 결합",
 							narration: "이제 직접 나만의 이야기를 움직여 보세요.",
-							characterPlacement: "host-right",
+							characterPlacement: place("host-right"),
 							cues: [{ atSec: 0.35, kind: "pop", label: "resolve" }],
 						},
 					]
@@ -307,7 +311,7 @@ function buildDefaultStoryboard(opts: {
 							subline: "3~4색 절제 팔레트와 리미티드 모션으로 핵심만 전달해요",
 							callout: { badge: "KEY STAT", statValue: 12, statUnit: "fps step" },
 							narration: "캐릭터는 12fps로 스텝을 밟고, 카메라는 부드럽게 움직여요.",
-							characterPlacement: "host-left",
+							characterPlacement: place("host-left"),
 							cues: [{ atSec: 0.4, kind: "callout", label: "stat-pop" }],
 						},
 						{
@@ -343,7 +347,7 @@ function buildDefaultStoryboard(opts: {
 							subline: "설명·스토리·음악 어디서나 같은 엔진으로 완성",
 							callout: { badge: "SUMMARY", stat: "READY" },
 							narration: "정적 린트와 3프레임 QA로 품질을 바로 확인해요.",
-							characterPlacement: "host-right",
+							characterPlacement: place("host-right"),
 							cues: [
 								{ atSec: 0.3, kind: "pop", label: "summary-pop" },
 								{ atSec: round3(Math.max(0.5, (opts.durationSec - twoThird) * 0.55)), kind: "flip", label: "accent-flip" },
@@ -462,6 +466,7 @@ export function initFlat2dProject(
 	}
 
 	const syncData = loadedSync ?? buildDefaultSyncData(mode, fps, durationSec, bpm);
+	const placeholderSvg = !hasSprite && Boolean(opts.placeholderSvg);
 	const storyboard = buildDefaultStoryboard({
 		title,
 		preset,
@@ -473,6 +478,7 @@ export function initFlat2dProject(
 		durationSec,
 		audioFile,
 		hasSprite,
+		placeholderSvg,
 	});
 
 	const asciiSlug = title
@@ -520,9 +526,10 @@ export function initFlat2dProject(
 	writeAtomicBuffer(halftonePath, encodePngRgba(halftoneImg.width, halftoneImg.height, halftoneImg.data));
 	files.push(grainPath, halftonePath);
 
+	const characterSummary = hasSprite ? "sprite-sheet" : placeholderSvg ? "placeholder-svg" : "none";
 	const summaryLines = [
 		`Flat 2D 프로젝트 생성 완료: ${absDir}`,
-		`  preset=${preset} · mode=${mode} · platform=${platform} (${spec.width}x${spec.height} @ ${fps}fps, ${durationSec}s, bpm=${bpm ?? "none"}) · character=${hasSprite ? "sprite-sheet" : "svg-rig"}`,
+		`  preset=${preset} · mode=${mode} · platform=${platform} (${spec.width}x${spec.height} @ ${fps}fps, ${durationSec}s, bpm=${bpm ?? "none"}) · character=${characterSummary}`,
 		`  파일 ${files.length}개 생성 (사전 베이크 그레인/하프톤 PNG 타일 포함)`,
 		`  다음 단계: 1) flat2d lint ${absDir}  2) flat2d qa ${absDir}`,
 	];

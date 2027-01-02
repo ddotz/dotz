@@ -99,6 +99,7 @@ export async function handleFlat2d(
 			title: getStr(flags, "title"),
 			syncPath: getStr(flags, "sync"),
 			spriteManifestPath: getStr(flags, "sprite"),
+			placeholderSvg: getBool(flags, "placeholder-svg"),
 			audioPath: getStr(flags, "audio"),
 			seed: parseOptionalNumber(flags, "seed"),
 			force: getBool(flags, "force") || getBool(flags, "overwrite"),

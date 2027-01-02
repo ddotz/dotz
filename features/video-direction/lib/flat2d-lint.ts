@@ -11,7 +11,8 @@ export type Flat2dLintFinding = {
 		| "F2D-BAN-RMS"
 		| "F2D-BAN-PPT"
 		| "F2D-REQ-ANCHOR"
-		| "F2D-REQ-5LAYER";
+		| "F2D-REQ-5LAYER"
+		| "F2D-WARN-PLACEHOLDER-SVG";
 	severity: Flat2dLintSeverity;
 	file: string;
 	line: number;
@@ -119,6 +120,36 @@ function checkPackageJson(projectDir: string, findings: Flat2dLintFinding[]): nu
 	return 1;
 }
 
+const PLACEHOLDER_SVG_MARKER = /data-flat2d-placeholder=["']svg-rig["']|flat2d:placeholder-svg-rig/;
+
+function checkPlaceholderSvg(
+	projectDir: string,
+	charRaw: string,
+	findings: Flat2dLintFinding[],
+): void {
+	const sbPath = join(projectDir, "storyboard.json");
+	if (!existsSync(sbPath) || !charRaw || !PLACEHOLDER_SVG_MARKER.test(charRaw)) return;
+	let parsed: { characterRenderer?: string; scenes?: Array<{ characterPlacement?: string }> };
+	try {
+		parsed = JSON.parse(readFileSync(sbPath, "utf8")) as typeof parsed;
+	} catch {
+		return;
+	}
+	if (parsed.characterRenderer !== "svg-rig" || !Array.isArray(parsed.scenes)) return;
+	const activeSceneIdx = parsed.scenes.findIndex(
+		s => s && typeof s.characterPlacement === "string" && s.characterPlacement !== "none",
+	);
+	if (activeSceneIdx < 0) return;
+	findings.push({
+		code: "F2D-WARN-PLACEHOLDER-SVG",
+		severity: "warn",
+		file: "storyboard.json",
+		line: 1,
+		message:
+			"자리표시용 기본 SVG 캐릭터가 활성화돼 있어요. Flow 스튜디오로 플랫 2D 포즈 시트를 뽑아 `sprite normalize` → `--sprite`로 교체하거나, 캐릭터 없는 장면은 `characterPlacement: \"none\"`으로 두세요",
+	});
+}
+
 function checkStoryboardJson(projectDir: string, findings: Flat2dLintFinding[]): number {
 	const sbPath = join(projectDir, "storyboard.json");
 	if (!existsSync(sbPath)) return 0;
@@ -156,6 +187,7 @@ export function lintFlat2dProject(projectDir: string): Flat2dLintReport {
 
 	let charLayerFound = false;
 	let charAnchorFound = false;
+	let charRaw = "";
 	let compFound = false;
 	let compText = "";
 
@@ -168,6 +200,7 @@ export function lintFlat2dProject(projectDir: string): Flat2dLintReport {
 
 		if (isCharLayer) {
 			charLayerFound = true;
+			charRaw = raw;
 			if (/50%\s+100%/.test(raw)) charAnchorFound = true;
 		}
 		if (isComp) {
@@ -208,6 +241,8 @@ export function lintFlat2dProject(projectDir: string): Flat2dLintReport {
 			message: "L3Character 레이어에 접지 고정 transformOrigin: \"50% 100%\"가 필요해요",
 		});
 	}
+
+	checkPlaceholderSvg(absDir, charRaw, findings);
 
 	if (!compFound) {
 		findings.push({
