@@ -115,6 +115,12 @@ export class ClaudeFrames {
 			case "assistant":
 				this.assistant(f, out);
 				break;
+			case "stream_event":
+				if (!f.parent_tool_use_id && !this.compacting && f.event?.type === "content_block_delta" && f.event.delta?.type === "text_delta" && typeof f.event.delta.text === "string" && f.event.delta.text.length > 0) {
+					this.startTurn(out);
+					out.push({ type: "text_delta", delta: f.event.delta.text });
+				}
+				break;
 			case "result":
 				this.result(f, out);
 				break;
@@ -549,6 +555,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined, h
 		"-p",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
+		"--include-partial-messages",
 		"--verbose",
 		"--replay-user-messages",
 		"--permission-mode", "bypassPermissions",

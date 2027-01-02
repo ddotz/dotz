@@ -78,6 +78,7 @@
     let e;
     try { e = JSON.parse(m.data); } catch { return; }
     if (e.kind === "state_delta") { applyStateDelta(e); }
+    else if (e.kind === "text_delta" || e.kind === "text_delta_end") { onStreamEvent(e); }
     else if (e.kind === "activity") {
       const quiet = hasStateVer() && e.type !== "turn_start" && e.type !== "turn_end" && e.type !== "status" && e.type !== "error";
       if (quiet) stateSuppressSchedule(true);

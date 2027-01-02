@@ -61,6 +61,7 @@ export type AgentEvent =
 	// An assistant message ended; `text` is its text blocks, `stop` how it ended.
 	| { type: "assistant"; text: string; stop: "stop" | "length" | "aborted" | "other" }
 	| { type: "assistant"; text: string; stop: "error"; error: AgentError }
+	| { type: "text_delta"; delta: string }
 	| { type: "activity"; row: ActivityRow }
 	| { type: "subagent"; update: SubagentUpdate }
 	// The session spawned background workers (OmO's task tool), and OmO told it these workers finished.

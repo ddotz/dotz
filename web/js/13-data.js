@@ -395,7 +395,7 @@ function tlPrefixMatch(prevObjs, prevSigs, cur, sigOf) {
 function tlCanInc(s, from) {
   if (!TL_RENDER.ready || TL_RENDER.target !== target || isRelayT(target) || isSettingsT(target) || CS.empty) return false;
   const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
-  const tailOnly = tl.querySelectorAll(":scope > .opt-send, :scope > .qd").length;
+  const tailOnly = tl.querySelectorAll(":scope > .opt-send, :scope > .qd, :scope > .bm.streaming").length;
   if (tl.children.length - fixed - tailOnly <= 0) return false;
   if (TL_RENDER.div !== (CV.div || "")) return false;
   if (TL_RENDER.botName !== botName || TL_RENDER.gone !== NT.gone.size) return false;
@@ -447,6 +447,7 @@ function renderAll0(keepScroll) {
           else if ((addM.length || addA.length) && wasStick) { scrollChat(true); if (LOG_VIEW) scrollTerm(true); }
         } else if (!CV.full) cvKeep();
         markLive();
+        if (typeof streamSyncTarget === "function") streamSyncTarget(target);
         if (typeof optSendPaint === "function") optSendPaint(tl, target);
         paintQueue(tl, target);
         cvDrawn(chatSig(s));
@@ -490,6 +491,7 @@ function renderAll0(keepScroll) {
   if (lit) { const n = [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === lit); if (n) ntFlash(n); }
   if (!keepScroll) { chatOpen(); if (LOG_VIEW) scrollTerm(true); } else cvKeep();
   markLive();
+  if (typeof streamSyncTarget === "function") streamSyncTarget(target);
   if (typeof optSendPaint === "function") optSendPaint(tl, target);
   paintQueue(tl, target);
   cvDrawn(chatSig(s));
@@ -502,6 +504,11 @@ function chatReuse(s) {
   chatOpen();
   markLive();
   return true;
+}
+function onStreamEvent(e) {
+  if (!e) return;
+  if (e.kind === "text_delta" && typeof onStreamDelta === "function") onStreamDelta(e);
+  else if (e.kind === "text_delta_end" && typeof onStreamDeltaEnd === "function") onStreamDeltaEnd(e);
 }
 function onActivity(a) {
   const t = targetOfSource(a.source);
@@ -577,6 +584,7 @@ function setTarget(t, nav) {   // nav: go() follows and stacks the entry itself 
   ta.value = s.draft; putAtt(s.att || atkLoad(t)); renderAtt(); pkAssign(s.pick || []); autosize(); updateHints();
   updateComposerMeta(); renderBars(); renderSubs(); renderWorking();
   renderAll();
+  if (typeof streamSyncTarget === "function") streamSyncTarget(t);
   if (!(s.hLoaded && s.aLoaded)) loadTarget(t, hasCached(s));
   loadTodo(t);
   if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(t);

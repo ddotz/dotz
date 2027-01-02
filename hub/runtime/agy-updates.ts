@@ -192,6 +192,7 @@ export class AgyUpdates {
 				if (!piece) break;
 				if (this.textSealed) this.takeText(out, true);
 				this.text = (this.text ?? "") + piece;
+				if (!this.silent && !this.compacting && !this.replaying) out.push({ type: "text_delta", delta: piece });
 				break;
 			}
 			case "agent_thought_chunk": {

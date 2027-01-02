@@ -38,6 +38,7 @@
   "11-mailbody.js": "chat",
   "11-mailtext.js": "chat",
   "11-resultcard.js": "chat",
+  "11-stream-render.js": "chat",
   "11-todo-strip.js": "chat",
   "11-watchtext.js": "monitoring",
   "11-worklog.js": "monitoring",

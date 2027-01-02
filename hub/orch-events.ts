@@ -14,14 +14,37 @@ import { type createPromptSync, startedIndex } from "./orchestrator-parts.ts";
 import { stalePauseEnded } from "./pause-ended.ts";
 import { runningModel } from "./runtime/index.ts";
 import type { AgentProcess } from "./runtime/types.ts";
+import { streamDelta } from "./stream-delta.ts";
 import type { orchStuck } from "./stuck.ts";
 import { LATER_LINE, stripLater } from "./tone.ts";
 
 const WORKER_TOOLS = new Set(["task", "agent", "invoke_subagent", "dotz_worker", "mcp__dotz__dotz_worker"]);
 const INTERNAL_USER_FRAME_RE = /^<(?:system-reminder|dotz-worker-report|omo-)/i;
+const QUIET_INBOX_RE = /^\[dotz inbox\]\s+(?:watch\b|1회\s*감시|one-shot\s+watch|조용한\s*점검|quiet\s+check)/i;
+const INBOX_TARGET_RE = /^\[dotz inbox\]\s+(\S+)/;
+const MAIL_CONV_RE = /\((mail:[^\s)]+)\)/;
+const DIRECT_TARGET_RE = /^(?:ch:\d+|mail:\S+|settings:\S+|alert|worklog|quick)$/;
 const PROACTIVE_BLOCK_RE = /<proactive-context>[\s\S]*?<\/proactive-context>/gi;
 const CHANNEL_SETUP_LINE_RE = /^\s*channel\s+#\S+\s+setup:.*$/gm;
 const WRAPPER_LINE_RE = /^\s*\((?:아직\s*답하지\s*않은\s*선택\s*질문|open\s+choice\s+questions|작업\s*채널\s*목록|work\s+channel\s+list)[^\n]*\)\s*$/gim;
+
+function defaultStreamTarget(key: string): string {
+	return key === "main" ? "main" : key.replace(/^web:/, "");
+}
+
+function streamTargetFromPrompt(text: string, fallback: string): { target: string; silent: boolean } {
+	const t = text.trimStart();
+	if (INTERNAL_USER_FRAME_RE.test(t) || QUIET_INBOX_RE.test(t)) return { target: fallback, silent: true };
+	const mail = MAIL_CONV_RE.exec(t);
+	if (mail?.[1]) return { target: mail[1], silent: false };
+	const m = INBOX_TARGET_RE.exec(t);
+	if (!m?.[1]) return { target: fallback, silent: false };
+	const tok = m[1];
+	if (tok === "web" || tok === "chat" || tok === "dm" || tok === "terminal") return { target: "main", silent: false };
+	if (tok.startsWith("web:")) return { target: tok.slice(4), silent: false };
+	if (DIRECT_TARGET_RE.test(tok)) return { target: tok, silent: false };
+	return { target: fallback, silent: false };
+}
 
 function barePromptText(raw: string): string {
 	return ownerView(raw)
@@ -57,6 +80,9 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 	const compacting = compaction.active;
 
 	return async function readEvents(p: AgentProcess): Promise<void> {
+		let streamTarget = defaultStreamTarget(opts.key);
+		let streamSilent = false;
+		try {
 		for await (const ev of p.events) {
 			if (p !== s.proc) break;
 			stuck.event(ev);
@@ -64,17 +90,25 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 			noteEvent(orch.ctx, ev, compaction.port);
 			if (ev.type === "usage") compaction.onUsage(ev.tokens);
 			switch (ev.type) {
+				case "text_delta":
+					if (!s.inBootstrap && !s.inKeepalive && !streamSilent && ev.delta) streamDelta.push(opts.source, streamTarget, ev.delta);
+					break;
 				case "activity":
 					if (ev.row.type === "tool_call") {
+						streamDelta.end(opts.source, "tool_call");
 						s.turn.toolCalls++;
 						const tool = String(ev.row.tool ?? "").trim().toLowerCase();
 						if (tool && !s.turn.tools.includes(tool) && s.turn.tools.length < 24) s.turn.tools.push(tool);
 						if (WORKER_TOOLS.has(tool)) s.turn.workerSpawned = true;
+					} else if (ev.row.type === "error") {
+						streamDelta.end(opts.source, "error");
 					} else if (ev.row.type === "tool_result" && ev.row.is_error === true) {
 						s.turn.toolErrors++;
 					}
 					break;
 				case "turn_start":
+					streamDelta.end(opts.source, "turn_start");
+					streamSilent = false;
 					orch.resuming = false;
 					s.turnFailed = false;
 					s.turn = {
@@ -101,6 +135,9 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					recovery.clearTransientTimer();
 					break;
 				case "turn_end": {
+					streamDelta.end(opts.source, "turn_end");
+					streamTarget = defaultStreamTarget(opts.key);
+					streamSilent = false;
 					const wasBootstrap = s.inBootstrap;
 					if (s.bootstrapPrefix) s.bootstrapPrefix = s.bootstrapLater = "";
 					s.inBootstrap = false;
@@ -170,6 +207,9 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 						s.bootstrapPrefix = s.bootstrapLater = "";
 					}
 					if (!s.inBootstrap && !recovery.isResumeNote(ev.text)) {
+						const resolved = streamTargetFromPrompt(ev.text, defaultStreamTarget(opts.key));
+						streamTarget = resolved.target;
+						streamSilent = resolved.silent;
 						if (!INTERNAL_USER_FRAME_RE.test(t)) {
 							const bare = barePromptText(ev.text) || undefined;
 							if (orch.status === "working") {
@@ -184,6 +224,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					break;
 				}
 				case "assistant":
+					streamDelta.end(opts.source, ev.stop === "error" ? "error" : ev.stop === "aborted" ? "abort" : "assistant");
 					if (ev.text && !s.inBootstrap) {
 						orch.lastText = stripLater(ev.text) || LATER_LINE;
 						s.onText(ev.text);
@@ -268,6 +309,9 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					break;
 				}
 			}
+		}
+		} finally {
+			streamDelta.end(opts.source, "exit");
 		}
 	};
 }

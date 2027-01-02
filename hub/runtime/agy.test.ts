@@ -69,6 +69,7 @@ const received = (log: string): Record<string, any>[] => readFileSync(log, "utf8
 const brief = (e: AgentEvent): string | undefined => {
 	switch (e.type) {
 		case "alive":
+		case "text_delta":
 			return undefined;
 		case "activity":
 			return `row ${e.row.type}${e.row.tool ? ` ${e.row.tool}` : ""}: ${(e.row.intent ?? e.row.text).slice(0, 60)}${e.row.said ? " (said)" : ""}${e.row.is_error ? " (error)" : ""}`;

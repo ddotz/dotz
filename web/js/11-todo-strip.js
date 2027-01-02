@@ -580,7 +580,9 @@ function chatPush(en, bulk) {
       if (convIncoming(e)) fresh = n;
       if (held) n.style.minHeight = `${held}px`;
       const optSwapped = !!(e.cid && typeof optSendDrop === "function" && optSendDrop(e.cid));
-      tlHome(n).append(n); if (!bulk && !held && !optSwapped) motionIn(n, "rise", M_MS.fast);   // a message that arrives live rises in (150ms); the drawn history never moves
+      const streamSwapped = !bulk && (e.kind === "out" || e.kind === "lane_report") && !e.update_key && !e.system && !e.live && typeof streamSwapNode === "function" && streamSwapNode(et || target, n);
+      if (!streamSwapped) tlHome(n).append(n);
+      if (!bulk && !held && !optSwapped && !streamSwapped) motionIn(n, "rise", M_MS.fast);   // a message that arrives live rises in (150ms); the drawn history never moves
       if (pkey) csProgSet(pkey, { node: n, target: laneT || String(e.target ?? "") });
     }
   } else {

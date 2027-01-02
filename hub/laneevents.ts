@@ -14,6 +14,7 @@ import { msg } from "./i18n.ts";
 import { revertWhy } from "./fallback.ts";
 import { noteModelChange } from "./model-guard.ts";
 import { runtimeForLane } from "./runtime/index.ts";
+import { streamDelta } from "./stream-delta.ts";
 
 // A lane started with a fallback chain: after a failed request the runtime may move to the next model by itself and redo
 // the turn, so the failure is acted on (pause, retry, error report) only when no such switch follows within a short grace.
@@ -71,6 +72,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 	const source = `lane:${lane.name}`;
 	// Whether the turn was running when the current frame's first event arrived (before any of its events took effect).
 	let wasWorking = false;
+	try {
 	for await (const ev of proc.events) {
 		if (proc !== lane.proc) break;
 		laneStuck(lane).progress(ev.type, ev);
@@ -78,11 +80,18 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 		const wasAborting = lane.ctx.aborting;
 		noteEvent(lane.ctx, ev, portOf(lane));
 		switch (ev.type) {
+			case "text_delta":
+				if (!lane.ctx.aborting && lane.ctx.compaction.state !== "compacting" && ev.delta) streamDelta.push(source, source, ev.delta);
+				break;
+			case "activity":
+				if (ev.row.type === "tool_call" || ev.row.type === "error") streamDelta.end(source, ev.row.type);
+				break;
 			case "alive":
 				lane.lastFrameAt = Date.now();
 				wasWorking = lane.status === "working";
 				break;
 			case "turn_start":
+				streamDelta.end(source, "turn_start");
 				lane.resuming = false;
 				if (lane.handoverTo === proc) {
 					lane.handoverTo = undefined;
@@ -128,6 +137,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				if (lane.steered?.length) lane.steered = lane.steered.filter(t => !ev.text.includes(t));
 				break;
 			case "assistant":
+				streamDelta.end(source, ev.stop === "error" ? "error" : ev.stop === "aborted" ? "abort" : "assistant");
 				if (ev.stop === "error" && lane.prompted !== undefined && REFUSED_RE.test(ev.error.text)) {
 					refusedTurn(lane, lane.prompted);
 					lane.prompted = undefined;
@@ -165,6 +175,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				}
 				break;
 			case "turn_end":
+				streamDelta.end(source, "turn_end");
 				lane.resuming = false;
 				clearTimeout(lane.abortTimer);
 				lane.abortTimer = undefined;
@@ -297,5 +308,8 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				break;
 			}
 		}
+	}
+	} finally {
+		streamDelta.end(source, "exit");
 	}
 }

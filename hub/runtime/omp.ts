@@ -29,6 +29,7 @@ export type Frame = {
 	command?: string;
 	success?: boolean;
 	message?: { role?: string; customType?: string; content?: Block[] | string; details?: { jobs?: AsyncJob[] }; stopReason?: string; errorMessage?: string; usage?: Usage };
+	assistantMessageEvent?: { type?: string; delta?: string };
 	toolCallId?: string;
 	toolName?: string;
 	args?: unknown;
@@ -216,6 +217,11 @@ export function eventsFromFrame(f: Frame, workers: Map<string, string>): AgentEv
 			break;
 		case "agent_end":
 			if (yielded(f)) out.push({ type: "turn_end" });
+			break;
+		case "message_update":
+			if (f.assistantMessageEvent?.type === "text_delta" && typeof f.assistantMessageEvent.delta === "string" && f.assistantMessageEvent.delta.length > 0) {
+				out.push({ type: "text_delta", delta: f.assistantMessageEvent.delta });
+			}
 			break;
 		case "message_end": {
 			const m = f.message;
