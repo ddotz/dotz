@@ -84,7 +84,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 		let streamSilent = false;
 		try {
 		for await (const ev of p.events) {
-			if (p !== s.proc) break;
+			if (p !== s.proc || s.restarting || s.rotating || s.stopping) break;
 			stuck.event(ev);
 			emitEventActivity(opts.source, ev);
 			noteEvent(orch.ctx, ev, compaction.port);
@@ -173,7 +173,8 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					}
 					if (orch.status === "idle") {
 						if (!wasBootstrap) s.onTurnEnd(s.turnFailed);
-						setTimeout(() => orch.status === "idle" && s.onIdle(), 0);
+						if (s.rotating) s.onIdle();
+						else setTimeout(() => orch.status === "idle" && s.onIdle(), 0);
 					}
 					break;
 				}
@@ -244,7 +245,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 						save({ apiSince: undefined });
 						s.onAlert(msg().apiEnd(s.chain.label(s.chain.active)));
 					}
-					if (ev.stop === "error" && !s.inKeepalive) s.turnFailed = true;
+					if ((ev.stop === "error" || ev.stop === "aborted") && !s.inKeepalive) s.turnFailed = true;
 					if (ev.stop !== "error") {
 						if (recovery.hasResumeTimer() || orch.status === "rate-limited") {
 							recovery.clearResume();

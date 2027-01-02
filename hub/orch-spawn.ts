@@ -148,7 +148,7 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 			if (code === 143 && !s.restarting && !s.rotating && !s.stopping) log(`${who} got SIGTERM with no restart asked: a kill from outside the gateway, or the hung-turn check above`);
 			statusActivity(opts.source, `orchestrator exited (code ${code})`);
 			if (s.stopping) return void (s.restarting = s.rotating = s.deferBootstrap = false);
-			if (!s.rotating) s.replayAfterStart = true;
+			if (s.restarting || !s.rotating) s.replayAfterStart = true;
 			if (s.restarting || s.rotating) return start();
 			orch.restarts = orch.restarts.filter(t => Date.now() - t < RESTART_WINDOW_MS);
 			if (orch.restarts.length >= MAX_RESTARTS) return markError(`the assistant process exited repeatedly (${MAX_RESTARTS} times in 10 minutes)`);
@@ -160,6 +160,15 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 		s.bootstrapPrefix = s.bootstrapLater = "";
 		const defer = s.deferBootstrap || Boolean(runtime.caps.modeInSystem && runtime.caps.contextLimit === "rotate");
 		s.deferBootstrap = false;
+		const sendBootstrap = (recall: string, later: string): void => {
+			s.proc?.send(recall, "prompt");
+			if (later) s.proc?.send(later, "steer");
+			if (!s.joinNext && !switched?.again) {
+				s.bootstrapPrefix = recall.trimStart().slice(0, 200);
+				s.bootstrapLater = later.trimStart().slice(0, 120);
+			}
+		};
+		let deferredOpenBootstrap: { recall: string; later: string } | undefined;
 		if (!resume) {
 			s.retainNext = s.asksNext = false;
 			s.pendingBootstrap = "";
@@ -169,16 +178,11 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 			const lead = rotate ? handover(priorRuntime && priorRuntime !== runtime.id ? (adapters[priorRuntime] ?? runtime) : runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
 			const openCount = rotate ? loadLedger(ledgerIn(dirname(opts.stateFile))).length : 0;
-			const hasHeldOwner = s.held.some(h => h.header);
-			if (defer && (hasHeldOwner || !(rotate && openCount > 0))) s.pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
-			else {
-				s.proc.send(recall, "prompt");
-				if (later) s.proc.send(later, "steer");
-				if (!s.joinNext && !switched?.again) {
-					s.bootstrapPrefix = recall.trimStart().slice(0, 200);
-					s.bootstrapLater = later.trimStart().slice(0, 120);
-				}
-			}
+			const hasWaiting = s.held.length > 0 || s.replayAfterStart;
+			if (defer && (hasWaiting || !(rotate && openCount > 0))) {
+				s.pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
+				if (rotate && openCount > 0) deferredOpenBootstrap = { recall, later };
+			} else sendBootstrap(recall, later);
 			if (rotate) nightly.started(lead.length);
 		} else {
 			s.asksNext = true;
@@ -202,6 +206,10 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 			if (!replayed && !s.held.length) s.proc.send(PROBE_TEXT, "followUp");
 		}
 		if (orch.status !== "rate-limited") releaseHeld();
+		if (deferredOpenBootstrap && s.pendingBootstrap && orch.status !== "rate-limited") {
+			s.pendingBootstrap = "";
+			sendBootstrap(deferredOpenBootstrap.recall, deferredOpenBootstrap.later);
+		}
 		const priorRef = orch.sessionFile;
 		const spawned = s.proc;
 		spawned.refreshSession();

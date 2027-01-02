@@ -6,6 +6,7 @@ import { cfg, DATA_DIR } from "./config.ts";
 import { REST_QUIET_MS } from "./context.ts";
 import { COMPACT_ABORT_GRACE_MS, COMPACT_DEADLINE_MS } from "./orch-compaction.ts";
 import { startedIndex } from "./orchestrator-parts.ts";
+import { createPrompts } from "./prompts.ts";
 import { ledgerIn } from "./recall-parts.ts";
 import type * as Orchestrator from "./orchestrator.ts";
 import { adapters } from "./runtime/index.ts";
@@ -632,4 +633,99 @@ test("compaction tick compensates for macOS sleep wake gaps instead of falsely a
 	expect(a.killed).toBe(0);
 	await advance(4 * 60_000);
 	expect(a.cancels).toBe(1);
+});
+
+function wirePromptSession(dir: string, key: string) {
+	const posts: { target: string; text: string; replyTo?: string }[] = [];
+	const o = mod.createOrchestrator({ key, stateFile: join(dir, "state.json"), source: `${key}:${++seq}`, keepalive: false });
+	instances.push(o);
+	const q = createPrompts({
+		deliver: (text, owner) => o.deliver(text, owner),
+		steer: o.steer,
+		working: () => o.orch.status === "working",
+		note: (_t, _r, text) => `[note] ${text}`,
+		isNote: text => text.startsWith("[note]"),
+		post: async (target, text, replyTo) => (posts.push({ target, text, replyTo }), { delivered: true }),
+		noAnswerNote: () => "NO-ANSWER-NOTE",
+		clearProgress: () => {},
+		persist: () => {},
+		log: () => {},
+		answered: [],
+		recent: () => [],
+	});
+	o.setAnswerHandlers(q.onPrompt, q.onAnswer, q.onText, failed => q.settleTurn(failed));
+	o.setRestartedHandler(() => q.reopen(t => `[replay] ${t}`));
+	o.setIdleHandler(() => q.redeliverSteered());
+	return { o, q, posts };
+}
+
+test("restart mid-turn when a dying process emits aborted turn_end before exit never emits noAnswerNote and replays the prompt", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "orch-restart-midturn-"));
+	dirs.push(dir);
+	const sessionFile = join(dir, "session.jsonl");
+	writeFileSync(sessionFile, "{}\n");
+	const { o, q, posts } = wirePromptSession(dir, "ch:memguard");
+
+	q.deliver("run release build", { target: "ch:memguard", replyTo: "c2594514", owner: true });
+	const first = started.at(-1)!;
+	await first.push({ type: "session", ref: sessionFile }, { type: "turn_start" }, { type: "user", text: "run release build" });
+	expect(q.current()?.replyTo).toBe("c2594514");
+
+	first.slowKill = true;
+	o.restart("memory guard: 3.1GB");
+	await first.push({ type: "assistant", text: "", stop: "aborted" }, { type: "turn_end" });
+	first.die(0);
+	await flush();
+
+	const second = started.at(-1)!;
+	expect(second).not.toBe(first);
+	expect(posts).toEqual([]);
+	expect(q.isAnswered("c2594514")).toBe(false);
+	expect(second.sent.some(m => m.text.includes("run release build"))).toBe(true);
+});
+
+test("agy rotation with open ledger and queued non-owner rewrite prompt folds handover onto rewrite prompt without dropping or noAnswerNote", async () => {
+	const agyFake: RuntimeAdapter = {
+		id: "agy",
+		caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "rotate", modeInSystem: true },
+		start: () => {
+			const a = new FakeAgent();
+			started.push(a);
+			return a;
+		},
+		classifyError: omp.classifyError,
+		recentExchanges: () => "IN: prev\n\nYOU: prev answer",
+	};
+	adapters.agyRewriteRot = agyFake;
+	cfg.orchestrator = { ...cfg.orchestrator, runtime: "agyRewriteRot" };
+	try {
+		const dir = mkdtempSync(join(tmpdir(), "orch-rewrite-rot-"));
+		dirs.push(dir);
+		const sessionFile = join(dir, "session.jsonl");
+		writeFileSync(sessionFile, "{}\n");
+		writeFileSync(ledgerIn(dir), JSON.stringify([{ id: "m-open", target: "ch:rw", text: "still open", at: Date.now(), state: "deferred" }]));
+		const { q, posts } = wirePromptSession(dir, "ch:rw");
+
+		q.deliver("initial ask", { target: "ch:rw", replyTo: "m0", owner: true });
+		const p1 = started.at(-1)!;
+		await p1.push({ type: "session", ref: sessionFile }, { type: "turn_start" }, { type: "user", text: "initial ask" }, { type: "assistant", text: "done", stop: "stop" }, { type: "turn_end" });
+		await p1.push({ type: "turn_start" }, { type: "usage", tokens: 250_000, window: 1_000_000 });
+		p1.slowKill = true;
+		q.deliver("[rewrite] remove banned word", { target: "ch:rw", replyTo: "m1" });
+		await p1.push({ type: "turn_end" });
+		await p1.push({ type: "turn_start" }, { type: "user", text: "[rewrite] remove banned word" }, { type: "assistant", text: "", stop: "aborted" }, { type: "turn_end" });
+		p1.die(0);
+		await flush();
+
+		const p2 = started.at(-1)!;
+		expect(p2).not.toBe(p1);
+		expect(posts.filter(p => p.text === "NO-ANSWER-NOTE")).toEqual([]);
+		expect(p2.sent).toHaveLength(1);
+		expect(p2.sent[0]!.text).toContain("[handover]");
+		expect(p2.sent[0]!.text).toContain("[rewrite] remove banned word");
+		expect(q.current()).toBeUndefined();
+	} finally {
+		delete adapters.agyRewriteRot;
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "lifecycle" };
+	}
 });

@@ -67,7 +67,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		hold.run(why, () => (orch.status === "working" ? (s.pendingRestart = why) : (restart(why), (went = true))));
 		return went;
 	}
-	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => workerCount() > 0, asyncWait: () => s.adapter?.id === "agy", abort: () => ((s.turnFailed = true), s.proc?.abort()), restart: why => restart(why, true), alert: text => s.onAlert(text) });
+	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => workerCount() > 0, asyncWait: () => s.adapter?.id === "agy", abort: () => ((s.turnFailed = true), s.proc?.abort(true)), restart: why => restart(why, true), alert: text => s.onAlert(text) });
 	let savedCache: { mtimeMs: number; size: number; value: Saved } | undefined;
 	const saved = (): Saved => {
 		if (!existsSync(opts.stateFile)) {
@@ -151,7 +151,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		if (s.proc && !s.rotating) hold.run("rotating to a fresh session", () => rotateNow(why));
 	}
 	function rotateNow(why?: string): void {
-		if (!s.proc || s.rotating) return;
+		if (!s.proc || s.rotating || s.restarting || s.stopping) return;
 		if (orch.status === "working") return void (s.rotateWhenIdle = true);
 		log(`${who} ${why ?? `context ${orch.ctx.tokens} tokens`}; rotating to a fresh session`);
 		s.rotateWhenIdle = false;

@@ -4,20 +4,27 @@ import { createOrchState } from "./orch-state.ts";
 import { advance, flush } from "./runtime/test-clock.ts";
 import { FakeAgent } from "./test-helpers.ts";
 
-function makeOrchHarness() {
+function makeOrchHarness(onLimit?: () => void) {
 	const s = createOrchState();
 	const calls = {
 		save: 0,
 		onText: [] as string[],
 		onAnswer: [] as string[],
+		onPrompt: [] as string[],
 		onTurnEnd: 0,
+		onTurnEndFailed: [] as boolean[],
 		stuckEvent: 0,
 		onUsage: 0,
+		limit: 0,
+	};
+	s.onPrompt = text => {
+		calls.onPrompt.push(text);
 	};
 	s.onText = text => calls.onText.push(text);
 	s.onAnswer = text => calls.onAnswer.push(text);
-	s.onTurnEnd = () => {
+	s.onTurnEnd = failed => {
 		calls.onTurnEnd++;
+		calls.onTurnEndFailed.push(failed);
 	};
 	const readEvents = createOrchEvents({
 		opts: { key: "main", stateFile: "/tmp/orch-fence.json", source: "orchestrator", keepalive: false },
@@ -33,7 +40,10 @@ function makeOrchHarness() {
 			onUsage: () => {
 				calls.onUsage++;
 			},
-			limit: () => {},
+			limit: () => {
+				calls.limit++;
+				onLimit?.();
+			},
 			onEnd: () => {},
 			port: { send: () => {}, log: () => {} },
 		} as unknown as Parameters<typeof createOrchEvents>[0]["compaction"],
@@ -151,6 +161,71 @@ test("turn_end after a bootstrap turn skips s.onTurnEnd so waiting owner request
 	await advance(1);
 	expect(idles).toBe(1);
 	s.proc = undefined;
+	await proc.push({ type: "turn_start" });
+	await loop;
+});
+
+test("readEvents breaks and ignores teardown events while restarting, rotating, or stopping", async () => {
+	for (const flag of ["restarting", "rotating", "stopping"] as const) {
+		const { s, calls, readEvents } = makeOrchHarness();
+		const proc = new FakeAgent();
+		s.proc = proc;
+		s.unstarted.push({ text: "queued owner prompt", header: true });
+		let loopDone = false;
+		const loop = readEvents(proc).then(() => {
+			loopDone = true;
+		});
+		s[flag] = true;
+		await proc.push(
+			{ type: "turn_start" },
+			{ type: "user", text: "queued owner prompt" },
+			{ type: "assistant", text: "", stop: "aborted" },
+			{ type: "turn_end" },
+		);
+		await flush();
+		expect(loopDone).toBe(true);
+		await loop;
+		expect(s.unstarted).toEqual([{ text: "queued owner prompt", header: true }]);
+		expect(calls.onPrompt).toEqual([]);
+		expect(calls.onTurnEnd).toBe(0);
+		expect(calls.limit).toBe(0);
+	}
+});
+
+test("unexpected assistant stop aborted marks turnFailed true so settleTurn keeps the prompt for retry", async () => {
+	const { s, calls, readEvents } = makeOrchHarness();
+	const proc = new FakeAgent();
+	s.proc = proc;
+	const loop = readEvents(proc);
+	await proc.push(
+		{ type: "turn_start" },
+		{ type: "user", text: "real request" },
+		{ type: "assistant", text: "", stop: "aborted" },
+		{ type: "turn_end" },
+	);
+	await flush();
+	expect(s.turnFailed).toBe(true);
+	expect(calls.onTurnEnd).toBe(1);
+	expect(calls.onTurnEndFailed).toEqual([true]);
+	s.proc = undefined;
+	await proc.push({ type: "turn_start" });
+	await loop;
+});
+
+test("turn_end that starts rotation invokes s.onIdle synchronously so steered prompts are held for the new process", async () => {
+	const order: string[] = [];
+	const { s, readEvents } = makeOrchHarness(() => {
+		order.push("rotate");
+		s.rotating = true;
+	});
+	s.rotateWhenIdle = true;
+	const proc = new FakeAgent();
+	s.proc = proc;
+	s.onTurnEnd = () => order.push("onTurnEnd");
+	s.onIdle = () => order.push("onIdle");
+	const loop = readEvents(proc);
+	await proc.push({ type: "turn_start" }, { type: "turn_end" });
+	expect(order).toEqual(["rotate", "onTurnEnd", "onIdle"]);
 	await proc.push({ type: "turn_start" });
 	await loop;
 });

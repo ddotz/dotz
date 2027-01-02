@@ -98,6 +98,7 @@ class AgyProcess implements AgentProcess {
 	private readonly parentSub: ParentSubState = { replied: new Set(), aborted: new Set() };
 	private pendingCompact = false;
 	private pendingKill = false;
+	private killed = false;
 	private readonly steeredBgTasks = new Set<string>();
 	private readonly bgTaskGuard = createBgTaskGuard({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
@@ -478,6 +479,7 @@ class AgyProcess implements AgentProcess {
 	}
 
 	private sessionOpened(r: Json): void {
+		if (this.killed) return;
 		this.updates.replaying = false;
 		this.updates.compacting = false;
 		this.session = typeof r.sessionId === "string" ? r.sessionId : this.o.resume ? sessionIdOf(this.o.resume) : this.session;
@@ -591,15 +593,13 @@ class AgyProcess implements AgentProcess {
 	}
 
 	private deliver(text: string, mode: SendMode): void {
+		if (this.killed) return;
 		if (this.sessionError) return this.refuse(text);
 		if (!this.session) return void this.early.push({ text, mode });
 		if (this.updates.busy && !this.updates.silent && (mode === "followUp" || this.updates.aborting)) return void this.followUps.push(text);
 		this.prompt(text);
 	}
-
-	send(text: string, mode: SendMode): void {
-		this.deliver(text, mode);
-	}
+	send(text: string, mode: SendMode): void { this.deliver(text, mode); }
 	abort(clearQueue?: boolean): void {
 		if (clearQueue) {
 			this.followUps.length = this.early.length = 0;
@@ -633,7 +633,7 @@ class AgyProcess implements AgentProcess {
 		this.prompt("/compact");
 	}
 	private drainNext(): void {
-		if (this.done || this.pendingKill || !this.session || (this.updates.busy && !this.updates.silent) || this.activePrompts.size > 0 || this.promptPrepCount > 0) return;
+		if (this.done || this.killed || this.pendingKill || !this.session || (this.updates.busy && !this.updates.silent) || this.activePrompts.size > 0 || this.promptPrepCount > 0) return;
 		if (this.pendingCompact && this.yieldedPrompts.size === 0 && this.silentPrompts.size === 0 && !this.awaitingAsync()) {
 			this.pendingCompact = false;
 			this.compact();
@@ -642,12 +642,8 @@ class AgyProcess implements AgentProcess {
 		const next = this.followUps.shift();
 		if (next !== undefined) this.prompt(next);
 	}
-	refreshUsage(): void {
-		if (this.usage.tokens !== undefined) this.push({ type: "usage", ...this.usage });
-	}
-	refreshSession(): void {
-		if (this.session) this.push({ type: "session", ref: transcriptOf(this.session, this.geminiDir) });
-	}
+	refreshUsage(): void { if (this.usage.tokens !== undefined) this.push({ type: "usage", ...this.usage }); }
+	refreshSession(): void { if (this.session) this.push({ type: "session", ref: transcriptOf(this.session, this.geminiDir) }); }
 	setModel(selector: string): void {
 		if (!this.session) return;
 		const want = agyModel(selector);
@@ -767,6 +763,9 @@ class AgyProcess implements AgentProcess {
 		if (this.awaitingAsync()) this.ensureSubTimer();
 	}
 	kill(force?: boolean): void {
+		this.killed = true;
+		this.followUps.length = this.early.length = 0;
+		this.pendingCompact = false;
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
 		this.bgTaskGuard.clear();

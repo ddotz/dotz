@@ -697,3 +697,69 @@ test("g) waiting() and inOwnTimeout() inspect any open tool call and capped expi
 	expect(aborts).toBeGreaterThan(stuck.STUCK_CAP);
 	w.reset();
 });
+
+test("h) stuck abort during slow snapshot with queued follow-up never fires noAnswerNote, clears runtime queue, and replays both prompts", async () => {
+	let releaseSnap!: () => void;
+	const snapWait = new Promise<void>(r => {
+		releaseSnap = r;
+	});
+	stuck.setSnapshotRunner(async cmd => {
+		if (cmd[0] === "/bin/ps") await snapWait;
+		return "";
+	});
+	try {
+		const posts: { target: string; text: string; replyTo?: string }[] = [];
+		const o = mod.createOrchestrator({ key: "ch:stuck-snap-race", stateFile: join(DATA, `stuck-${++seq}.json`), source: `stuck:race:${seq}`, keepalive: false, env: { DOTZ_CONV: "ch:stuck-snap-race" }, scope: () => "scope", asks: false });
+		const q = createPrompts({
+			deliver: (text, owner) => o.deliver(text, owner),
+			steer: o.steer,
+			working: () => o.orch.status === "working",
+			note: (_t, _r, text) => `[note] ${text}`,
+			isNote: text => text.startsWith("[note]"),
+			post: async (target, text, replyTo) => (posts.push({ target, text, replyTo }), { delivered: true }),
+			noAnswerNote: () => "NO-ANSWER-NOTE",
+			clearProgress: () => {},
+			persist: () => {},
+			log: () => {},
+			answered: [],
+			recent: () => [],
+		});
+		o.setAnswerHandlers(q.onPrompt, q.onAnswer, q.onText, failed => q.settleTurn(failed));
+		o.setRestartedHandler(lead => q.reopen(stuck.leadWith(t => `[replay] ${t}`, lead)));
+		o.setIdleHandler(() => q.redeliverSteered());
+
+		q.deliver("first stuck request", { target: "ch:stuck-snap-race", replyTo: "m-stuck-1", owner: true });
+		const first = started.at(-1)!;
+		await first.push({ type: "session", ref: join(DATA, `stuck-race-${seq}.jsonl`) }, { type: "turn_start" }, { type: "user", text: "first stuck request" });
+		q.deliver("3) 원칙 문서화 + 실행", { target: "ch:stuck-snap-race", replyTo: "aab3cd34", owner: true });
+
+		await quiet(STUCK_MS);
+		expect(first.aborts).toBe(1);
+		expect(first.abortArgs).toEqual([true]);
+
+		await first.push(
+			{ type: "turn_start" },
+			{ type: "user", text: "3) 원칙 문서화 + 실행" },
+			{ type: "assistant", text: "", stop: "aborted" },
+			{ type: "turn_end" },
+		);
+		releaseSnap();
+		await flush();
+
+		const second = started.at(-1)!;
+		expect(second).not.toBe(first);
+		expect(posts).toEqual([]);
+		expect(q.isAnswered("aab3cd34")).toBe(false);
+		expect(q.isAnswered("m-stuck-1")).toBe(false);
+		const replayed = second.sent.map(m => m.text).join("\n");
+		expect(replayed).toContain("first stuck request");
+		expect(replayed).toContain("3) 원칙 문서화 + 실행");
+		o.stop();
+		await quiet(1000);
+	} finally {
+		stuck.setSnapshotRunner(async cmd => {
+			order.push(`snap:${cmd[0]!.split("/").pop()}`);
+			return cmd[0] === "/bin/ps" ? psOut : "sample line";
+		});
+	}
+});
