@@ -19,10 +19,24 @@ export type QaScorecardItem = {
 		| "silhouette_readability"
 		| "ground_anchor"
 		| "palette_discipline"
-		| "beat_and_step_feel";
+		| "beat_and_step_feel"
+		| "shot_and_transition_variety"
+		| "asset_integration";
 	labelKo: string;
 	prompt: string;
 	status: "pending-vision" | "fail-lint";
+};
+
+export type Flat2dQaMetrics = {
+	hasFlowCharacterSprite: boolean;
+	bgAssetCount: number;
+	propAssetCount: number;
+	fgAssetCount: number;
+	distinctShotScales: number;
+	distinctTransitions: number;
+	distinctLayouts: number;
+	distinctCloneStacks: number;
+	pptSlideWarnCount: number;
 };
 
 export type Flat2dStillRunner = (
@@ -40,11 +54,19 @@ export type Flat2dQaOptions = {
 	useFfmpegSheet?: boolean;
 };
 
+export type HarnessGate = {
+	status: "pass" | "needs-polish" | "fail-lint";
+	blockers: string[];
+	polishHints: string[];
+};
+
 export type Flat2dQaResult = {
 	ok: boolean;
 	projectDir: string;
 	qaDir: string;
 	lint: Flat2dLintReport;
+	metrics: Flat2dQaMetrics;
+	harnessGate: HarnessGate;
 	selectedFrames: QaFramePick[];
 	stillPaths: string[];
 	contactSheetPath: string | null;
@@ -58,10 +80,22 @@ type StoryboardForQa = {
 	durationSec: number;
 	width?: number;
 	height?: number;
+	mode?: string;
+	characterRenderer?: string;
+	spriteManifestFile?: string;
+	assets?: Array<{ kind?: string; file?: string }>;
 	scenes: Array<{
 		id: string;
+		mode?: string;
+		layout?: string;
+		characterShot?: string;
+		transitionIn?: string;
+		cloneStack?: number;
 		startSec: number;
 		endSec: number;
+		bgLayers?: Array<{ file?: string }>;
+		propAssets?: Array<{ file?: string }>;
+		foregroundLayers?: Array<{ file?: string }>;
 		cues?: Array<{ atSec: number; kind: string }>;
 	}>;
 };
@@ -126,8 +160,19 @@ export function selectQaFrames(
 		const eFrame = Math.min(totalFrames, Math.max(sFrame + 1, Math.round(scene.endSec * fps)));
 		const mFrame = Math.floor((sFrame + eFrame) / 2);
 
-		const startOffset = scene.startSec > 0.05 && eFrame - sFrame > 4 ? 2 : 0;
-		pushUnique({ sceneId: scene.id, role: "start", frame: sFrame + startOffset, reason: "scene-start" });
+		const hasTransition = Boolean(scene.transitionIn && scene.transitionIn !== "cut" && scene.startSec > 0.05);
+		const startOffset =
+			hasTransition && eFrame - sFrame > 8
+				? Math.min(Math.floor(fps * 0.14), Math.max(2, Math.floor((eFrame - sFrame) * 0.18)))
+				: scene.startSec > 0.05 && eFrame - sFrame > 4
+					? 2
+					: 0;
+		pushUnique({
+			sceneId: scene.id,
+			role: "start",
+			frame: sFrame + startOffset,
+			reason: hasTransition ? "transition-in" : "scene-start",
+		});
 		pushUnique({ sceneId: scene.id, role: "mid", frame: mFrame, reason: "scene-mid" });
 
 		const cueFrames = (scene.cues ?? []).map(c => Math.round((scene.startSec + c.atSec) * fps));
@@ -168,19 +213,60 @@ export function selectQaFrames(
 	return out;
 }
 
+function computeQaMetrics(absDir: string, storyboard: StoryboardForQa, lint: Flat2dLintReport): Flat2dQaMetrics {
+	const hasFlowCharacterSprite =
+		storyboard.characterRenderer === "sprite-sheet" &&
+		Boolean(storyboard.spriteManifestFile && existsSync(join(absDir, "public", storyboard.spriteManifestFile)));
+	const bgFiles = new Set<string>();
+	const propFiles = new Set<string>();
+	const fgFiles = new Set<string>();
+	const shots = new Set<string>();
+	const transitions = new Set<string>();
+	const layouts = new Set<string>();
+	const cloneStacks = new Set<number>();
+
+	for (const a of storyboard.assets ?? []) {
+		if (!a?.file) continue;
+		if (a.kind === "bg") bgFiles.add(a.file);
+		else if (a.kind === "prop") propFiles.add(a.file);
+		else if (a.kind === "fg") fgFiles.add(a.file);
+	}
+	for (const s of storyboard.scenes) {
+		for (const b of s.bgLayers ?? []) if (b.file) bgFiles.add(b.file);
+		for (const p of s.propAssets ?? []) if (p.file) propFiles.add(p.file);
+		for (const f of s.foregroundLayers ?? []) if (f.file) fgFiles.add(f.file);
+		if (s.characterShot) shots.add(s.characterShot);
+		transitions.add(s.transitionIn ?? "cut");
+		layouts.add(s.layout ?? (s.mode === "music" || storyboard.mode === "music" ? "music-stage" : "hero-stat"));
+		cloneStacks.add(s.cloneStack ?? 1);
+	}
+
+	return {
+		hasFlowCharacterSprite,
+		bgAssetCount: bgFiles.size,
+		propAssetCount: propFiles.size,
+		fgAssetCount: fgFiles.size,
+		distinctShotScales: shots.size,
+		distinctTransitions: transitions.size,
+		distinctLayouts: layouts.size,
+		distinctCloneStacks: cloneStacks.size,
+		pptSlideWarnCount: lint.findings.filter(f => f.code === "F2D-WARN-PPT-SLIDE").length,
+	};
+}
+
 function buildScorecard(lintOk: boolean): QaScorecardItem[] {
 	const baseStatus: QaScorecardItem["status"] = lintOk ? "pending-vision" : "fail-lint";
 	return [
 		{
 			id: "no_3d_no_ppt",
 			labelKo: "3D/PPT 배제",
-			prompt: "3D 원근·글라스모피즘·SaaS 카드나 PPT 슬라이드 인상이 없는 순수 플랫 2D 구도인가요?",
+			prompt: "3D 원근·글라스모피즘·SaaS 카드나 PPT 불릿 벽 인상이 없는 순수 플랫 2D 에디토리얼 구도인가요?",
 			status: baseStatus,
 		},
 		{
 			id: "silhouette_readability",
 			labelKo: "실루엣 가독성",
-			prompt: "전경 타이포·캐릭터·배경이 겹치지 않고 단색 실루엣만 보아도 포즈/메시지가 읽히나요?",
+			prompt: "전경 타이포·캐릭터·이퀄라이저·소품이 겹치지 않고 단색 실루엣만 보아도 포즈/메시지가 읽히나요?",
 			status: baseStatus,
 		},
 		{
@@ -192,16 +278,83 @@ function buildScorecard(lintOk: boolean): QaScorecardItem[] {
 		{
 			id: "palette_discipline",
 			labelKo: "팔레트 규율",
-			prompt: "3~4색 절제 팔레트와 Ink 대비가 유지되며 리듬 플립/하이라이트가 과하지 않나요?",
+			prompt: "3~4색 절제 팔레트와 Ink 대비가 유지되며 리듬 플립/리소그래프 악센트가 과하지 않나요?",
 			status: baseStatus,
 		},
 		{
 			id: "beat_and_step_feel",
 			labelKo: "박자·스텝 질감",
-			prompt: "피크 프레임의 스쿼시/스트레치·타이포 임팩트·종이 그레인이 살아 있나요?",
+			prompt: "피크 프레임의 스쿼시/스트레치·타격 집중선·종이 그레인이 12fps 스텝감으로 살아 있나요?",
+			status: baseStatus,
+		},
+		{
+			id: "shot_and_transition_variety",
+			labelKo: "샷·전환 리듬 다양성",
+			prompt: "씬별 샷 스케일(wide/full/medium/closeup/silhouette)과 전환(wipe/iris/color-blocks)에 변화가 있나요?",
+			status: baseStatus,
+		},
+		{
+			id: "asset_integration",
+			labelKo: "Flow 에셋 화풍 통합",
+			prompt: "배경·소품·근경·캐릭터 스프라이트 PNG의 외곽선/색감/해상도가 한 편의 작품처럼 자연스럽게 어우러지나요?",
 			status: baseStatus,
 		},
 	];
+}
+
+function computeHarnessGate(
+	lint: Flat2dLintReport,
+	metrics: Flat2dQaMetrics,
+	captureErrors: readonly string[],
+	isMusicMode: boolean,
+): HarnessGate {
+	const blockers: string[] = [];
+	const polishHints: string[] = [];
+
+	if (!lint.ok) {
+		for (const f of lint.findings) {
+			if (f.severity === "error") blockers.push(`${f.code} ${f.file}:${f.line} — ${f.message}`);
+		}
+	}
+	for (const err of captureErrors) {
+		blockers.push(`capture: ${err}`);
+	}
+
+	const musicEscalationOk =
+		isMusicMode && metrics.distinctShotScales >= 3 && metrics.distinctCloneStacks >= 2;
+	if (metrics.distinctLayouts < 2 && !musicEscalationOk) {
+		polishHints.push(
+			`레이아웃 다양성이 낮아요 (distinctLayouts=${metrics.distinctLayouts}). kinetic-quote·split-compare·step-sequence·visual-metaphor를 교차 배정해 리듬을 살리세요.`,
+		);
+	}
+	if (metrics.distinctShotScales < 2) {
+		polishHints.push(
+			`샷 스케일 변화가 부족해요 (distinctShotScales=${metrics.distinctShotScales}). wide/full/medium/closeup/silhouette-cut 중 2종 이상을 섞으세요.`,
+		);
+	}
+	if (!metrics.hasFlowCharacterSprite && metrics.bgAssetCount === 0 && metrics.propAssetCount === 0) {
+		polishHints.push(
+			"시각 에셋이 0건이에요(스프라이트·배경·소품 모두 없음). sprite plan/normalize 또는 flat2d asset plan/add로 최소 1종 이상의 전용 에셋을 결합하세요.",
+		);
+	}
+	if (metrics.pptSlideWarnCount > 0) {
+		polishHints.push(
+			`PPT 불릿 경고 ${metrics.pptSlideWarnCount}건 감지. callout.bullets 대신 split-compare·step-sequence·visual-metaphor 레이아웃으로 전환하세요.`,
+		);
+	}
+	const jargonCount = lint.findings.filter(f => f.code === "F2D-WARN-TOOL-JARGON").length;
+	if (jargonCount > 0) {
+		polishHints.push(
+			`시청자 노출 카피에 내부 엔진 용어 경고 ${jargonCount}건이 있어요. storyboard.json 카피를 자연스러운 시청자 표현으로 교체하세요.`,
+		);
+	}
+
+	const status: HarnessGate["status"] = !lint.ok || blockers.length > 0
+		? "fail-lint"
+		: polishHints.length > 0
+			? "needs-polish"
+			: "pass";
+	return { status, blockers, polishHints };
 }
 
 function resolveRemotionBin(projectDir: string): string[] {
@@ -281,7 +434,7 @@ export async function runFlat2dQa(
 		const cellHeight = sbH > sbW ? 480 : sbW === sbH ? 360 : 270;
 		if (opts.useFfmpegSheet !== false) {
 			const sheetRes = await buildContactSheet(
-				{ inputs: stillPaths.slice(0, 9), outPath: sheetOut, width: cellWidth, height: cellHeight },
+				{ inputs: stillPaths.slice(0, 9), outPath: sheetOut, cellWidth, cellHeight },
 				{ runner: opts.contactSheetRunner, skipInputCheck: Boolean(opts.contactSheetRunner) },
 			);
 			if (sheetRes.ok) {
@@ -297,12 +450,17 @@ export async function runFlat2dQa(
 		}
 	}
 
+	const metrics = computeQaMetrics(absDir, storyboard, lint);
+	const isMusicMode = storyboard.mode === "music" || (storyboard.scenes.length > 0 && storyboard.scenes.every(s => s.mode === "music"));
+	const harnessGate = computeHarnessGate(lint, metrics, captureErrors, isMusicMode);
 	const scorecard = buildScorecard(lint.ok);
 	const ok = lint.ok && captureErrors.length === 0;
 	const reportPath = join(qaDir, "qa-report.json");
 	const summaryLines = [
-		`Flat 2D QA ${ok ? "준비 완료" : "확인 필요"}: lint error=${lint.errorCount} · stills=${stillPaths.length}/${selectedFrames.length}${contactSheetPath ? ` · sheet=${contactSheetPath}` : ""}`,
-		...(captureErrors.length > 0 ? captureErrors.map(e => `  [capture-error] ${e}`) : []),
+		`Flat 2D QA ${ok ? "준비 완료" : "확인 필요"}: harnessGate=${harnessGate.status} · lint error=${lint.errorCount} · stills=${stillPaths.length}/${selectedFrames.length}${contactSheetPath ? ` · sheet=${contactSheetPath}` : ""}`,
+		`  [metrics] sprite=${metrics.hasFlowCharacterSprite ? "yes" : "no"} · assets(bg=${metrics.bgAssetCount}, prop=${metrics.propAssetCount}, fg=${metrics.fgAssetCount}) · variety(layout=${metrics.distinctLayouts}, shot=${metrics.distinctShotScales}, tr=${metrics.distinctTransitions}, clone=${metrics.distinctCloneStacks}) · pptWarn=${metrics.pptSlideWarnCount}`,
+		...harnessGate.blockers.map(b => `  [blocker] ${b}`),
+		...harnessGate.polishHints.map(h => `  [polish-hint] ${h}`),
 		...scorecard.map(item => `  [${item.status}] ${item.id} (${item.labelKo}): ${item.prompt}`),
 		`[file] ${reportPath}`,
 	];
@@ -312,6 +470,8 @@ export async function runFlat2dQa(
 		projectDir: absDir,
 		qaDir,
 		lint,
+		metrics,
+		harnessGate,
 		selectedFrames,
 		stillPaths,
 		contactSheetPath,
@@ -326,6 +486,8 @@ export async function runFlat2dQa(
 		projectDir: absDir,
 		qaDir,
 		lint,
+		metrics,
+		harnessGate,
 		selectedFrames,
 		stillPaths,
 		contactSheetPath,

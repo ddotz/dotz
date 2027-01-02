@@ -1,4 +1,11 @@
 import { resolve } from "node:path";
+import { loadBriefDoc } from "./flat2d-brief.ts";
+import {
+	ANTI_CLIPART_GUARD,
+	buildDesignSystemWorldLockPrompt,
+	getThemeSpec,
+	type Flat2dTheme,
+} from "./flat2d-themes.ts";
 
 export type SpritePlayMode = "loop" | "pingpong" | "onset-step" | "kick-snare" | "vocal";
 export type SpriteActionTrigger = "beat" | "kick" | "snare" | "onset" | "cue" | "vocal";
@@ -102,23 +109,23 @@ const PRESET_DEFS: Record<Exclude<SpriteActionPreset, "custom">, PresetDefinitio
 		defaultPoses: (count) => {
 			if (count === 8) {
 				return [
-					"ready stance behind the exact same compact drum kit, both drumsticks poised horizontally above snare and tom",
-					"left arm raised high overhead holding left drumstick back (left anticipation), right stick resting near snare",
-					"left arm striking sharply downward hitting the snare drum with tiny crisp flat impact lines, right stick ready",
-					"left arm rebounding halfway back up after hit, shoulders recoiling naturally",
-					"right arm raised high overhead holding right drumstick back (right anticipation), left stick resting near snare",
-					"right arm striking sharply downward hitting the floor tom/snare with tiny crisp flat impact lines, left stick ready",
-					"right arm rebounding halfway back up after hit, shoulders recoiling naturally",
-					"both arms thrown wide overhead smashing crash cymbal together with energetic expression and tiny flat starburst accent",
+					"ready stance behind the exact same compact drum kit, both drumsticks poised horizontally low above snare and tom",
+					"EXAGGERATED ASYMMETRIC POSE: left arm raised very high overhead pulling left drumstick far back (left anticipation), right arm resting low and tucked close to torso",
+					"EXAGGERATED ASYMMETRIC POSE: ONLY left arm smashing sharply downward onto snare drum with tiny crisp flat impact lines, right arm stays tucked quiet near body/hi-hat",
+					"left arm rebounding halfway up after hit, right arm still quiet near body, shoulders recoiling naturally",
+					"EXAGGERATED ASYMMETRIC POSE: right arm raised very high overhead pulling right drumstick far back (right anticipation), left arm resting low and tucked close to torso",
+					"EXAGGERATED ASYMMETRIC POSE: ONLY right arm smashing sharply downward onto floor tom with tiny crisp flat impact lines, left arm stays tucked quiet near body",
+					"right arm rebounding halfway up after hit, left arm still quiet near body, shoulders recoiling naturally",
+					"BOTH arms thrown wide overhead smashing crash cymbal together in a huge symmetrical peak pose with ecstatic grin and tiny flat starburst accent",
 				];
 			}
 			const six = [
-				"ready stance behind the exact same compact drum kit, both drumsticks poised evenly above the snare drum",
-				"left arm raised high overhead pulling left drumstick back (left anticipation), right hand low near snare",
-				"left arm swinging sharply down hitting the snare drum (left hit impact) with minimal crisp motion mark",
-				"right arm raised high overhead pulling right drumstick back (right anticipation), left hand low near snare",
-				"right arm swinging sharply down hitting the drum (right hit impact) with minimal crisp motion mark",
-				"both arms raised high crashing cymbals together in a big energetic peak pose with wide grin and small flat star sparks",
+				"ready stance behind the exact same compact drum kit, both drumsticks poised evenly low above the snare drum",
+				"EXAGGERATED ASYMMETRIC POSE: left arm raised very high overhead pulling left drumstick far back (left anticipation), right arm resting low and tucked close to body",
+				"EXAGGERATED ASYMMETRIC POSE: ONLY left arm swinging sharply downward hitting the snare drum (left hit impact) with crisp minimal motion mark, right arm stays tucked low and still",
+				"EXAGGERATED ASYMMETRIC POSE: right arm raised very high overhead pulling right drumstick far back (right anticipation), left arm resting low and tucked close to body",
+				"EXAGGERATED ASYMMETRIC POSE: ONLY right arm swinging sharply downward hitting the tom/snare (right hit impact) with crisp minimal motion mark, left arm stays tucked low and still",
+				"BOTH arms raised wide and high crashing cymbals together in a big energetic peak pose with wide grin and small flat star sparks",
 			];
 			return six.slice(0, Math.min(count, six.length)).concat(
 				Array.from({ length: Math.max(0, count - six.length) }, (_, i) => `drum hit variation ${i + 1}, same seated drum kit base locked`),
@@ -132,14 +139,19 @@ const PRESET_DEFS: Record<Exclude<SpriteActionPreset, "custom">, PresetDefinitio
 		stepFps: 8,
 		beatsPerCycle: 2,
 		description: "발화 볼륨에 반응하는 설명·토크 제스처",
-		defaultPoses: () => [
-			"calm resting listening pose, hands loosely lowered, closed smile",
-			"speaking gently with mouth slightly open, right hand lifted at chest height",
-			"explaining a point clearly, one index finger raised slightly, open mouth",
-			"both hands open outward presenting an idea, friendly engaged expression",
-			"emphatic key point pose, leaning slightly forward with open gesture and excited mouth",
-			"warm concluding nod, one hand touching chest or gesturing softly, smiling",
-		],
+		defaultPoses: (count) => {
+			const base = [
+				"calm resting listening pose, hands loosely lowered, closed smile",
+				"speaking gently with mouth slightly open, right hand lifted at chest height",
+				"explaining a point clearly, one index finger raised slightly, open mouth",
+				"both hands open outward presenting an idea, friendly engaged expression",
+				"emphatic key point pose, leaning slightly forward with open gesture and excited mouth",
+				"warm concluding nod, one hand touching chest or gesturing softly, smiling",
+			];
+			return base.slice(0, Math.min(count, base.length)).concat(
+				Array.from({ length: Math.max(0, count - base.length) }, (_, i) => `speaking gesture variation ${i + 1}, grounded baseline`),
+			);
+		},
 	},
 	explain: {
 		defaultFrames: 6,
@@ -148,14 +160,19 @@ const PRESET_DEFS: Record<Exclude<SpriteActionPreset, "custom">, PresetDefinitio
 		stepFps: 8,
 		beatsPerCycle: 2,
 		description: "프레젠테이션·해설용 리듬 제스처",
-		defaultPoses: () => [
-			"composed resting stance facing slightly three-quarter forward, hands relaxed",
-			"introducing topic, right palm open upward inviting attention, mouth open",
-			"pointing smoothly toward the left side space with confident expression",
-			"counting one key point with raised finger, crisp silhouette",
-			"comparing two ideas with both palms balanced at mid height, expressive eyebrows",
-			"big clear takeaway pose with open arms and cheerful nod",
-		],
+		defaultPoses: (count) => {
+			const base = [
+				"composed resting stance facing slightly three-quarter forward, hands relaxed",
+				"introducing topic, right palm open upward inviting attention, mouth open",
+				"pointing smoothly toward the left side space with confident expression",
+				"counting one key point with raised finger, crisp silhouette",
+				"comparing two ideas with both palms balanced at mid height, expressive eyebrows",
+				"big clear takeaway pose with open arms and cheerful nod",
+			];
+			return base.slice(0, Math.min(count, base.length)).concat(
+				Array.from({ length: Math.max(0, count - base.length) }, (_, i) => `explaining gesture variation ${i + 1}, grounded baseline`),
+			);
+		},
 	},
 	walk: {
 		defaultFrames: 8,
@@ -390,6 +407,7 @@ export type SpritePlanOptions = {
 	poses?: string[];
 	baseManifestPath?: string;
 	chromaColor?: string;
+	briefPath?: string;
 };
 
 export type SpritePlanResult = {
@@ -404,6 +422,8 @@ export type SpritePlanResult = {
 	trigger: SpriteActionTrigger;
 	poses: string[];
 	clipMeta: SpriteActionClip;
+	worldStyleLockApplied: string | null;
+	ingredientGuide: string;
 	prompt: string;
 	flowCommand: string;
 	spriteCommand: string;
@@ -414,7 +434,32 @@ function shellQuote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+function isGreenChromaHex(hex: string): boolean {
+	const m = hex.trim().match(/^#([0-9a-fA-F]{6})$/);
+	if (!m) return /green/i.test(hex);
+	const r = parseInt(m[1]!.slice(0, 2), 16);
+	const g = parseInt(m[1]!.slice(2, 4), 16);
+	const b = parseInt(m[1]!.slice(4, 6), 16);
+	return g > 140 && g > r * 1.4 && g > b * 1.4;
+}
+
+export function sanitizeSpritePromptFragment(text: string, chromaColor: string): string {
+	let out = text
+		.replace(/[^,.;]*\b(?:leave|keep|open|generous|clean)?[^,.;]*\bupper\s+\d+%\s+of\b[^,.;]*\bcanvas\b[^,.;]*[,.;]?/gi, " ")
+		.replace(/\bupper\s+\d+%\s+of\s+(?:the\s+)?(?:frame|image|canvas)\b[^,.;]*[,.;]?/gi, " ");
+	if (isGreenChromaHex(chromaColor)) {
+		out = out.replace(/\bNO\s+neon\s+(?:lime\s+)?green\b[^,.;]*[,.;]?/gi, " ");
+	}
+	return out
+		.replace(/\s*([,;])\s*([,;])+/g, "$1")
+		.replace(/^\s*[,;.]+\s*/g, "")
+		.replace(/\s*[,;]+\s*$/g, "")
+		.replace(/\s{2,}/g, " ")
+		.trim();
+}
+
 export function planSpriteAction(actionInput: string, opts: SpritePlanOptions = {}): SpritePlanResult {
+	const brief = opts.briefPath ? loadBriefDoc(opts.briefPath) : null;
 	const rawAction = actionInput.trim().toLowerCase() || "custom";
 	const preset: SpriteActionPreset = isSpriteActionPreset(rawAction) ? rawAction : "custom";
 	const def = preset !== "custom" ? PRESET_DEFS[preset] : undefined;
@@ -423,35 +468,54 @@ export function planSpriteAction(actionInput: string, opts: SpritePlanOptions = 
 		1,
 		Math.round(opts.frames ?? (customPoses.length > 0 ? customPoses.length : def?.defaultFrames ?? 6)),
 	);
-	const poses =
+	const poses = (
 		customPoses.length > 0
 			? customPoses.slice(0, frameCount).concat(
 					Array.from({ length: Math.max(0, frameCount - customPoses.length) }, (_, i) => `pose ${customPoses.length + i + 1}`),
 				)
 			: def
 				? def.defaultPoses(frameCount)
-				: Array.from({ length: frameCount }, (_, i) => `distinct action pose ${i + 1} of ${frameCount}`);
+				: Array.from({ length: frameCount }, (_, i) => `distinct action pose ${i + 1} of ${frameCount}`)
+	).slice(0, frameCount);
 
 	const { cols, rows, aspect } = chooseGridLayout(frameCount);
 	const clipMeta = buildPresetActionClip(rawAction, frameCount, { presetAction: preset });
-	const style = opts.style ?? "flat-cel";
-	const styleDesc =
-		style === "doodle"
-			? "bold hand-drawn ink marker doodle flat 2D cartoon illustration, clean thick uniform dark outline, minimal flat solid colors, expressive playful character design, zero gradients, zero 3D shading"
-			: "crisp clean flat 2D cel animation character sprite illustration, uniform bold dark ink outline, limited flat solid color blocks (no gradients, no soft airbrush, no 3D render, no photorealism), studio risograph-friendly palette";
+	const ds = brief?.designSystem;
+	const style = opts.style ?? brief?.preset ?? "flat-cel";
+	const theme: Flat2dTheme | undefined = brief?.theme;
+	const themeSpec = !ds && theme ? getThemeSpec(theme) : undefined;
+	const chromaColor = opts.chromaColor?.trim() || "#00FF00";
+	const rawStyleDesc = ds
+		? `${ds.worldStyleLock || `editorial flat 2D (${ds.craft.stageMotif})`}; ${ds.craft.strokeWidthPx}px ink outline; minimal 2-tone flat cel shading`
+		: themeSpec
+			? `${themeSpec.surfaceTexture}; ${themeSpec.lineWeight}; minimal 2-tone flat cel shading`
+			: style === "doodle"
+				? "indie Korean editorial ink illustration, refined warm espresso/charcoal hand-drawn outline, muted matte solid color fills, subtle risograph texture, minimal 2-tone flat shading, zero gradients, zero 3D"
+				: "stylish indie flat 2D cel animation studio illustration, refined deep charcoal ink outline, curated low-saturation solid color blocks, subtle risograph print charm, minimal 2-tone cel shading, zero gradients, zero 3D";
+	const styleDesc = sanitizeSpritePromptFragment(rawStyleDesc, chromaColor);
+	const rawWorldStyleLock =
+		brief?.worldStyleLock.dnaPrompt ??
+		(ds ? buildDesignSystemWorldLockPrompt(ds, 0) : null);
+	const worldStyleLockApplied = rawWorldStyleLock ? sanitizeSpritePromptFragment(rawWorldStyleLock, chromaColor) : null;
 	const characterDesc =
 		opts.character?.trim() ||
-		"cute stylized mascot musician wearing warm cobalt blue jacket, cream head/face, vermilion scarf accent, dark navy shoes, simple expressive dot eyes and bold smile, no green clothing anywhere";
-	const chromaColor = opts.chromaColor?.trim() || "#00FF00";
+		brief?.characterDescription ||
+		ds?.characterDirection ||
+		themeSpec?.characterDna ||
+		"stylish indie animation musician character (1:4 head-to-body ratio), textured messy bob hair, oversized vintage slate jacket layered over an off-white tee, retro over-ear headphones resting around neck, refined deep charcoal ink outline, minimal 2-tone flat cel shading, no green clothing";
+	const antiGuard = sanitizeSpritePromptFragment(
+		ds && ds.antiSlopNegatives.length > 0 ? ds.antiSlopNegatives.join(", ") : ANTI_CLIPART_GUARD,
+		chromaColor,
+	);
 	const refNote = opts.refImage
 		? " Match the exact same character design, proportions, face, outfit colors, line weight, and silhouette from the attached reference image."
 		: "";
 	const propLockNote =
 		preset === "drum"
-			? " Keep the compact drum kit (snare, tom, hi-hat, crash cymbal, stool) in the exact same fixed position, size, and baseline across every single panel so only the arms, drumsticks, torso lean, and facial expression move."
+			? " Keep the compact drum kit (snare, tom, hi-hat, crash cymbal, stool) in the exact same fixed position, size, and baseline across every single panel so only the arms, drumsticks, torso lean, and facial expression move. Exaggerate limb asymmetry between left-hit and right-hit frames so no two panels look alike."
 			: preset === "guitar"
-				? " Keep the electric guitar shape, strap, and planted feet in the exact same fixed scale and baseline across every panel."
-				: " Keep the character's exact body proportions, head size, line thickness, outfit, and feet baseline level identical across every panel.";
+				? " Keep the electric guitar shape, strap, and planted feet in the exact same fixed scale and baseline across every panel. Exaggerate strumming arm height between downstrum and upstrum frames."
+				: " Keep the character's exact body proportions, head size, line thickness, outfit, and feet baseline level identical across every panel. Exaggerate gesture silhouettes between consecutive panels so every frame reads distinctly.";
 
 	const panelLines = poses.map((pose, idx) => {
 		const r = Math.floor(idx / cols) + 1;
@@ -459,13 +523,18 @@ export function planSpriteAction(actionInput: string, opts: SpritePlanOptions = 
 		return `Panel ${idx + 1} (row ${r}, col ${c}): ${pose}`;
 	});
 
+	const ingredientGuide =
+		"추가 액션(sprite add) 시에는 투명 알파 PNG 대신 기존 Flow 원본 0번(첫) 패널을 불투명 단색 배경으로 크롭한 파일을 `--ingredient <panel0-opaque.png>`로 첨부해 외곽선·얼굴·색상을 고정하세요.";
+
 	const prompt = [
+		...(worldStyleLockApplied ? [worldStyleLockApplied] : []),
 		`2D game animation sprite sheet arranged in an exact ${cols}x${rows} uniform rectangular grid (${frameCount} evenly spaced invisible cells, reading left-to-right, top-to-bottom).`,
 		`Style: ${styleDesc}.`,
 		`Character: ${characterDesc}.${refNote}`,
 		propLockNote,
-		`Background: completely flat uniform solid chroma green (${chromaColor}) filling the entire canvas with zero gradients, zero floor shadows, zero cast shadows, zero props touching cell edges.`,
+		`Background: completely flat uniform solid chroma green (${chromaColor}) contrasting strongly against the character outfit, filling the entire canvas with zero gradients, zero floor shadows, zero cast shadows, zero props touching cell edges.`,
 		"Generous empty padding margin inside every invisible cell so raised arms, hands, hair, or drumsticks never clip or cross into neighboring cells.",
+		`Art direction guard: ${antiGuard}.`,
 		"NO visible grid lines, NO borders, NO panel boxes, NO numbers, NO text labels, NO speech bubbles, NO watermarks.",
 		...panelLines,
 	].join(" ");
@@ -486,8 +555,9 @@ export function planSpriteAction(actionInput: string, opts: SpritePlanOptions = 
 		: `bun features/video-direction/bin/video.ts sprite normalize <flow-output.png> --out ./sprite-${rawAction} --cols ${cols} --rows ${rows} --action ${rawAction} --play-mode ${clipMeta.playMode} --anchor-mode foot-band --chroma-bg auto --size 512x512 --json`;
 
 	const summaryLines = [
-		`스프라이트 액션 플랜: ${rawAction} (${preset}) · ${frameCount}프레임 → ${cols}x${rows} 그리드 (aspect ${aspect}, playMode=${clipMeta.playMode}, trigger=${clipMeta.trigger})`,
+		`스프라이트 액션 플랜: ${rawAction} (${preset}) · ${frameCount}프레임 → ${cols}x${rows} 그리드 (aspect ${aspect}, playMode=${clipMeta.playMode}, trigger=${clipMeta.trigger}${worldStyleLockApplied ? ", worldStyleLock=적용" : ""})`,
 		...panelLines.map(l => `  - ${l}`),
+		`  [tip] ${ingredientGuide}`,
 		`  [flow] ${flowCommand}`,
 		`  [sprite] ${spriteCommand}`,
 	];
@@ -504,6 +574,8 @@ export function planSpriteAction(actionInput: string, opts: SpritePlanOptions = 
 		trigger: clipMeta.trigger ?? "beat",
 		poses,
 		clipMeta,
+		worldStyleLockApplied,
+		ingredientGuide,
 		prompt,
 		flowCommand,
 		spriteCommand,

@@ -1,6 +1,55 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { decodePngRgba, type PngImage } from "./flat2d-png.ts";
+
+const SUPPORTED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+function hasPngMagic(bytes: Uint8Array): boolean {
+	if (bytes.length < 8) return false;
+	for (let i = 0; i < 8; i++) {
+		if (bytes[i] !== PNG_MAGIC[i]) return false;
+	}
+	return true;
+}
+
+export function decodeImageRgbaFile(absPath: string): PngImage {
+	const safePath = resolve(absPath);
+	const raw = readFileSync(safePath);
+	if (hasPngMagic(raw)) {
+		return decodePngRgba(raw);
+	}
+	const ext = extname(safePath).toLowerCase();
+	const tempDir = mkdtempSync(join(tmpdir(), "dotz-imgconv-"));
+	const outPng = join(tempDir, "converted.png");
+	try {
+		if (process.platform === "darwin") {
+			const sips = Bun.spawnSync(["sips", "-s", "format", "png", safePath, "--out", outPng], {
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: 30_000,
+			});
+			if (sips.exitCode === 0 && existsSync(outPng)) {
+				return decodePngRgba(readFileSync(outPng));
+			}
+		}
+		const ff = Bun.spawnSync(["ffmpeg", "-y", "-i", safePath, outPng], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 30_000,
+		});
+		if (ff.exitCode === 0 && existsSync(outPng)) {
+			return decodePngRgba(readFileSync(outPng));
+		}
+		throw new Error(
+			`이미지 PNG 자동 변환 실패(${ext || "unknown"}): ${safePath} (sips/ffmpeg 실행 확인 필요)`,
+		);
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+}
 
 export type SpriteAnchorMode = "foot-band" | "bbox-center";
 
@@ -67,28 +116,28 @@ function parseHexRgb(raw: string): Rgb {
 	throw new Error(`유효하지 않은 --chroma-bg 색상이에요: "${raw}" (auto | #rgb | #rrggbb)`);
 }
 
-function colorDist(a: Rgb, r: number, g: number, b: number): number {
-	return Math.hypot(a[0] - r, a[1] - g, a[2] - b);
+function colorDistSq(ar: number, ag: number, ab: number, r: number, g: number, b: number): number {
+	const dr = ar - r;
+	const dg = ag - g;
+	const db = ab - b;
+	return dr * dr + dg * dg + db * db;
 }
 
 function detectCornerBg(img: PngImage): Rgb | null {
-	const coords: Array<[number, number]> = [
-		[0, 0],
-		[img.width - 1, 0],
-		[0, img.height - 1],
-		[img.width - 1, img.height - 1],
-	];
-	const colors: Rgb[] = [];
-	for (const [x, y] of coords) {
-		const idx = (y * img.width + x) * 4;
-		if (img.data[idx + 3]! < 240) return null;
-		colors.push([img.data[idx]!, img.data[idx + 1]!, img.data[idx + 2]!]);
-	}
-	const ref = colors[0]!;
-	for (let i = 1; i < colors.length; i++) {
-		if (colorDist(ref, colors[i]![0], colors[i]![1], colors[i]![2]) > 28) return null;
-	}
-	return ref;
+	const w = img.width;
+	const h = img.height;
+	const d = img.data;
+	const i0 = 0;
+	const i1 = (w - 1) * 4;
+	const i2 = ((h - 1) * w) * 4;
+	const i3 = ((h - 1) * w + (w - 1)) * 4;
+	if (d[i0 + 3]! < 240 || d[i1 + 3]! < 240 || d[i2 + 3]! < 240 || d[i3 + 3]! < 240) return null;
+	const r0 = d[i0]!, g0 = d[i0 + 1]!, b0 = d[i0 + 2]!;
+	const maxSq = 28 * 28;
+	if (colorDistSq(r0, g0, b0, d[i1]!, d[i1 + 1]!, d[i1 + 2]!) > maxSq) return null;
+	if (colorDistSq(r0, g0, b0, d[i2]!, d[i2 + 1]!, d[i2 + 2]!) > maxSq) return null;
+	if (colorDistSq(r0, g0, b0, d[i3]!, d[i3 + 1]!, d[i3 + 2]!) > maxSq) return null;
+	return [r0, g0, b0];
 }
 
 export function applyChromaKnockout(img: PngImage, mode: string, tolerance: number): PngImage {
@@ -96,30 +145,192 @@ export function applyChromaKnockout(img: PngImage, mode: string, tolerance: numb
 	if (!trimmed || trimmed === "none") return img;
 	const target = trimmed === "auto" ? detectCornerBg(img) : parseHexRgb(trimmed);
 	if (!target) return img;
+	const tr = target[0];
+	const tg = target[1];
+	const tb = target[2];
+	const dominant: 0 | 1 | 2 | -1 =
+		tg > tr + 25 && tg > tb + 25
+			? 1
+			: tb > tr + 25 && tb > tg + 25
+				? 2
+				: tr > tg + 25 && tr > tb + 25
+					? 0
+					: -1;
+	const targetDom = dominant === 1 ? tg : dominant === 2 ? tb : dominant === 0 ? tr : 0;
+	const targetOtherMax =
+		dominant === 1 ? Math.max(tr, tb) : dominant === 2 ? Math.max(tr, tg) : dominant === 0 ? Math.max(tg, tb) : 0;
+	const targetSpill = dominant !== -1 ? targetDom - targetOtherMax : 0;
+	const strongKey = dominant !== -1 && targetDom >= 120 && targetSpill >= 50;
+	const holeDomMin = Math.min(185, Math.floor(targetDom * 0.72));
+	const holeSpillMin = Math.max(85, targetSpill * 0.33);
 	const out = new Uint8Array(img.data);
+	const w = img.width;
+	const h = img.height;
+	const total = w * h;
 	const low = tolerance * 0.7;
 	const high = Math.max(low + 1, tolerance * 1.3);
-	for (let i = 0; i < img.width * img.height; i++) {
+	const strictHoleLimit = Math.min(tolerance * 1.15, 78);
+	const lowSq = low * low;
+	const highSq = high * high;
+	const strictHoleLimitSq = strictHoleLimit * strictHoleLimit;
+	const bgMask = new Uint8Array(total);
+	const queue = new Int32Array(total);
+	let qHead = 0;
+	let qTail = 0;
+
+	const enqueueIfBg = (idx: number) => {
+		if (bgMask[idx]) return;
+		const off = idx * 4;
+		const a = out[off + 3]!;
+		if (a < 18 || colorDistSq(tr, tg, tb, out[off]!, out[off + 1]!, out[off + 2]!) <= lowSq) {
+			bgMask[idx] = 1;
+			out[off + 3] = 0;
+			queue[qTail++] = idx;
+		}
+	};
+
+	for (let x = 0; x < w; x++) {
+		enqueueIfBg(x);
+		if (h > 1) enqueueIfBg((h - 1) * w + x);
+	}
+	for (let y = 1; y < h - 1; y++) {
+		enqueueIfBg(y * w);
+		if (w > 1) enqueueIfBg(y * w + (w - 1));
+	}
+	while (qHead < qTail) {
+		const idx = queue[qHead++]!;
+		const x = idx % w;
+		const y = (idx - x) / w;
+		if (x > 0) enqueueIfBg(idx - 1);
+		if (x < w - 1) enqueueIfBg(idx + 1);
+		if (y > 0) enqueueIfBg(idx - w);
+		if (y < h - 1) enqueueIfBg(idx + w);
+	}
+
+	for (let i = 0; i < total; i++) {
+		if (bgMask[i]) continue;
 		const off = i * 4;
 		const a = out[off + 3]!;
-		if (a === 0) continue;
+		if (a < 18) {
+			out[off + 3] = 0;
+			bgMask[i] = 1;
+			continue;
+		}
+		if (!strongKey) continue;
 		const r = out[off]!;
 		const g = out[off + 1]!;
 		const b = out[off + 2]!;
-		const d = colorDist(target, r, g, b);
-		if (d <= low) {
+		const distSq = colorDistSq(tr, tg, tb, r, g, b);
+		if (distSq > strictHoleLimitSq) continue;
+		const domVal = dominant === 1 ? g : dominant === 2 ? b : r;
+		const otherMax = dominant === 1 ? (r > b ? r : b) : dominant === 2 ? (r > g ? r : g) : (g > b ? g : b);
+		if (domVal >= holeDomMin && domVal - otherMax >= holeSpillMin) {
 			out[off + 3] = 0;
-		} else if (d < high) {
-			const factor = (d - low) / (high - low);
-			const inv = 1 - factor;
-			const denom = Math.max(0.25, factor);
-			out[off] = Math.max(0, Math.min(255, Math.round((r - inv * target[0]) / denom)));
-			out[off + 1] = Math.max(0, Math.min(255, Math.round((g - inv * target[1]) / denom)));
-			out[off + 2] = Math.max(0, Math.min(255, Math.round((b - inv * target[2]) / denom)));
-			out[off + 3] = Math.round(a * factor);
+			bgMask[i] = 1;
 		}
 	}
-	return { width: img.width, height: img.height, data: out };
+
+	for (let y = 0; y < h; y++) {
+		const row = y * w;
+		for (let x = 0; x < w; x++) {
+			const idx = row + x;
+			if (bgMask[idx]) continue;
+			const touchesBg =
+				(x > 0 && bgMask[idx - 1] === 1) ||
+				(x < w - 1 && bgMask[idx + 1] === 1) ||
+				(y > 0 && bgMask[idx - w] === 1) ||
+				(y < h - 1 && bgMask[idx + w] === 1);
+			if (!touchesBg) continue;
+			const off = idx * 4;
+			const a = out[off + 3]!;
+			const r = out[off]!;
+			const g = out[off + 1]!;
+			const b = out[off + 2]!;
+			const distSq = colorDistSq(tr, tg, tb, r, g, b);
+			if (distSq >= highSq) continue;
+			const dist = Math.sqrt(distSq);
+			const factor = Math.max(0, Math.min(1, (dist - low) / (high - low)));
+			const inv = 1 - factor;
+			const denom = factor > 0.25 ? factor : 0.25;
+			let nr = Math.round((r - inv * tr) / denom);
+			let ng = Math.round((g - inv * tg) / denom);
+			let nb = Math.round((b - inv * tb) / denom);
+			nr = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+			ng = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+			nb = nb < 0 ? 0 : nb > 255 ? 255 : nb;
+			if (dominant === 1) {
+				const lim = nr > nb ? nr : nb;
+				if (ng > lim) ng = lim;
+			} else if (dominant === 2) {
+				const lim = nr > ng ? nr : ng;
+				if (nb > lim) nb = lim;
+			} else if (dominant === 0) {
+				const lim = ng > nb ? ng : nb;
+				if (nr > lim) nr = lim;
+			}
+			const na = Math.round(a * factor);
+			out[off] = nr;
+			out[off + 1] = ng;
+			out[off + 2] = nb;
+			out[off + 3] = na < 18 ? 0 : na;
+		}
+	}
+
+	if (dominant !== -1) {
+		const edgeMask = new Uint8Array(total);
+		for (let y = 0; y < h; y++) {
+			const row = y * w;
+			for (let x = 0; x < w; x++) {
+				const idx = row + x;
+				if (out[idx * 4 + 3] === 0) continue;
+				const touchesBg =
+					(x > 0 && out[(idx - 1) * 4 + 3] === 0) ||
+					(x < w - 1 && out[(idx + 1) * 4 + 3] === 0) ||
+					(y > 0 && out[(idx - w) * 4 + 3] === 0) ||
+					(y < h - 1 && out[(idx + w) * 4 + 3] === 0);
+				if (touchesBg) edgeMask[idx] = 1;
+			}
+		}
+		const edgeDistLimit = Math.max(high * 2.35, 118);
+		const edgeDistLimitSq = edgeDistLimit * edgeDistLimit;
+		const softAlphaDistSq = (high * 1.95) * (high * 1.95);
+		const spillMin = 85;
+		const strongSpill = 110;
+		for (let i = 0; i < total; i++) {
+			if (!edgeMask[i]) continue;
+			const off = i * 4;
+			let r = out[off]!;
+			let g = out[off + 1]!;
+			let b = out[off + 2]!;
+			const a = out[off + 3]!;
+			if (a < 28) {
+				out[off + 3] = 0;
+				continue;
+			}
+			const origDistSq = colorDistSq(tr, tg, tb, r, g, b);
+			if (origDistSq > edgeDistLimitSq) continue;
+			const domVal = dominant === 1 ? g : dominant === 2 ? b : r;
+			const lim = dominant === 1 ? (r > b ? r : b) : dominant === 2 ? (r > g ? r : g) : (g > b ? g : b);
+			const spill = domVal - lim;
+			if (spill < spillMin) continue;
+			const blend =
+				spill >= strongSpill || origDistSq <= highSq
+					? 1
+					: Math.max(0, Math.min(1, 1 - (Math.sqrt(origDistSq) - high) / Math.max(1, edgeDistLimit - high)));
+			const clampedDom = Math.round(domVal - (domVal - lim) * blend);
+			if (dominant === 1) g = clampedDom;
+			else if (dominant === 2) b = clampedDom;
+			else r = clampedDom;
+			out[off] = r;
+			out[off + 1] = g;
+			out[off + 2] = b;
+			if (spill >= strongSpill && origDistSq <= softAlphaDistSq) {
+				const na = Math.round(a * (1 - 0.45 * blend));
+				out[off + 3] = na < 18 ? 0 : na;
+			}
+		}
+	}
+	return { width: w, height: h, data: out };
 }
 
 export function cropImage(img: PngImage, x0: number, y0: number, w: number, h: number): PngImage {
@@ -177,42 +388,52 @@ export function computeFootBandCenterX(img: PngImage, box: SpriteBox, alphaThres
 	return (box.minX + box.maxX) / 2;
 }
 
-function resampleBilinearPremul(src: PngImage, dstW: number, dstH: number): PngImage {
+export function resampleBilinearPremul(src: PngImage, dstW: number, dstH: number): PngImage {
 	const out = new Uint8Array(dstW * dstH * 4);
+	const sd = src.data;
+	const sw = src.width;
+	const sh = src.height;
 	for (let y = 0; y < dstH; y++) {
-		const fy = dstH === 1 ? 0 : (y / (dstH - 1)) * (src.height - 1);
+		const fy = dstH === 1 ? 0 : (y / (dstH - 1)) * (sh - 1);
 		const y0 = Math.floor(fy);
-		const y1 = Math.min(src.height - 1, y0 + 1);
+		const y1 = y0 + 1 < sh ? y0 + 1 : sh - 1;
 		const wy = fy - y0;
+		const iwy = 1 - wy;
+		const row0 = y0 * sw;
+		const row1 = y1 * sw;
+		const outRow = y * dstW;
 		for (let x = 0; x < dstW; x++) {
-			const fx = dstW === 1 ? 0 : (x / (dstW - 1)) * (src.width - 1);
+			const fx = dstW === 1 ? 0 : (x / (dstW - 1)) * (sw - 1);
 			const x0 = Math.floor(fx);
-			const x1 = Math.min(src.width - 1, x0 + 1);
+			const x1 = x0 + 1 < sw ? x0 + 1 : sw - 1;
 			const wx = fx - x0;
-			let pr = 0;
-			let pg = 0;
-			let pb = 0;
-			let pa = 0;
-			const weights: Array<[number, number, number]> = [
-				[x0, y0, (1 - wx) * (1 - wy)],
-				[x1, y0, wx * (1 - wy)],
-				[x0, y1, (1 - wx) * wy],
-				[x1, y1, wx * wy],
-			];
-			for (const [sx, sy, w] of weights) {
-				const sIdx = (sy * src.width + sx) * 4;
-				const a = src.data[sIdx + 3]! / 255;
-				pr += src.data[sIdx]! * a * w;
-				pg += src.data[sIdx + 1]! * a * w;
-				pb += src.data[sIdx + 2]! * a * w;
-				pa += a * w;
-			}
-			const dIdx = (y * dstW + x) * 4;
+			const iwx = 1 - wx;
+			const w00 = iwx * iwy;
+			const w10 = wx * iwy;
+			const w01 = iwx * wy;
+			const w11 = wx * wy;
+			const s00 = (row0 + x0) * 4;
+			const s10 = (row0 + x1) * 4;
+			const s01 = (row1 + x0) * 4;
+			const s11 = (row1 + x1) * 4;
+			const a00 = (sd[s00 + 3]! / 255) * w00;
+			const a10 = (sd[s10 + 3]! / 255) * w10;
+			const a01 = (sd[s01 + 3]! / 255) * w01;
+			const a11 = (sd[s11 + 3]! / 255) * w11;
+			const pa = a00 + a10 + a01 + a11;
 			if (pa > 0.001) {
-				out[dIdx] = Math.max(0, Math.min(255, Math.round(pr / pa)));
-				out[dIdx + 1] = Math.max(0, Math.min(255, Math.round(pg / pa)));
-				out[dIdx + 2] = Math.max(0, Math.min(255, Math.round(pb / pa)));
-				out[dIdx + 3] = Math.max(0, Math.min(255, Math.round(pa * 255)));
+				const pr = sd[s00]! * a00 + sd[s10]! * a10 + sd[s01]! * a01 + sd[s11]! * a11;
+				const pg = sd[s00 + 1]! * a00 + sd[s10 + 1]! * a10 + sd[s01 + 1]! * a01 + sd[s11 + 1]! * a11;
+				const pb = sd[s00 + 2]! * a00 + sd[s10 + 2]! * a10 + sd[s01 + 2]! * a01 + sd[s11 + 2]! * a11;
+				const dIdx = (outRow + x) * 4;
+				const rr = Math.round(pr / pa);
+				const rg = Math.round(pg / pa);
+				const rb = Math.round(pb / pa);
+				const ra = Math.round(pa * 255);
+				out[dIdx] = rr < 0 ? 0 : rr > 255 ? 255 : rr;
+				out[dIdx + 1] = rg < 0 ? 0 : rg > 255 ? 255 : rg;
+				out[dIdx + 2] = rb < 0 ? 0 : rb > 255 ? 255 : rb;
+				out[dIdx + 3] = ra < 0 ? 0 : ra > 255 ? 255 : ra;
 			}
 		}
 	}
@@ -221,24 +442,24 @@ function resampleBilinearPremul(src: PngImage, dstW: number, dstH: number): PngI
 
 export function loadInputFrames(inputPath: string, cols?: number, rows?: number): PngImage[] {
 	const rawParts = inputPath.split(",").map(s => s.trim()).filter(Boolean);
-	if (rawParts.length === 0) throw new Error("입력 PNG 경로 또는 디렉터리가 필요해요");
+	if (rawParts.length === 0) throw new Error("입력 이미지 경로 또는 디렉터리가 필요해요");
 	if (rawParts.length > 1) {
 		return rawParts.map(p => {
 			const abs = resolve(p);
-			if (!existsSync(abs)) throw new Error(`입력 PNG를 찾을 수 없어요: ${abs}`);
-			return decodePngRgba(readFileSync(abs));
+			if (!existsSync(abs)) throw new Error(`입력 이미지를 찾을 수 없어요: ${abs}`);
+			return decodeImageRgbaFile(abs);
 		});
 	}
 	const abs = resolve(rawParts[0]!);
 	if (!existsSync(abs)) throw new Error(`입력 경로를 찾을 수 없어요: ${abs}`);
 	if (statSync(abs).isDirectory()) {
 		const files = readdirSync(abs)
-			.filter(f => extname(f).toLowerCase() === ".png")
+			.filter(f => SUPPORTED_IMAGE_EXTS.has(extname(f).toLowerCase()))
 			.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-		if (files.length === 0) throw new Error(`디렉터리에 PNG 파일이 없어요: ${abs}`);
-		return files.map(f => decodePngRgba(readFileSync(join(abs, f))));
+		if (files.length === 0) throw new Error(`디렉터리에 이미지 파일(.png/.jpg/.jpeg/.webp)이 없어요: ${abs}`);
+		return files.map(f => decodeImageRgbaFile(join(abs, f)));
 	}
-	const sheet = decodePngRgba(readFileSync(abs));
+	const sheet = decodeImageRgbaFile(abs);
 	const safeCols = cols ?? 1;
 	const safeRows = rows ?? 1;
 	if (!Number.isInteger(safeCols) || safeCols < 1 || !Number.isInteger(safeRows) || safeRows < 1) {

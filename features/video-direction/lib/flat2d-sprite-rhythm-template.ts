@@ -1,6 +1,9 @@
 export function buildSpriteActionRhythmBlock(): string {
 	return `type HitEvent = { t: number; accent: boolean; altIndex: number };
 
+const NULL_CACHE_KEY = {};
+const HIT_EVENT_CACHE = new WeakMap<object, WeakMap<object, WeakMap<object, Map<string, HitEvent[]>>>>();
+
 function clampFrame(idx: number, count: number): number {
 	return count <= 0 ? 0 : Math.max(0, Math.min(count - 1, Math.floor(idx)));
 }
@@ -8,16 +11,25 @@ function clampFrame(idx: number, count: number): number {
 function dedupeHits(rawTimes: readonly number[], downbeats: readonly number[], hasAccent: boolean): HitEvent[] {
 	const sorted = [...rawTimes].filter(t => Number.isFinite(t) && t >= 0).sort((a, b) => a - b);
 	const merged: number[] = [];
-	for (const t of sorted) {
+	for (let i = 0; i < sorted.length; i++) {
+		const t = sorted[i]!;
 		if (merged.length === 0 || t - merged[merged.length - 1]! >= 0.06) merged.push(t);
 	}
+	const sortedDownbeats = hasAccent && downbeats.length > 0 ? [...downbeats].sort((a, b) => a - b) : [];
+	let dbIdx = 0;
 	let altCount = 0;
-	return merged.map(t => {
-		const isDownbeat = hasAccent && downbeats.some(d => Math.abs(d - t) <= 0.06);
-		const ev: HitEvent = { t, accent: isDownbeat, altIndex: altCount };
+	const out: HitEvent[] = new Array(merged.length);
+	for (let i = 0; i < merged.length; i++) {
+		const t = merged[i]!;
+		let isDownbeat = false;
+		if (sortedDownbeats.length > 0) {
+			while (dbIdx < sortedDownbeats.length && sortedDownbeats[dbIdx]! < t - 0.06) dbIdx++;
+			if (dbIdx < sortedDownbeats.length && Math.abs(sortedDownbeats[dbIdx]! - t) <= 0.06) isDownbeat = true;
+		}
+		out[i] = { t, accent: isDownbeat, altIndex: altCount };
 		if (!isDownbeat) altCount++;
-		return ev;
-	});
+	}
+	return out;
 }
 
 function virtualBeats(bpm: number | null | undefined, startSec: number, endSec: number): number[] {
@@ -35,7 +47,31 @@ function collectHitEvents(
 	scene: StoryboardScene,
 	bpm: number | null | undefined,
 ): HitEvent[] {
-	const cueTimes = scene.cues.filter(c => !c.action).map(c => scene.startSec + c.atSec);
+	const syncKey = sync ?? NULL_CACHE_KEY;
+	let bySync = HIT_EVENT_CACHE.get(scene);
+	if (!bySync) {
+		bySync = new WeakMap();
+		HIT_EVENT_CACHE.set(scene, bySync);
+	}
+	let byClip = bySync.get(syncKey);
+	if (!byClip) {
+		byClip = new WeakMap();
+		bySync.set(syncKey, byClip);
+	}
+	let bySig = byClip.get(clip);
+	if (!bySig) {
+		bySig = new Map();
+		byClip.set(clip, bySig);
+	}
+	const cueTimes: number[] = [];
+	for (let i = 0; i < scene.cues.length; i++) {
+		const c = scene.cues[i]!;
+		if (!c.action) cueTimes.push(scene.startSec + c.atSec);
+	}
+	const sig = \`\${playMode}|\${bpm ?? ""}|\${clip.trigger ?? ""}|\${clip.accentFrames?.length ?? 0}|\${scene.startSec}|\${scene.endSec}|\${cueTimes.join(",")}\`;
+	const cached = bySig.get(sig);
+	if (cached) return cached;
+
 	const hasAccent = Boolean(clip.accentFrames && clip.accentFrames.length > 0);
 	const downbeats = sync?.downbeatsSec ?? [];
 	const trig = clip.trigger ?? (playMode === "kick-snare" ? "beat" : "onset");
@@ -43,14 +79,32 @@ function collectHitEvents(
 	if (playMode === "kick-snare") {
 		if (sync) times = [...sync.kickOnsetsSec, ...sync.snareOnsetsSec, ...sync.beatsSec];
 		if (times.length === 0) times = virtualBeats(bpm, scene.startSec, scene.endSec);
-		times = [...times, ...cueTimes];
+		if (cueTimes.length > 0) times.push(...cueTimes);
 	} else if (trig === "kick") times = sync?.kickOnsetsSec ?? [];
 	else if (trig === "snare") times = sync?.snareOnsetsSec ?? [];
 	else if (trig === "beat") times = sync?.beatsSec.length ? sync.beatsSec : virtualBeats(bpm, scene.startSec, scene.endSec);
 	else if (trig === "cue") times = cueTimes;
 	else times = [...(sync?.kickOnsetsSec ?? []), ...(sync?.snareOnsetsSec ?? []), ...(sync?.emphasisCuesSec ?? []), ...cueTimes];
 	if (times.length === 0) times = virtualBeats(bpm, scene.startSec, scene.endSec);
-	return dedupeHits(times, downbeats, hasAccent);
+	const result = dedupeHits(times, downbeats, hasAccent);
+	bySig.set(sig, result);
+	return result;
+}
+
+function findLastHitIndexAtOrBefore(hits: readonly HitEvent[], now: number): number {
+	let lo = 0;
+	let hi = hits.length - 1;
+	let ans = -1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >>> 1;
+		if (hits[mid]!.t <= now) {
+			ans = mid;
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return ans;
 }
 
 function resolveHitEnvelope(
@@ -72,8 +126,7 @@ function resolveHitEnvelope(
 	const pickSeq = (altIdx: number) => clipFrames[altIdx % clipFrames.length]!;
 	const pickAccent = (idx: number) => accents[idx % accents.length]!;
 
-	let prevIdx = -1;
-	for (let i = 0; i < hits.length; i++) if (hits[i]!.t <= now) prevIdx = i;
+	const prevIdx = findLastHitIndexAtOrBefore(hits, now);
 	const prev = prevIdx >= 0 ? hits[prevIdx]! : null;
 	const next = prevIdx + 1 < hits.length ? hits[prevIdx + 1]! : null;
 
@@ -117,18 +170,27 @@ export function resolveSpriteActionFrame(
 ): ResolvedSpriteFrame {
 	const safeCount = Math.max(1, manifest.frameCount);
 	const actions = manifest.actions;
-	if (!actions || Object.keys(actions).length === 0) {
+	if (!actions) {
+		return { frameIndex: bpmLoopIndex(frame, fps, bpm, scene.characterBeatsPerCycle ?? 2, safeCount), actionName: "default", phase: "loop", hitPulse: 0 };
+	}
+	const actionKeys = Object.keys(actions);
+	if (actionKeys.length === 0) {
 		return { frameIndex: bpmLoopIndex(frame, fps, bpm, scene.characterBeatsPerCycle ?? 2, safeCount), actionName: "default", phase: "loop", hitPulse: 0 };
 	}
 	const now = Math.max(0, frame) / Math.max(1, fps);
-	const defaultKey = manifest.defaultAction && actions[manifest.defaultAction] ? manifest.defaultAction : Object.keys(actions)[0]!;
-	const cueOverride = [...scene.cues].reverse().find(c => {
-		if (!c.action || !actions[c.action]) return false;
+	const defaultKey = manifest.defaultAction && actions[manifest.defaultAction] ? manifest.defaultAction : actionKeys[0]!;
+	let cueOverride: (typeof scene.cues)[number] | undefined;
+	for (let i = scene.cues.length - 1; i >= 0; i--) {
+		const c = scene.cues[i]!;
+		if (!c.action || !actions[c.action]) continue;
 		const dt = now - (scene.startSec + c.atSec);
 		const clip = actions[c.action]!;
 		const win = (clip.anticipationSec ?? 0.08) + (clip.holdSec ?? 0.16) + (clip.reboundSec ?? 0.12) + 0.18;
-		return dt >= 0 && dt <= win;
-	});
+		if (dt >= 0 && dt <= win) {
+			cueOverride = c;
+			break;
+		}
+	}
 	const activeKey = cueOverride?.action ?? (scene.characterAction && actions[scene.characterAction] ? scene.characterAction : defaultKey);
 	const clip = actions[activeKey]!;
 	const clipFrames = clip.frames.length > 0 ? clip.frames : [0];

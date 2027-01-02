@@ -2,11 +2,11 @@
 
 - **범위**: 단발 AI 이미지는 `flow-studio` 직행; 새 시리즈·2.5D 합성·코드/하이브리드·QC는 `video-direction`.
 - **3축 파이프라인 (추가 구독 0원)**:
-  1. **Axis 1 (깊이·2.5D)**: Flow → `depth estimate` → `compose render --renderer depth-parallax` · `export-remotion`.
-  2. **Axis 2 (표정·립싱크)**: `portrait animate`(로컬 FasterLivePortrait-MLX + JoyVASA).
-  3. **Axis 3 (FLF2V 잠금)**: `flf2v plan|render|verify|assemble`(시작·끝 키프레임 체인).
-- **Blender (`VD-BLENDER-001` warn)**: 승인 에셋 권장, 절차적 3D도 `warn` 허용(3프레임·4각도 검수).
-- **렌더 예외 (`browser-aside-only`)**: `compose` 무브라우저. `code-remotion`·`code-threejs` 로컬 캡처만 headless Chromium 예외(`Google Chrome.app`·웹 탐색 금지).
+  1. **Axis 1**: Flow→`depth estimate`→`compose render --renderer depth-parallax`·`export-remotion`.
+  2. **Axis 2**: `portrait animate`(FasterLivePortrait-MLX+JoyVASA).
+  3. **Axis 3**: `flf2v plan|render|verify|assemble`.
+- **Blender (`VD-BLENDER-001` warn)**: 승인 에셋 권장, 절차적 3D도 `warn` 허용(3프레임·4각도).
+- **렌더 예외 (`browser-aside-only`)**: `compose` 무브라우저. `code-remotion`·`code-threejs` 로컬 캡처만 headless Chromium 허용(`Google Chrome.app` 금지).
 
 CLI (`V`): `bun {repo}/features/video-direction/bin/video.ts <command> [options]`
 
@@ -50,20 +50,21 @@ $V bible lock kids-song --json
 
 워커 위임: `$V bible brief kids-song --episode "2화" --duration 90 --json` + 이 `SKILL.md` 경로 전달.
 
-- **순서**: `plan lint`(`VD-PLAN`/`VD-FLOW`/`VD-CHAR`/`VD-UNSLOP`/`VD-BLENDER-001 warn`) → `sync`+`plan derive-timing --jcut --lcut --emit-sfx-cues` → `plan pilot` → 3축(`depth`+`compose`/`portrait`/`flf2v`) 또는 `code-*`(`style-packs.md`+`critique contact-sheet`) → `sfx`/`mix`(-14 LUFS) → `fx concat`/`finish` → `critique beat-check` + `qc --strip-fps 1` & `qc compare`.
-- **라우팅**: `hybrid-flow-remotion`(1순위: Flow 에셋 → `$V depth`+`compose`/`portrait`/`flf2v`) · `flow-studio`(히어로/B-roll) · `reelforge`(`init`→`lint`→`images`→`run`→`strip-qc`) · `code-*` 5종(`references/code-stacks/<stack>.md`+`style-packs.md`, `$V critique contact-sheet` `read_file` 검수 → `libx264`/`yuv420p`). 잠긴 축 재질문 금지.
+- **순서**: `plan lint` → `sync`+`plan derive-timing --jcut --lcut --emit-sfx-cues` → `plan pilot` → 3축/`code-*`(`style-packs.md`+`critique contact-sheet`) → `sfx`/`mix`(-14 LUFS) → `fx concat`/`finish` → `critique beat-check`+`qc --strip-fps 1` & `qc compare`.
+- **Flat 2D 하네스(`flat2d`)**: ① 주제별 리서치→맞춤형 `design-system.json`(고정 프리셋 금지) ② `flat2d brief --design-system`→`init --brief` ③ `sprite`(JPG/WebP·despill)+`sprite-bind`/`asset plan|add` ④ `lint`(대비>=4.5)+`qa` ⑤ 렌더·`qc`.
+- **라우팅**: `hybrid-flow-remotion`(1순위: Flow 에셋→`depth`+`compose`/`portrait`/`flf2v`) · `flow-studio`(히어로/B-roll) · `reelforge` · `code-*` 5종(`references/code-stacks/<stack>.md`+`style-packs.md`, `libx264`/`yuv420p`). 잠긴 축 재질문 금지.
 
 **완료 전 필수 QC (상용 게이트)**:
-1. `$V qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → 5축 `scorecard`·`shot_continuity`·`ai_slop_sheen`·`commercialGate`(>=85 A등급+·fail 0).
+1. `$V qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → 5축 `scorecard`·`shot_continuity`·`ai_slop_sheen`·`commercialGate`(>=85 A+·fail 0).
 2. `<stem>.qc/qc-contact-sheet.jpg`, `qc-start/mid/end.jpg`를 `read_file`로 `visualChecklist` 검수.
-3. 수정 후 `$V qc compare <before> <after> --json` 개선·회귀 0건 확인. `fail`은 `surgicalTargets` 국소 교체(2연속 실패 시 바이블 수리).
+3. 수정 후 `$V qc compare <before> <after> --json` 확인. `fail`은 `surgicalTargets` 국소 교체(2연속 실패 시 바이블 수리).
 
 ## CLI 요약
 
 - `catalog` · `env` · `engines status|setup <depth|portrait-mlx|rhythm-audio>` · `stacks [--format] [--platform] [--max N]`
 - `plan lint|derive-timing|pilot <plan.json>` · `motion curve <kind>` · `depth probe|estimate`
 - `compose init|lint|render|export-remotion <scene.json> [--renderer auto|depth-parallax|svg] [--pilot]`
-- `flat2d init <dir> [--preset flat-cel|doodle] [--mode explainer|story|music] [--sprite <m.json>|--placeholder-svg]` · `flat2d lint|qa <dir>` (기본 `characterPlacement:"none"`, Flow 스프라이트 권장)
+- `flat2d brief|init|sprite-bind|lint|qa` · `flat2d asset plan|add <dir>` (`--design-system`·`--brief` 상속)
 - `sprite plan|normalize|add` (다중 액션·크로마 제거·`foot-band` 정렬) · `mc init <dir> [--preset] [--platform]`
 - `portrait backends|animate` · `flf2v plan|render|verify|assemble` · `critique contact-sheet|beat-check`
 - `lookbook create|get|render <slug>` · `bible create|update|get|list|brief|lock|delete <slug>`

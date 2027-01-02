@@ -318,9 +318,9 @@ export const TECH_STACKS: readonly StackSpec[] = [
 	},
 	{
 		id: "code-remotion",
-		nameKo: "Remotion (React 템플릿 · 숏폼 자막)",
+		nameKo: "Remotion (React 템플릿 · 플랫 2D 상용 엔진)",
 		family: "code",
-		summary: "useCurrentFrame 기반 결정적 React 영상, Whisper 자막, zod 파라미터 대량 렌더",
+		summary: "useCurrentFrame 기반 결정적 React 영상, 플랫 2D 상용 엔진(flat2d), Whisper 자막, zod 대량 렌더",
 		whenToUse: "데이터 기반 반복 시리즈, 웹 모션그래픽, 오디오그램, 숏폼 자막",
 		verifyHint: "delayRender 폰트 로드 확인 + video.ts qc",
 		notFor: ["순수 AI 캐릭터 연기·시네마틱 실사 생성", "복잡한 3D PBR 셰이딩"],
@@ -503,11 +503,11 @@ export type CodeStylePresetSpec = {
 export const CODE_STYLE_PRESETS: readonly CodeStylePresetSpec[] = [
 	{
 		id: "flat2d-rhythm",
-		nameKo: "플랫 2D 리미티드 모션 (설명·스토리·음악 공통)",
+		nameKo: "플랫 2D 상용 모션 엔진 (설명·스토리·음악 공통)",
 		stack: "code-remotion",
 		presets: ["flat-cel", "doodle"],
 		modes: ["explainer", "story", "music"],
-		summary: "3~4색 ColorToken·12fps 스텝 캐릭터·5-Layer Z-depth·사전 베이크 종이 그레인·리듬/큐 반응형 보편 플랫 2D 엔진",
+		summary: "flat2d brief(worldStyleLock)·Flow bg/prop/fg/캐릭터 에셋·비슬라이드 에디토리얼 6종·샷 스케일 5종·전환 7종·근경 패럴랙스·7항목 QA 게이트",
 	},
 ];
 

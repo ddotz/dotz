@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { resolveSafeManifestSheetPath } from "./flat2d-sprite-bind.ts";
 import { decodePngRgba, encodePngRgba, type PngImage } from "./flat2d-png.ts";
 import {
 	applyChromaKnockout,
@@ -134,7 +135,7 @@ function computeFitWidth(
 
 function loadExistingPackFrames(baseManifestPath: string, manifest: SpriteSheetManifest): PngImage[] {
 	const baseDir = dirname(baseManifestPath);
-	const sheetPath = resolve(baseDir, manifest.spriteSheet || "sprite-sheet.png");
+	const sheetPath = resolveSafeManifestSheetPath(baseDir, manifest.spriteSheet || "sprite-sheet.png");
 	const cols = Math.max(1, manifest.cols || manifest.frameCount);
 	if (existsSync(sheetPath)) {
 		const sheet = decodePngRgba(readFileSync(sheetPath));

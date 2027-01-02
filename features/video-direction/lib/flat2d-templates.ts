@@ -1,4 +1,17 @@
 import { buildSpriteActionRhythmBlock } from "./flat2d-sprite-rhythm-template.ts";
+import {
+	designSystemToThemePalettes,
+	resolveDesignSystemFallback,
+	type Flat2dDesignSystem,
+	type Flat2dTheme,
+} from "./flat2d-themes.ts";
+
+export {
+	buildL1StageParallaxTsx,
+	buildL2MidgroundTypeTsx,
+	buildL4VirtualCameraTsx,
+	buildL5TactileOverlayTsx,
+} from "./flat2d-layers-template.ts";
 
 export type Flat2dPreset = "flat-cel" | "doodle";
 export type Flat2dMode = "explainer" | "story" | "music";
@@ -6,11 +19,15 @@ export type Flat2dMode = "explainer" | "story" | "music";
 export function buildFlat2dTypesTs(): string {
 	return `export type ColorToken = "bg" | "bgAlt" | "surface" | "ink" | "primary" | "accent" | "highlight" | "muted";
 export type PaletteDef = { id: string; label: string; colors: Record<ColorToken, string> };
-import { buildSpriteActionRhythmBlock } from "./flat2d-sprite-rhythm-template.ts";
-
 export type Flat2dPreset = "flat-cel" | "doodle";
+export type Flat2dTheme = string;
+export type StageMotif = "none" | "halftone-dots" | "fine-grid" | "diagonal-grain" | "warm-vignette" | "ruled-editorial";
 export type Flat2dMode = "explainer" | "story" | "music";
 export type StageVariant = "color-block" | "split-panel" | "editorial-grid" | "parallax-sky" | "stripes" | "checkerboard" | "parallax-city";
+export type SceneLayout = "hero-stat" | "split-compare" | "visual-metaphor" | "kinetic-quote" | "step-sequence" | "music-stage";
+export type CharacterShot = "wide" | "full" | "medium" | "closeup" | "silhouette-cut";
+export type SceneTransitionIn = "cut" | "wipe-left" | "wipe-up" | "iris" | "color-blocks" | "flash" | "whip";
+export type ForegroundVariant = "none" | "studio-frame" | "speed-bars" | "botanical-edge" | "stage-lights" | "city-poles";
 export type CharacterPlacement = "center" | "host-left" | "host-right" | "none";
 export type CharacterMode = "normal" | "silhouette" | "colorswap";
 export type CharacterRenderer = "svg-rig" | "sprite-sheet";
@@ -25,22 +42,44 @@ export type SpriteActionClip = {
 	reboundSec?: number; readyFrame?: number; accentFrames?: number[];
 	alternatingPairs?: SpriteAlternatingPair[]; description?: string;
 };
+export type SceneBgLayer = { file: string; depth?: "far" | "mid"; parallaxSpeed?: number; opacity?: number };
+export type ScenePropAsset = {
+	id: string; file: string;
+	placement?: "left" | "right" | "center" | "top-right" | "bottom-left";
+	entrance?: "pop" | "slide-up" | "slide-left" | "bounce" | "none";
+	motion?: "float" | "bob" | "pulse" | "none";
+	scale?: number; behindCharacter?: boolean; hardShadow?: boolean;
+};
+export type SceneForegroundLayer = { file: string; parallaxSpeed?: number; side?: "left" | "right" | "full"; opacity?: number };
+export type SceneCompareData = { leftLabel: string; leftValue: string; rightLabel: string; rightValue: string; verdict?: string };
+export type SceneStepItem = { num: string; label: string; detail?: string };
+export type StoryboardAssetRecord = {
+	id: string; kind: "bg" | "prop" | "fg"; file: string; width: number; height: number;
+	placement?: ScenePropAsset["placement"]; entrance?: ScenePropAsset["entrance"];
+	motion?: "float" | "bob" | "pulse" | "parallax-slow" | "parallax-fast" | "none";
+	scale?: number; parallaxSpeed?: number;
+};
 export type SceneCue = { atSec: number; kind: CueKind; label?: string; action?: string };
 export type SceneCallout = { stat?: string; statUnit?: string; statValue?: number; badge?: string; bullets?: string[] };
 export type StoryboardScene = {
 	id: string; label: string; mode: Flat2dMode; startSec: number; endSec: number;
 	paletteIndex: number; flipPalette?: boolean; stageVariant: StageVariant;
+	layout?: SceneLayout; characterShot?: CharacterShot; transitionIn?: SceneTransitionIn;
+	foregroundVariant?: ForegroundVariant; bgLayers?: SceneBgLayer[];
+	propAssets?: ScenePropAsset[]; foregroundLayers?: SceneForegroundLayer[];
+	compare?: SceneCompareData; steps?: SceneStepItem[];
 	headline: string; subline?: string; narration?: string; callout?: SceneCallout;
 	characterPlacement: CharacterPlacement; characterMode?: CharacterMode;
 	characterAction?: string; characterPlayMode?: SpritePlayMode;
 	characterBeatsPerCycle?: number; characterFlipX?: boolean;
-	cloneStack?: 1 | 2 | 4; cameraFocus?: { x: number; y: number; zoom: number }; cues: SceneCue[];
+	characterBottomPct?: number; characterScale?: number;
+	cloneStack?: 1 | 2 | 3 | 4; cameraFocus?: { x: number; y: number; zoom: number }; cues: SceneCue[];
 };
 export type StoryboardDoc = {
-	version: 1; title: string; preset: Flat2dPreset; mode: Flat2dMode;
+	version: 1; title: string; preset: Flat2dPreset; theme?: Flat2dTheme; designSystemFile?: string; mode: Flat2dMode;
 	platform: "youtube" | "shorts" | "reels" | "square"; width: number; height: number;
 	fps: number; durationSec: number; audioFile?: string; characterRenderer: CharacterRenderer;
-	spriteManifestFile?: string; scenes: StoryboardScene[];
+	spriteManifestFile?: string; assets?: StoryboardAssetRecord[]; scenes: StoryboardScene[];
 };
 export type RhythmSection = {
 	id: string; label: "intro" | "verse" | "pre" | "drop" | "bridge" | "outro";
@@ -73,26 +112,73 @@ export type ResolvedSpriteFrame = {
 `;
 }
 
-export function buildFlat2dTokensTs(preset: Flat2dPreset): string {
-	const cel = `[
-	{ id: "cream-cobalt", label: "Warm Cream + Cobalt + Vermilion", colors: { bg: "#F6EFE2", bgAlt: "#EAE0CE", surface: "#FFF9F0", ink: "#1E1D24", primary: "#2051B5", accent: "#E34A2D", highlight: "#F4B93B", muted: "#6B6770" } },
-	{ id: "mint-navy", label: "Mint Paper + Deep Navy + Tangerine", colors: { bg: "#E6F0E8", bgAlt: "#D4E5D8", surface: "#F5FAF6", ink: "#162032", primary: "#1C355E", accent: "#F0642A", highlight: "#FFD15C", muted: "#4F646B" } },
-	{ id: "amber-teal", label: "Sunlit Sand + Forest Teal + Berry", colors: { bg: "#F9E7C4", bgAlt: "#F1D49E", surface: "#FFF6E6", ink: "#1F1926", primary: "#166E68", accent: "#C93B62", highlight: "#2A4DB8", muted: "#6D5B4B" } },
-	{ id: "night-pop", label: "Charcoal Stage + Electric Lime + Coral", colors: { bg: "#1D1F29", bgAlt: "#282B3A", surface: "#2F3344", ink: "#F6F1E5", primary: "#B8E846", accent: "#FF5E57", highlight: "#4CC9F0", muted: "#9AA1B5" } },
-]`;
-	const doodle = `[
-	{ id: "notebook-ink", label: "Sketch Cream + Marker Blue + Red Pen", colors: { bg: "#FBF7EC", bgAlt: "#F0E8D4", surface: "#FFFFFF", ink: "#23222A", primary: "#2F66D0", accent: "#DF473C", highlight: "#F6C945", muted: "#706A5E" } },
-	{ id: "chalk-mint", label: "Kraft Paper + Ink Green + Highlighter", colors: { bg: "#EFE7D6", bgAlt: "#E1D6C0", surface: "#F9F4EA", ink: "#1E2220", primary: "#2D7A5C", accent: "#E86F2D", highlight: "#F2D45A", muted: "#6B6559" } },
-	{ id: "grid-violet", label: "Warm Grid + Royal Ink + Coral Marker", colors: { bg: "#F4F1EA", bgAlt: "#E6E1D5", surface: "#FCFBF7", ink: "#211E2D", primary: "#5B43B8", accent: "#EB5769", highlight: "#36B39A", muted: "#6E6877" } },
-	{ id: "chalkboard-pop", label: "Slate Board + Warm Chalk + Amber", colors: { bg: "#243038", bgAlt: "#2E3D47", surface: "#354652", ink: "#F7F3E8", primary: "#7CE0C3", accent: "#FF7B54", highlight: "#FFD166", muted: "#A3B1B9" } },
-]`;
-	return `import type { ColorToken, PaletteDef } from "./types";
+export function buildFlat2dTokensTs(
+	preset: Flat2dPreset,
+	theme?: Flat2dTheme,
+	designSystem?: Flat2dDesignSystem,
+): string {
+	const ds = designSystem ?? resolveDesignSystemFallback(theme, preset);
+	const palettesJson = JSON.stringify(designSystemToThemePalettes(ds), null, "\t");
+	return `import type { ColorToken, Flat2dPreset, Flat2dTheme, PaletteDef, StageMotif } from "./types";
 
-export const ENGINE_PRESET = ${JSON.stringify(preset)} as const;
-export const PALETTES: readonly PaletteDef[] = ${preset === "doodle" ? doodle : cel};
-export const STROKE_WIDTH = ${preset === "doodle" ? 5 : 4};
-export const SHADOW_OFFSET = ${preset === "doodle" ? 8 : 10};
-export const OVERLAY_WHITE = "#FFFFFF";
+export const ENGINE_PRESET: Flat2dPreset = ${JSON.stringify(preset)};
+export const ENGINE_THEME: Flat2dTheme = ${JSON.stringify(ds.name)};
+export const PALETTES: readonly PaletteDef[] = ${palettesJson};
+export const STROKE_WIDTH = ${ds.craft.strokeWidthPx};
+export const SHADOW_OFFSET = ${ds.craft.shadowOffsetPx};
+export const CORNER_RADIUS = ${ds.craft.cornerRadiusPx};
+export const PAPER_GRAIN_OPACITY = ${ds.craft.paperGrainOpacity};
+export const STAGE_MOTIF: StageMotif = ${JSON.stringify(ds.craft.stageMotif)};
+export const DISPLAY_FONT = ${JSON.stringify(ds.typography.displayFont)};
+export const BODY_FONT = ${JSON.stringify(ds.typography.bodyFont)};
+export const DISPLAY_WEIGHT = ${ds.typography.displayWeight};
+export const DISPLAY_TRACKING = ${JSON.stringify(ds.typography.displayTracking)};
+export const UPPERCASE_DISPLAY = ${Boolean(ds.typography.uppercaseDisplay)};
+export const OVERLAY_WHITE = "#FAF7F2";
+const READABLE_TEXT_FALLBACKS: readonly string[] = ["#F8F6F0", "#1A1918", "#FFFFFF", "#111111", "#000000"];
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+	const s = hex.trim();
+	if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+		return [parseInt(s[1]! + s[1]!, 16), parseInt(s[2]! + s[2]!, 16), parseInt(s[3]! + s[3]!, 16)];
+	}
+	if (/^#[0-9a-fA-F]{6}$/.test(s)) {
+		return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
+	}
+	return null;
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+	const chan = (v: number) => {
+		const s = v / 255;
+		return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+	};
+	return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+}
+
+export function contrastRatioHex(hexA: string, hexB: string): number {
+	const a = parseHexRgb(hexA);
+	const b = parseHexRgb(hexB);
+	if (!a || !b) return 0;
+	const la = relativeLuminance(a[0], a[1], a[2]);
+	const lb = relativeLuminance(b[0], b[1], b[2]);
+	return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+export function pickReadableTextColor(bgHex: string, candidates: readonly string[], minContrast = 4.5): string {
+	const pool = [...candidates, ...READABLE_TEXT_FALLBACKS];
+	let best = pool[0] ?? "#1A1918";
+	let bestRatio = -1;
+	for (const candidate of pool) {
+		const ratio = contrastRatioHex(candidate, bgHex);
+		if (ratio >= minContrast) return candidate;
+		if (ratio > bestRatio) {
+			bestRatio = ratio;
+			best = candidate;
+		}
+	}
+	return best;
+}
 
 export function getPalette(index: number): PaletteDef {
 	return PALETTES[Math.abs(Math.floor(index)) % PALETTES.length]!;
@@ -100,8 +186,12 @@ export function getPalette(index: number): PaletteDef {
 
 export function resolveScenePalette(palette: PaletteDef, opts: { flip?: boolean; silhouette?: boolean } = {}): Record<ColorToken, string> {
 	const c = palette.colors;
-	if (opts.silhouette) return { bg: c.accent, bgAlt: c.primary, surface: c.highlight, ink: c.ink, primary: c.ink, accent: c.ink, highlight: c.bg, muted: c.ink };
-	if (opts.flip) return { bg: c.primary, bgAlt: c.ink, surface: c.bg, ink: c.bg, primary: c.highlight, accent: c.accent, highlight: c.ink, muted: c.bgAlt };
+	if (opts.silhouette) return { bg: c.accent, bgAlt: c.primary, surface: c.surface, ink: pickReadableTextColor(c.accent, [c.ink, c.bg, c.surface]), primary: c.ink, accent: c.ink, highlight: pickReadableTextColor(c.ink, [c.bg, c.surface, c.highlight]), muted: c.ink };
+	if (opts.flip) {
+		const bg = c.primary;
+		const primary = c.highlight;
+		return { bg, bgAlt: c.ink, surface: pickReadableTextColor(primary, [c.bg, c.surface, c.ink]), ink: pickReadableTextColor(bg, [c.bg, c.surface, c.ink]), primary, accent: c.accent, highlight: pickReadableTextColor(c.ink, [c.surface, c.bg, c.highlight]), muted: c.bgAlt };
+	}
 	return { ...c };
 }
 `;
@@ -228,196 +318,17 @@ ${buildSpriteActionRhythmBlock()}
 `;
 }
 
-export function buildL1StageParallaxTsx(): string {
-	return `import React from "react";
-import { STROKE_WIDTH } from "../tokens";
-import type { ColorToken, StageVariant } from "../types";
-
-type Props = { frame: number; fps: number; width: number; height: number; palette: Record<ColorToken, string>; variant: StageVariant; pulse: number };
-
-export const L1StageParallax: React.FC<Props> = ({ frame, fps, width, height, palette, variant, pulse }) => {
-	const t = frame / Math.max(1, fps);
-	const driftSlow = (t * 28) % width;
-	const driftMed = (t * 72) % 240;
-	const sunScale = 1 + pulse * 0.06;
-	const groundStyle: React.CSSProperties = { position: "absolute", left: 0, right: 0, bottom: 0, height: Math.round(height * 0.12), backgroundColor: palette.primary, borderTop: \`\${STROKE_WIDTH}px solid \${palette.ink}\` };
-
-	if (variant === "split-panel") {
-		const splitX = Math.round(width * 0.56);
-		const d = Math.round(height * 0.3);
-		return (
-			<div style={{ position: "absolute", inset: 0, backgroundColor: palette.bg, overflow: "hidden" }}>
-				<div style={{ position: "absolute", left: 0, top: 0, width: splitX, height, backgroundColor: palette.bgAlt, borderRight: \`\${STROKE_WIDTH}px solid \${palette.ink}\` }} />
-				<div style={{ position: "absolute", left: Math.round(width * 0.66), top: Math.round(height * 0.14), width: d, height: d, borderRadius: "9999px", backgroundColor: palette.highlight, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, transform: \`scale(\${sunScale})\` }} />
-				<div style={groundStyle} />
-			</div>
-		);
-	}
-	if (variant === "editorial-grid") {
-		const cell = 84;
-		const sq = Math.round(Math.min(width, height) * 0.28);
-		return (
-			<div style={{ position: "absolute", inset: 0, backgroundColor: palette.bg, overflow: "hidden" }}>
-				<svg width={width} height={height} style={{ position: "absolute", inset: 0, opacity: 0.24 }}>
-					{Array.from({ length: Math.ceil(width / cell) + 2 }).map((_, i) => <line key={\`v-\${i}\`} x1={i * cell - (driftMed % cell)} y1={0} x2={i * cell - (driftMed % cell)} y2={height} stroke={palette.ink} strokeWidth={2} />)}
-					{Array.from({ length: Math.ceil(height / cell) + 1 }).map((_, i) => <line key={\`h-\${i}\`} x1={0} y1={i * cell} x2={width} y2={i * cell} stroke={palette.ink} strokeWidth={2} />)}
-				</svg>
-				<div style={{ position: "absolute", right: Math.round(width * 0.08), top: Math.round(height * 0.12), width: sq, height: sq, backgroundColor: palette.highlight, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, transform: \`rotate(\${Math.round(t * 14)}deg) scale(\${sunScale})\` }} />
-				<div style={{ ...groundStyle, backgroundColor: palette.bgAlt }} />
-			</div>
-		);
-	}
-	if (variant === "stripes") {
-		const sw = 96;
-		const offset = (t * 150) % (sw * 2);
-		return (
-			<div style={{ position: "absolute", inset: 0, backgroundColor: palette.bg, overflow: "hidden" }}>
-				<div style={{ position: "absolute", inset: -240, display: "flex", transform: \`rotate(-14deg) translateX(-\${offset}px)\` }}>
-					{Array.from({ length: Math.ceil((width + 800) / sw) }).map((_, i) => <div key={i} style={{ width: sw, height: "100%", flexShrink: 0, backgroundColor: i % 2 === 0 ? palette.bgAlt : palette.bg }} />)}
-				</div>
-				<div style={{ ...groundStyle, height: Math.round(height * 0.16) }} />
-			</div>
-		);
-	}
-	if (variant === "checkerboard") {
-		const tile = 96;
-		const cols = Math.ceil(width / tile) + 2;
-		const rows = Math.ceil((height * 0.24) / tile) + 1;
-		const shift = (t * 140) % (tile * 2);
-		const d = Math.round(Math.min(width, height) * 0.56);
-		return (
-			<div style={{ position: "absolute", inset: 0, backgroundColor: palette.bg, overflow: "hidden" }}>
-				<div style={{ position: "absolute", left: "50%", top: Math.round(height * 0.1), width: d, height: d, marginLeft: -Math.round(d / 2), borderRadius: "9999px", backgroundColor: palette.highlight, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, transform: \`scale(\${sunScale})\` }} />
-				<div style={{ position: "absolute", left: -shift, bottom: 0, width: cols * tile, height: Math.round(height * 0.22), borderTop: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, overflow: "hidden" }}>
-					{Array.from({ length: rows }).map((_, r) => (
-						<div key={r} style={{ display: "flex", height: tile }}>
-							{Array.from({ length: cols }).map((__, c) => <div key={c} style={{ width: tile, height: tile, flexShrink: 0, backgroundColor: (r + c) % 2 === 0 ? palette.ink : palette.accent }} />)}
-						</div>
-					))}
-				</div>
-			</div>
-		);
-	}
-	if (variant === "parallax-city" || variant === "parallax-sky") {
-		const blocks = [0.26, 0.34, 0.22, 0.42, 0.3, 0.38, 0.25, 0.33, 0.28];
-		const bw = Math.ceil(width / 6);
-		const d = Math.round(Math.min(width, height) * 0.24);
-		return (
-			<div style={{ position: "absolute", inset: 0, backgroundColor: palette.bg, overflow: "hidden" }}>
-				<div style={{ position: "absolute", left: Math.round(width * 0.66 - driftSlow * 0.12), top: Math.round(height * 0.12), width: d, height: d, borderRadius: "9999px", backgroundColor: palette.accent, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, transform: \`scale(\${sunScale})\` }} />
-				{variant === "parallax-city" ? (
-					<div style={{ position: "absolute", left: -(driftMed % bw), bottom: Math.round(height * 0.12), display: "flex", alignItems: "flex-end" }}>
-						{blocks.map((bh, i) => <div key={i} style={{ width: bw, height: Math.round(height * bh), flexShrink: 0, backgroundColor: i % 2 === 0 ? palette.bgAlt : palette.primary, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, borderBottom: "none" }} />)}
-					</div>
-				) : (
-					<svg width={width} height={height} style={{ position: "absolute", inset: 0 }}>
-						<path d={\`M -100 \${height * 0.88} Q \${width * 0.25} \${height * 0.56} \${width * 0.52} \${height * 0.78} T \${width + 120} \${height * 0.7} L \${width + 120} \${height} L -100 \${height} Z\`} fill={palette.bgAlt} stroke={palette.ink} strokeWidth={STROKE_WIDTH} />
-						<path d={\`M -100 \${height * 0.92} Q \${width * 0.35} \${height * 0.68} \${width * 0.7} \${height * 0.86} T \${width + 120} \${height * 0.78} L \${width + 120} \${height} L -100 \${height} Z\`} fill={palette.primary} stroke={palette.ink} strokeWidth={STROKE_WIDTH} />
-					</svg>
-				)}
-				<div style={{ ...groundStyle, backgroundColor: palette.ink }} />
-			</div>
-		);
-	}
-	const disc = Math.round(Math.min(width, height) * 0.24);
-	return (
-		<div style={{ position: "absolute", inset: 0, backgroundColor: palette.bg, overflow: "hidden" }}>
-			<div style={{ position: "absolute", right: -Math.round(width * 0.08), top: -Math.round(height * 0.12), width: Math.round(width * 0.42), height: Math.round(height * 0.62), backgroundColor: palette.bgAlt, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, transform: \`rotate(-6deg) scale(\${sunScale})\` }} />
-			<div style={{ position: "absolute", left: Math.round(width * 0.06), bottom: Math.round(height * 0.12), width: disc, height: disc, borderRadius: "9999px", backgroundColor: palette.highlight, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\` }} />
-			<div style={groundStyle} />
-		</div>
-	);
-};
-`;
-}
-
-export function buildL2MidgroundTypeTsx(): string {
-	return `import React from "react";
-import { easeOutCubic, springOvershoot } from "../rhythm";
-import { SHADOW_OFFSET, STROKE_WIDTH } from "../tokens";
-import type { ColorToken, StoryboardScene } from "../types";
-
-type Props = { scene: StoryboardScene; localFrame: number; fps: number; width: number; height: number; palette: Record<ColorToken, string>; pulse: number; isPortrait: boolean };
-
-export const L2MidgroundType: React.FC<Props> = ({ scene, localFrame, fps, width, height, palette, pulse, isPortrait }) => {
-	const localSec = localFrame / Math.max(1, fps);
-	const enter = springOvershoot(Math.min(1, localSec / 0.42), 1.3);
-	const cloneCount = scene.cloneStack ?? 1;
-	const isMusic = scene.mode === "music";
-	const hasHost = scene.characterPlacement === "host-left" || scene.characterPlacement === "host-right";
-	const safeX = Math.round(width * 0.06);
-	const safeTop = Math.round(height * (isPortrait ? 0.12 : 0.08));
-	const headlineSize = isPortrait ? Math.round(width * (isMusic ? 0.14 : 0.092)) : Math.round(width * (isMusic ? 0.098 : 0.062));
-	const contentLeft = scene.characterPlacement === "host-left" && !isPortrait ? Math.round(width * 0.36) : safeX;
-	const contentRight = scene.characterPlacement === "host-right" && !isPortrait ? Math.round(width * 0.36) : safeX;
-	const contentWidth = width - contentLeft - contentRight;
-	const callout = scene.callout;
-	const statDisplay = callout?.statValue !== undefined ? Math.round(callout.statValue * easeOutCubic(Math.min(1, localSec / 0.75))).toLocaleString() : callout?.stat ?? "";
-	const font = "Pretendard, Apple SD Gothic Neo, sans-serif";
-
-	return (
-		<div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
-			{isMusic ? (
-				<div style={{ position: "absolute", left: safeX, right: safeX, top: Math.round(height * (isPortrait ? 0.16 : 0.18)), display: "flex", flexDirection: "column", alignItems: "center", gap: cloneCount === 4 ? 4 : 8, transform: \`translateY(\${Math.round((1 - enter) * 40)}px) scale(\${1 + pulse * 0.04})\` }}>
-					{Array.from({ length: cloneCount }).map((_, idx) => (
-						<div key={idx} style={{ fontFamily: font, fontWeight: 900, fontSize: cloneCount === 4 ? Math.round(headlineSize * 0.68) : headlineSize, lineHeight: 0.94, letterSpacing: "-0.04em", textAlign: "center", wordBreak: "keep-all", color: idx === 0 ? palette.ink : palette.accent, opacity: idx === 0 ? 1 : Math.max(0.28, 0.85 - idx * 0.2) }}>{scene.headline}</div>
-					))}
-					<div style={{ display: "flex", alignItems: "flex-end", gap: 10, height: 64, marginTop: 18 }}>
-						{Array.from({ length: 9 }).map((_, b) => {
-							const shape = 0.35 + 0.65 * Math.abs(Math.sin((b + 1) * 0.9 + localSec * 2.4));
-							return <div key={b} style={{ width: 14, height: Math.round(14 + (20 + pulse * 36) * shape), backgroundColor: b % 2 === 0 ? palette.primary : palette.accent, border: \`3px solid \${palette.ink}\` }} />;
-						})}
-					</div>
-				</div>
-			) : (
-				<div style={{ position: "absolute", left: contentLeft, width: contentWidth, top: safeTop, display: "flex", flexDirection: "column", alignItems: hasHost || !isPortrait ? "flex-start" : "center", gap: 18, transform: \`translateY(\${Math.round((1 - enter) * 32)}px)\` }}>
-					<div style={{ display: "inline-block", padding: "8px 18px", backgroundColor: palette.accent, color: palette.surface, fontFamily: font, fontWeight: 800, fontSize: isPortrait ? 24 : 20, letterSpacing: "0.06em", border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, boxShadow: \`\${Math.round(SHADOW_OFFSET * 0.6)}px \${Math.round(SHADOW_OFFSET * 0.6)}px 0px \${palette.ink}\` }}>{callout?.badge ?? scene.label}</div>
-					<div style={{ fontFamily: font, fontWeight: 900, fontSize: headlineSize, lineHeight: 1.04, letterSpacing: "-0.03em", wordBreak: "keep-all", color: palette.ink }}>{scene.headline}</div>
-					<div style={{ width: Math.max(24, Math.round(contentWidth * 0.42 * easeOutCubic(Math.min(1, localSec / 0.36)))), height: 12, backgroundColor: palette.highlight, border: \`3px solid \${palette.ink}\` }} />
-					{scene.subline ? <div style={{ fontFamily: font, fontWeight: 600, fontSize: isPortrait ? 30 : 28, lineHeight: 1.32, wordBreak: "keep-all", color: palette.muted, maxWidth: contentWidth }}>{scene.subline}</div> : null}
-					{statDisplay ? (
-						<div style={{ display: "inline-flex", alignItems: "baseline", gap: 10, padding: "16px 26px", backgroundColor: palette.surface, border: \`\${STROKE_WIDTH}px solid \${palette.ink}\`, boxShadow: \`\${SHADOW_OFFSET}px \${SHADOW_OFFSET}px 0px \${palette.ink}\`, transform: \`scale(\${1 + pulse * 0.05})\` }}>
-							<span style={{ fontFamily: font, fontWeight: 900, fontSize: isPortrait ? 72 : 68, fontVariantNumeric: "tabular-nums", color: palette.primary }}>{statDisplay}</span>
-							{callout?.statUnit ? <span style={{ fontWeight: 800, fontSize: isPortrait ? 30 : 28, color: palette.ink }}>{callout.statUnit}</span> : null}
-						</div>
-					) : null}
-					{callout?.bullets && callout.bullets.length > 0 ? (
-						<div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 6 }}>
-							{callout.bullets.map((line, i) => {
-								const itemP = easeOutCubic(Math.min(1, Math.max(0, (localSec - i * 0.28) / 0.28)));
-								return (
-									<div key={i} style={{ display: "flex", alignItems: "center", gap: 14, opacity: itemP, transform: \`translateX(\${Math.round((1 - itemP) * -28)}px)\` }}>
-										<div style={{ width: 24, height: 24, backgroundColor: i % 2 === 0 ? palette.primary : palette.accent, border: \`3px solid \${palette.ink}\`, flexShrink: 0 }} />
-										<span style={{ fontFamily: font, fontWeight: 700, fontSize: isPortrait ? 28 : 26, color: palette.ink, wordBreak: "keep-all" }}>{line}</span>
-									</div>
-								);
-							})}
-						</div>
-					) : null}
-				</div>
-			)}
-			{scene.narration ? (
-				<div style={{ position: "absolute", left: safeX, right: safeX, bottom: Math.round(height * (isPortrait ? 0.14 : 0.03)), display: "flex", justifyContent: "center" }}>
-					<div style={{ padding: "10px 24px", backgroundColor: palette.ink, color: palette.surface, fontFamily: font, fontWeight: 700, fontSize: isPortrait ? 28 : 26, letterSpacing: "-0.01em", wordBreak: "keep-all", maxWidth: Math.round(width * 0.84), textAlign: "center" }}>{scene.narration}</div>
-				</div>
-			) : null}
-		</div>
-	);
-};
-`;
-}
-
 export function buildL3CharacterTsx(): string {
 	return `import React from "react";
 import { staticFile } from "remotion";
 import { followThrough, resolveSpriteActionFrame, squashStretchTransform, stepFrame } from "../rhythm";
 import { ENGINE_PRESET, STROKE_WIDTH } from "../tokens";
-import type { CharacterMode, CharacterPlacement, CharacterRenderer, ColorToken, MouthShape, RhythmSyncData, SpriteManifest, StoryboardScene } from "../types";
+import type { CharacterMode, CharacterPlacement, CharacterRenderer, CharacterShot, ColorToken, MouthShape, RhythmSyncData, SpriteManifest, StoryboardScene } from "../types";
 
 type Props = {
 	frame: number; fps: number; bpm: number | null; width: number; height: number;
 	palette: Record<ColorToken, string>; placement: CharacterPlacement; renderer: CharacterRenderer;
-	mode: CharacterMode; pulse: number; mouth: MouthShape;
+	mode: CharacterMode; shot?: CharacterShot; pulse: number; mouth: MouthShape;
 	scene?: StoryboardScene; sync?: RhythmSyncData | null;
 	spriteManifest?: SpriteManifest | null; spriteSheetFile?: string;
 };
@@ -429,17 +340,36 @@ function mouthRy(mouth: MouthShape): number {
 	return 3;
 }
 
-export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, palette, placement, renderer, mode, pulse, mouth, scene, sync, spriteManifest, spriteSheetFile }) => {
+type ShotProfile = { sizeRatio: number; bottomShiftRatio: number; isSilShot: boolean };
+
+const SHOT_PROFILES: Record<CharacterShot, (isPortrait: boolean) => ShotProfile> = {
+	wide: (isPortrait) => ({ sizeRatio: isPortrait ? 0.42 : 0.36, bottomShiftRatio: isPortrait ? 0.04 : 0.03, isSilShot: false }),
+	full: (isPortrait) => ({ sizeRatio: isPortrait ? 0.5 : 0.48, bottomShiftRatio: isPortrait ? 0.06 : 0.05, isSilShot: false }),
+	medium: (isPortrait) => ({ sizeRatio: isPortrait ? 0.66 : 0.68, bottomShiftRatio: isPortrait ? -0.05 : -0.06, isSilShot: false }),
+	closeup: (isPortrait) => ({ sizeRatio: isPortrait ? 0.88 : 0.9, bottomShiftRatio: isPortrait ? -0.12 : -0.16, isSilShot: false }),
+	"silhouette-cut": (isPortrait) => ({ sizeRatio: isPortrait ? 0.64 : 0.64, bottomShiftRatio: isPortrait ? 0.02 : 0.04, isSilShot: true }),
+};
+
+function resolveShotRatio(shot: CharacterShot, isPortrait: boolean): ShotProfile {
+	return (SHOT_PROFILES[shot] ?? SHOT_PROFILES.full)(isPortrait);
+}
+
+export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, palette, placement, renderer, mode, shot = "full", pulse, mouth, scene, sync, spriteManifest, spriteSheetFile }) => {
 	if (placement === "none") return null;
 	const stepped = stepFrame(frame, fps, 12);
 	const bodyLeanDeg = followThrough(frame, fps, 3, d => Math.sin(stepFrame(d, fps, 12) * 0.45) * 4);
 	const earLagDeg = followThrough(frame, fps, 4, d => Math.sin(stepFrame(d, fps, 12) * 0.55) * 9);
 	const scarfLagPx = followThrough(frame, fps, 4, d => Math.cos(stepFrame(d, fps, 12) * 0.5) * 14);
 	const isPortrait = height > width;
-	const charSize = Math.round(Math.min(width, height) * (isPortrait ? 0.5 : 0.46));
-	const leftPx = placement === "host-left" ? Math.round(width * (isPortrait ? 0.06 : 0.08)) : placement === "host-right" ? Math.round(width * (isPortrait ? 0.44 : 0.92) - (isPortrait ? 0 : charSize)) : Math.round((width - charSize) / 2);
-	const groundBottom = Math.round(height * (isPortrait ? 0.22 : 0.11));
-	const isSil = mode === "silhouette";
+	const shotSpec = resolveShotRatio(shot, isPortrait);
+	const clampedScale = scene?.characterScale !== undefined && Number.isFinite(scene.characterScale) ? Math.max(0.6, Math.min(1.6, scene.characterScale)) : 1;
+	const charSize = Math.round(Math.min(width, height) * shotSpec.sizeRatio * clampedScale);
+	const rawLeftPx = placement === "host-left" ? Math.round(width * (isPortrait ? 0.06 : 0.08)) : placement === "host-right" ? Math.round(width * 0.92 - charSize) : Math.round((width - charSize) / 2);
+	const marginX = Math.round(width * 0.04);
+	const leftPx = Math.max(marginX, Math.min(width - charSize - marginX, rawLeftPx));
+	const bottomRatio = scene?.characterBottomPct !== undefined && Number.isFinite(scene.characterBottomPct) ? scene.characterBottomPct / 100 : shotSpec.bottomShiftRatio;
+	const groundBottom = Math.round(height * bottomRatio);
+	const isSil = mode === "silhouette" || shotSpec.isSilShot;
 	const bodyColor = isSil ? palette.ink : mode === "colorswap" ? palette.accent : palette.primary;
 	const headColor = isSil ? palette.ink : palette.surface;
 	const accentColor = isSil ? palette.ink : mode === "colorswap" ? palette.highlight : palette.accent;
@@ -462,12 +392,17 @@ export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, p
 	const planted = renderSprite && (activePlayMode === "kick-snare" || activePlayMode === "vocal");
 	const combinedPulse = Math.max(pulse, (resolved?.hitPulse ?? 0) * 0.85);
 	const sq = squashStretchTransform(planted ? combinedPulse * 0.55 : combinedPulse);
-	const bounceY = planted ? 0 : Math.round(Math.abs(Math.sin(stepped * 0.55)) * (8 + pulse * 14));
+	const bounceY = planted || shot === "closeup" || shot === "medium" ? 0 : Math.round(Math.abs(Math.sin(stepped * 0.55)) * (8 + pulse * 14));
 	const flipX = scene?.characterFlipX ? -1 : 1;
 
 	return (
 		<div style={{ position: "absolute", left: leftPx, bottom: groundBottom, width: charSize, height: charSize, transformOrigin: "50% 100%", transform: \`translateY(-\${bounceY}px) scaleX(\${sq.scaleX.toFixed(4)}) scaleY(\${sq.scaleY.toFixed(4)})\`, pointerEvents: "none" }}>
-			<div style={{ position: "absolute", left: "18%", right: "18%", bottom: -6, height: 18, borderRadius: "9999px", backgroundColor: palette.ink, opacity: 0.22, transform: \`scaleX(\${Math.max(0.7, 1 - bounceY * 0.01)})\` }} />
+			{shotSpec.isSilShot ? (
+				<div style={{ position: "absolute", left: "6%", top: "6%", width: "88%", height: "88%", borderRadius: "9999px", border: \`\${STROKE_WIDTH * 2}px solid \${palette.highlight}\`, opacity: 0.9, transform: \`scale(\${(1 + pulse * 0.08).toFixed(3)})\` }} />
+			) : null}
+			{bottomRatio >= 0 && !shotSpec.isSilShot && (shot === "wide" || shot === "full") ? (
+				<div style={{ position: "absolute", left: "18%", right: "18%", bottom: -6, height: 14, borderRadius: "9999px", backgroundColor: palette.ink, opacity: 0.18, transform: \`scaleX(\${Math.max(0.7, 1 - bounceY * 0.01)})\` }} />
+			) : null}
 			{renderSprite ? (
 				<div style={{ position: "absolute", left: Math.round((charSize - drawW) / 2), bottom: 0, width: drawW, height: drawH, overflow: "hidden", transformOrigin: "50% 100%", transform: flipX < 0 ? "scaleX(-1)" : "none", filter: isSil ? "brightness(0)" : mode === "colorswap" ? "hue-rotate(120deg) saturate(1.2)" : "none" }}>
 					<img src={staticFile(spriteSheetFile!)} alt="" style={{ position: "absolute", left: 0, top: 0, width: \`\${cols * 100}%\`, height: \`\${rows * 100}%\`, maxWidth: "none", transform: \`translate3d(\${((-colIdx * 100) / cols).toFixed(6)}%, \${((-rowIdx * 100) / rows).toFixed(6)}%, 0)\` }} />
@@ -500,77 +435,6 @@ export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, p
 `;
 }
 
-export function buildL4VirtualCameraTsx(): string {
-	return `import React from "react";
-import { snareDutchTiltDeg, whipPanProgress } from "../rhythm";
-import type { RhythmSyncData, StoryboardScene } from "../types";
-
-type Props = { frame: number; fps: number; scene: StoryboardScene; sectionStartsSec: readonly number[]; sync: RhythmSyncData | null; pulse: number; children: React.ReactNode };
-
-export const L4VirtualCamera: React.FC<Props> = ({ frame, fps, scene, sectionStartsSec, sync, pulse, children }) => {
-	const t = frame / Math.max(1, fps);
-	const isMusic = scene.mode === "music";
-	const focus = scene.cameraFocus ?? { x: 0, y: 0, zoom: 1 };
-	const zoom = focus.zoom + (isMusic ? pulse * 0.065 : pulse * 0.032);
-	const snareTilt = isMusic && sync ? snareDutchTiltDeg(frame, fps, sync.snareOnsetsSec, 2.4) : 0;
-	const cueTilt = scene.cues.reduce((acc, cue) => {
-		if (cue.kind !== "tilt") return acc;
-		const dt = t - (scene.startSec + cue.atSec);
-		return dt < 0 || dt > 0.5 ? acc : acc + Math.exp(-dt / 0.16) * 2.1;
-	}, 0);
-	const whip = whipPanProgress(frame, fps, sectionStartsSec, 0.18);
-	const driftX = Math.sin(t * 0.9) * (isMusic ? 10 : 6) + focus.x + whip * 72;
-	const driftY = Math.cos(t * 0.7) * (isMusic ? 7 : 4) + focus.y;
-	return (
-		<div style={{ position: "absolute", inset: 0, overflow: "hidden", transformOrigin: "50% 50%", transform: \`translate3d(\${driftX.toFixed(1)}px, \${driftY.toFixed(1)}px, 0) scale(\${zoom.toFixed(4)}) rotate(\${(snareTilt + cueTilt).toFixed(2)}deg)\` }}>
-			{children}
-		</div>
-	);
-};
-`;
-}
-
-export function buildL5TactileOverlayTsx(): string {
-	return `import React from "react";
-import { staticFile } from "remotion";
-import { stepFrame } from "../rhythm";
-import { ENGINE_PRESET, OVERLAY_WHITE } from "../tokens";
-import type { ColorToken, Flat2dMode } from "../types";
-
-type Props = { frame: number; fps: number; width: number; height: number; palette: Record<ColorToken, string>; mode: Flat2dMode; pulse: number; flash: boolean };
-
-export const L5TactileOverlay: React.FC<Props> = ({ frame, fps, width, height, palette, mode, pulse, flash }) => {
-	const stepped = stepFrame(frame, fps, 12);
-	const gx = (stepped * 37) % 128;
-	const gy = (stepped * 61) % 128;
-	const isDoodle = ENGINE_PRESET === "doodle";
-	return (
-		<div style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "hidden" }}>
-			<div style={{ position: "absolute", inset: -128, backgroundImage: \`url(\${staticFile("textures/paper-grain-0.png")})\`, backgroundRepeat: "repeat", backgroundPosition: \`\${gx}px \${gy}px\`, mixBlendMode: "multiply", opacity: isDoodle ? 0.14 : 0.09 }} />
-			<div style={{ position: "absolute", inset: 0, backgroundImage: \`url(\${staticFile("textures/halftone-0.png")})\`, backgroundRepeat: "repeat", backgroundPosition: \`\${-gx}px \${gy}px\`, mixBlendMode: "multiply", opacity: 0.07 }} />
-			{isDoodle && pulse > 0.35 ? (
-				<svg width={width} height={height} style={{ position: "absolute", inset: 0 }}>
-					{mode === "music" ? (
-						<>
-							<line x1={width * 0.1} y1={height * 0.2} x2={width * 0.16} y2={height * 0.14} stroke={palette.accent} strokeWidth={6} strokeLinecap="round" />
-							<line x1={width * 0.9} y1={height * 0.22} x2={width * 0.84} y2={height * 0.15} stroke={palette.primary} strokeWidth={6} strokeLinecap="round" />
-							<circle cx={width * 0.14} cy={height * 0.72} r={14} fill="none" stroke={palette.highlight} strokeWidth={5} />
-						</>
-					) : (
-						<>
-							<path d={\`M \${width * 0.86} \${height * 0.16} L \${width * 0.88} \${height * 0.22} M \${width * 0.82} \${height * 0.19} L \${width * 0.86} \${height * 0.21}\`} stroke={palette.accent} strokeWidth={5} strokeLinecap="round" />
-							<circle cx={width * 0.88} cy={height * 0.27} r={7} fill={palette.highlight} stroke={palette.ink} strokeWidth={3} />
-						</>
-					)}
-				</svg>
-			) : null}
-			{flash ? <div style={{ position: "absolute", inset: 0, backgroundColor: OVERLAY_WHITE, opacity: 0.42 }} /> : null}
-		</div>
-	);
-};
-`;
-}
-
 export function buildCompositionTsx(opts: { hasAudio: boolean; hasSprite: boolean }): string {
 	const audioImport = opts.hasAudio ? `, Audio, staticFile` : "";
 	const audioTag = opts.hasAudio ? `\n\t\t\t{storyboard.audioFile ? <Audio src={staticFile(storyboard.audioFile)} /> : null}` : "";
@@ -578,40 +442,86 @@ export function buildCompositionTsx(opts: { hasAudio: boolean; hasSprite: boolea
 	const spriteVal = opts.hasSprite ? `rawSpriteManifest as unknown as SpriteManifest` : `null`;
 	const spriteSheetProp = opts.hasSprite ? `spriteSheetFile="sprite/sprite-sheet.png"` : `spriteSheetFile={undefined}`;
 	return `import React from "react";
-import { AbsoluteFill, useCurrentFrame, useVideoConfig${audioImport} } from "remotion";
+import { AbsoluteFill, Sequence, useCurrentFrame, useVideoConfig${audioImport} } from "remotion";
 import rawSync from "../audio-sync.json";
 import rawStoryboard from "../storyboard.json";
 import { L1StageParallax } from "./engine/layers/L1StageParallax";
-import { L2MidgroundType } from "./engine/layers/L2MidgroundType";
+import { L2MidgroundType, L2PropLayer } from "./engine/layers/L2MidgroundType";
 import { L3Character } from "./engine/layers/L3Character";
-import { L4VirtualCamera } from "./engine/layers/L4VirtualCamera";
+import { L4ForegroundParallax, L4VirtualCamera } from "./engine/layers/L4VirtualCamera";
 import { L5TactileOverlay } from "./engine/layers/L5TactileOverlay";
-import { isFlipActive, sampleMouthShape, unifiedAccentPulse, unwrapRhythmSync } from "./engine/rhythm";
+import { easeOutCubic, isFlipActive, sampleMouthShape, unifiedAccentPulse, unwrapRhythmSync } from "./engine/rhythm";
 import { getPalette, resolveScenePalette } from "./engine/tokens";
+import type { SceneTransitionIn, StoryboardScene } from "./engine/types";
 import type { SpriteManifest, StoryboardDoc } from "./engine/types";${spriteImport}
 
 const storyboard = rawStoryboard as StoryboardDoc;
 const sync = unwrapRhythmSync(rawSync);
 const spriteManifest: SpriteManifest | null = ${spriteVal};
+const TRANSITION_OVERLAP_FRAMES = 10;
+
+function isOverlapTransition(tr?: SceneTransitionIn): boolean {
+	return Boolean(tr && tr !== "cut" && tr !== "flash");
+}
+
+function getIncomingRevealStyle(tr: SceneTransitionIn | undefined, localFrame: number, sceneStartSec: number): React.CSSProperties {
+	if (sceneStartSec <= 0.05 || !isOverlapTransition(tr) || localFrame >= TRANSITION_OVERLAP_FRAMES) return {};
+	const trP = easeOutCubic(Math.min(1, localFrame / TRANSITION_OVERLAP_FRAMES));
+	if (tr === "wipe-left" || tr === "color-blocks") return { clipPath: \`inset(0 0 0 \${((1 - trP) * 100).toFixed(2)}%)\` };
+	if (tr === "wipe-up") return { clipPath: \`inset(\${((1 - trP) * 100).toFixed(2)}% 0 0 0)\` };
+	if (tr === "iris") return { clipPath: \`circle(\${(trP * 125).toFixed(2)}% at 50% 50%)\` };
+	if (tr === "whip") return { transform: \`translateX(\${((1 - trP) * 100).toFixed(2)}%)\` };
+	return {};
+}
+
+const SceneLayer: React.FC<{ scene: StoryboardScene; startFrame: number }> = ({ scene, startFrame }) => {
+	const localFrame = useCurrentFrame();
+	const { fps, width, height } = useVideoConfig();
+	const frame = startFrame + localFrame;
+	const pulse = unifiedAccentPulse(frame, fps, sync, scene.cues, scene.startSec);
+	const flipActive = isFlipActive(scene, frame, fps);
+	const hasBgLayers = Boolean(scene.bgLayers && scene.bgLayers.length > 0);
+	const basePalette = getPalette(scene.paletteIndex).colors;
+	const palette = resolveScenePalette(getPalette(scene.paletteIndex), { flip: flipActive, silhouette: scene.characterMode === "silhouette" });
+	const mouth = sampleMouthShape(frame, fps, sync, Boolean(scene.narration));
+	const revealStyle = getIncomingRevealStyle(scene.transitionIn, localFrame, scene.startSec);
+	return (
+		<AbsoluteFill style={revealStyle}>
+			<L4VirtualCamera frame={frame} fps={fps} scene={scene} sectionStartsSec={storyboard.scenes.map(s => s.startSec)} sync={sync} pulse={pulse}>
+				<L1StageParallax frame={frame} fps={fps} width={width} height={height} palette={palette} variant={scene.stageVariant} pulse={pulse} bgLayers={scene.bgLayers} flipTint={hasBgLayers && flipActive} />
+				<L2MidgroundType scene={scene} localFrame={localFrame} fps={fps} width={width} height={height} palette={palette} basePalette={basePalette} flipActive={flipActive} pulse={pulse} isPortrait={height > width} />
+				<L3Character frame={frame} fps={fps} bpm={sync?.bpm ?? null} width={width} height={height} palette={palette} placement={scene.characterPlacement} renderer={storyboard.characterRenderer} mode={scene.characterMode ?? "normal"} shot={scene.characterShot ?? "full"} pulse={pulse} mouth={mouth} scene={scene} sync={sync} spriteManifest={spriteManifest} ${spriteSheetProp} />
+				<L2PropLayer propsList={scene.propAssets} layer="front" localFrame={localFrame} fps={fps} width={width} height={height} palette={palette} pulse={pulse} isPortrait={height > width} />
+				<L4ForegroundParallax frame={frame} fps={fps} width={width} height={height} palette={palette} variant={scene.foregroundVariant} layers={scene.foregroundLayers} />
+			</L4VirtualCamera>
+			<L5TactileOverlay frame={frame} localFrame={localFrame} fps={fps} width={width} height={height} palette={palette} mode={scene.mode} pulse={pulse} transitionIn={scene.transitionIn} sceneStartSec={scene.startSec} />
+		</AbsoluteFill>
+	);
+};
 
 export const Flat2dComposition: React.FC = () => {
-	const frame = useCurrentFrame();
-	const { fps, width, height } = useVideoConfig();
-	const nowSec = frame / Math.max(1, fps);
-	const scene = storyboard.scenes.find(s => nowSec >= s.startSec && nowSec < s.endSec) ?? storyboard.scenes[storyboard.scenes.length - 1]!;
-	const localFrame = Math.max(0, frame - Math.round(scene.startSec * fps));
-	const pulse = unifiedAccentPulse(frame, fps, sync, scene.cues, scene.startSec);
-	const palette = resolveScenePalette(getPalette(scene.paletteIndex), { flip: isFlipActive(scene, frame, fps), silhouette: scene.characterMode === "silhouette" });
-	const mouth = sampleMouthShape(frame, fps, sync, Boolean(scene.narration));
-	const flash = localFrame < 2 && scene.startSec > 0.05;
+	const { fps } = useVideoConfig();
+	const totalFrames = Math.max(1, Math.round(storyboard.durationSec * fps));
+	const fallbackBg = getPalette(storyboard.scenes[0]?.paletteIndex ?? 0).colors.bg;
 	return (
-		<AbsoluteFill style={{ backgroundColor: palette.bg }}>
-			<L4VirtualCamera frame={frame} fps={fps} scene={scene} sectionStartsSec={storyboard.scenes.map(s => s.startSec)} sync={sync} pulse={pulse}>
-				<L1StageParallax frame={frame} fps={fps} width={width} height={height} palette={palette} variant={scene.stageVariant} pulse={pulse} />
-				<L2MidgroundType scene={scene} localFrame={localFrame} fps={fps} width={width} height={height} palette={palette} pulse={pulse} isPortrait={height > width} />
-				<L3Character frame={frame} fps={fps} bpm={sync?.bpm ?? null} width={width} height={height} palette={palette} placement={scene.characterPlacement} renderer={storyboard.characterRenderer} mode={scene.characterMode ?? "normal"} pulse={pulse} mouth={mouth} scene={scene} sync={sync} spriteManifest={spriteManifest} ${spriteSheetProp} />
-			</L4VirtualCamera>
-			<L5TactileOverlay frame={frame} fps={fps} width={width} height={height} palette={palette} mode={scene.mode} pulse={pulse} flash={flash} />${audioTag}
+		<AbsoluteFill style={{ backgroundColor: fallbackBg }}>
+			{storyboard.scenes.map((scene, idx) => {
+				const startFrame = Math.max(0, Math.round(scene.startSec * fps));
+				const nextScene = storyboard.scenes[idx + 1];
+				const rawEndFrame = nextScene ? Math.min(totalFrames, Math.round(nextScene.startSec * fps)) : totalFrames;
+				const baseDuration = Math.max(1, rawEndFrame - startFrame);
+				const nextEndFrame = nextScene ? (idx + 1 === storyboard.scenes.length - 1 ? totalFrames : Math.min(totalFrames, Math.round(nextScene.endSec * fps))) : rawEndFrame;
+				const nextDuration = Math.max(0, nextEndFrame - rawEndFrame);
+				const overlapFrames = nextScene && isOverlapTransition(nextScene.transitionIn)
+					? Math.max(0, Math.min(TRANSITION_OVERLAP_FRAMES, totalFrames - rawEndFrame, nextDuration))
+					: 0;
+				const durationInFrames = Math.max(1, baseDuration + overlapFrames);
+				return (
+					<Sequence key={scene.id} from={startFrame} durationInFrames={durationInFrames}>
+						<SceneLayer scene={scene} startFrame={startFrame} />
+					</Sequence>
+				);
+			})}${audioTag}
 		</AbsoluteFill>
 	);
 };
@@ -649,14 +559,23 @@ export function buildRemotionConfigTs(): string {
 	return `import { Config } from "@remotion/cli/config";\n\nConfig.setVideoImageFormat("png");\nConfig.setOverwriteOutput(true);\n`;
 }
 
-export function buildStyleMd(preset: Flat2dPreset, mode: Flat2dMode, title: string): string {
-	const look = preset === "doodle" ? "Doodle / Marker / Hand-drawn" : "Flat Cel / Risograph";
+export function buildStyleMd(
+	preset: Flat2dPreset,
+	mode: Flat2dMode,
+	title: string,
+	theme?: Flat2dTheme,
+	designSystem?: Flat2dDesignSystem,
+): string {
+	const ds = designSystem ?? resolveDesignSystemFallback(theme, preset);
+	const refsLine = ds.referenceNotes.length > 0 ? ds.referenceNotes.join(" · ") : "미지정 (주제별 레퍼런스 리서치 후 design-system.json 작성 권장)";
 	return `# STYLE.md — ${title}
 
 - **엔진**: 보편적 플랫 2D 그래픽 모션 엔진 (\`flat2d\`)
-- **프리셋**: \`${preset}\` (${look}) · **기본 모드**: \`${mode}\` (씬별 \`explainer | story | music\` 혼합 가능)
+- **디자인 시스템**: \`${ds.name}\` · **프리셋**: \`${preset}\` · **기본 모드**: \`${mode}\` (씬별 혼합 가능)
+- **레퍼런스 근거**: ${refsLine}
 - **팔레트 규율**: \`src/engine/tokens.ts\`의 \`ColorToken\`만 참조해요 (원시 Hex/RGB 금지)
-- **5-Layer**: \`L1StageParallax\` · \`L2MidgroundType\` · \`L3Character\`(\`50% 100%\`) · \`L4VirtualCamera\` · \`L5TactileOverlay\`(사전 베이크 PNG 12fps)
+- **선·그림자·모티프**: \`strokeWidth=${ds.craft.strokeWidthPx}px\` · \`shadowOffset=${ds.craft.shadowOffsetPx}px\` · \`stageMotif=${ds.craft.stageMotif}\` · \`grain=${ds.craft.paperGrainOpacity}\`
+- **5-Layer**: \`L1StageParallax\` · \`L2MidgroundType\`/\`L2PropLayer\` · \`L3Character\`(\`50% 100%\`) · \`L4VirtualCamera\` · \`L5TactileOverlay\`(사전 베이크 PNG 12fps)
 - **하드 금지**: 3D/WebGL, \`Math.random\`/\`Date.now\`/\`transition:\`, \`backdrop-filter\`, \`Easing.linear\`, raw RMS 직접 바인딩
 `;
 }
