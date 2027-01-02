@@ -9,6 +9,12 @@ import {
 	type VideoCliOutcome,
 } from "./cli-media.ts";
 import {
+	estimateDepthMap,
+	probeDepthEngine,
+	type DepthEstimateMode,
+	type DepthRunner,
+} from "./depth-map.ts";
+import {
 	createDefaultEngineIo,
 	ENGINE_IDS,
 	isEngineId,
@@ -56,6 +62,7 @@ export type ThreeAxisCliDeps = {
 	flf2vFrameLoader?: FrameRgbLoader;
 	contactSheetRunner?: ContactSheetRunner;
 	beatCheckRunner?: BeatCheckRunner;
+	depthRunner?: DepthRunner;
 };
 
 function splitCsv(raw: string | undefined): string[] {
@@ -340,4 +347,67 @@ export async function handleCritique(
 		};
 	}
 	return fail("critique 하위 명령은 contact-sheet | beat-check 중 하나여야 해요", asJson);
+}
+
+const DEPTH_MODES = new Set<DepthEstimateMode>(["auto", "depth-anything", "layered"]);
+
+export async function handleDepth(
+	pos: string[],
+	flags: FlagMap,
+	deps: ThreeAxisCliDeps,
+	asJson: boolean,
+): Promise<VideoCliOutcome> {
+	const sub = pos[1];
+	if (sub === "probe") {
+		const status = await probeDepthEngine({
+			dataDir: deps.dataDir,
+			pythonPath: getStr(flags, "python"),
+			timeoutMs: parseOptionalNumber(flags, "timeout"),
+		});
+		const lines = [
+			`깊이맵 엔진 상태: available=${status.available}, backends=[${status.backends.join(", ")}], mps=${status.mps} (python=${status.pythonPath})`,
+			...(status.reason ? [`  사유: ${status.reason}`] : []),
+			...(!status.available ? [`  설치 안내: ${status.setupHint}`] : []),
+		];
+		return { code: 0, asJson, json: { ok: true, ...status }, lines };
+	}
+	if (sub === "estimate") {
+		const inputPath = getStr(flags, "in") ?? pos[2];
+		const outputPath = getStr(flags, "out") ?? pos[3];
+		if (!inputPath) return fail("depth estimate requires --in <image.png>", asJson);
+		if (!outputPath) return fail("depth estimate requires --out <depth.png>", asJson);
+		const rawMode = getStr(flags, "mode");
+		if (rawMode && !DEPTH_MODES.has(rawMode as DepthEstimateMode)) {
+			return fail(`지원하지 않는 --mode 값이에요: "${rawMode}" (auto | depth-anything | layered)`, asJson);
+		}
+		const rawDevice = getStr(flags, "device");
+		if (rawDevice && rawDevice !== "auto" && rawDevice !== "mps" && rawDevice !== "cpu") {
+			return fail(`지원하지 않는 --device 값이에요: "${rawDevice}" (auto | mps | cpu)`, asJson);
+		}
+		const res = await estimateDepthMap({
+			inputPath,
+			outputPath,
+			mode: (rawMode as DepthEstimateMode | undefined) ?? "auto",
+			modelId: getStr(flags, "model"),
+			device: rawDevice as "auto" | "mps" | "cpu" | undefined,
+			dataDir: deps.dataDir,
+			pythonPath: getStr(flags, "python"),
+			force: getBool(flags, "force"),
+			strict: getBool(flags, "strict"),
+			timeoutMs: parseOptionalNumber(flags, "timeout"),
+			runner: deps.depthRunner,
+		});
+		const lines = [
+			`깊이맵 생성 완료: ${res.usedMode} (${res.width}x${res.height}, range=${res.minDepth}..${res.maxDepth}, cached=${res.cached})`,
+			...res.warnings.map(w => `  [경고] ${w}`),
+			`[file] ${res.outputPath}`,
+		];
+		return {
+			code: 0,
+			asJson,
+			json: res as unknown as Record<string, unknown>,
+			lines,
+		};
+	}
+	return fail("depth 하위 명령은 probe | estimate 중 하나여야 해요", asJson);
 }

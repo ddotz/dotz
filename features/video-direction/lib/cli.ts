@@ -19,6 +19,7 @@ import {
 } from "./catalog.ts";
 import {
 	handleCritique,
+	handleDepth,
 	handleEngines,
 	handleFlf2v,
 	handlePortrait,
@@ -478,7 +479,12 @@ function handlePlan(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJson: b
 	return fail("plan 하위 명령은 lint | derive-timing | pilot 중 하나여야 해요", asJson);
 }
 
-async function handleCompose(pos: string[], flags: FlagMap, asJson: boolean): Promise<VideoCliOutcome> {
+async function handleCompose(
+	pos: string[],
+	flags: FlagMap,
+	deps: VideoCliDeps,
+	asJson: boolean,
+): Promise<VideoCliOutcome> {
 	const sub = pos[1];
 	const target = pos[2] ?? getStr(flags, "spec") ?? getStr(flags, "out");
 	if (sub === "init") {
@@ -530,6 +536,10 @@ async function handleCompose(pos: string[], flags: FlagMap, asJson: boolean): Pr
 		if (!target) return fail("compose render requires <scene25d.json>", asJson);
 		const outPath = getStr(flags, "out");
 		if (!outPath) return fail("compose render requires --out <out.mp4|pilotDir>", asJson);
+		const rawRenderer = getStr(flags, "renderer");
+		if (rawRenderer && rawRenderer !== "auto" && rawRenderer !== "depth-parallax" && rawRenderer !== "svg") {
+			return fail(`지원하지 않는 --renderer 값이에요: "${rawRenderer}" (auto | depth-parallax | svg)`, asJson);
+		}
 		const loaded = loadCompose25dSpec(target);
 		const res = await renderCompose25d(loaded.spec, {
 			outPath,
@@ -538,6 +548,9 @@ async function handleCompose(pos: string[], flags: FlagMap, asJson: boolean): Pr
 			syncMapPath: getStr(flags, "sync"),
 			pilot: getBool(flags, "pilot"),
 			crf: parseOptionalNumber(flags, "crf"),
+			renderer: rawRenderer as "auto" | "depth-parallax" | "svg" | undefined,
+			pythonPath: getStr(flags, "python"),
+			dataDir: deps.dataDir,
 		});
 		const { summaryLines, ...jsonRes } = res;
 		return {
@@ -573,8 +586,9 @@ const USAGE = [
 	"  plan pilot <plan.json> [--shot <id>] [--json]",
 	"  compose init <out.json> [--platform youtube|shorts|reels|square] [--title <t>] [--duration N] [--fps 30] [--from-layers <layers.json>] [--json]",
 	"  compose lint <scene25d.json> [--json]",
-	"  compose render <scene25d.json> --out <out.mp4|pilotDir> [--audio <p>] [--sync <sync.json>] [--pilot] [--crf 18] [--json]",
+	"  compose render <scene25d.json> --out <out.mp4|pilotDir> [--renderer auto|depth-parallax|svg] [--audio <p>] [--sync <sync.json>] [--pilot] [--crf 18] [--json]",
 	"  compose export-remotion <scene25d.json> --out <dir> [--json]",
+	"  depth probe [--json] | estimate --in <img.png> --out <depth.png> [--mode auto|depth-anything|layered] [--force] [--strict] [--json]",
 	"  motion curve <spring|anticipation|overshoot|breathe|stagger> [--fps 30] [--duration 1.0] [--stiffness 180] [--damping 18] [--mass 1] [--from 0] [--to 1] [--pullback 0.15] [--amount 0.15] [--period 3.2] [--amplitude 0.03] [--count 5] [--step 0.08] [--stagger-curve ease-out] [--out <json>] [--json]",
 	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
 	"  qc compare <before.json|mp4> <after.json|mp4> [--platform <p>] [--bible <slug>] [--json]",
@@ -614,7 +628,8 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 		if (cmd === "env") return handleEnv(deps, asJson);
 		if (cmd === "stacks") return handleStacks(flags, deps, asJson);
 		if (cmd === "plan") return handlePlan(pos, flags, deps, asJson);
-		if (cmd === "compose") return await handleCompose(pos, flags, asJson);
+		if (cmd === "compose") return await handleCompose(pos, flags, deps, asJson);
+		if (cmd === "depth") return await handleDepth(pos, flags, deps, asJson);
 		if (cmd === "motion") return handleMotion(pos, flags, asJson);
 		if (cmd === "qc") return await handleQc(pos, flags, deps, asJson);
 		if (cmd === "catalog") return handleCatalog(asJson);

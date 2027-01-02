@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
+import { dispatchVideoCli } from "../lib/cli.ts";
 import {
 	DEPTH_PARALLAX_FRAGMENT_GLSL,
 	DEPTH_PARALLAX_VERTEX_GLSL,
@@ -496,4 +497,35 @@ test("실제 깊이 패럴랙스 렌더 픽셀 변위(근경 이동량 > 원경 
 			pythonPath: join(dir, "missing-py"),
 		}),
 	).rejects.toThrow("depth-parallax");
+});
+
+test("CLI: depth probe/estimate(--mode layered) 및 compose render --renderer 라우팅을 검증해요", async () => {
+	const dir = makeTempDir();
+	const img = join(dir, "in.png");
+	const depthOut = join(dir, "out-depth.png");
+	const px = new Uint8Array(32 * 24).fill(180);
+	writeGrayPng(img, 32, 24, px);
+
+	const deps = { dataDir: dir, repoRoot: process.cwd() };
+	const probeRes = await dispatchVideoCli(["depth", "probe", "--json"], deps);
+	expect(probeRes.code).toBe(0);
+	expect(probeRes.json.ok).toBe(true);
+	expect(typeof probeRes.json.available).toBe("boolean");
+	expect(typeof probeRes.json.pythonPath).toBe("string");
+
+	const estRes = await dispatchVideoCli(
+		["depth", "estimate", "--in", img, "--out", depthOut, "--mode", "layered", "--json"],
+		deps,
+	);
+	expect(estRes.code).toBe(0);
+	expect(estRes.json.ok).toBe(true);
+	expect(estRes.json.usedMode).toBe("layered");
+	expect(estRes.lines.some(l => l.includes("[file]"))).toBe(true);
+	expect(existsSync(depthOut)).toBe(true);
+
+	const badRenderer = await dispatchVideoCli(
+		["compose", "render", join(dir, "nope.json"), "--out", join(dir, "o.mp4"), "--renderer", "invalid", "--json"],
+		deps,
+	);
+	expect(badRenderer.code).toBe(1);
 });

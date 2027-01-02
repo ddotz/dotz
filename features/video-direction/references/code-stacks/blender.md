@@ -54,11 +54,12 @@ Flow layers 출력({layersDir}: background.png + 투명 객체 PNG들)을 3D 공
 - 움직임: 8~10초 완만한 턴테이블 또는 히어로 앵글 2컷, 시작·끝 1초 정지 홀드.
 ```
 
-## 5. 절차적 Blender 씬 제작 시 필수 체크 (Opus 등 고성능 모델)
+## 5. 절차적 Blender 씬 · 에셋+GeoNodes 하이브리드 필수 체크 (Opus 등 고성능 모델)
 
-승인 에셋 없이 `bpy` 코드로 직접 씬·기하·재질을 생성할 때는 풀 렌더 전 아래 4항목을 반드시 점검해요.
+승인 에셋 없이 `bpy` 코드로 직접 씬·기하·재질을 생성하거나 Blender MCP로 작업할 때는 풀 렌더 전 아래 5항목을 반드시 점검해요.
 
-- **50% 해상도 3프레임 사전 육안 검수**: 시작·중간·끝 3프레임을 50% 해상도 PNG로 먼저 렌더하고 `read_file`로 구도·실루엣·클리핑·조명 결함을 직접 확인한 뒤 풀 렌더에 진입해요.
+- **에셋 + Geometry Nodes 하이브리드 우선**: 원시 버텍스를 수동 배치하기보다 **Poly Haven**(CC0 HDRI·PBR·모델), **Sketchfab**, **Image-to-3D**(Hyper3D Rodin·Hunyuan3D), **3D Builds**(`STL`/`3MF`/`STEP` → `cad-mesh`)와 **Geometry Nodes**(`bpy.data.node_groups.new` 포인트 분산·인스턴싱)를 결합해 기하·재질 밀도를 확보해요.
+- **4각도 컨택트 시트 · 3프레임 사전 육안 검수**: 풀 렌더 전 50% 해상도로 시작·중간·끝 3프레임 또는 0°/90°/180°/270° 4각도 턴테이블 PNG를 렌더하고, `video.ts critique contact-sheet --inputs a.png,b.png,c.png,d.png --out sheet.png`로 1장 시트로 묶어 `read_file` 1회로 구도·실루엣·클리핑·접지·조명 결함을 확인해요(Blender MCP/공식 Blender Lab 커넥터 사용 시 `get_viewport_screenshot` 루프 활용).
 - **버전별 EEVEE 분기**: `bpy.app.version` 기준으로 `4.2~4.5`는 `'BLENDER_EEVEE_NEXT'`, `5.0+`는 `'BLENDER_EEVEE'`를 자동 선택해 버전 오류를 방지해요.
 - **AgX 색관리 고정**: `scene.view_settings.view_transform = 'AgX'`(미지원 구버전만 Filmic 폴백)과 노출·룩을 명시해 하이라이트 클리핑과 플랫한 색감을 막아요.
 - **PBR 셰이더 · 라이팅 체크**: 기본 단색 재질 대신 Principled BSDF(`Roughness`, `Metallic`, 노이즈/범프 텍스처, 베벨 모디파이어) + 3점 Area 라이트/HDRI + 바닥 콘택트 섀도를 확인해요.
