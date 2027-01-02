@@ -63,7 +63,12 @@ const hub = fakeHub({
 		const n = notices.find(x => x.id === m[1]);
 		if (!n) return json({ ok: false }, 404);
 		if (m[2] === "handled") { n.read = true; n.waits = undefined; n.handled = new Date().toISOString(); }
-		else if (m[2] === "dismiss") { n.dismissed = true; n.read = true; }
+		else if (m[2] === "dismiss") {
+			const dec = n.decision as { state?: string; expires_at?: string } | undefined;
+			if (dec?.state === "open" && !(dec.expires_at && Date.parse(dec.expires_at) <= Date.now())) return json({ ok: false, held: true, unread: unread() }, 409);
+			n.dismissed = true;
+			n.read = true;
+		}
 		else n.dismissed = false;
 		return json({ ok: true, item: n, unread: unread() });
 	},
@@ -293,4 +298,67 @@ describe("the 알림 screen", () => {
 		})()`);
 		expect(res).toEqual({ all: 2, ask: 1 });
 	});
+
+	test("snoozed and held open decisions in 지난 알림 show › instead of a 409-failing ✕ and regain ✕ once settled", async () => {
+		const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+		extra = [
+			mk("snoozed", 410, "ask", "decision", "ask", "질문A를 처리할까요?", {
+				open: "main",
+				src: "main",
+				read: true,
+				decision: {
+					options: [{ n: 1, label: "진행", desc: "" }, { n: 2, label: "보류", desc: "" }],
+					to: "main",
+					reply_to: iso(410),
+					group: 1,
+					state: "open",
+					later_until: futureIso,
+				},
+			}),
+			mk("heldDec", 409, "ask", "decision", "ask", "질문B를 진행할까요?", {
+				open: "main",
+				src: "main",
+				read: false,
+				decision: {
+					options: [{ n: 1, label: "예", desc: "" }, { n: 2, label: "아니요", desc: "" }],
+					to: "main",
+					reply_to: iso(409),
+					group: 1,
+					state: "open",
+					hold: { state: "held", label: "1) 예", until: Date.now() + 5000, left: 5000 },
+				},
+			}),
+			mk("closedDec", 408, "ask", "decision", "ask", "질문C는 끝났어요", {
+				open: "main",
+				src: "main",
+				read: true,
+				decision: {
+					options: [{ n: 1, label: "예", desc: "" }, { n: 2, label: "아니요", desc: "" }],
+					to: "main",
+					reply_to: iso(408),
+					group: 1,
+					state: "answered",
+					answer: "1) 예",
+				},
+			}),
+		];
+		const v = await shown(await open(390));
+		extra = [];
+		const { ev, run, waitFor } = on(v);
+		const rowCtrl = (id: string) => ev<{ group: string; hasX: boolean; hasTr: boolean }>(`(() => {
+			const r = document.querySelector('#v-notices .nsc-r[data-nid="${id}"]');
+			return { group: r.closest('.list').dataset.g, hasX: !!r.querySelector('.nsc-x'), hasTr: !!r.querySelector('.nsc-tr') };
+		})()`);
+		expect(await rowCtrl("snoozed")).toEqual({ group: "past", hasX: false, hasTr: true });
+		expect(await rowCtrl("heldDec")).toEqual({ group: "past", hasX: false, hasTr: true });
+		expect(await rowCtrl("closedDec")).toEqual({ group: "past", hasX: true, hasTr: false });
+
+		await click(v, '#v-notices .nsc-r[data-nid="snoozed"] .nsc-tx');
+		await waitFor(`document.querySelector(".ds-opt")`);
+		await run(`ntSheetClose(false)`);
+		await run(`(() => { const n = ntById("snoozed"); n.decision.state = "answered"; n.decision.answer = "1) 진행"; delete n.decision.later_until; ntPaint(); })()`);
+		await waitFor(`!!document.querySelector('#v-notices .nsc-r[data-nid="snoozed"] .nsc-x')`);
+		expect(await rowCtrl("snoozed")).toEqual({ group: "past", hasX: true, hasTr: false });
+		expect(calls).toEqual([]);
+	}, 30_000);
 });

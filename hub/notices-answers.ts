@@ -137,6 +137,7 @@ function holdOn(d: Decision, h: HoldGiven): void {
 	Object.defineProperty(d, "hold", { configurable: true, enumerable: true, get: (): HeldAnswer => ({ ...h, left: Math.max(0, h.until - Date.now()) }) });
 }
 const givenOf = new WeakMap<object, HoldGiven>();
+const prevLaterOf = new WeakMap<object, string>();
 /** The answer held for `item` in its undo window, put back on its decision when a re-ask of the same question replaced that object; undefined when none waits. */
 export function heldOf(item: Notice): HeldAnswer | undefined {
 	const h = holds.by.get(item.id), given = h && givenOf.get(h);
@@ -148,8 +149,13 @@ async function holdDecision(item: Notice, label: string, payload: Parameters<Dec
 	if (!holds.on) return deliverDecision(item, label, payload, send);
 	const pick = payload.picks?.[0], typed = pick ? { n: pick.n, ...(pick.note ? { note: pick.note } : {}) } : { note: label };
 	const until = Date.now() + ANSWER_HOLD_MS;
+	const prevLater = laterOn(item.decision) ? item.decision!.later_until : undefined;
+	if (item.decision!.later_until) {
+		delete item.decision!.later_until;
+		item.read = false;
+	}
 	const deliver = async (): Promise<void> => {
-		if (!isOpenDecision(item) || laterOn(item.decision) || !items.includes(item)) {
+		if (holds.by.get(item.id) !== entry || !isOpenDecision(item) || laterOn(item.decision) || !items.includes(item)) {
 			delete item.decision?.hold;
 			return;
 		}
@@ -168,6 +174,7 @@ async function holdDecision(item: Notice, label: string, payload: Parameters<Dec
 	}));
 	const entry = { timer: setTimeout(() => void go(), ANSWER_HOLD_MS), go }, given: HoldGiven = { state: "held", label, until, ...typed };
 	givenOf.set(entry, given);
+	if (prevLater) prevLaterOf.set(entry, prevLater);
 	holds.by.set(item.id, entry);
 	holdOn(item.decision!, given);
 	announce([item], now());
@@ -180,8 +187,12 @@ export function unholdDecision(id: unknown): { status: number; body: Record<stri
 	if (!item || !h || sending.has(item.id)) return { status: 409, body: { code: "gone_out", error: ANSWER_GONE } };
 	clearTimeout(h.timer);
 	holds.by.delete(item.id);
-	const given = givenOf.get(h);
+	const given = givenOf.get(h), prevLater = prevLaterOf.get(h);
 	delete item.decision?.hold;
+	if (prevLater && item.decision && isOpenDecision(item) && prevLater > now()) {
+		item.decision.later_until = prevLater;
+		item.read = true;
+	}
 	announce([item], now());
 	return { status: 200, body: { ok: true, item, unread: unreadCount(), ...(given?.note ? { back: { ...(given.n === undefined ? {} : { n: given.n }), note: given.note } } : {}) } };
 }

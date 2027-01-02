@@ -29,6 +29,7 @@ const nscOrderNeeds = n => !!n && (n.nk === "order" || (typeof orderHasCard === 
   && !n.dismissed && !n.ignored && !n.handled
   && (n.order ? (n.order.status === "awaiting_approval" || n.order.status === "handoff" || n.order.status === "blocked") : (!n.read && n.tone === "wait"));
 const nscGroup = n => (ntLaterTwin(n) ? "past" : ntNeeds(n) || n.waits || nscOrderNeeds(n) ? "need" : n.read ? "past" : "news");
+const nscOpenDec = n => ntIsDec(n) && ((n.decision.state === "open" && !n.decision.expired && !(n.decision.expires_at && Date.parse(n.decision.expires_at) <= Date.now())) || (!!n.decision.hold && n.decision.hold.state === "held"));
 const nscReadable = () => nscIn(NSC.f).filter(n => !n.read && !ntNeeds(n) && !ntLaterTwin(n));
 const nscLoginCard = n => !!n.decision && (String(n.decision.to || "").startsWith("auth:") || (n.decision.options || []).some(o => o.action === "watch-reconnect"));
 const nscTone = n => ntNeeds(n) || n.waits === "login" || nscLoginCard(n) || nscOrderNeeds(n) || n.tone === "warn" || n.tone === "wait" ? "warn" : n.tone === "fail" ? "err" : n.tone === "done" || n.cls === "result" ? "ok" : "";
@@ -114,7 +115,7 @@ function nscRow(n, group) {
   const tone = group === "past" ? "" : nscTone(n), rep = n.repeats && n.repeats.length ? n.repeats : null, open = rep && NSC.open.has(n.id);
   // One cell at the end; a repeated failure or past notice keeps its ✕ beside the fold, or it could not be handled or cleared.
   const fold = rep ? el("button", { class: "ib nsc-fold", type: "button", "aria-expanded": String(!!open), "aria-label": TX("misc.nsc.unfold"), onclick: ev => { ev.stopPropagation(); nscFold(n); } }, icon("chev")) : null;
-  const end = group === "need" && n.waits !== "fail" ? (fold || el("span", { class: "nsc-tr", "aria-hidden": "true" }, icon("chev")))
+  const end = (group === "need" && n.waits !== "fail") || nscOpenDec(n) ? (fold || el("span", { class: "nsc-tr", "aria-hidden": "true" }, icon("chev")))
     : fold && group === "news" ? fold
     : el("button", { class: "ib nsc-x", type: "button", "aria-label": NSC_X[group], title: NSC_X[group], onclick: ev => { ev.stopPropagation(); nscX(n, group, ev.currentTarget); } }, icon("close"));
   return el("div", { class: `li nsc-r${n.read ? "" : " unread"}`, "data-nid": n.id },
@@ -186,7 +187,7 @@ function nscPaint(force, fresh = false) {
     if (el0.dataset.c !== String(c)) { el0.dataset.c = String(c); rollCount(el0, c ? String(c) : ""); }
   }
   nscBox.all.hidden = !(NT.loaded && readable);   // the unread count is the tabs' own
-  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], typeof CDK !== "undefined" && CDK.nscFold, rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
+  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], typeof CDK !== "undefined" && CDK.nscFold, rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? [n.decision.state, n.decision.later_until || "", n.decision.expired ? 1 : 0, n.decision.hold ? n.decision.hold.state : ""] : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
   if (!force && sig === NSC.sig) return;
   NSC.sig = sig;
   const first = !nscBox.list.firstChild, arrived = NT.loaded ? freshKeys(NSC.seen, rows.map(n => n.id)) : new Set();
