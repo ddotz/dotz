@@ -83,3 +83,10 @@ Remotion(React + TypeScript)으로 10초짜리 템플릿 영상을 만들어줘.
 - 스타일: 정사각 1080x1080 오디오그램. 위쪽 커버 이미지, 가운데 파형 막대 32개, 아래 자막.
 - 구현: remotion-dev/template-audiogram 구조로 {audio.mp3} 분석, 막대 값은 3프레임 이동평균으로 부드럽게.
 ```
+
+## 움직임 · 싱크 · 효과 퀄리티 포인트
+
+- **스프링 · 타이포**: `spring({ fps, frame, config })`를 바이블 모션 프리셋(`snappy` `0.8/280/24`, `bouncy` `1.0/240/13`, `kinetic` `0.7/340/20`)에 매핑하고, 텍스트는 단어별 2~4f 스태거·오버플로우 클립 마스크 리빌·슬로우 줌(`1.0 → 1.03`)을 적용해요.
+- **전환 절제**: `@remotion/transitions` `TransitionSeries`는 30% 이하 핵심 장면 전환에만 쓰고 나머지 70%+는 비트 맞춤 하드컷 + J-cut으로 리듬감을 유지해요.
+- **Audio-First 싱크**: `video.ts sync <audio> --fps 30 --out sync-map.json`을 `inputProps`로 주입해 `beats`/`onsets` 프레임에 컷·키워드를 맞추고, `amplitudeCurve[frame]`(3f 이동평균)으로 마스코트 립싱크·파형을 구동해요.
+- **사운드 · 피니싱**: `video.ts mix`(보이스 덕킹+`pop`/`whoosh` 큐+`room_tone`) 결과를 `<Audio>`로 붙이거나 렌더 후 먹싱하고, `video.ts fx finish --preset clean_motion|editorial_clean` 후 `video.ts qc`로 마감해요.

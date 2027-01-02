@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { isSfxPreset, runAudioMix, SFX_PRESETS, synthesizeSfxWav } from "./audio.ts";
 import {
 	compileEpisodeBrief,
 	createBible,
@@ -11,6 +12,17 @@ import {
 import { catalogSnapshot, isPlatform, type PlatformId } from "./catalog.ts";
 import { probeVideoEnv, type ProbeEnvOptions } from "./env.ts";
 import {
+	FX_PRESETS,
+	FX_TRANSITIONS,
+	isFxPreset,
+	isFxTransition,
+	parseShakeAtList,
+	runFxConcat,
+	runFxFinish,
+	type FxPresetId,
+	type FxTransitionId,
+} from "./fx.ts";
+import {
 	createLookbook,
 	getLookbook,
 	renderLookbook,
@@ -18,6 +30,7 @@ import {
 	type LookbookRunner,
 } from "./lookbook.ts";
 import { runVideoQc, type QcRunner } from "./qc.ts";
+import { runAudioSync } from "./sync.ts";
 
 export type VideoCliDeps = {
 	dataDir: string;
@@ -109,6 +122,19 @@ function parseDurationFlag(flags: FlagMap): number | undefined {
 	return num;
 }
 
+function parseOptionalNumber(flags: FlagMap, key: string): number | undefined {
+	const raw = flags[key];
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "string" || !raw.trim()) {
+		throw new Error(`유효하지 않은 --${key} 값이에요 (숫자 필요)`);
+	}
+	const num = Number(raw);
+	if (!Number.isFinite(num)) {
+		throw new Error(`유효하지 않은 --${key} 값이에요: "${raw}" (숫자 필요)`);
+	}
+	return num;
+}
+
 function parseFrameFlag(flags: FlagMap): number | undefined {
 	if (flags.frame === undefined) return undefined;
 	if (typeof flags.frame !== "string" || !/^[1-9]\d*$/.test(flags.frame.trim())) {
@@ -128,8 +154,146 @@ function handleCatalog(asJson: boolean): VideoCliOutcome {
 		`캐릭터 표현 (${snap.characterModes.length}종): ${snap.characterModes.map(c => `${c.id}(${c.nameKo})`).join(", ")}`,
 		`기술스택 (${snap.stacks.length}종): ${snap.stacks.map(s => s.id).join(", ")}`,
 		`플랫폼 (${snap.platforms.length}종): ${snap.platforms.map(p => `${p.id} ${p.aspect}`).join(", ")}`,
+		`크래프트 프리셋: motion ${snap.motionPresets.length}종 · audio ${snap.audioPresets.length}종 · fx ${snap.fxPresets.length}종 · sfx ${snap.sfxPresets.length}종 · transition ${snap.transitions.length}종`,
 	];
 	return { code: 0, asJson, json: { ok: true, ...snap }, lines };
+}
+
+async function handleSync(pos: string[], flags: FlagMap, asJson: boolean): Promise<VideoCliOutcome> {
+	const inputPath = pos[1] ?? getStr(flags, "input");
+	if (!inputPath) return fail("sync requires <inputAudioOrVideo>", asJson);
+	const res = await runAudioSync(inputPath, {
+		fps: parseOptionalNumber(flags, "fps"),
+		outPath: getStr(flags, "out"),
+		subtitlesPath: getStr(flags, "subtitles"),
+		minGapSec: parseOptionalNumber(flags, "min-gap"),
+	});
+	const lines = [
+		`싱크 분석 완료: ${res.durationSec}s @ ${res.fps}fps | BPM=${res.bpm ?? "none"} | 온셋 ${res.onsetsSec.length}건 · 비트 ${res.beatsSec.length}건 · 발화 ${res.speechSegments.length}구간 · 무음 ${res.silenceSegments.length}구간 · 추천 SFX ${res.suggestedCues.length}건`,
+		...(res.outPath ? [`[file] ${res.outPath}`] : []),
+	];
+	return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };
+}
+
+function handleSfx(pos: string[], flags: FlagMap, asJson: boolean): VideoCliOutcome {
+	const sub = pos[1];
+	if (sub === "list") {
+		const lines = [
+			`SFX 프리셋 (${SFX_PRESETS.length}종):`,
+			...SFX_PRESETS.map(p => `  ${p.id} (${p.defaultDurationSec}s) — ${p.nameKo}: ${p.description}`),
+		];
+		return { code: 0, asJson, json: { ok: true, presets: SFX_PRESETS }, lines };
+	}
+	if (sub === "synth") {
+		const preset = pos[2] ?? getStr(flags, "preset");
+		if (!preset || !isSfxPreset(preset)) {
+			return fail(`지원하지 않는 SFX preset이에요: "${preset ?? ""}" (${SFX_PRESETS.map(p => p.id).join(" | ")})`, asJson);
+		}
+		const outPath = getStr(flags, "out");
+		if (!outPath) return fail("sfx synth requires --out <file.wav>", asJson);
+		const res = synthesizeSfxWav(preset, outPath, {
+			durationSec: parseDurationFlag(flags),
+			pitch: parseOptionalNumber(flags, "pitch"),
+			intensity: parseOptionalNumber(flags, "intensity"),
+			pan: parseOptionalNumber(flags, "pan"),
+			seed: parseOptionalNumber(flags, "seed"),
+		});
+		const lines = [
+			`[file] ${res.outPath}`,
+			`SFX 합성 완료: ${res.preset} (${res.durationSec}s, ${res.sampleRate}Hz stereo, peak ${res.peakLevelDbfs} dBFS, rms ${res.rmsLevelDbfs} dBFS)`,
+		];
+		return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };
+	}
+	return fail("sfx 하위 명령은 list | synth 중 하나여야 해요", asJson);
+}
+
+async function handleMix(flags: FlagMap, asJson: boolean): Promise<VideoCliOutcome> {
+	const outPath = getStr(flags, "out");
+	if (!outPath) return fail("mix requires --out <mix.wav|m4a>", asJson);
+	const res = await runAudioMix({
+		outPath,
+		voicePath: getStr(flags, "voice"),
+		bgmPath: getStr(flags, "bgm"),
+		cuesPath: getStr(flags, "cues"),
+		ambience: getStr(flags, "ambience"),
+		durationSec: parseDurationFlag(flags),
+		fps: parseOptionalNumber(flags, "fps"),
+		bgmLevelDb: parseOptionalNumber(flags, "bgm-db"),
+		duckLevelDb: parseOptionalNumber(flags, "duck-db"),
+		voiceOffsetSec: parseOptionalNumber(flags, "voice-offset"),
+		bgmOffsetSec: parseOptionalNumber(flags, "bgm-offset"),
+		lufs: parseOptionalNumber(flags, "lufs"),
+		tp: parseOptionalNumber(flags, "tp"),
+	});
+	const lines = [
+		`[file] ${res.outPath}`,
+		`오디오 믹스 완료: ${res.durationSec}s | voice=${res.tracks.voice} bgm=${res.tracks.bgm} cues=${res.tracks.cuesCount} ambience=${res.tracks.ambience ?? "none"} | master ${res.master.lufs} LUFS / TP ${res.master.tp} dBTP`,
+	];
+	return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };
+}
+
+async function handleFx(pos: string[], flags: FlagMap, asJson: boolean): Promise<VideoCliOutcome> {
+	const sub = pos[1];
+	if (sub === "presets") {
+		const lines = [
+			`FX 피니싱 프리셋 (${FX_PRESETS.length}종):`,
+			...FX_PRESETS.map(p => `  ${p.id} (${p.nameKo}) — ${p.description}`),
+			`트랜지션 (${FX_TRANSITIONS.length}종): ${FX_TRANSITIONS.join(", ")}`,
+		];
+		return { code: 0, asJson, json: { ok: true, presets: FX_PRESETS, transitions: FX_TRANSITIONS }, lines };
+	}
+	if (sub === "finish") {
+		const inPath = pos[2] ?? getStr(flags, "in");
+		if (!inPath) return fail("fx finish requires <in.mp4>", asJson);
+		const outPath = getStr(flags, "out");
+		if (!outPath) return fail("fx finish requires --out <out.mp4>", asJson);
+		const rawPreset = getStr(flags, "preset");
+		if (rawPreset && !isFxPreset(rawPreset)) {
+			return fail(`지원하지 않는 fx preset이에요: "${rawPreset}" (${FX_PRESETS.map(p => p.id).join(" | ")})`, asJson);
+		}
+		const res = await runFxFinish(inPath, {
+			outPath,
+			preset: rawPreset as FxPresetId | undefined,
+			grain: parseOptionalNumber(flags, "grain"),
+			vignette: parseOptionalNumber(flags, "vignette"),
+			bloom: parseOptionalNumber(flags, "bloom"),
+			chromatic: parseOptionalNumber(flags, "chromatic"),
+			shakeAt: parseShakeAtList(getStr(flags, "shake-at")),
+			fadeInSec: parseOptionalNumber(flags, "fade-in"),
+			fadeOutSec: parseOptionalNumber(flags, "fade-out"),
+			lutPath: getStr(flags, "lut"),
+			crf: parseOptionalNumber(flags, "crf"),
+		});
+		const lines = [
+			`[file] ${res.outPath}`,
+			`FX 피니싱 완료: preset=${res.preset} (grain=${res.applied.grain}, vignette=${res.applied.vignette}, bloom=${res.applied.bloom}, chromatic=${res.applied.chromatic}, shake=${res.applied.shakeAt.length}건, audio=${res.audioMode})`,
+		];
+		return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };
+	}
+	if (sub === "concat") {
+		const clips = pos.slice(2);
+		if (clips.length < 2) return fail("fx concat requires <clip1.mp4> <clip2.mp4> [...]", asJson);
+		const outPath = getStr(flags, "out");
+		if (!outPath) return fail("fx concat requires --out <out.mp4>", asJson);
+		const rawTrans = getStr(flags, "transition");
+		if (rawTrans && !isFxTransition(rawTrans)) {
+			return fail(`지원하지 않는 transition이에요: "${rawTrans}" (${FX_TRANSITIONS.join(" | ")})`, asJson);
+		}
+		const res = await runFxConcat(clips, {
+			outPath,
+			transition: rawTrans as FxTransitionId | undefined,
+			transitionDurSec: parseOptionalNumber(flags, "transition-dur"),
+			audioFadeSec: parseOptionalNumber(flags, "audio-fade"),
+			jcutSec: parseOptionalNumber(flags, "jcut"),
+			crf: parseOptionalNumber(flags, "crf"),
+		});
+		const lines = [
+			`[file] ${res.outPath}`,
+			`FX 합본 완료: ${res.clipCount}클립 (${res.resolution} @ ${res.fps}fps, ~${res.estimatedDurationSec}s, transition=${res.transition}/${res.transitionDurSec}s, jcut=${res.jcutSec}s)`,
+		];
+		return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };
+	}
+	return fail("fx 하위 명령은 presets | finish | concat 중 하나여야 해요", asJson);
 }
 
 function handleEnv(deps: VideoCliDeps, asJson: boolean): VideoCliOutcome {
@@ -282,6 +446,9 @@ function handleBibleMutation(
 			flowStyle: getStr(flags, "flow-style"),
 			palette: getStr(flags, "palette"),
 			subtitleStyle: getStr(flags, "subtitle-style"),
+			motionPreset: getStr(flags, "motion-preset"),
+			audioPreset: getStr(flags, "audio-preset"),
+			fxPreset: getStr(flags, "fx-preset"),
 			lookbookRef: getStr(flags, "lookbook-ref"),
 			notes: getStr(flags, "notes"),
 			overwrite: getBool(flags, "overwrite"),
@@ -301,6 +468,9 @@ function handleBibleMutation(
 			flowStyle: getOptionalStr(flags, "flow-style"),
 			palette: getOptionalStr(flags, "palette"),
 			subtitleStyle: getStr(flags, "subtitle-style"),
+			motionPreset: getOptionalStr(flags, "motion-preset"),
+			audioPreset: getOptionalStr(flags, "audio-preset"),
+			fxPreset: getOptionalStr(flags, "fx-preset"),
 			lookbookRef: getOptionalStr(flags, "lookbook-ref"),
 			notes: getOptionalStr(flags, "notes"),
 			force: getBool(flags, "force"),
@@ -362,11 +532,15 @@ const USAGE = [
 	"  env [--json]",
 	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--out-dir <dir>] [--silent-ok] [--no-strip] [--json]",
 	"  catalog [--json]",
-	"  lookbook create <slug> --topic \"...\" --platform <p> (--frames-file <json|-> | --frames-json '[...]') [--duration N] [--overwrite] [--json]",
-	"  lookbook get <slug> [--json]",
-	"  lookbook render <slug> [--frame N] [--dry-run] [--force] [--json]",
-	"  bible create <slug> --name \"...\" --platform ... --format ... --character-mode ... --stack ... [--code-style ...] [--overwrite] [--json]",
-	"  bible get|list|update|lock|delete|brief ... [--force] [--unlock] [--json]",
+	"  sync <inputAudioOrVideo> [--fps 30] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",
+	"  sfx list [--json]",
+	"  sfx synth <preset> --out <file.wav> [--duration N] [--pitch N] [--intensity 0..1] [--pan -1..1] [--seed N] [--json]",
+	"  mix --out <mix.wav|m4a> [--voice <p>] [--bgm <p>] [--cues <json|->] [--ambience <p|room_tone>] [--duration N] [--fps 30] [--bgm-db -12] [--duck-db -20] [--voice-offset N] [--bgm-offset N] [--lufs -14] [--tp -1.5] [--json]",
+	"  fx presets [--json]",
+	"  fx finish <in.mp4> --out <out.mp4> [--preset <p>] [--grain 0..1] [--vignette 0..1] [--bloom 0..1] [--chromatic 0..1] [--shake-at t1,t2] [--fade-in N] [--fade-out N] [--lut <cube>] [--crf 18] [--json]",
+	"  fx concat <clip1.mp4> <clip2.mp4> [...] --out <out.mp4> [--transition <t>] [--transition-dur 0.35] [--audio-fade 0.25] [--jcut N] [--crf 18] [--json]",
+	"  lookbook create|get|render <slug> ... [--json]",
+	"  bible create|get|list|update|lock|delete|brief ... [--motion-preset ...] [--audio-preset ...] [--fx-preset ...] [--json]",
 ];
 
 export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDeps): Promise<VideoCliOutcome> {
@@ -389,6 +563,10 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 		if (cmd === "env") return handleEnv(deps, asJson);
 		if (cmd === "qc") return await handleQc(pos, flags, deps, asJson);
 		if (cmd === "catalog") return handleCatalog(asJson);
+		if (cmd === "sync") return await handleSync(pos, flags, asJson);
+		if (cmd === "sfx") return handleSfx(pos, flags, asJson);
+		if (cmd === "mix") return await handleMix(flags, asJson);
+		if (cmd === "fx") return await handleFx(pos, flags, asJson);
 		if (cmd === "lookbook") return await handleLookbook(pos, flags, deps, asJson);
 		if (cmd === "bible") return handleBible(pos, flags, deps, asJson);
 		return fail(`알 수 없는 명령이에요: ${cmd}`, asJson);

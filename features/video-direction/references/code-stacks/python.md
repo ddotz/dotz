@@ -88,3 +88,10 @@ Python으로 10초짜리 애니메이션 영상을 만들어줘.
 - 구현: py5 스케치, random seed 고정. 시간은 frame_count/30으로 계산하고 매 프레임 save_frame("frames/f_####.png").
 - 루프: 마지막 프레임이 첫 프레임과 이어지게 noise를 원형 경로(cos, sin)로 샘플링.
 ```
+
+## 움직임 · 싱크 · 효과 퀄리티 포인트
+
+- **모션(Manim / Pillow·skia)**: Manim은 `rate_functions.ease_out_back`·`LaggedStart(lag_ratio=0.12)`로 스태거와 오버슈트(4~8%)를 주고, `numpy`/Pillow·`pycairo`·`skia-python`은 감쇠 스프링 수식(`x(t) = 1 - e^(-ζωt)cos(ω_d t)`)과 2~4f 안티시페이션을 적용해요.
+- **서브프레임 모션블러 & 질감**: 빠른 이동 컷은 `render_frame(t + k/(fps*N))` 3~5 서브스텝 평균으로 모션블러를 합성하고, 정적 컷에도 미세 아이들 호흡(`1.5~2.5%`)·3레이어 패럴랙스(0.3x/0.7x/1.0x)·2~5% 필름 그레인 텍스처를 유지해요.
+- **Audio-First 싱크**: 렌더 전 `video.ts sync <audio> --fps 30 --out sync-map.json`을 읽어 `beats`/`onsets` 프레임에 `Transform`·파티클 펄스를 스냅하고, `amplitudeCurve[frame]`로 파형·캐릭터 반응을 바인딩해요.
+- **마감 파이프라인**: `video.ts mix`로 4레이어 오디오(`-14 LUFS`)를 마스터하고, `video.ts fx finish --preset clean_motion|vintage_16mm`으로 비네트·그레인·페이드를 통일한 뒤 `video.ts qc`를 통과시켜요.

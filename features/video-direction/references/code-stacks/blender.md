@@ -71,3 +71,10 @@ Blender Python(bpy) 스크립트 하나로 10초짜리 3D 애니메이션 장면
 - 스타일: Geometry Nodes 모션그래픽. 20x20 격자에 큐브 인스턴스, 높이는 Scene Time + 중심 거리로 만든 sin 파도, 색은 높이에 따라 2색 그라데이션.
 - 구현: 노드 트리를 bpy로 생성하되, 설치된 Blender 버전의 노드 이름·소켓 이름을 먼저 출력해 확인하고 작성. 엔진 EEVEE.
 ```
+
+## 움직임 · 싱크 · 효과 퀄리티 포인트
+
+- **물리 · 광학 3요소**: `scene.render.use_motion_blur = True`(`motion_blur_shutter = 0.5`), 카메라 DOF(`use_dof = True`, `aperture_fstop = 2.8`·focus object 바인딩), `AgX` 뷰 트랜스폼으로 CG 플랫함을 없애요.
+- **컴포지터 마감**: Compositor 노드에서 `Glare`(`FOG_GLOW`, threshold 1.0~1.5)로 하이라이트 블룸을 주고, `Lens Distortion`(미세 dispersion `0.003~0.008`)으로 광학 질감을 보강해요.
+- **Graph Editor 오버슈트**: 주요 오브젝트·카메라 키프레임은 Bezier 핸들 또는 `BACK` 보간·보조 키프레임으로 2~4f 안티시페이션과 4~8% 오버슈트·팔로우스루를 설계해요.
+- **Audio-First 싱크 · 후반**: `video.ts sync`의 `beats`/`onsets` 프레임을 `bpy` 키프레임·타임라인 마커에 직접 스냅하고, PNG 시퀀스 인코딩 후 `video.ts mix` + `fx finish --preset cinema_warm|anime_pop` + `video.ts qc`로 마감해요.

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBible } from "../lib/bible.ts";
-import { parseBlackDetect, parseFreezeDetect, parseLoudnormJson, parseProbeJson, runVideoQc } from "../lib/qc.ts";
+import { parseBlackDetect, parseFreezeDetect, parseLoudnormJson, parseProbeJson, parseSilenceDetect, runVideoQc, type QcRunner } from "../lib/qc.ts";
 
 const createdTmp: string[] = [];
 
@@ -302,4 +302,75 @@ test("실제 ffmpeg 회귀: 회전 메타데이터(rotation=90) 세로 쇼츠 ·
 	expect(clippedReport.checks.find(c => c.id === "audio_loudness")?.status).toBe("fail");
 	expect(clippedReport.checks.find(c => c.id === "audio_loudness")?.summary).toContain("클리핑");
 	expect(clippedReport.loudness?.inputTp).toBeGreaterThan(0);
+});
+
+test("강화 QC 신규 체크 3종(av_sync_drift · audio_dynamics · motion_pacing)과 0-추가-spawn 계약을 검증해요", async () => {
+	const dir = makeTempDir();
+
+	const silenceSample = [
+		"[silencedetect @ 0x1] silence_start: 1.25",
+		"[silencedetect @ 0x1] silence_end: 4.05 | silence_duration: 2.8",
+		"[silencedetect @ 0x1] silence_start: 5.5",
+	].join("\n");
+	expect(parseSilenceDetect(silenceSample, 7.0)).toEqual([
+		{ start: 1.25, end: 4.05, duration: 2.8 },
+		{ start: 5.5, end: 7.0, duration: 1.5 },
+	]);
+
+	const driftVid = join(dir, "av-drift.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3.2",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.0",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+		driftVid,
+	]);
+	const driftReport = await runVideoQc(driftVid, { platform: "youtube", skipStrip: true });
+	expect(driftReport.ok).toBe(false);
+	expect(driftReport.checks.find(c => c.id === "av_sync_drift")?.status).toBe("fail");
+
+	const deadAirVid = join(dir, "dead-air.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=6.0",
+		"-f", "lavfi", "-i", "aevalsrc=if(between(t\\,1.5\\,4.5)\\,0\\,0.35*sin(2*PI*440*t)):s=48000:d=6.0",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		deadAirVid,
+	]);
+	const deadAirReport = await runVideoQc(deadAirVid, { platform: "youtube", skipStrip: true });
+	const dyn = deadAirReport.checks.find(c => c.id === "audio_dynamics");
+	expect(dyn?.status).toBe("warn");
+	expect(dyn?.fixHint).toContain("video.ts mix");
+	expect(deadAirReport.silenceIntervals.length).toBeGreaterThanOrEqual(1);
+
+	const staticVid = join(dir, "static-opening.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "color=c=navy:s=1280x720:r=30:d=1.3",
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1.7",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.0",
+		"-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]loudnorm=I=-14:TP=-1.5:LRA=11[a]",
+		"-map", "[v]", "-map", "[a]",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		staticVid,
+	]);
+	const pacingReport = await runVideoQc(staticVid, { platform: "youtube", skipStrip: true });
+	expect(pacingReport.checks.find(c => c.id === "freeze_frames")?.status).toBe("pass");
+	expect(pacingReport.checks.find(c => c.id === "motion_pacing")?.status).toBe("warn");
+
+	let spawnCount = 0;
+	const countingRunner: QcRunner = async (cmd, opts) => {
+		spawnCount++;
+		const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", timeout: opts?.timeoutMs ?? 30_000, killSignal: "SIGTERM" });
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		return { exitCode, stdout, stderr };
+	};
+	await runVideoQc(staticVid, { platform: "youtube", skipStrip: true, runner: countingRunner });
+	expect(spawnCount).toBe(2);
+	spawnCount = 0;
+	await runVideoQc(staticVid, { platform: "youtube", skipStrip: false, runner: countingRunner });
+	expect(spawnCount).toBe(3);
 });

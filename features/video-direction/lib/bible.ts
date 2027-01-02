@@ -1,18 +1,26 @@
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
+	getAudioPresetSpec,
 	getCharacterModeSpec,
 	getFormatSpec,
+	getMotionPresetSpec,
 	getPlatformSpec,
 	getStackSpec,
+	isAudioPreset,
 	isCharacterMode,
 	isDesignFormat,
 	isFlowStyle,
+	isFxPreset,
+	isMotionPreset,
 	isPlatform,
 	isStack,
+	type AudioPresetId,
 	type CharacterModeId,
 	type DesignFormatId,
 	type FlowStyleId,
+	type FxPresetId,
+	type MotionPresetId,
 	type PlatformId,
 	type StackId,
 } from "./catalog.ts";
@@ -34,6 +42,9 @@ export type SeriesBible = {
 	palette?: string;
 	subtitleStyle: string;
 	safeZone: string;
+	motionPreset?: MotionPresetId;
+	audioPreset?: AudioPresetId;
+	fxPreset?: FxPresetId;
 	lookbookRef?: string;
 	notes?: string;
 	locked: boolean;
@@ -54,6 +65,9 @@ export type CreateBibleInput = {
 	flowStyle?: string;
 	palette?: string;
 	subtitleStyle?: string;
+	motionPreset?: string;
+	audioPreset?: string;
+	fxPreset?: string;
 	lookbookRef?: string;
 	notes?: string;
 	overwrite?: boolean;
@@ -63,11 +77,20 @@ export type UpdateBiblePatch = Partial<Omit<CreateBibleInput, "slug" | "overwrit
 	force?: boolean;
 };
 
+export type EpisodeCraftSummary = {
+	motionPreset?: MotionPresetId;
+	audioPreset?: AudioPresetId;
+	fxPreset?: FxPresetId;
+	summary: string;
+	hints: string[];
+};
+
 export type EpisodeBrief = {
 	slug: string;
 	episode: string;
 	durationSec: number;
 	locked: boolean;
+	craft: EpisodeCraftSummary;
 	commandHints: string[];
 	qcCommand: string;
 	summaryLines: string[];
@@ -91,7 +114,16 @@ function biblePath(dataDir: string, slug: string): string {
 	return join(biblesDir(dataDir), `${normalizeSlug(slug, "bible slug")}.json`);
 }
 
-function validateEnums(input: { platform?: string; format?: string; characterMode?: string; stack?: string; flowStyle?: string }): void {
+function validateEnums(input: {
+	platform?: string;
+	format?: string;
+	characterMode?: string;
+	stack?: string;
+	flowStyle?: string;
+	motionPreset?: string;
+	audioPreset?: string;
+	fxPreset?: string;
+}): void {
 	if (input.platform !== undefined && !isPlatform(input.platform)) {
 		throw new Error(`지원하지 않는 platform이에요: "${input.platform}" (youtube | shorts | reels | square)`);
 	}
@@ -106,6 +138,15 @@ function validateEnums(input: { platform?: string; format?: string; characterMod
 	}
 	if (input.flowStyle !== undefined && input.flowStyle !== "" && !isFlowStyle(input.flowStyle)) {
 		throw new Error(`지원하지 않는 flow-style이에요: "${input.flowStyle}"`);
+	}
+	if (input.motionPreset !== undefined && input.motionPreset !== "" && !isMotionPreset(input.motionPreset)) {
+		throw new Error(`지원하지 않는 motion-preset이에요: "${input.motionPreset}"`);
+	}
+	if (input.audioPreset !== undefined && input.audioPreset !== "" && !isAudioPreset(input.audioPreset)) {
+		throw new Error(`지원하지 않는 audio-preset이에요: "${input.audioPreset}"`);
+	}
+	if (input.fxPreset !== undefined && input.fxPreset !== "" && !isFxPreset(input.fxPreset)) {
+		throw new Error(`지원하지 않는 fx-preset이에요: "${input.fxPreset}"`);
 	}
 }
 
@@ -162,6 +203,9 @@ export function createBible(dataDir: string, input: CreateBibleInput): SeriesBib
 		...(input.palette?.trim() ? { palette: input.palette.trim() } : {}),
 		subtitleStyle: input.subtitleStyle?.trim() || format.subtitleStyle,
 		safeZone: platform.safeZoneKo,
+		...(input.motionPreset?.trim() ? { motionPreset: input.motionPreset.trim() as MotionPresetId } : {}),
+		...(input.audioPreset?.trim() ? { audioPreset: input.audioPreset.trim() as AudioPresetId } : {}),
+		...(input.fxPreset?.trim() ? { fxPreset: input.fxPreset.trim() as FxPresetId } : {}),
 		...(input.lookbookRef?.trim() ? { lookbookRef: normalizeSlug(input.lookbookRef, "lookbook-ref") } : {}),
 		...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
 		locked: false,
@@ -197,6 +241,9 @@ export function updateBible(dataDir: string, slug: string, patch: UpdateBiblePat
 		...(patch.flowStyle !== undefined ? { flowStyle: patch.flowStyle.trim() ? (patch.flowStyle.trim() as FlowStyleId) : undefined } : {}),
 		...(patch.palette !== undefined ? { palette: patch.palette.trim() || undefined } : {}),
 		...(patch.subtitleStyle !== undefined && patch.subtitleStyle.trim() ? { subtitleStyle: patch.subtitleStyle.trim() } : {}),
+		...(patch.motionPreset !== undefined ? { motionPreset: patch.motionPreset.trim() ? (patch.motionPreset.trim() as MotionPresetId) : undefined } : {}),
+		...(patch.audioPreset !== undefined ? { audioPreset: patch.audioPreset.trim() ? (patch.audioPreset.trim() as AudioPresetId) : undefined } : {}),
+		...(patch.fxPreset !== undefined ? { fxPreset: patch.fxPreset.trim() ? (patch.fxPreset.trim() as FxPresetId) : undefined } : {}),
 		...(patch.lookbookRef !== undefined ? { lookbookRef: patch.lookbookRef.trim() ? normalizeSlug(patch.lookbookRef, "lookbook-ref") : undefined } : {}),
 		...(patch.notes !== undefined ? { notes: patch.notes.trim() || undefined } : {}),
 		updatedAt: new Date().toISOString(),
@@ -293,6 +340,36 @@ function buildCommandHints(bible: SeriesBible, episode: string, durationSec: num
 	return hints;
 }
 
+function buildCraftSummary(bible: SeriesBible, repo: string): EpisodeCraftSummary {
+	const motionSpec = bible.motionPreset ? getMotionPresetSpec(bible.motionPreset) : null;
+	const audioSpec = bible.audioPreset ? getAudioPresetSpec(bible.audioPreset) : null;
+	const fxPreset = bible.fxPreset ?? "clean_motion";
+	const bin = `bun ${repo}/features/video-direction/bin/video.ts`;
+
+	const parts: string[] = [];
+	if (motionSpec) parts.push(`motion=${motionSpec.id}(${motionSpec.cutCadenceSec})`);
+	if (audioSpec) parts.push(`audio=${audioSpec.id}(bgm ${audioSpec.bgmLevelDb}dB/duck ${audioSpec.duckLevelDb}dB)`);
+	if (bible.fxPreset) parts.push(`fx=${bible.fxPreset}`);
+	const summary = parts.length > 0 ? parts.join(" · ") : "기본 크래프트 (sync → mix → fx finish clean_motion)";
+
+	const bgmLevelDb = audioSpec?.bgmLevelDb ?? -12;
+	const duckLevelDb = audioSpec?.duckLevelDb ?? -20;
+	const ambFlag = audioSpec?.ambience ? ` --ambience ${audioSpec.ambience}` : " --ambience room_tone";
+	const hints = [
+		`${bin} sync <voice.wav> --fps 30 --out <sync.json> --json`,
+		`${bin} mix --out <mix.m4a> --voice <voice.wav> --bgm <bgm.wav> --cues <cues.json>${ambFlag} --bgm-db ${bgmLevelDb} --duck-db ${duckLevelDb} --lufs ${audioSpec?.lufs ?? -14} --json`,
+		`${bin} fx finish <raw.mp4> --out <final.mp4> --preset ${fxPreset} --json`,
+	];
+
+	return {
+		...(bible.motionPreset ? { motionPreset: bible.motionPreset } : {}),
+		...(bible.audioPreset ? { audioPreset: bible.audioPreset } : {}),
+		...(bible.fxPreset ? { fxPreset: bible.fxPreset } : {}),
+		summary,
+		hints,
+	};
+}
+
 export function compileEpisodeBrief(
 	bible: SeriesBible,
 	opts: { episode: string; durationSec?: number; repoRoot?: string },
@@ -308,6 +385,7 @@ export function compileEpisodeBrief(
 	const chr = getCharacterModeSpec(bible.characterMode);
 	const stk = getStackSpec(bible.stack);
 	const plat = getPlatformSpec(bible.platform);
+	const craft = buildCraftSummary(bible, repo);
 	const commandHints = buildCommandHints(bible, episode, durationSec, repo);
 	const qcCommand = `bun ${repo}/features/video-direction/bin/video.ts qc <out.mp4> --platform ${bible.platform} --bible ${bible.slug} --json`;
 	const codeRefFile = CODE_STACK_REF_FILE[bible.stack];
@@ -317,6 +395,7 @@ export function compileEpisodeBrief(
 		`에피소드: ${episode} · 목표 길이 ${durationSec}초`,
 		`규격: ${plat.nameKo} (${bible.resolution}) · 세이프존: ${bible.safeZone}`,
 		`디렉팅: ${fmt.nameKo} × ${chr.nameKo} → ${stk.nameKo}${bible.codeStyle ? ` [${bible.codeStyle}]` : ""}`,
+		`크래프트: ${craft.summary}`,
 		`자막: ${bible.subtitleStyle} (keep-all · 대비 >= 4.5:1 · 행당 <= ${plat.maxCharsPerLine}자)`,
 		...(bible.codeStyle ? [`코드 세부 스타일: ${bible.codeStyle}`] : []),
 		...(codeRefFile ? [`코드 스택 레퍼런스: ${repo}/features/video-direction/references/code-stacks/${codeRefFile}`] : []),
@@ -334,6 +413,9 @@ export function compileEpisodeBrief(
 		"### 실행 경로",
 		...commandHints.map(cmd => `- \`${cmd}\``),
 		"",
+		"### 크래프트 파이프라인 (싱크·사운드·FX)",
+		...craft.hints.map(cmd => `- \`${cmd}\``),
+		"",
 		"### 마감 QC",
 		`- 실측: \`${qcCommand}\``,
 		`- 육안: \`<stem>.qc/qc-contact-sheet.jpg\`, \`qc-start/mid/end.jpg\`를 \`read_file\`로 세이프존·자막·화풍 확인 (${stk.verifyHint})`,
@@ -346,6 +428,7 @@ export function compileEpisodeBrief(
 		episode,
 		durationSec,
 		locked: bible.locked,
+		craft,
 		commandHints,
 		qcCommand,
 		summaryLines,

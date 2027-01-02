@@ -71,6 +71,73 @@ export function writeAtomic(filePath: string, content: string): void {
 	}
 }
 
+export function writeAtomicBuffer(filePath: string, data: Uint8Array): void {
+	mkdirSync(dirname(filePath), { recursive: true });
+	const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+	try {
+		writeFileSync(tmp, data);
+		renameSync(tmp, filePath);
+	} catch (err) {
+		rmSync(tmp, { force: true });
+		throw err;
+	}
+}
+
+export type MediaCmdResult = {
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+	timedOut: boolean;
+};
+
+export async function readStreamBounded(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<string> {
+	if (!stream) return "";
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	const chunks: string[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+			if (total < maxBytes) {
+				const slice = total + value.byteLength > maxBytes ? value.subarray(0, maxBytes - total) : value;
+				chunks.push(decoder.decode(slice, { stream: true }));
+				total += slice.byteLength;
+			}
+		}
+		const tail = decoder.decode();
+		if (tail && total < maxBytes) chunks.push(tail);
+	} finally {
+		reader.releaseLock();
+	}
+	return chunks.join("");
+}
+
+export async function runMediaCommand(
+	cmd: string[],
+	opts: { timeoutMs?: number; maxStdoutBytes?: number; maxStderrBytes?: number } = {},
+): Promise<MediaCmdResult> {
+	const timeoutMs = opts.timeoutMs ?? 120_000;
+	const extraPath = buildExtraPath();
+	const proc = Bun.spawn(cmd, {
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+		env: { ...process.env, PATH: extraPath },
+		timeout: timeoutMs,
+		killSignal: "SIGTERM",
+	});
+	const [stdout, stderr, exitCode] = await Promise.all([
+		readStreamBounded(proc.stdout, opts.maxStdoutBytes ?? 2 * 1024 * 1024),
+		readStreamBounded(proc.stderr, opts.maxStderrBytes ?? 256 * 1024),
+		proc.exited,
+	]);
+	const timedOut = proc.signalCode === "SIGTERM";
+	return { exitCode: timedOut ? exitCode || 124 : exitCode, stdout, stderr, timedOut };
+}
+
 export function loadJson<T>(filePath: string): T | null {
 	if (!existsSync(filePath)) return null;
 	try {

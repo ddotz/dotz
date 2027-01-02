@@ -1,3 +1,39 @@
+import { SFX_PRESETS } from "./audio.ts";
+import { FX_PRESETS, FX_TRANSITIONS, isFxPreset, type FxPresetId } from "./fx.ts";
+
+export { isFxPreset, type FxPresetId };
+
+export type MotionPresetId =
+	| "snappy_pop"
+	| "smooth_editorial"
+	| "energetic_shorts"
+	| "cinematic_drift"
+	| "minimal_clean";
+
+export type AudioPresetId =
+	| "podcast_crisp"
+	| "shorts_punchy"
+	| "cinematic_score"
+	| "lofi_essay"
+	| "minimal_voice";
+
+export type MotionPresetSpec = {
+	id: MotionPresetId;
+	nameKo: string;
+	summary: string;
+	cutCadenceSec: string;
+};
+
+export type AudioPresetSpec = {
+	id: AudioPresetId;
+	nameKo: string;
+	summary: string;
+	bgmLevelDb: number;
+	duckLevelDb: number;
+	lufs: number;
+	ambience: string | null;
+};
+
 export type DesignFormatId =
 	| "character-story-mv"
 	| "host-explainer"
@@ -306,6 +342,38 @@ export const FLOW_STYLE_IDS: readonly FlowStyleId[] = [
 	"viral_shorts_pop",
 ];
 
+export const MOTION_PRESETS: readonly MotionPresetSpec[] = [
+	{ id: "snappy_pop", nameKo: "스내피 팝", summary: "탄성 오버슈트·빠른 스태거·키네틱 강조", cutCadenceSec: "1.8~2.5s" },
+	{ id: "smooth_editorial", nameKo: "스무스 에디토리얼", summary: "부드러운 ease-out·정갈한 카드 슬라이드", cutCadenceSec: "3.0~4.5s" },
+	{ id: "energetic_shorts", nameKo: "에너제틱 쇼츠", summary: "비트 정렬 컷·마이크로 줌·임팩트 쉐이크", cutCadenceSec: "1.2~2.0s" },
+	{ id: "cinematic_drift", nameKo: "시네마틱 드리프트", summary: "느린 카메라 푸시인·패럴랙스·부드러운 디졸브", cutCadenceSec: "3.5~6.0s" },
+	{ id: "minimal_clean", nameKo: "미니멀 클린", summary: "절제된 페이드·미세 트래킹·여백 중심 모션", cutCadenceSec: "3.0~5.0s" },
+];
+
+export const AUDIO_PRESETS: readonly AudioPresetSpec[] = [
+	{ id: "podcast_crisp", nameKo: "팟캐스트 크리스프", summary: "음성 중심 + 은은한 룸톤·깊은 덕킹", bgmLevelDb: -16, duckLevelDb: -24, lufs: -14, ambience: "room_tone" },
+	{ id: "shorts_punchy", nameKo: "쇼츠 펀치", summary: "타이트한 보이스 + SFX 포인트 + 리듬 BGM", bgmLevelDb: -11, duckLevelDb: -19, lufs: -14, ambience: null },
+	{ id: "cinematic_score", nameKo: "시네마틱 스코어", summary: "풍성한 BGM·넓은 공간감·임팩트/라이저 전환", bgmLevelDb: -10, duckLevelDb: -18, lufs: -14, ambience: "room_tone" },
+	{ id: "lofi_essay", nameKo: "로파이 에세이", summary: "따뜻한 잔잔 BGM + 룸톤 + 절제된 클릭 SFX", bgmLevelDb: -14, duckLevelDb: -21, lufs: -14, ambience: "room_tone" },
+	{ id: "minimal_voice", nameKo: "미니멀 보이스", summary: "나레이션 단독 + 룸톤 공백 방지", bgmLevelDb: -18, duckLevelDb: -24, lufs: -14, ambience: "room_tone" },
+];
+
+export function isMotionPreset(v: string | undefined): v is MotionPresetId {
+	return Boolean(v && MOTION_PRESETS.some(item => item.id === v));
+}
+
+export function isAudioPreset(v: string | undefined): v is AudioPresetId {
+	return Boolean(v && AUDIO_PRESETS.some(item => item.id === v));
+}
+
+export function getMotionPresetSpec(id: MotionPresetId): MotionPresetSpec {
+	return MOTION_PRESETS.find(item => item.id === id)!;
+}
+
+export function getAudioPresetSpec(id: AudioPresetId): AudioPresetSpec {
+	return AUDIO_PRESETS.find(item => item.id === id)!;
+}
+
 export function isDesignFormat(v: string | undefined): v is DesignFormatId {
 	return Boolean(v && DESIGN_FORMATS.some(item => item.id === v));
 }
@@ -349,5 +417,10 @@ export function catalogSnapshot() {
 		stacks: TECH_STACKS,
 		platforms: PLATFORMS,
 		flowStyles: FLOW_STYLE_IDS,
+		motionPresets: MOTION_PRESETS,
+		audioPresets: AUDIO_PRESETS,
+		fxPresets: FX_PRESETS,
+		sfxPresets: SFX_PRESETS,
+		transitions: FX_TRANSITIONS,
 	};
 }

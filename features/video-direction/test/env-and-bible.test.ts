@@ -451,4 +451,60 @@ test("CLI 파서 및 디스패처가 하이픈 값, --frame -1 거부, --notes='
 	expect(cleared.code).toBe(0);
 	expect(getBible(dataDir, "econ-shorts")?.notes).toBeUndefined();
 	expect(getBible(dataDir, "econ-shorts")?.codeStyle).toBeUndefined();
+
+	const craftBible = await dispatchVideoCli([
+		"bible",
+		"create",
+		"craft-series",
+		"--name",
+		"크래프트 시리즈",
+		"--platform",
+		"shorts",
+		"--format",
+		"kinetic-infographic",
+		"--character-mode",
+		"none",
+		"--stack",
+		"code-remotion",
+		"--motion-preset",
+		"energetic_shorts",
+		"--audio-preset",
+		"shorts_punchy",
+		"--fx-preset",
+		"anime_pop",
+		"--json",
+	], deps);
+	expect(craftBible.code).toBe(0);
+	const savedCraft = getBible(dataDir, "craft-series")!;
+	expect(savedCraft.motionPreset).toBe("energetic_shorts");
+	expect(savedCraft.audioPreset).toBe("shorts_punchy");
+	expect(savedCraft.fxPreset).toBe("anime_pop");
+
+	const craftBrief = compileEpisodeBrief(savedCraft, { episode: "1화 리듬 컷", durationSec: 45, repoRoot: REPO_ROOT });
+	expect(craftBrief.craft.motionPreset).toBe("energetic_shorts");
+	expect(craftBrief.craft.audioPreset).toBe("shorts_punchy");
+	expect(craftBrief.craft.fxPreset).toBe("anime_pop");
+	expect(craftBrief.briefMarkdown).toContain("크래프트 파이프라인");
+	expect(craftBrief.briefMarkdown).toContain("--preset anime_pop");
+
+	const badCraft = await dispatchVideoCli([
+		"bible",
+		"update",
+		"craft-series",
+		"--fx-preset",
+		"nonexistent_fx",
+		"--json",
+	], deps);
+	expect(badCraft.code).toBe(1);
+
+	const clearedCraft = await dispatchVideoCli([
+		"bible",
+		"update",
+		"craft-series",
+		"--motion-preset=",
+		"--audio-preset=",
+		"--fx-preset=",
+	], deps);
+	expect(clearedCraft.code).toBe(0);
+	expect(getBible(dataDir, "craft-series")?.fxPreset).toBeUndefined();
 });

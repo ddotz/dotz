@@ -81,3 +81,10 @@ Three.js로 10초짜리 3D 애니메이션을 만들고 mp4로 렌더해줘. 패
 - 구현: React Three Fiber + drei로 장면을 컴포넌트 단위(<Clouds/>, <Grass/>, <Hero/>)로 나눠줘. 후처리는 @react-three/postprocessing.
 - 시간은 useFrame의 clock이 아니라 외부에서 넣는 frame prop(frame/30) 기준으로 계산하게 해서 결정적 렌더가 되게.
 ```
+
+## 움직임 · 싱크 · 효과 퀄리티 포인트
+
+- **포스트프로세싱 스택**: `EffectComposer`에 `UnrealBloomPass`(selective `threshold >= 0.8`), `BokehPass`(피사체 DOF), 미세 Chromatic Aberration·Vignette 셰이더를 조합하고 `ACESFilmicToneMapping`+`SRGBColorSpace`로 계조를 확보해요.
+- **카메라 댐핑 · 접지감**: 카메라는 급가속 없는 베지어/지수 댐핑(`t = frame/fps` 결정적 적분)으로 2~4% 슬로우 푸시·오빗을 유지하고, 바닥 컨택트 섀도우로 오브젝트 부유감을 없애요.
+- **Audio-First 싱크**: `video.ts sync <audio> --fps 30 --out sync-map.json`을 렌더 스크립트에 로드해 `beats`/`onsets`에서 bloom intensity·파티클 펄스·4~6f 감쇠 카메라 쉐이크를 트리거해요.
+- **사운드 · 피니싱**: PNG 시퀀스 인코딩 후 `video.ts mix`(`whoosh_heavy`·`sub_drop`·`glitch` 등) + `video.ts fx finish --preset neon_cyber|cinema_warm`으로 그레인·블룸 톤을 통합해요.

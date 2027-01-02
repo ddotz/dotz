@@ -2,28 +2,21 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { getBible } from "./bible.ts";
 import { getPlatformSpec, isPlatform, type PlatformId, type SafeMargins } from "./catalog.ts";
-import { buildExtraPath, shellQuote } from "./store.ts";
+import {
+	evaluateQcChecks,
+	parseSilenceDetect,
+	type BlackInterval,
+	type FreezeInterval,
+	type LoudnormMetrics,
+	type QcCheck,
+	type QcStatus,
+	type SilenceInterval,
+	type VideoProbeMeta,
+} from "./qc-checks.ts";
+import { buildExtraPath, readStreamBounded } from "./store.ts";
 
-export type QcStatus = "pass" | "warn" | "fail";
-
-export type QcCheck = { id: string; status: QcStatus; summary: string; detail?: string; fixHint?: string };
-export type BlackInterval = { start: number; end: number; duration: number };
-export type FreezeInterval = { start: number; end: number; duration: number };
-export type LoudnormMetrics = { inputI: number | null; inputTp: number | null; inputLra: number | null; inputThresh?: number | null };
-
-export type VideoProbeMeta = {
-	codec: string;
-	pixFmt: string;
-	width: number;
-	height: number;
-	fps: number;
-	durationSec: number;
-	rotation?: number;
-	hasAudio: boolean;
-	audioCodec?: string;
-	sampleRate?: number;
-	channels?: number;
-};
+export type { BlackInterval, FreezeInterval, LoudnormMetrics, QcCheck, QcStatus, SilenceInterval, VideoProbeMeta };
+export { parseSilenceDetect };
 
 export type QcCommandResult = { exitCode: number; stdout: string; stderr: string; timedOut?: boolean };
 export type QcRunner = (cmd: string[], opts?: { timeoutMs?: number }) => QcCommandResult | Promise<QcCommandResult>;
@@ -56,6 +49,7 @@ export type VideoQcReport = {
 	meta?: VideoProbeMeta;
 	blackIntervals: BlackInterval[];
 	freezeIntervals: FreezeInterval[];
+	silenceIntervals: SilenceInterval[];
 	loudness?: LoudnormMetrics;
 	checks: QcCheck[];
 	fixHints: string[];
@@ -64,41 +58,15 @@ export type VideoQcReport = {
 	summaryLines: string[];
 };
 
-const MODERN_ALT_CODECS = new Set(["hevc", "av1", "vp9"]);
 const ANALYSIS_SCALE = "scale='if(gte(iw,ih),min(480,iw),-2)':'if(gte(iw,ih),-2,min(480,ih))':flags=fast_bilinear";
 const SHEET_MAX_FRAMES = 24;
 const SHEET_TILE_LONG = 224;
 const SHOT_LONG = 720;
 const JPEG_QUALITY = "5";
-const STDERR_FILTER_LINE_RE = /black_start:|freeze_(?:start|duration|end):/;
+const STDERR_FILTER_LINE_RE = /black_start:|freeze_(?:start|duration|end):|silence_(?:start|end|duration):/;
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
 const MAX_FILTER_BYTES = 256 * 1024;
 const MAX_TAIL_BYTES = 32 * 1024;
-
-async function readBoundedText(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<string> {
-	if (!stream) return "";
-	const reader = stream.getReader();
-	const decoder = new TextDecoder();
-	const parts: string[] = [];
-	let total = 0;
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (!value || value.byteLength === 0) continue;
-			if (total < maxBytes) {
-				const slice = total + value.byteLength > maxBytes ? value.subarray(0, maxBytes - total) : value;
-				parts.push(decoder.decode(slice, { stream: true }));
-				total += slice.byteLength;
-			}
-		}
-		const tail = decoder.decode();
-		if (tail && total < maxBytes) parts.push(tail);
-	} finally {
-		reader.releaseLock();
-	}
-	return parts.join("");
-}
 
 async function readBoundedStderr(stream: ReadableStream<Uint8Array> | null): Promise<string> {
 	if (!stream) return "";
@@ -161,7 +129,7 @@ function createDefaultQcRunner(extraPath: string): QcRunner {
 			killSignal: "SIGTERM",
 		});
 		const [stdout, stderr, exitCode] = await Promise.all([
-			readBoundedText(proc.stdout, MAX_STDOUT_BYTES),
+			readStreamBounded(proc.stdout, MAX_STDOUT_BYTES),
 			readBoundedStderr(proc.stderr),
 			proc.exited,
 		]);
@@ -293,6 +261,7 @@ export function parseProbeJson(stdout: string): VideoProbeMeta | null {
 		const audio = streams.find(s => s.codec_type === "audio");
 		const formatDur = Number(parsed.format?.duration ?? 0);
 		const streamDur = Number(video.duration ?? 0);
+		const audioDur = Number(audio?.duration ?? 0);
 		const durationSec = Number((Number.isFinite(formatDur) && formatDur > 0 ? formatDur : streamDur).toFixed(3));
 		const validDur = Number.isFinite(durationSec) ? durationSec : 0;
 
@@ -317,6 +286,8 @@ export function parseProbeJson(stdout: string): VideoProbeMeta | null {
 			height: swapped ? sarW : sarH,
 			fps,
 			durationSec: validDur,
+			...(Number.isFinite(streamDur) && streamDur > 0 ? { videoDurationSec: Number(streamDur.toFixed(3)) } : {}),
+			...(Number.isFinite(audioDur) && audioDur > 0 ? { audioDurationSec: Number(audioDur.toFixed(3)) } : {}),
 			...(rotation !== 0 ? { rotation } : {}),
 			hasAudio: Boolean(audio),
 			...(audio?.codec_name ? { audioCodec: String(audio.codec_name) } : {}),
@@ -341,223 +312,6 @@ function buildSafeZoneFilter(margins: SafeMargins): string {
 		`drawbox=x=iw*${margins.left}:y=ih*${margins.top}:w=iw*${safeW}:h=ih*${midH}:color=black@0.75:t=max(4\\,round(ih/200))`,
 		`drawbox=x=iw*${margins.left}:y=ih*${margins.top}:w=iw*${safeW}:h=ih*${midH}:color=lime@0.9:t=max(2\\,round(ih/400))`,
 	].join(",");
-}
-
-function evaluateAudioCheck(
-	qIn: string,
-	outDir: string,
-	stem: string,
-	meta: VideoProbeMeta,
-	loudness: LoudnormMetrics | null,
-	silentOk: boolean,
-): QcCheck {
-	const loudOut = shellQuote(join(outDir, `${stem}-loudnorm.mp4`));
-	const audioOut = shellQuote(join(outDir, `${stem}-audio.mp4`));
-	const loudFix = `ffmpeg -y -i ${qIn} -c:v copy -af "loudnorm=I=-14:TP=-1.5:LRA=11" -ar 48000 -c:a aac -b:a 192k ${loudOut}`;
-
-	if (!meta.hasAudio) {
-		return {
-			id: "audio_loudness",
-			status: silentOk ? "pass" : "warn",
-			summary: silentOk ? "오디오 트랙 없음 (--silent-ok 허용)" : "오디오 트랙이 없어요 (의도된 무음이면 --silent-ok 사용)",
-			...(!silentOk
-				? { fixHint: `ffmpeg -y -i ${qIn} -i <audio.wav> -map 0:V:0 -map 1:a:0 -c:v copy -ar 48000 -c:a aac -b:a 192k -shortest ${audioOut} (의도된 무음이면 --silent-ok 사용)` }
-				: {}),
-		};
-	}
-	if (!loudness) {
-		return { id: "audio_loudness", status: "fail", summary: "오디오 음압 측정 결과를 읽지 못했어요", fixHint: loudFix };
-	}
-	if (loudness.inputI === null) {
-		if (silentOk) return { id: "audio_loudness", status: "pass", summary: "완전 무음 오디오 트랙 (--silent-ok 허용)" };
-		if (meta.durationSec < 0.5 && loudness.inputTp !== null && loudness.inputTp > -60) {
-			return {
-				id: "audio_loudness",
-				status: "warn",
-				summary: `영상이 짧아(<0.5s) EBU R128 400ms 게이팅 통합 음압을 측정할 수 없어요 (TP ${loudness.inputTp} dBTP)`,
-			};
-		}
-		return {
-			id: "audio_loudness",
-			status: "fail",
-			summary: "완전 무음 오디오 트랙이에요 (통합 음압 측정 불가)",
-			fixHint: `BGM·나레이션 오디오를 합성하거나 의도된 무음이면 --silent-ok로 재검수하세요 (예: ffmpeg -y -i ${qIn} -i <audio.wav> -map 0:V:0 -map 1:a:0 -c:v copy -ar 48000 -c:a aac -b:a 192k -shortest ${audioOut})`,
-		};
-	}
-	if (loudness.inputTp !== null && loudness.inputTp > 0.0) {
-		return {
-			id: "audio_loudness",
-			status: "fail",
-			summary: `오디오 디지털 클리핑 탐지 (${loudness.inputI} LUFS, TP ${loudness.inputTp} dBTP > 0.0 dBTP)`,
-			fixHint: loudFix,
-		};
-	}
-	if (loudness.inputI < -24 || loudness.inputI > -8) {
-		return {
-			id: "audio_loudness",
-			status: "fail",
-			summary: `통합 음압 범위 이탈 (${loudness.inputI} LUFS, TP ${loudness.inputTp ?? "N/A"} dBTP; 목표 -14 LUFS)`,
-			fixHint: loudFix,
-		};
-	}
-	if (loudness.inputI < -16.5 || loudness.inputI > -11.5 || (loudness.inputTp !== null && loudness.inputTp > -1.0)) {
-		return {
-			id: "audio_loudness",
-			status: "warn",
-			summary: `통합 음압 권장 범위 벗어남 (${loudness.inputI} LUFS, TP ${loudness.inputTp ?? "N/A"} dBTP; 목표 -14 LUFS / TP <= -1.0)`,
-			fixHint: loudFix,
-		};
-	}
-	return { id: "audio_loudness", status: "pass", summary: `오디오 음압 정상 (${loudness.inputI} LUFS, TP ${loudness.inputTp ?? "N/A"} dBTP)` };
-}
-
-function evaluateChecks(
-	videoPath: string,
-	meta: VideoProbeMeta,
-	platform: PlatformId | undefined,
-	blackIntervals: BlackInterval[],
-	freezeIntervals: FreezeInterval[],
-	loudness: LoudnormMetrics | null,
-	silentOk: boolean,
-): QcCheck[] {
-	const videoDir = dirname(videoPath);
-	const stem = basename(videoPath, extname(videoPath));
-	const qIn = shellQuote(videoPath);
-	const audioArgs = meta.hasAudio ? (meta.audioCodec === "aac" ? "-c:a copy" : "-c:a aac -b:a 192k") : "-an";
-	const checks: QcCheck[] = [];
-
-	if (!platform) {
-		checks.push({
-			id: "platform_unset",
-			status: "warn",
-			summary: "플랫폼(--platform)과 바이블(--bible)이 미지정돼 비율·세이프존 기준 검사를 건너뛰었어요",
-			fixHint: "--platform youtube|shorts|reels|square 또는 --bible <slug>를 지정해 재검수하세요",
-		});
-	}
-
-	const h264Out = shellQuote(join(videoDir, `${stem}-h264-yuv420p.mp4`));
-	const h264Fix = `ffmpeg -y -i ${qIn} -c:v libx264 -pix_fmt yuv420p -crf 18 ${audioArgs} ${h264Out}`;
-	if (meta.pixFmt !== "yuv420p") {
-		checks.push({
-			id: "codec_pixel_format",
-			status: "fail",
-			summary: `픽셀 포맷이 ${meta.pixFmt}예요 (모바일·SNS 호환을 위해 yuv420p 필요)`,
-			detail: `codec=${meta.codec}, pix_fmt=${meta.pixFmt}`,
-			fixHint: h264Fix,
-		});
-	} else if (meta.codec === "h264") {
-		checks.push({ id: "codec_pixel_format", status: "pass", summary: `코덱·픽셀 포맷 정상 (${meta.codec}, ${meta.pixFmt})` });
-	} else if (MODERN_ALT_CODECS.has(meta.codec)) {
-		checks.push({
-			id: "codec_pixel_format",
-			status: "warn",
-			summary: `코덱 호환성 주의 (${meta.codec}, ${meta.pixFmt} — 범용 호환은 h264 권장)`,
-			detail: `codec=${meta.codec}, pix_fmt=${meta.pixFmt}`,
-			fixHint: h264Fix,
-		});
-	} else {
-		checks.push({
-			id: "codec_pixel_format",
-			status: "fail",
-			summary: `비표준 코덱이에요 (${meta.codec}, ${meta.pixFmt} — 범용 호환을 위해 h264 필요)`,
-			detail: `codec=${meta.codec}, pix_fmt=${meta.pixFmt}`,
-			fixHint: h264Fix,
-		});
-	}
-
-	if (meta.width <= 0 || meta.height <= 0) {
-		checks.push({ id: "aspect_resolution", status: "fail", summary: "비디오 해상도를 확인할 수 없어요" });
-	} else if (platform) {
-		const spec = getPlatformSpec(platform);
-		const ratioDiff = Math.abs(meta.width / meta.height - spec.width / spec.height) / (spec.width / spec.height);
-		if (ratioDiff > 0.03) {
-			const fitOut = shellQuote(join(videoDir, `${stem}-${platform}.mp4`));
-			checks.push({
-				id: "aspect_resolution",
-				status: "fail",
-				summary: `비율 불일치 (${meta.width}x${meta.height}, 기대 ${spec.aspect} ${spec.width}x${spec.height})`,
-				fixHint: `ffmpeg -y -i ${qIn} -vf "scale=${spec.width}:${spec.height}:force_original_aspect_ratio=decrease,pad=${spec.width}:${spec.height}:(ow-iw)/2:(oh-ih)/2:black" -c:v libx264 -pix_fmt yuv420p ${audioArgs} ${fitOut}`,
-			});
-		} else if (Math.min(meta.width, meta.height) < 720) {
-			checks.push({
-				id: "aspect_resolution",
-				status: "warn",
-				summary: `해상도가 낮아요 (${meta.width}x${meta.height}, 짧은 변 720px 이상 권장)`,
-				fixHint: `${spec.width}x${spec.height} 해상도로 재렌더를 권장해요`,
-			});
-		} else {
-			checks.push({
-				id: "aspect_resolution",
-				status: "pass",
-				summary: `해상도·비율 정상 (${meta.width}x${meta.height}, ${spec.aspect}${meta.rotation ? `, rotation=${meta.rotation}` : ""})`,
-			});
-		}
-	} else if (Math.min(meta.width, meta.height) < 720) {
-		checks.push({ id: "aspect_resolution", status: "warn", summary: `해상도가 낮아요 (${meta.width}x${meta.height}, 짧은 변 720px 이상 권장)` });
-	} else {
-		checks.push({ id: "aspect_resolution", status: "pass", summary: `해상도 정상 (${meta.width}x${meta.height})` });
-	}
-
-	checks.push(
-		meta.durationSec <= 0
-			? { id: "duration_fps", status: "fail", summary: `영상 길이가 유효하지 않아요 (${meta.durationSec}s)` }
-			: { id: "duration_fps", status: "pass", summary: `길이 ${meta.durationSec}초 · ${meta.fps}fps` },
-	);
-
-	checks.push(evaluateAudioCheck(qIn, videoDir, stem, meta, loudness, silentOk));
-
-	const openingBlack = blackIntervals.find(b => b.start <= 0.5 && b.duration >= 0.4);
-	const longBlack = blackIntervals.find(b => b.duration >= 1.0);
-	if (openingBlack || longBlack) {
-		const target = openingBlack ?? longBlack!;
-		const canTrimOpening = Boolean(openingBlack && openingBlack.end + 0.04 < meta.durationSec - 0.1);
-		const trimmedOut = shellQuote(join(videoDir, `${stem}-trimmed.mp4`));
-		const trimFix = canTrimOpening
-			? `ffmpeg -y -ss ${(openingBlack!.end + 0.04).toFixed(2)} -i ${qIn} -c:v libx264 -pix_fmt yuv420p ${audioArgs} ${trimmedOut}`
-			: openingBlack
-				? "영상 대부분이 블랙 구간이에요 — 소스 렌더 파이프라인을 점검한 뒤 재렌더하세요"
-				: `블랙 구간(${target.start.toFixed(2)}s~${target.end.toFixed(2)}s, ${target.duration.toFixed(2)}s)을 재렌더 또는 컷 편집으로 제거하세요`;
-		checks.push({
-			id: "black_frames",
-			status: "fail",
-			summary: openingBlack
-				? `시작부 블랙 프레임 탐지 (${openingBlack.start.toFixed(2)}s~${openingBlack.end.toFixed(2)}s, ${openingBlack.duration.toFixed(2)}s)`
-				: `장시간 블랙 프레임 탐지 (${target.start.toFixed(2)}s~${target.end.toFixed(2)}s, ${target.duration.toFixed(2)}s)`,
-			fixHint: trimFix,
-		});
-	} else if (blackIntervals.length > 0) {
-		checks.push({
-			id: "black_frames",
-			status: "warn",
-			summary: `짧은 블랙 프레임 ${blackIntervals.length}건 탐지 (최대 ${Math.max(...blackIntervals.map(b => b.duration)).toFixed(2)}s)`,
-		});
-	} else {
-		checks.push({ id: "black_frames", status: "pass", summary: "블랙 프레임 없음" });
-	}
-
-	const openingFreeze = freezeIntervals.find(f => f.start <= 0.5 && f.duration >= 1.5);
-	const longFreeze = freezeIntervals.find(f => f.duration >= 3.0);
-	if (openingFreeze || longFreeze) {
-		const target = openingFreeze ?? longFreeze!;
-		checks.push({
-			id: "freeze_frames",
-			status: "fail",
-			summary: openingFreeze
-				? `시작부 정지 화면 탐지 (${openingFreeze.start.toFixed(2)}s~${openingFreeze.end.toFixed(2)}s, ${openingFreeze.duration.toFixed(2)}s)`
-				: `장시간 정지 화면 탐지 (${target.start.toFixed(2)}s~${target.end.toFixed(2)}s, ${target.duration.toFixed(2)}s)`,
-			fixHint: `정지 구간(${target.start.toFixed(2)}s~${target.end.toFixed(2)}s)에 모션 이벤트를 추가하거나 해당 구간을 컷 편집하세요`,
-		});
-	} else if (freezeIntervals.length > 0) {
-		checks.push({
-			id: "freeze_frames",
-			status: "warn",
-			summary: `정지 구간 ${freezeIntervals.length}건 탐지 (최대 ${Math.max(...freezeIntervals.map(f => f.duration)).toFixed(2)}s)`,
-		});
-	} else {
-		checks.push({ id: "freeze_frames", status: "pass", summary: "정지(프리즈) 프레임 없음" });
-	}
-
-	return checks;
 }
 
 function buildContactSheetFilter(meta: VideoProbeMeta, safeBox: string): string {
@@ -630,6 +384,7 @@ function errorReport(videoPath: string, error: string, fixHints: string[] = []):
 		videoPath,
 		blackIntervals: [],
 		freezeIntervals: [],
+		silenceIntervals: [],
 		checks: [],
 		fixHints,
 		error,
@@ -677,20 +432,21 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const contactSheet = join(outDir, "qc-contact-sheet.jpg");
 	if (!opts.skipStrip) mkdirSync(outDir, { recursive: true });
 
+	const audioFilter = "silencedetect=noise=-42dB:d=1.2,loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json";
 	const analysisTimeoutMs = Math.max(120_000, Math.min(600_000, Math.ceil(meta.durationSec * 1500)));
 	const analysisCmd = opts.skipStrip
 		? [
 			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-threads", "4", "-i", absVideo,
 			"-map", "0:V:0", ...(meta.hasAudio ? ["-map", "0:a:0"] : []),
-			"-vf", `${ANALYSIS_SCALE},blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5`,
-			...(meta.hasAudio ? ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json"] : ["-an"]),
+			"-vf", `${ANALYSIS_SCALE},blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0`,
+			...(meta.hasAudio ? ["-af", audioFilter] : ["-an"]),
 			"-f", "null", "-",
 		]
 		: [
 			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-y", "-threads", "4", "-i", absVideo,
 			"-filter_complex",
-			`[0:V:0]${ANALYSIS_SCALE},split=2[va][vs];[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5[vnull];[vs]${buildContactSheetFilter(meta, safeBox)}[sheet]`,
-			"-map", "[vnull]", ...(meta.hasAudio ? ["-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json"] : ["-an"]),
+			`[0:V:0]${ANALYSIS_SCALE},split=2[va][vs];[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0[vnull];[vs]${buildContactSheetFilter(meta, safeBox)}[sheet]`,
+			"-map", "[vnull]", ...(meta.hasAudio ? ["-map", "0:a:0", "-af", audioFilter] : ["-an"]),
 			"-f", "null", "-",
 			"-map", "[sheet]", "-frames:v", "1", "-q:v", JPEG_QUALITY, contactSheet,
 		];
@@ -702,8 +458,9 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 
 	const blackIntervals = parseBlackDetect(analysisRes.stderr);
 	const freezeIntervals = parseFreezeDetect(analysisRes.stderr, meta.durationSec);
+	const silenceIntervals = meta.hasAudio ? parseSilenceDetect(analysisRes.stderr, meta.durationSec) : [];
 	const loudness = meta.hasAudio ? parseLoudnormJson(analysisRes.stderr) : null;
-	const checks = evaluateChecks(absVideo, meta, platform, blackIntervals, freezeIntervals, loudness, Boolean(opts.silentOk));
+	const checks = evaluateQcChecks(absVideo, meta, platform, blackIntervals, freezeIntervals, silenceIntervals, loudness, Boolean(opts.silentOk));
 
 	let artifacts: QcArtifacts | undefined;
 	if (!opts.skipStrip) {
@@ -737,6 +494,7 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		meta,
 		blackIntervals,
 		freezeIntervals,
+		silenceIntervals,
 		...(loudness ? { loudness } : {}),
 		checks,
 		fixHints,

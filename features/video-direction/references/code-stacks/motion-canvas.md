@@ -79,3 +79,10 @@ Motion Canvas(TypeScript)로 10초짜리 애니메이션을 만들어줘.
 - 연출 추가: 배경 Rect에 GLSL fragment shader로 천천히 흐르는 2색 노이즈 그라데이션을 붙여줘(시간은 씬 시간 기준).
 - 먼저 package.json의 Motion Canvas 버전이 shaders 기능을 지원하는지 확인하고, 안 되면 Rect gradient로 대체.
 ```
+
+## 움직임 · 싱크 · 효과 퀄리티 포인트
+
+- **오버슈트 · 스태거**: 주요 등장은 `easeOutBack`/`easeOutElastic`(오버슈트 4~10%), 다중 카드·텍스트는 `sequence(0.06, ...)`·`all()` 조합으로 2~4f 스태거를 두고, 점프·팝 직전 `scale(0.94, 0.08)` 안티시페이션을 넣어요.
+- **0프레임 정지 방지**: 설명 유지 구간에도 `loop()` 또는 씬 시간 시그널로 배경 드리프트·아이들 호흡(`1.5~2.5%`)을 유지하고, 연결선은 `Line`/`Spline` `end(0→1)` draw-on으로 시선을 유도해요.
+- **Audio-First 싱크**: `video.ts sync <audio> --fps 30 --out sync-map.json`의 `onsets`·`speechSegments` 타임스탬프에 맞춰 `waitUntil('cue_id')` 이벤트를 배치하고 비주얼을 0~1f 선행해요.
+- **사운드 · 피니싱**: 키 이벤트 시점을 `cues.json`으로 내보내 `video.ts sfx`/`mix`로 `pop`·`swish`·`click_soft` 4레이어 믹스 후 `video.ts fx finish --preset clean_motion|anime_pop`으로 질감 마감해요.
