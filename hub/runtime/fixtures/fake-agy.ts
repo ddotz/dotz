@@ -30,6 +30,7 @@ const ask = (method: string, params: unknown) =>
 let hanging: number | string | undefined;
 let stubborn = false;
 let asyncOpen: number | string | undefined;
+let preSteerOpen: { id: number | string; mode: "rpc" | "transcript" } | undefined;
 let asyncTimer: Timer | undefined;
 let asyncSubCount = 0;
 const appendTranscript = (step: Record<string, unknown>) => process.env.FAKE_AGY_TRANSCRIPT && appendFileSync(process.env.FAKE_AGY_TRANSCRIPT, `${JSON.stringify(step)}\n`);
@@ -71,6 +72,46 @@ async function prompt(m: Msg): Promise<void> {
 		chunk("agent_message_chunk", "\n\n수정된 최종 답변");
 		update({ sessionUpdate: "usage_update", used: 10100, size: 1048576 });
 		return send({ id: m.id, result: { stopReason: "end_turn" } });
+	}
+	if (text === "pre-steer-answer-rpc" || text === "pre-steer-answer-transcript") {
+		const mode = text === "pre-steer-answer-rpc" ? "rpc" : "transcript";
+		const answer = "영상 파이프라인 개편안\n\n결정: 어느 방향으로 잡을까요?\n1) 2.5D 합성\n2) 하이브리드";
+		chunk("agent_message_chunk", answer);
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: answer });
+		update({ sessionUpdate: "usage_update", used: 1800, size: 1048576 });
+		preSteerOpen = { id: m.id!, mode };
+		return;
+	}
+	if (preSteerOpen !== undefined && text !== "/compact") {
+		const prev = preSteerOpen;
+		preSteerOpen = undefined;
+		appendTranscript({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+		if (prev.mode === "rpc") send({ id: prev.id, result: { stopReason: "end_turn" } });
+		chunk("agent_thought_chunk", "steered honeymoon ratings request");
+		update({ sessionUpdate: "tool_call", toolCallId: "sub-s1", name: "invoke_subagent", rawInput: { TypeName: "self", Role: "Maldives Ratings A" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sub-s1", status: "completed", rawOutput: JSON.stringify({ conversationId: "55555555-5555-5555-5555-555555555551" }) });
+		update({ sessionUpdate: "tool_call", toolCallId: "sub-s2", name: "invoke_subagent", rawInput: { TypeName: "self", Role: "Maldives Ratings B" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sub-s2", status: "completed", rawOutput: JSON.stringify({ conversationId: "55555555-5555-5555-5555-555555555552" }) });
+		const interim = "14곳 리조트 평점을 병렬로 수집해 반영한 뒤 정리해 드릴게요.\n[later]";
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: interim });
+		chunk("agent_message_chunk", interim);
+		update({ sessionUpdate: "usage_update", used: 2400, size: 1048576 });
+		asyncOpen = m.id;
+		const delay = Number(process.env.FAKE_AGY_SUB_DONE_MS ?? "120");
+		clearTimeout(asyncTimer);
+		asyncTimer = setTimeout(() => {
+			appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=55555555-5555-5555-5555-555555555551 content=batch A done" });
+			appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=55555555-5555-5555-5555-555555555552 content=batch B done" });
+			const finalReply = "몰디브 14곳 평점순 반영 완료 [space:space-3]";
+			appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: finalReply });
+			chunk("agent_message_chunk", finalReply);
+			update({ sessionUpdate: "usage_update", used: 3000, size: 1048576 });
+			const id = asyncOpen;
+			asyncOpen = undefined;
+			if (prev.mode === "transcript") send({ id: prev.id, result: { stopReason: "end_turn" } });
+			if (id !== undefined) send({ id, result: { stopReason: "end_turn" } });
+		}, delay);
+		return;
 	}
 	if (text === "async-sub" || text === "async-sub-two") {
 		const two = text === "async-sub-two";

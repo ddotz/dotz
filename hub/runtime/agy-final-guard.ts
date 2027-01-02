@@ -94,6 +94,55 @@ export function transcriptCompletedBeforeWake(file: string, afterBytes = 0): { t
 	return undefined;
 }
 
+export function transcriptCompletedBeforeSteer(file: string, afterBytes = 0): { text: string; steerEndBytes: number } | undefined {
+	const tail = readTailLines(file, FINAL_LARGE_TAIL_BYTES, afterBytes);
+	if (!tail || !tail.lines.length) return undefined;
+	let completed: string | undefined;
+	for (const entry of tail.lines) {
+		const raw = entry.raw.trim();
+		if (!raw) continue;
+		let step: Record<string, unknown>;
+		try {
+			step = JSON.parse(raw);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		const finalText = isFinalPlannerStep(step);
+		if (finalText) {
+			completed = finalText;
+			continue;
+		}
+		if (step.type === "USER_INPUT") {
+			if (completed) return { text: completed, steerEndBytes: entry.endBytes };
+			completed = undefined;
+			continue;
+		}
+		if (step.type === "SYSTEM_MESSAGE" || step.type === "PLANNER_RESPONSE" || step.type === "GENERIC") completed = undefined;
+	}
+	return undefined;
+}
+
+export function transcriptSteerInput(file: string, afterBytes: number, needle: string): number | undefined {
+	const key = needle.trim().slice(0, 120);
+	if (!key) return undefined;
+	const tail = readTailLines(file, FINAL_LARGE_TAIL_BYTES, afterBytes);
+	if (!tail || !tail.lines.length) return undefined;
+	for (const entry of tail.lines) {
+		const raw = entry.raw.trim();
+		if (!raw) continue;
+		let step: Record<string, unknown>;
+		try {
+			step = JSON.parse(raw);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		if (step.type === "USER_INPUT" && String(step.content ?? "").includes(key)) return entry.endBytes;
+	}
+	return undefined;
+}
+
 const STOP_HOOK_CMD_RE = /(?:^|[\s/"'])(?:hooks\/(?:stop|gate)(?:\.[cm]?[jt]s)?|done[-_]gate(?:\.[cm]?[jt]s)?|stop[-_]hook(?:\.[cm]?[jt]s)?)(?:[\s"']|$)/i;
 
 export type ProcArgRow = { pid: number; ppid: number; cpu?: number; args: string };
@@ -297,6 +346,10 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 			disarm();
 			const file = deps.transcriptFile();
 			turnStartBytes = file ? transcriptSize(file) : 0;
+		},
+		advanceTo(bytes: number): void {
+			clearCheck();
+			turnStartBytes = bytes;
 		},
 		noteActivity(isFinalChunk: boolean): void {
 			if (recovering) return;

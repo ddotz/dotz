@@ -1,4 +1,6 @@
-import { transcriptCompletedBeforeWake, transcriptFinalAnswer, transcriptSize, transcriptStamp } from "./agy-final-guard.ts";
+import { transcriptCompletedBeforeSteer, transcriptCompletedBeforeWake, transcriptFinalAnswer, transcriptSize, transcriptStamp, transcriptSteerInput } from "./agy-final-guard.ts";
+import type { AgyUpdates } from "./agy-updates.ts";
+import type { AgentEvent } from "./types.ts";
 
 export const AGY_YIELD_DEBOUNCE_MS = 300;
 const AGY_YIELD_POLL_MS = 250;
@@ -114,5 +116,93 @@ export function createAsyncYield(deps: AsyncYieldDeps) {
 			lastCheckedStamp = undefined;
 		},
 		disarm: clear,
+	};
+}
+
+export type SteerFlushDeps = {
+	updates: AgyUpdates;
+	active: () => boolean;
+	transcriptFile: () => string | undefined;
+	transcriptSize: () => number;
+	earliestActivePrompt: () => number | undefined;
+	advanceCursors: (bytes: number) => void;
+	push: (...events: AgentEvent[]) => void;
+};
+
+export function createSteerFlush(deps: SteerFlushDeps) {
+	const pending: string[] = [];
+	const flushedIds = new Set<number>();
+	let cursorBytes = 0;
+	const u = deps.updates;
+	const quiet = () => u.silent || u.compacting || u.replaying || u.aborting;
+	const flushPending = (limit?: number): void => {
+		if (!pending.length) return;
+		const batch = limit === undefined ? pending.splice(0) : pending.splice(0, limit);
+		deps.push(...batch.map(text => ({ type: "user" as const, text })));
+	};
+	return {
+		hasPending: (): boolean => pending.length > 0,
+		reset(bytes?: number): void {
+			pending.length = 0;
+			flushedIds.clear();
+			if (bytes !== undefined) cursorBytes = bytes;
+		},
+		clearFlushed: (): void => void flushedIds.clear(),
+		setCursor: (bytes: number): void => void (cursorBytes = bytes),
+		enqueue: (text: string): void => void pending.push(text),
+		onUpdate(startsNewStep: boolean, kind: string): void {
+			const file = deps.transcriptFile();
+			const hasTranscript = Boolean(file && transcriptStamp(file));
+			if (startsNewStep && deps.active() && u.busy && !quiet() && !u.hasOpenTools() && u.hasPendingText()) {
+				if (hasTranscript && file) {
+					const boundary = transcriptCompletedBeforeSteer(file, cursorBytes);
+					if (boundary) {
+						cursorBytes = boundary.steerEndBytes;
+						deps.advanceCursors(boundary.steerEndBytes);
+						const earliest = deps.earliestActivePrompt();
+						if (earliest !== undefined) flushedIds.add(earliest);
+						deps.push(...u.flushAnswer("end_turn"));
+						flushPending(1);
+						return;
+					}
+				} else if (pending.length > 0 && u.isTextSealed()) {
+					const earliest = deps.earliestActivePrompt();
+					if (earliest !== undefined) flushedIds.add(earliest);
+					deps.push(...u.flushAnswer("end_turn"));
+					flushPending(1);
+					return;
+				}
+			}
+			if (pending.length > 0 && !u.hasPendingText() && !quiet() && (startsNewStep || kind === "agent_message_chunk")) {
+				if (hasTranscript && file) {
+					while (pending.length > 0) {
+						const endBytes = transcriptSteerInput(file, cursorBytes, pending[0]!);
+						if (endBytes === undefined) break;
+						cursorBytes = endBytes;
+						flushPending(1);
+					}
+				} else if (kind === "tool_call") {
+					flushPending();
+				}
+			}
+		},
+		onEarlierPromptDone(id: number, stopReason?: string): void {
+			if (flushedIds.delete(id)) return;
+			if (u.hasPendingText()) {
+				const file = deps.transcriptFile();
+				const boundary = file ? transcriptCompletedBeforeSteer(file, cursorBytes) : undefined;
+				const nextBytes = boundary ? boundary.steerEndBytes : deps.transcriptSize();
+				cursorBytes = nextBytes;
+				deps.advanceCursors(nextBytes);
+				deps.push(...u.flushAnswer(stopReason));
+			}
+			flushPending(1);
+		},
+		consumeFlushedId: (id: number): boolean => flushedIds.delete(id),
+		onFinishTurn(clearOnly: boolean): void {
+			flushedIds.clear();
+			if (clearOnly) pending.length = 0;
+			else flushPending();
+		},
 	};
 }

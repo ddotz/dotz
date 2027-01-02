@@ -42,7 +42,7 @@ import { isSilent, isWaitFiller, laterParts, parseTone, stripLater } from "./ton
 import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn, waitsOnRunning } from "./handed.ts";
-import { createAskAgain } from "./prompts-ask.ts";
+import { createAskAgain, createDeferHelpers } from "./prompts-ask.ts";
 import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, matchesPrompt, findResultFor, pickNextResult, resolveSendReplyTo, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
 
@@ -160,7 +160,7 @@ export function createPrompts(deps: PromptDeps) {
 	 * prompt that has not started yet it gathers (hub/promptburst.ts).
 	 */
 	function deliver(text: string, reply?: Reply): boolean {
-		const running = Boolean(!reply?.from && !reply?.handback && !reply?.quiet && !reply?.bookkeeping && !reply?.run && current?.target && !current.from && reply && sameConv(current.target, reply.target) && (!current.done || (reply.owner && !current.cancelled)));
+		const running = Boolean(!reply?.from && !reply?.handback && !reply?.quiet && !reply?.bookkeeping && !reply?.run && current?.target && !current.from && reply && sameConv(current.target, reply.target) && ((!current.done && !current.deferred) || (reply.owner && !current.cancelled)));
 		// A turn that answers no request of ours (a woken run, a session report) does not take the owner's message: it waits as its own prompt and gets a turn of its own.
 		const steered = deps.working() && running;
 		const gather = !steered && reply?.owner === true && burst.gathers(reply.target);
@@ -219,7 +219,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (resolved.correctedFrom && resolved.replyTo) deps.log(`dotz_send reply_to ${resolved.correctedFrom} corrected to ${resolved.replyTo} in ${target} (${resolved.reason})`);
 		const ref = resolved.replyTo;
 		const answersCurrent = Boolean(current && !current.done && !current.from && current.target && sameConv(current.target, target) && ref && matchesPrompt(current, ref));
-		if (answersCurrent) { current!.done = true; burst.close(target, current!.refs ?? []); save(); }
+		if (answersCurrent) { current!.done = true; current!.doneAt = Date.now(); burst.close(target, current!.refs ?? []); save(); }
 		if (!current || ref) {
 			const d = ref ? openDeferred().find(p => p.target !== undefined && sameConv(p.target, target) && matchesPrompt(p, ref)) : undefined;
 			if (d) { d.done = true; burst.close(target, d.refs ?? []); save(); }
@@ -227,7 +227,7 @@ export function createPrompts(deps: PromptDeps) {
 			if (!current && closedTarget && !resultTo) resultTo = { target: closedTarget };
 		}
 		markAnswered(ref);
-		if (current?.done && !answersCurrent && ref && burst.find(target, ref)?.seen) (current.steeredSent ??= []).push(ref);
+		if ((current?.done || current?.deferred) && !answersCurrent && ref && burst.find(target, ref)?.seen) (current.steeredSent ??= []).push(ref);
 		const settled = burst.settle(target, ref);
 		return ref ?? settled;
 	}
@@ -235,7 +235,7 @@ export function createPrompts(deps: PromptDeps) {
 	const repeated = (target: string, text: string): boolean => !!text.trim() && recentSent.some(s => sameConv(s.target, target) && [text.trim(), stripLater(text).trim()].includes(s.text) && Date.now() - s.at <= RESEND_MS);
 	function holdEarly(target: string, text: string, replyTo?: string): boolean {
 		const p = current;
-		if (!p || p.done || p.from || p.target !== target || !text.trim()) return false;
+		if (!p || p.done || p.deferred || p.from || p.target !== target || !text.trim()) return false;
 		if (burst.find(target, replyTo)) return false;
 		if (replyTo && !p.held?.length && matchesPrompt(p, replyTo) && burst.find(target)) return false;
 		if (replyTo && openDeferred().some(d => d.target !== undefined && sameConv(d.target, target) && matchesPrompt(d, replyTo))) return false;
@@ -344,7 +344,7 @@ export function createPrompts(deps: PromptDeps) {
 
 	/** Any assistant text of the running turn: the safety net's answer when the turn ends without a stop. */
 	function onText(text: string): void {
-		if (current && !current.done && text.trim()) current.last = text;
+		if (current && !current.done && !current.deferred && text.trim()) current.last = text;
 	}
 
 	/**
@@ -408,6 +408,11 @@ export function createPrompts(deps: PromptDeps) {
 	function turnAt(at: number): { target: string; replyTo?: string; handedId?: string } | undefined {
 		const t = turns.findLast(x => x.start <= at);
 		if (!t || (t.end !== undefined && at > t.end + TURN_SLACK_MS) || !t.prompt.target) return undefined;
+		if ((t.prompt.done || t.prompt.deferred) && t.prompt.doneAt !== undefined && at >= t.prompt.doneAt && !t.prompt.from) {
+			const seen = burst.seen(t.prompt.target);
+			const primary = seen.find(q => q.replyTo) ?? seen[0] ?? openDeferred().findLast(d => d.target !== undefined && sameConv(d.target, t.prompt.target!) && d.at >= t.start && d.replyTo !== t.prompt.replyTo);
+			if (primary) return { target: primary.target ?? t.prompt.target, ...(primary.replyTo ? { replyTo: primary.replyTo } : {}) };
+		}
 		return { target: t.prompt.target, ...(t.prompt.replyTo ? { replyTo: t.prompt.replyTo } : {}), ...(dispatchOf(t.prompt) ? { handedId: dispatchOf(t.prompt) } : {}) };
 	}
 
@@ -431,7 +436,8 @@ export function createPrompts(deps: PromptDeps) {
 
 	/** The running turn passed a message to these workers (task_send): if it ends in [later], its request waits on them. */
 	function workersSteered(ids: string[]): void {
-		if (current && !current.done) (current.told ??= []).push(...ids);
+		if (current && !current.done && !current.deferred) (current.told ??= []).push(...ids);
+		else if (current?.target && !current.cancelled && !current.from && burst.seen(current.target).length > 0) (current.continuedTold ??= []).push(...ids);
 	}
 
 	/** A follow-up deferred to a worker: it waits on that worker's result, and a worker revived for it reports again. */
@@ -442,13 +448,14 @@ export function createPrompts(deps: PromptDeps) {
 		saveLinks();
 	}
 
-	/** The owner message a turn's worker serves: the turn's own, else (a note started the turn: a new session's history) the newest one steered in; without it the open-request check asked for a second answer (st_01a1aa4c). */
-	const requestOf = (p: Prompt) => (p.from ? p.replyTo : p.replyTo ?? prompts.findLast(q => q.steered && q.replyTo && q.target === p.target)?.replyTo);
-	/** Workers the runtime just spawned: the running turn's request is theirs; a run no prompt started serves the request of the worker that woke it. */
+	const requestOf = (p: Prompt) => (p.from ? p.replyTo : p.replyTo ?? prompts.findLast(q => q.steered && q.replyTo && q.target !== undefined && p.target !== undefined && sameConv(q.target, p.target))?.replyTo);
 	function workersSpawned(workers: { id: string; description?: string }[]): void {
 		if (current?.target) {
-			for (const w of workers) link(w.id, { target: current.target, replyTo: requestOf(current), handedId: dispatchOf(current) }, w.description);
-			return;
+			if (!defer.isCurrentSettled(current)) {
+				for (const w of workers) link(w.id, { target: current.target, replyTo: requestOf(current), handedId: dispatchOf(current) }, w.description);
+				return;
+			}
+			if (defer.linkSpawnedForSettled(current, workers, current.from ? [] : burst.seen(current.target))) return;
 		}
 		const woken: { target: string; replyTo?: string; handedId?: string } | undefined = woke.map(w => links.get(w.id)).find(l => l !== undefined);
 		// A run nothing woke (a lane report's turn) serves no request: its worker gets its line in the conversation that waits, and no message (st_01a1a761 was tied to an unrelated newest request).
@@ -470,6 +477,7 @@ export function createPrompts(deps: PromptDeps) {
 		deps.log(`the answer to ${to} is deferred to worker ${l.id}`);
 		deps.announce?.(to, took ? `백그라운드 작업으로 맡겼어요: ${took}` : "백그라운드 작업으로 맡겼어요", l.id);
 	}
+	const defer = createDeferHelpers({ deps, deferred, links, receipted, receiptKey, receiptedWorker, receipt, link, linksOf, openDeferred, isAnswered, tie, save });
 
 	const turnFrom = (p: Prompt) => (turns.at(-1)?.prompt === p ? turns.at(-1)!.start : p.at) - TURN_SLACK_MS;
 	/** The workers this turn spawned, by the runtime's own spawn event or by the task store's start time, without a line yet. */
@@ -582,8 +590,10 @@ export function createPrompts(deps: PromptDeps) {
 	/** A later stop of a run whose prompt was answered: it answers what landed in the run since, and is posted with them. */
 	function onContinued(p: Prompt, text: string): void {
 		const { later, text: t } = turnEnd(deps, text), target = p.target;
-		const replyTo = target ? (burst.seen(target).findLast(q => q.replyTo)?.replyTo ?? p.steeredSent?.at(-1)) : undefined;
-		if (!target || p.cancelled || later || isSilent(t) || (!burst.seen(target).length && !p.steeredSent?.length)) return;   // a steered message this run's dotz_send settled still counts: the stop may answer the rest of it
+		if (!target || p.cancelled) return;
+		if (later) return defer.deferContinued(p, target, p.from ? [] : burst.takeSeen(target), t, turnFrom(p));
+		const replyTo = burst.seen(target).findLast(q => q.replyTo)?.replyTo ?? p.steeredSent?.at(-1);
+		if (isSilent(t) || (!burst.seen(target).length && !p.steeredSent?.length)) return;
 		if (rewrite(p, t, replyTo, undefined)) return;
 		const key = head(t);
 		if (p.sent.some(s => sameConv(s.target, target) && (s.text.includes(t) || (key.length >= NEAR_MIN && head(s.text) === key)))) return;
@@ -606,12 +616,16 @@ export function createPrompts(deps: PromptDeps) {
 		const p = current;
 		// A turn omp continues (steered notes) stops again; the prompt it started with was answered at the first stop.
 		if (!p) return onOrphanAnswer(text);
-		if (p.done) return onContinued(p, text);
+		if (p.done || p.deferred) {
+			if (p.deferred && !p.done && !p.cancelled && (!p.target || (!burst.seen(p.target).length && !p.steeredSent?.length)) && wokenRun()) return onOrphanAnswer(text);
+			return onContinued(p, text);
+		}
 		const { later, text: said } = turnEnd(deps, text);
 		const t = rewriteText(p, said, later);
 		if (later && !t && p.target && !p.deferred && !p.fallback && !p.laterRefused && deps.work && !deps.regenerated?.(p.text) && waitsOnNothing(p, { work: deps.work(), spawned: [...links.values()].map(l => l.at), from: turnFrom(p) })) {
 			deps.log(`a bare [later] for ${p.target} waits on no worker; its request is asked once more to be finished or answered`);
 			p.done = true;
+			p.doneAt = Date.now();
 			deliver(`${LATER_REFUSED}\n\n${p.text.slice(0, REPORT_NOTE_CHARS)}`, { target: p.target, replyTo: p.replyTo, refs: p.refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...labels(p) });
 			return void Object.assign(prompts.at(-1)!, { sent: p.sent, held: p.held, laterRefused: true });
 		}
@@ -620,6 +634,7 @@ export function createPrompts(deps: PromptDeps) {
 			const steered = p.from ? [] : burst.takeSeen(p.target);
 			const waiting: Prompt[] = [];
 			const twin = p.replyTo ? openDeferred().some(d => d.replyTo === p.replyTo && dispatchOf(d) === dispatchOf(p)) : false;
+			p.doneAt = Date.now();
 			if (twin) p.done = true;
 			else { p.deferred = true; deferred.push(p); waiting.push(p); }
 			for (const q of steered) {
@@ -633,37 +648,12 @@ export function createPrompts(deps: PromptDeps) {
 				receipt(l, cardTo);
 			}
 			const told = (p.told ?? []).flatMap(id => links.get(id) ?? []);
-			for (const l of told) for (const q of waiting) tie(l, q);
-			if (fresh.length || (twin && !steered.length)) return void save();
-			const heard = told.at(-1);
-			const w = heard ? { id: heard.id, description: heard.description ?? "" } : deps.workFor?.(cardTo);
-			const unowned = !heard && w ? links.get(w.id) : undefined;
-			if (unowned && !unowned.replyTo && !unowned.handedId && !unowned.also?.length) for (const q of waiting) tie(unowned, q);
-			const took = w?.description.trim();
-			const note = took ? `백그라운드 작업으로 맡겼어요: ${took}` : "백그라운드 작업으로 맡겼어요";
-			// One receipt per worker (owner 2026-10-30: the same "유튜브 답글 게시" note came 4x in 2 minutes): a later deferral in the
-			// conversation while that worker still runs is silent.
-			const rk = receiptKey(cardTo, w?.id);
-			if (receipted.has(rk) || (heard && receiptedWorker(heard, cardTo))) {
-				const steeredNew = Boolean(heard && !p.from && (p.owner || Boolean(p.replyTo) || steered.length > 0));
-				if (steeredNew && !t) {
-					const forwarded = took ? `진행 중인 작업에 전달했어요: ${took}` : "진행 중인 작업에 전달했어요";
-					deps.log(`the answer to ${cardTo} is forwarded to running worker ${heard!.id}`);
-					deps.announce?.(cardTo, forwarded, heard!.id, true);
-				} else {
-					deps.log(`the answer to ${cardTo} is deferred again to ${w ? `worker ${w.id}` : "a background worker"}; receipt already sent`);
-				}
-			} else {
-				receipted.add(rk);
-				if (receipted.size > MAX_ANSWERED) receipted.delete(receipted.values().next().value!);
-				deps.log(`the answer to ${cardTo} is deferred to a background worker`);
-				if (!t) deps.announce?.(cardTo, note, w?.id);
-			}
-			save();
+			defer.finishDeferral(cardTo, waiting, fresh, told, t, !p.from && (Boolean(p.owner) || Boolean(p.replyTo) || steered.length > 0), twin && !steered.length);
 			return;
 		}
 		if (later) return flushHeld(p, t);
 		p.done = true;
+		p.doneAt = Date.now();
 		if (rewrite(p, t, p.replyTo, p.refs)) return;
 		const silent = isSilent(t);
 		// A quiet check that found nothing to decide or report: one worklog line, no post, no push. Text it sent early with dotz_send stays a normal answer.

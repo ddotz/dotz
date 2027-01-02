@@ -1,5 +1,5 @@
 import { sameConv } from "./promptburst.ts";
-import { labels, MAX_ANSWERED, type Prompt, type PromptDeps, type Reply, type Turn, type Woke, type WorkLink } from "./prompts-model.ts";
+import { dispatchOf, labels, MAX_ANSWERED, settledKey, TURN_SLACK_MS, type Prompt, type PromptDeps, type Reply, type Turn, type Woke, type WorkLink } from "./prompts-model.ts";
 
 /** What the prompt queue (prompts.ts) lends the two re-asks below. */
 export type AskAgainState = {
@@ -61,4 +61,94 @@ export function createAskAgain(c: AskAgainState) {
 	}
 
 	return { askLeftover, askBack };
+}
+
+export type DeferState = {
+	deps: PromptDeps;
+	deferred: Prompt[];
+	links: Map<string, WorkLink>;
+	receipted: Set<string>;
+	receiptKey: (target: string, id?: string) => string;
+	receiptedWorker: (l: WorkLink, to?: string) => boolean;
+	receipt: (l: WorkLink, to?: string) => void;
+	link: (id: string, to: { target: string; replyTo?: string; handedId?: string }, description?: string) => WorkLink;
+	linksOf: (p: { target?: string; replyTo?: string; from?: string; handedId?: string }) => WorkLink[];
+	openDeferred: () => Prompt[];
+	isAnswered: (replyTo?: string) => boolean;
+	tie: (l: WorkLink, p: Prompt) => void;
+	save: () => void;
+};
+
+export function createDeferHelpers(s: DeferState) {
+	const isCurrentSettled = (p: Prompt): boolean => Boolean(p.done || p.deferred || (!p.from && !p.handback && s.isAnswered(settledKey(p))));
+
+	function finishDeferral(cardTo: string, waiting: Prompt[], fresh: WorkLink[], told: WorkLink[], interimText: string, steeredNew: boolean, skipReceipt: boolean): void {
+		for (const l of told) for (const q of waiting) s.tie(l, q);
+		if (fresh.length || skipReceipt) return void s.save();
+		const heard = told.at(-1);
+		const w = heard ? { id: heard.id, description: heard.description ?? "" } : s.deps.workFor?.(cardTo);
+		const unowned = !heard && w ? s.links.get(w.id) : undefined;
+		if (unowned && !unowned.replyTo && !unowned.handedId && !unowned.also?.length) for (const q of waiting) s.tie(unowned, q);
+		const took = w?.description.trim();
+		const note = took ? `백그라운드 작업으로 맡겼어요: ${took}` : "백그라운드 작업으로 맡겼어요";
+		const rk = s.receiptKey(cardTo, w?.id);
+		if (s.receipted.has(rk) || (heard && s.receiptedWorker(heard, cardTo))) {
+			if (heard && steeredNew && !interimText) {
+				const forwarded = took ? `진행 중인 작업에 전달했어요: ${took}` : "진행 중인 작업에 전달했어요";
+				s.deps.log(`the answer to ${cardTo} is forwarded to running worker ${heard.id}`);
+				s.deps.announce?.(cardTo, forwarded, heard.id, true);
+			} else {
+				s.deps.log(`the answer to ${cardTo} is deferred again to ${w ? `worker ${w.id}` : "a background worker"}; receipt already sent`);
+			}
+		} else {
+			s.receipted.add(rk);
+			if (s.receipted.size > MAX_ANSWERED) s.receipted.delete(s.receipted.values().next().value!);
+			s.deps.log(`the answer to ${cardTo} is deferred to a background worker`);
+			if (!interimText) s.deps.announce?.(cardTo, note, w?.id);
+		}
+		s.save();
+	}
+
+	function deferContinued(p: Prompt, target: string, steered: Prompt[], interimText: string, fallbackFrom: number): void {
+		if (!steered.length) return;
+		if (interimText && !p.from && s.deps.interim) void s.deps.interim(target, interimText);
+		const waiting: Prompt[] = [];
+		for (const q of steered) {
+			Object.assign(q, { deferred: true, steered: false, noted: undefined, seen: undefined });
+			if (!q.replyTo || !s.openDeferred().some(d => d.replyTo === q.replyTo && dispatchOf(d) === dispatchOf(q))) s.deferred.push(q);
+			waiting.push(q);
+		}
+		const from = (p.doneAt ?? fallbackFrom) - TURN_SLACK_MS;
+		const primary = waiting.find(q => q.replyTo) ?? waiting[0];
+		const toTarget = primary?.target ?? target;
+		for (const w of s.deps.work?.() ?? [])
+			if ((w.status === "running" || w.status === "stalled") && w.startedAt >= from && (!w.target || sameConv(w.target, toTarget))) s.link(w.id, { target: toTarget, replyTo: primary?.replyTo }, w.description);
+		const fresh = [...s.links.values()].filter(l => l.at >= from && !s.receiptedWorker(l, toTarget) && waiting.some(q => s.linksOf(q).includes(l)));
+		for (const l of fresh) {
+			for (const q of waiting) s.tie(l, q);
+			s.receipt(l, target);
+		}
+		const told = (p.continuedTold ?? []).flatMap(id => s.links.get(id) ?? []);
+		p.continuedTold = undefined;
+		finishDeferral(target, waiting, fresh, told, interimText, !p.from, false);
+	}
+
+	function linkSpawnedForSettled(current: Prompt, workers: { id: string; description?: string }[], seen: Prompt[]): boolean {
+		if (seen.length > 0) {
+			const primary = seen.find(q => q.replyTo) ?? seen[0]!;
+			const toTarget = primary.target ?? current.target!;
+			for (const w of workers) {
+				const l = s.link(w.id, { target: toTarget, replyTo: primary.replyTo }, w.description);
+				for (const q of seen) if (q !== primary) s.tie(l, q);
+			}
+			return true;
+		}
+		if (current.steeredSent?.length) {
+			for (const w of workers) s.link(w.id, { target: current.target!, replyTo: current.steeredSent.at(-1) }, w.description);
+			return true;
+		}
+		return false;
+	}
+
+	return { isCurrentSettled, finishDeferral, deferContinued, linkSpawnedForSettled };
 }

@@ -68,6 +68,11 @@ export class AgyUpdates {
 	hasBgTasks(): boolean {
 		return this.bgTasks.size > 0;
 	}
+	clearBgTasks(): void {
+		this.bgTasks.clear();
+		this.bgTaskMeta.clear();
+		this.killedBgTasks.clear();
+	}
 
 	startSilentTurn(): void {
 		if (!this.busy) {
@@ -89,6 +94,37 @@ export class AgyUpdates {
 		this.tools.clear();
 		this.toolArgs.clear();
 		this.asyncWaitTools = 0;
+	}
+
+	noteMidTurnInput(out: AgentEvent[], prompt: string): void {
+		if (!this.compacting) out.push({ type: "activity", row: { type: "status", text: `> ${prompt.slice(0, 400)}` } });
+	}
+
+	flushAnswer(rawStopReason?: string): AgentEvent[] {
+		const out: AgentEvent[] = [];
+		if (this.silent || this.compacting || this.aborting) return out;
+		this.flushThought(out);
+		const text = (this.text ?? "").trim();
+		const superseded = this.supersededText;
+		this.supersededText = undefined;
+		if (!text && !superseded) return out;
+		const bannerError = isQuotaBanner(text) ? text : undefined;
+		if (bannerError) {
+			this.text = undefined;
+			this.textSealed = false;
+			out.push({ type: "activity", row: { type: "error", text: bannerError, is_error: true } });
+			out.push({ type: "assistant", text: "", stop: "error", error: { text: bannerError, kind: classifyProviderError(bannerError), compaction: false } });
+			return out;
+		}
+		const stop = STOP[rawStopReason ?? ""] ?? "stop";
+		if (superseded && !isSubstantive(text)) {
+			const tail = this.takeText(out);
+			const merged = tail && laterParts(tail).later ? `${superseded}\n\n${tail}` : superseded;
+			out.push({ type: "assistant", text: merged, stop });
+		} else {
+			this.flushText(out, stop);
+		}
+		return out;
 	}
 
 	startTurn(out: AgentEvent[], prompt?: string, refused?: boolean): void {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPrompts, type WorkRow } from "../prompts.ts";
 import { createAsyncYield } from "./agy-async-yield.ts";
-import { transcriptCompletedBeforeWake } from "./agy-final-guard.ts";
+import { transcriptCompletedBeforeSteer, transcriptCompletedBeforeWake, transcriptSteerInput } from "./agy-final-guard.ts";
 import { pollSubagentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { agy, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, AgyUpdates } from "./agy.ts";
 import { advance } from "./test-clock.ts";
@@ -314,6 +314,27 @@ test("transcriptCompletedBeforeWake distinguishes subagent wake from Stop-hook b
 	expect(transcriptCompletedBeforeWake(file, got!.wakeEndBytes)).toBeUndefined();
 });
 
+test("transcriptCompletedBeforeSteer and transcriptSteerInput distinguish mid-turn steer USER_INPUT from Stop-hook block and initial prompt", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-steer-boundary-"));
+	const file = join(dir, "transcript.jsonl");
+	const initial = `${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\n영상 파이프라인\n</USER_REQUEST>" })}\n`;
+	const toolStep = `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "확인할게요", tool_calls: [{ name: "read_file" }] })}\n`;
+	const draft = `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "차단된 초안" })}\n`;
+	const stopBlock = `${JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: "<SYSTEM_MESSAGE>\nStop hook blocked termination: 보완 필요" })}\n`;
+	writeFileSync(file, initial + toolStep + draft + stopBlock);
+	expect(transcriptCompletedBeforeSteer(file, 0)).toBeUndefined();
+	expect(transcriptSteerInput(file, 0, "[dotz gateway] #신혼여행")).toBeUndefined();
+
+	const finalA = `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "영상 파이프라인 개편안 완료" })}\n`;
+	const steer = `${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\n[dotz gateway] #신혼여행 준비 평점순\n</USER_REQUEST>" })}\n`;
+	writeFileSync(file, initial + toolStep + draft + stopBlock + finalA + steer);
+	const expectedEnd = Buffer.byteLength(initial + toolStep + draft + stopBlock + finalA + steer);
+	expect(transcriptCompletedBeforeSteer(file, 0)).toEqual({ text: "영상 파이프라인 개편안 완료", steerEndBytes: expectedEnd });
+	expect(transcriptCompletedBeforeSteer(file, expectedEnd)).toBeUndefined();
+	expect(transcriptSteerInput(file, 0, "[dotz gateway] #신혼여행")).toBe(expectedEnd);
+	expect(transcriptSteerInput(file, expectedEnd, "[dotz gateway] #신혼여행")).toBeUndefined();
+});
+
 test("subagent wake arriving before asyncYield yields sealed answer separately without breaking Stop-hook retry", async () => {
 	for (const promptText of ["interleaved-wake-race", "interleaved-wake-race-msg"] as const) {
 		const id = promptText === "interleaved-wake-race" ? "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4" : "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb5";
@@ -420,4 +441,101 @@ test("pre-wake yield still flushes a completed report before a wake thought even
 	const end2 = await run.until(e => e.type === "turn_end", end1 + 1);
 	expect(run.events.slice(0, end1).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "배포와 검증 완료했어요.", stop: "stop" }]);
 	expect(run.events.slice(end1 + 1, end2).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "[later]", stop: "stop" }]);
+});
+
+test("mid-turn steer around a completed text-only PLANNER_RESPONSE emits pre-steer answer for original request and routes steered workers to steered reply_to", async () => {
+	for (const promptText of ["pre-steer-answer-transcript", "pre-steer-answer-rpc"] as const) {
+		const id = promptText === "pre-steer-answer-transcript" ? "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbb11" : "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbb12";
+		const t = mkTranscript(id);
+		const run = start({ role: "orchestrator", resume: t }, { FAKE_AGY_TRANSCRIPT: t, FAKE_AGY_SUB_DONE_MS: "220", DOTZ_AGY_YIELD_MS: "25" });
+
+		const posted: { target: string; text: string; replyTo?: string }[] = [];
+		const interims: { target: string; text: string }[] = [];
+		const cards: { target: string; text: string; worker?: string }[] = [];
+		const rows = new Map<string, WorkRow>();
+		let working = false;
+
+		const q = createPrompts({
+			deliver: text => run.proc.send(text, "followUp"),
+			steer: text => (run.proc.send(text, "steer"), true),
+			working: () => working,
+			note: (_t, replyTo, text) => `[dotz gateway] reply_to "${replyTo}"\n${text}`,
+			isNote: text => text.startsWith("[dotz gateway]"),
+			post: async (target, text, replyTo) => (posted.push({ target, text, replyTo }), { delivered: true }),
+			interim: (target, text) => { interims.push({ target, text }); },
+			announce: (target, text, worker) => { cards.push({ target, text, worker }); },
+			clearProgress: () => {},
+			persist: () => {},
+			log: () => {},
+			work: () => [...rows.values()],
+		});
+
+		let seen = 0;
+		const pumpToPrompts = (limit = run.events.length) => {
+			while (seen < limit) {
+				const ev = run.events[seen++]!;
+				if (ev.type === "turn_start") working = true;
+				else if (ev.type === "user") q.onPrompt(ev.text);
+				else if (ev.type === "workers_spawned") {
+					q.workersSpawned(ev.workers);
+					for (const w of ev.workers) rows.set(w.id, { id: w.id, status: "running", startedAt: Date.now(), description: w.description ?? w.id });
+				} else if (ev.type === "workers_done") {
+					for (const wid of ev.ids) {
+						const r = rows.get(wid);
+						if (r) r.status = "done";
+					}
+					q.workersDone(ev.ids);
+				} else if (ev.type === "assistant" && (ev.stop === "stop" || ev.stop === "length")) {
+					q.onAnswer(ev.text);
+				} else if (ev.type === "turn_end") {
+					working = false;
+					q.settleTurn();
+					q.redeliverSteered();
+				}
+			}
+		};
+
+		q.deliver(promptText, { target: "web", replyTo: "fbf0cde2", owner: true });
+		const u1 = await run.until(e => e.type === "usage" && e.tokens === 1800);
+		pumpToPrompts(u1 + 1);
+
+		expect(q.deliver("#신혼여행 준비 평점순으로 보여줘", { target: "web", replyTo: "b2496c3e", owner: true })).toBe(true);
+		const u2 = await run.until(e => e.type === "usage" && e.tokens === 2400, u1 + 1);
+		await advance(30);
+		const end1 = await run.until(e => e.type === "turn_end", u2);
+		pumpToPrompts(end1 + 1);
+		await Promise.resolve();
+
+		expect(posted).toEqual([
+			{
+				target: "web",
+				text: "영상 파이프라인 개편안\n\n결정: 어느 방향으로 잡을까요?\n1) 2.5D 합성\n2) 하이브리드",
+				replyTo: "fbf0cde2",
+			},
+		]);
+		expect(interims).toEqual([{ target: "web", text: "14곳 리조트 평점을 병렬로 수집해 반영한 뒤 정리해 드릴게요." }]);
+		expect(q.linkOf("sub-s1")?.replyTo).toBe("b2496c3e");
+		expect(q.linkOf("sub-s2")?.replyTo).toBe("b2496c3e");
+		expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["b2496c3e"]);
+		expect(cards.map(c => c.worker)).toEqual(["sub-s1", "sub-s2"]);
+
+		const end2 = await run.until(e => e.type === "turn_end", end1 + 1);
+		expect(end2).toBeGreaterThan(end1);
+		pumpToPrompts(end2 + 1);
+		await Promise.resolve();
+
+		expect(posted).toEqual([
+			{
+				target: "web",
+				text: "영상 파이프라인 개편안\n\n결정: 어느 방향으로 잡을까요?\n1) 2.5D 합성\n2) 하이브리드",
+				replyTo: "fbf0cde2",
+			},
+			{
+				target: "web",
+				text: "몰디브 14곳 평점순 반영 완료 [space:space-3]",
+				replyTo: "b2496c3e",
+			},
+		]);
+		expect(q.deferredOpen()).toEqual([]);
+	}
 });

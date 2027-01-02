@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { hushedAnswer, isLoud } from "./handed.ts";
 import { createPrompts, type Pending, type PromptDeps, type WorkRow } from "./prompts.ts";
+import { eventsFromFrame } from "./runtime/omp.ts";
 
 export const row = (id: string, status: WorkRow["status"], target: string, replyTo: string, startedAt = Date.now()): WorkRow => ({ id, status, target, replyTo, startedAt, description: "job", ...(status === "running" ? {} : { endedAt: Date.now() }) });
 
@@ -198,4 +199,251 @@ test("multi-request turn: a continued stop answers an unanswered steered message
 
 	expect(s.posts).toEqual([{ target: "web", text: "Separate answer for the steered follow-up.", replyTo: "m2" }]);
 	expect(q.repeated("chat", first)).toBe(true);
+});
+
+test("continued turn after primary answer links spawned workers to steered prompt, defers on [later], and routes orphan answer to steered reply_to", async () => {
+	const notes: { target: string; text: string }[] = [];
+	const cards: { target: string; text: string; worker?: string }[] = [];
+	const { q, s, start } = mk({
+		interim: (target, text) => void notes.push({ target, text }),
+		announce: (target, text, worker) => void cards.push({ target, text, worker }),
+	});
+
+	start("video pipeline question", { target: "web", replyTo: "fbf0cde2" });
+	q.onAnswer("video pipeline answer");
+	await Promise.resolve();
+
+	expect(q.deliver("#신혼여행 평점순", { target: "web", replyTo: "b2496c3e", owner: true })).toBe(true);
+	q.onPrompt("[note] #신혼여행 평점순");
+	const spawnedAt = Date.now();
+	s.work = [
+		row("W~s.1", "running", "web", "", spawnedAt),
+		row("W~s.2", "running", "web", "", spawnedAt),
+	];
+	q.workersSpawned([
+		{ id: "W~s.1", description: "Batch A" },
+		{ id: "W~s.2", description: "Batch B" },
+	]);
+	expect(q.linkOf("W~s.1")?.replyTo).toBe("b2496c3e");
+	expect(q.linkOf("W~s.2")?.replyTo).toBe("b2496c3e");
+	expect(q.turnAt(spawnedAt)).toEqual({ target: "web", replyTo: "b2496c3e" });
+
+	q.onAnswer("평점 수집 후 반영할게요.\n[later]");
+	s.working = false;
+	q.settleTurn();
+	q.redeliverSteered();
+
+	expect(notes).toEqual([{ target: "web", text: "평점 수집 후 반영할게요." }]);
+	expect(cards.map(c => c.worker)).toEqual(["W~s.1", "W~s.2"]);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["b2496c3e"]);
+	expect(s.delivered).toEqual(["video pipeline question"]);
+
+	s.work = [
+		row("W~s.1", "done", "web", "b2496c3e", spawnedAt),
+		row("W~s.2", "done", "web", "b2496c3e", spawnedAt),
+	];
+	s.working = true;
+	q.workersDone(["W~s.2"]);
+	q.onAnswer("몰디브 평점순 완료 [space:space-3]");
+	await Promise.resolve();
+
+	expect(s.posts).toEqual([
+		{ target: "web", text: "video pipeline answer", replyTo: "fbf0cde2" },
+		{ target: "web", text: "몰디브 평점순 완료 [space:space-3]", replyTo: "b2496c3e" },
+	]);
+	expect(q.deferredOpen()).toEqual([]);
+	expect(q.isAnswered("fbf0cde2")).toBe(true);
+	expect(q.isAnswered("b2496c3e")).toBe(true);
+});
+
+test("dotz_send settling primary prompt mid-turn routes subsequent steered workers and [later] to the steered request", async () => {
+	const { q, s, start } = mk();
+	start("first ask", { target: "web", replyTo: "m1" });
+	q.deliver("second ask", { target: "web", replyTo: "m2", owner: true });
+	q.onPrompt("[note] second ask");
+	q.sent("web", "full answer to m1", "m1");
+	s.work = [row("W~m2.1", "running", "web", "")];
+	q.workersSpawned([{ id: "W~m2.1", description: "work for m2" }]);
+	expect(q.linkOf("W~m2.1")?.replyTo).toBe("m2");
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+	q.redeliverSteered();
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m2"]);
+	expect(s.delivered).toEqual(["first ask"]);
+
+	s.work = [row("W~m2.1", "done", "web", "m2")];
+	s.working = true;
+	q.workersDone(["W~m2.1"]);
+	q.onAnswer("done for m2");
+	await Promise.resolve();
+	expect(s.posts).toEqual([{ target: "web", text: "done for m2", replyTo: "m2" }]);
+});
+
+test("continued turn forwarding steered request to an existing worker via workersSteered + [later] ties and settles the steered request", async () => {
+	const cards: { target: string; text: string; worker?: string; force?: boolean }[] = [];
+	const { q, s, start } = mk({
+		announce: (target, text, worker, force) => void cards.push({ target, text, worker, force }),
+	});
+	start("background job", { target: "web", replyTo: "m0" });
+	s.work = [row("W~run.1", "running", "web", "m0")];
+	q.workersSpawned([{ id: "W~run.1", description: "기존 작업" }]);
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+
+	start("quick question", { target: "web", replyTo: "m1" });
+	q.onAnswer("quick answer");
+	await Promise.resolve();
+	q.deliver("add this to the running job", { target: "web", replyTo: "m2", owner: true });
+	q.onPrompt("[note] add this to the running job");
+	q.workersSteered(["W~run.1"]);
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+
+	expect(q.linkOf("W~run.1")?.also).toContain("m2");
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m0", "m2"]);
+	expect(cards.at(-1)).toMatchObject({ target: "web", worker: "W~run.1", force: true });
+});
+
+test("steered prompt arriving after [later] in the same turn is handled by onContinued without closing the deferred primary prompt", async () => {
+	const { q, s, start } = mk();
+	start("long task", { target: "web", replyTo: "m1" });
+	s.work = [row("W~1", "running", "web", "m1")];
+	q.workersSpawned([{ id: "W~1", description: "long task" }]);
+	q.onAnswer("[later]");
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m1"]);
+
+	q.deliver("quick side question", { target: "web", replyTo: "m2", owner: true });
+	q.onPrompt("[note] quick side question");
+	q.onAnswer("side answer");
+	s.working = false;
+	q.settleTurn();
+	await Promise.resolve();
+
+	expect(s.posts).toEqual([{ target: "web", text: "side answer", replyTo: "m2" }]);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m1"]);
+	expect(q.isAnswered("m1")).toBe(false);
+	expect(q.isAnswered("m2")).toBe(true);
+
+	s.work = [row("W~1", "done", "web", "m1")];
+	s.working = true;
+	q.workersDone(["W~1"]);
+	q.onAnswer("long task finished");
+	await Promise.resolve();
+	expect(s.posts.at(-1)).toEqual({ target: "web", text: "long task finished", replyTo: "m1" });
+});
+
+test("multiple steered prompts deferred together in a continued turn link oldest primary and settle all on worker completion", async () => {
+	const { q, s, start } = mk();
+	start("first", { target: "web", replyTo: "m1" });
+	q.onAnswer("answer 1");
+	await Promise.resolve();
+
+	q.deliver("second", { target: "web", replyTo: "m2", owner: true });
+	q.onPrompt("[note] second");
+	q.deliver("third", { target: "web", replyTo: "m3", owner: true });
+	q.onPrompt("[note] third");
+
+	s.work = [row("W~multi", "running", "web", "")];
+	q.workersSpawned([{ id: "W~multi", description: "combined" }]);
+	expect(q.linkOf("W~multi")?.replyTo).toBe("m2");
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+
+	expect(q.linkOf("W~multi")?.also).toEqual(["m3"]);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m2", "m3"]);
+
+	s.work = [row("W~multi", "done", "web", "m2")];
+	s.working = true;
+	q.workersDone(["W~multi"]);
+	q.onAnswer("combined result");
+	await Promise.resolve();
+
+	expect(s.posts.at(-1)).toEqual({ target: "web", text: "combined result", replyTo: "m2" });
+	expect(q.isAnswered("m2")).toBe(true);
+	expect(q.isAnswered("m3")).toBe(true);
+	expect(q.deferredOpen()).toEqual([]);
+});
+
+test("dotz_send settling a steered prompt leaves an open primary prompt owning workers spawned afterwards", async () => {
+	const { q, s, start } = mk();
+	start("primary work", { target: "web", replyTo: "m1" });
+	q.deliver("quick side", { target: "web", replyTo: "m2", owner: true });
+	q.onPrompt("[note] quick side");
+	q.sent("web", "quick reply", "m2");
+	expect(q.isAnswered("m2")).toBe(true);
+
+	s.work = [row("W~p1", "running", "web", "")];
+	q.workersSpawned([{ id: "W~p1", description: "primary worker" }]);
+	expect(q.linkOf("W~p1")?.replyTo).toBe("m1");
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+
+	s.work = [row("W~p1", "done", "web", "m1")];
+	s.working = true;
+	q.workersDone(["W~p1"]);
+	q.onAnswer("primary done");
+	await Promise.resolve();
+	expect(s.posts).toEqual([{ target: "web", text: "primary done", replyTo: "m1" }]);
+});
+
+test("OmO frames: steered message after first assistant stop spawning a task worker and [later] routes worker result to steered reply_to", async () => {
+	const { q, s } = mk();
+	const workers = new Map<string, string>();
+	const drive = (frames: Parameters<typeof eventsFromFrame>[0][]) => {
+		for (const f of frames) {
+			for (const ev of eventsFromFrame(f, workers)) {
+				if (ev.type === "turn_start") s.working = true;
+				else if (ev.type === "user") q.onPrompt(ev.text);
+				else if (ev.type === "workers_spawned") {
+					q.workersSpawned(ev.workers);
+					for (const w of ev.workers) s.work.push(row(w.id, "running", "web", ""));
+				} else if (ev.type === "workers_done") {
+					for (const id of ev.ids) {
+						const r = s.work.find(w => w.id === id);
+						if (r) r.status = "done";
+					}
+					q.workersDone(ev.ids);
+				} else if (ev.type === "assistant" && ev.text && (ev.stop === "stop" || ev.stop === "length")) {
+					q.onAnswer(ev.text);
+				} else if (ev.type === "turn_end") {
+					s.working = false;
+					q.settleTurn();
+					q.redeliverSteered();
+				}
+			}
+		}
+	};
+
+	q.deliver("first request", { target: "web", replyTo: "fbf0cde2", owner: true });
+	drive([
+		{ type: "agent_start" },
+		{ type: "message_end", message: { role: "user", content: "first request" } },
+		{ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "first answer" }] } },
+	]);
+	expect(q.deliver("steered request", { target: "web", replyTo: "b2496c3e", owner: true })).toBe(true);
+	drive([
+		{ type: "message_end", message: { role: "user", content: "[note] steered request" } },
+		{ type: "tool_execution_end", toolName: "task", result: "Started task collect ratings (st_ratings1, running)" },
+		{ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "[later]" }] } },
+		{ type: "agent_end" },
+	]);
+	expect(q.linkOf("st_ratings1")?.replyTo).toBe("b2496c3e");
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["b2496c3e"]);
+
+	drive([
+		{ type: "agent_start" },
+		{ type: "message_end", message: { role: "custom", customType: "omo-senpi:wake", content: "task completion name:ratings id:st_ratings1 done" } },
+		{ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ratings done" }] } },
+		{ type: "agent_end" },
+	]);
+	await Promise.resolve();
+	expect(s.posts).toEqual([
+		{ target: "web", text: "first answer", replyTo: "fbf0cde2" },
+		{ target: "web", text: "ratings done", replyTo: "b2496c3e" },
+	]);
 });

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { log } from "../config.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
-import { createAsyncYield } from "./agy-async-yield.ts";
+import { createAsyncYield, createSteerFlush } from "./agy-async-yield.ts";
 import { createBgTaskGuard, type StalledBgTask } from "./agy-bg-tasks.ts";
 import { createFinalGuard, transcriptSize } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
@@ -85,6 +85,15 @@ class AgyProcess implements AgentProcess {
 	private compactTokensBefore: number | undefined;
 	private subTimer: Timer | undefined;
 	private turnStartBytes = 0;
+	private readonly steerFlush = createSteerFlush({
+		updates: this.updates,
+		active: () => !this.done && Boolean(this.session),
+		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
+		transcriptSize: () => this.currentTranscriptSize(),
+		earliestActivePrompt: () => this.activePrompts.values().next().value,
+		advanceCursors: b => { this.turnStartBytes = b; this.asyncYield.advanceTo(b); this.finalGuard.advanceTo(b); },
+		push: (...events) => this.push(...events),
+	});
 	private readonly runCallBytes = new Map<string, number>();
 	private readonly parentSub: ParentSubState = { replied: new Set(), aborted: new Set() };
 	private pendingCompact = false;
@@ -97,7 +106,7 @@ class AgyProcess implements AgentProcess {
 	});
 	private readonly asyncYield = createAsyncYield({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
-		canYield: () => this.canPreWakeYield() && !this.updates.hasBgTasks() && this.hasRunningSubagents(),
+		canYield: () => this.canPreWakeYield() && !this.updates.hasBgTasks() && this.hasRunningSubagents() && !this.steerFlush.hasPending(),
 		syncSubagents: () => this.pollSubagents(),
 		onYield: () => this.yieldTurn(),
 	});
@@ -105,19 +114,7 @@ class AgyProcess implements AgentProcess {
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
 		pid: () => this.pid,
 		canCheck: () =>
-			!this.done &&
-			Boolean(this.session) &&
-			this.updates.busy &&
-			!this.updates.silent &&
-			this.promptPrepCount === 0 &&
-			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) &&
-			!this.updates.compacting &&
-			!this.updates.replaying &&
-			!this.updates.aborting &&
-			!this.updates.hasOpenTools() &&
-			!this.updates.hasAsyncWaitTool() &&
-			!this.awaitingAsync() &&
-			this.updates.hasPendingText(),
+			!this.done && Boolean(this.session) && this.updates.busy && !this.updates.silent && this.promptPrepCount === 0 && (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && !this.awaitingAsync() && this.updates.hasPendingText(),
 		syncSubagents: () => this.pollSubagents(),
 		onCancel: () => {
 			if (!this.session) return;
@@ -127,11 +124,10 @@ class AgyProcess implements AgentProcess {
 		onForceEnd: () => {
 			if (this.done || !this.updates.busy) return;
 			this.activePrompts.clear();
+			this.steerFlush.reset();
 			this.yieldedPrompts.clear();
 			this.silentPrompts.clear();
-			this.updates.bgTasks.clear();
-			this.updates.bgTaskMeta.clear();
-			this.updates.killedBgTasks.clear();
+			this.updates.clearBgTasks();
 			this.bgTaskGuard.clear();
 			this.runCallBytes.clear();
 			this.asyncYield.disarm();
@@ -220,6 +216,7 @@ class AgyProcess implements AgentProcess {
 			this.finalGuard.disarm();
 			this.asyncYield.disarm();
 			this.bgTaskGuard.clear();
+			this.steerFlush.reset();
 			clearInterval(this.subTimer);
 			this.subTimer = undefined;
 			this.done = true;
@@ -246,6 +243,7 @@ class AgyProcess implements AgentProcess {
 			}
 			const thoughtText = kind === "agent_thought_chunk" ? textOf(u.content).trim() : "";
 			const startsNewStep = Boolean(thoughtText) || (kind === "agent_message_chunk" && this.updates.isTextSealed() && Boolean(textOf(u.content))) || kind === "tool_call";
+			this.steerFlush.onUpdate(startsNewStep, kind);
 			if (startsNewStep && this.canPreWakeYield()) {
 				const wakeEnd = this.asyncYield.checkBeforeWake();
 				if (wakeEnd !== undefined) {
@@ -258,6 +256,7 @@ class AgyProcess implements AgentProcess {
 				for (const id of this.yieldedPrompts) this.activePrompts.add(id);
 				this.yieldedPrompts.clear();
 				this.turnStartBytes = this.currentTranscriptSize();
+				this.steerFlush.setCursor(this.turnStartBytes);
 				this.finalGuard.beginTurn();
 				this.asyncYield.disarm();
 				const wakeOut: AgentEvent[] = [];
@@ -379,34 +378,31 @@ class AgyProcess implements AgentProcess {
 				}
 				return;
 			}
-			if (this.activePrompts.delete(m.id) && this.activePrompts.size === 0 && this.promptPrepCount === 0) {
-				if (this.allPromptsIdle()) this.settleCompletedSubagents(settleOutcome());
-				this.finishTurn(m.result?.stopReason, error);
+			if (this.activePrompts.has(m.id)) {
+				const earliest = this.activePrompts.values().next().value === m.id;
+				this.activePrompts.delete(m.id);
+				if (this.activePrompts.size === 0 && this.promptPrepCount === 0) {
+					this.steerFlush.consumeFlushedId(m.id);
+					if (this.allPromptsIdle()) this.settleCompletedSubagents(settleOutcome());
+					this.finishTurn(m.result?.stopReason, error);
+				} else if (earliest && !this.updates.aborting && !error && m.result?.stopReason !== "cancelled" && this.updates.busy && !this.updates.silent && !this.updates.compacting) {
+					this.steerFlush.onEarlierPromptDone(m.id, m.result?.stopReason);
+				} else {
+					this.steerFlush.consumeFlushedId(m.id);
+				}
 			}
 		}
 	}
 
 	private canPreWakeYield(): boolean {
-		return (
-			this.o.role === "orchestrator" &&
-			!this.done &&
-			Boolean(this.session) &&
-			this.updates.busy &&
-			this.promptPrepCount === 0 &&
-			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0) &&
-			!this.updates.compacting &&
-			!this.updates.replaying &&
-			!this.updates.aborting &&
-			!this.updates.hasOpenTools() &&
-			!this.updates.hasAsyncWaitTool() &&
-			this.updates.hasPendingText()
-		);
+		return this.o.role === "orchestrator" && !this.done && Boolean(this.session) && this.updates.busy && this.promptPrepCount === 0 && (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0) && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && this.updates.hasPendingText();
 	}
 
 	private yieldTurn(): void {
 		if (this.done || !this.updates.busy) return;
 		for (const id of this.activePrompts) this.yieldedPrompts.add(id);
 		this.activePrompts.clear();
+		this.steerFlush.clearFlushed();
 		for (const id of this.silentPrompts) this.yieldedPrompts.add(id);
 		this.silentPrompts.clear();
 		this.finalGuard.disarm();
@@ -421,6 +417,7 @@ class AgyProcess implements AgentProcess {
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
 		const stopReason = recovered && !this.updates.aborting && !error ? "end_turn" : rawStopReason;
+		this.steerFlush.onFinishTurn(this.updates.aborting || stopReason === "cancelled" || Boolean(error) || wasCompacting);
 		if (wasCompacting) {
 			const compactErr = error ?? (this.updates.aborting || stopReason === "cancelled" ? "aborted" : undefined);
 			if (!compactErr && tokensBefore !== undefined && this.usage.tokens === undefined) {
@@ -442,9 +439,7 @@ class AgyProcess implements AgentProcess {
 			this.push({ type: "subagent", update: { id: s.id, status: outcome, ...(s.convId ? { name: s.convId } : {}) } });
 		}
 		if (ended.length) this.push({ type: "workers_done", ids: ended });
-		this.updates.bgTasks.clear();
-		this.updates.bgTaskMeta.clear();
-		this.updates.killedBgTasks.clear();
+		this.updates.clearBgTasks();
 		this.bgTaskGuard.clear();
 		this.steeredBgTasks.clear();
 		this.runCallBytes.clear();
@@ -532,14 +527,21 @@ class AgyProcess implements AgentProcess {
 
 	private prompt(text: string): void {
 		if (this.updates.silent) this.updates.endSilentTurn();
-		if (!this.updates.busy) {
+		const midTurn = this.updates.busy;
+		if (!midTurn) {
 			this.updates.aborting = false;
 			this.turnStartBytes = this.currentTranscriptSize();
+			this.steerFlush.reset(this.turnStartBytes);
 			this.finalGuard.beginTurn();
 			this.asyncYield.beginTurn();
 		}
 		const out: AgentEvent[] = [];
-		this.updates.startTurn(out, text);
+		if (midTurn && !this.updates.compacting) {
+			this.updates.noteMidTurnInput(out, text);
+			this.steerFlush.enqueue(text);
+		} else {
+			this.updates.startTurn(out, text);
+		}
 		this.push(...out);
 		const needsAsync = this.promptImages && text.includes("[attachment]");
 		if (needsAsync || this.promptPrepCount > 0) {
@@ -611,6 +613,7 @@ class AgyProcess implements AgentProcess {
 		this.abortGen++;
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
+		this.steerFlush.reset();
 		this.updates.aborting = true;
 		this.write({ method: "session/cancel", params: { sessionId: this.session } });
 	}
