@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "f6dbc276599f";
+const WEB_BUILD = "54300fa43341";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -772,12 +772,54 @@ function unquoteChoices(src) {
 }
 const SRC_HEAD = /^\s*(?:#{1,6}\s+)?(?:\*\*)?(출처|참고(?: 자료| 링크)?|근거|Sources?|References?)(?:\*\*)?\s*:?\s*(?:\*\*)?\s*$/i;
 const SRC_BULLET = /^\s*(?:[-*•]|\d+[.)])\s/;
-const SRC_ITEM = /^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(\S(?:(?!:\/\/).)*?)(?::|\s-)\s+<?(https?:\/\/[^\s<>]+)>?|<?(https?:\/\/[^\s<>]+)>?)\s*$/;
+const SRC_ITEM = /^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:(\S(?:(?!:\/\/).)*?)(?::|\s-)\s+<?(https?:\/\/[^\s<>]+)>?|<?(https?:\/\/[^\s<>]+)>?)\s*$/;
+function sourceMdItem(rest) {
+  if (!rest.startsWith("[") || !rest.endsWith(")"))
+    return null;
+  let j = 1, depth = 1;
+  while (j < rest.length) {
+    const ch = rest[j];
+    if (ch === "`") {
+      const bt = rest.indexOf("`", j + 1);
+      if (bt > j) {
+        j = bt + 1;
+        continue;
+      }
+    } else if (ch === "[") {
+      if (++depth > 32)
+        return null;
+    } else if (ch === "]") {
+      if (--depth === 0)
+        break;
+    }
+    j++;
+  }
+  if (depth !== 0 || rest[j + 1] !== "(")
+    return null;
+  const href = rest.slice(j + 2, -1);
+  if (!/^https?:\/\/\S+$/i.test(href) || /[<>]/.test(href) || !URL.canParse(href))
+    return null;
+  let pDepth = 0;
+  for (const ch of href) {
+    if (ch === "(")
+      pDepth++;
+    else if (ch === ")" && --pDepth < 0)
+      return null;
+  }
+  if (pDepth !== 0)
+    return null;
+  const title = rest.slice(1, j).replace(/\*\*|`/g, "");
+  return title ? { href, title } : { href };
+}
 function sourceItem(line) {
-  const m = line.match(SRC_ITEM), href = m && (m[2] || m[4] || m[5]);
+  const rest = line.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "");
+  const md = sourceMdItem(rest);
+  if (md)
+    return md;
+  const m = line.match(SRC_ITEM), href = m && (m[2] || m[3]);
   if (!m || !href || !URL.canParse(href))
     return null;
-  const title = (m[1] || m[3] || "").replace(/\*\*|`/g, "");
+  const title = (m[1] || "").replace(/\*\*|`/g, "");
   return title ? { href, title } : { href };
 }
 function sourceRuns(src, last) {
@@ -2327,6 +2369,54 @@ function fileLinkCode(label, url) {
   const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
+function scanMdLink(s, at, allowSpace) {
+  if (s[at] !== "[") return null;
+  const eol = s.indexOf("\n", at), lim = eol < 0 ? s.length : eol;
+  let j = at + 1, d = 1;
+  for (; j < lim; j++) {
+    const c = s[j];
+    if (c === "\r") return null;
+    if (c === "`") { const bt = s.indexOf("`", j + 1); if (bt > j && bt < lim) { j = bt; continue; } }
+    else if (c === "[") { if (++d > 32) return null; }
+    else if (c === "]" && --d === 0) break;
+  }
+  if (d !== 0 || s[j + 1] !== "(") return null;
+  const u0 = j + 2, sp = allowSpace === "file" ? /^file:\/\//i.test(s.slice(u0, u0 + 7)) : allowSpace !== false;
+  let k = u0, pd = 1;
+  for (; k < lim; k++) {
+    const c = s[k];
+    if (c === "\r" || c === "<" || c === ">" || (!sp && (c === " " || c === "\t"))) return null;
+    if (c === "(") { if (++pd > 32) return null; }
+    else if (c === ")" && --pd === 0) break;
+  }
+  return pd === 0 ? { label: s.slice(at + 1, j), url: s.slice(u0, k), end: k + 1 } : null;
+}
+function stripMdLinks(text) {
+  const s = String(text ?? "");
+  if (!s.includes("](")) return s;
+  let out = "", last = 0, sep = s.indexOf("](");
+  for (let i = 0; i < s.length && sep >= 0; i++) {
+    if (i >= sep && (sep = s.indexOf("](", i)) < 0) break;
+    const img = s[i] === "!" && s[i + 1] === "[", m = (img || s[i] === "[") ? scanMdLink(s, img ? i + 1 : i, true) : null;
+    if (m) { out += s.slice(last, i) + m.label; last = m.end; i = m.end - 1; }
+  }
+  return last ? out + s.slice(last) : s;
+}
+function mapOutsideMdLinks(text, fn) {
+  const s = String(text ?? ""), bare = /(?:https?|file):\/\/\S+/iy;
+  let out = "", last = 0, sep = s.indexOf("](");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "`") { const bt = s.indexOf("`", i + 1); if (bt > i) { out += fn(s.slice(last, i)) + s.slice(i, bt + 1); last = bt + 1; i = bt; } continue; }
+    if (c === "[" && sep >= 0) {
+      if (i >= sep) sep = s.indexOf("](", i);
+      const m = sep > i ? scanMdLink(s, i, "file") : null;
+      if (m && m.label && /^(?:https?|file):\/\/./i.test(m.url)) { out += fn(s.slice(last, i)) + s.slice(i, m.end); last = m.end; i = m.end - 1; continue; }
+    }
+    if (c === "h" || c === "H" || c === "f" || c === "F") { bare.lastIndex = i; const bm = bare.exec(s); if (bm) { out += fn(s.slice(last, i)) + bm[0]; last = i + bm[0].length; i = last - 1; } }
+  }
+  return out + fn(s.slice(last));
+}
 function decodeInvitePill(code) {
   if (typeof code !== "string" || !code.startsWith("dotz-invite:v1:")) return { displayName: "", note: "", space: null };
   try {
@@ -2491,18 +2581,42 @@ function inline(s, plainLinks) {
     .replace(/\*\*(?=\S)((?:(?!\*\*(?!\*))[^\n])+?)(?<=\S)\*\*(?!\*)/g, "<b>$1</b>")
     .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>")
     .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1<i>$2</i>");
-  const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
-    if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
-    else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
-    return `\0${codes.length - 1}\0`;
-  });
-  let out = dropIdNote(esc(held))
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s()\0]|\((?:(?!&(?:lt|gt|quot|#39);)[^\s()\0])*\))+)\)/g, (_, label, url) => {
-      if (plain) return label;
-      const rawUrl = url.replace(/&amp;/g, "&");
-      const inv = extractInviteToken(rawUrl) || (isShortInviteUrl(rawUrl) ? rawUrl : "");
-      return stash(`<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${fmtInline(label)}</a>`);
-    });
+  const codeHtml = code => `<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`;
+  const stashCodes = t => t.replace(/`([^`\n]+)`/g, (_, c) => stash(codeHtml(c)));
+  const src = String(s).replace(/\0/g, "");
+  let held = "", last = 0, sep = src.indexOf("](");
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "`") {
+      const eol = src.indexOf("\n", i), lim = eol < 0 ? src.length : eol, bt = src.indexOf("`", i + 1);
+      if (bt > i + 1 && bt < lim) {
+        held += src.slice(last, i) + stash(codeHtml(src.slice(i + 1, bt)));
+        last = bt + 1; i = bt;
+      }
+      continue;
+    }
+    if (c !== "[" || sep < 0) continue;
+    if (i >= sep && (sep = src.indexOf("](", i)) < 0) continue;
+    const m = scanMdLink(src, i, "file");
+    if (!m || !m.label) continue;
+    if (/^file:\/\/./i.test(m.url)) {
+      held += src.slice(last, i) + stash(fileLinkCode(m.label.replace(/^`|`$/g, ""), m.url));
+      last = m.end; i = m.end - 1;
+      continue;
+    }
+    if (/^https?:\/\/\S/i.test(m.url) && !/[\s<>"'\0]/.test(m.url)) {
+      if (plain) {
+        held += src.slice(last, i) + stashCodes(m.label);
+      } else {
+        const inv = extractInviteToken(m.url) || (isShortInviteUrl(m.url) ? m.url : "");
+        const inner = fmtInline(dropIdNote(esc(stashCodes(m.label))));
+        held += src.slice(last, i) + stash(`<a href="${esc(m.url)}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${inner}</a>`);
+      }
+      last = m.end; i = m.end - 1;
+    }
+  }
+  held += src.slice(last);
+  let out = dropIdNote(esc(held));
   if (!plain) {
     out = out
       .replace(/(^|[^"'>=\w])(https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s<\0\uAC00-\uD7A3\u3130-\u318F\u4E00-\u9FFF])+)/g, (m, lead, raw) => {
@@ -5489,6 +5603,7 @@ async function loadHomeData() {
     api("/api/quota").then(q => { HQ = q; noteQuota(q); }, () => { HQ = { error: true }; stripRetry(); }),
     loadProviderData().catch(() => {}),
     loadMonitors(),
+    api("/api/spaces/proactive?mode=followups").then(r => { if (typeof spFollowupsSet === "function") spFollowupsSet(Array.isArray(r && r.followups) ? r.followups : []); }, () => {}),
   ]);
   HOME_READY = true;
   if (current === "home") {
@@ -6728,15 +6843,23 @@ if ("IntersectionObserver" in window && $("#tl-top"))
   new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) loadOlderMsgs(true); }, { root: timeline, threshold: 0 }).observe($("#tl-top"));
 // Messages read top-down: `top` = a message that just arrived while the owner sits at the bottom. When it is taller than the visible area
 // its TOP goes to the top of the view (leaving the bottom, so the "new message" jump button shows); a short one keeps sticking to the bottom.
+let chatScrollRaf = 0, chatScrollForce = false, chatScrollTop = null;
 function scrollChat(force, top) {
   if (!force && !chatStick) return;
-  if (force) chatUnpin();   // an explicit jump to the bottom ends the opening's anchor (31-conversations.js)
-  requestAnimationFrame(() => {
-    if (CV.pin && CV.pin !== "bottom") return;   // a place chosen after this call (the divider, a jump target) wins; the owner letting go clears the pin first
-    if (!force && !chatStick) return;   // an earlier message of this frame already put the view at its top
-    if (!force && top && top.isConnected && top.offsetHeight > timeline.clientHeight - 24) {
+  if (force) chatUnpin();
+  chatScrollForce = chatScrollForce || !!force;
+  if (top) chatScrollTop = top;
+  if (chatScrollRaf) return;
+  chatScrollRaf = requestAnimationFrame(() => {
+    const f = chatScrollForce, t = chatScrollTop;
+    chatScrollRaf = 0;
+    chatScrollForce = false;
+    chatScrollTop = null;
+    if (CV.pin && CV.pin !== "bottom") return;
+    if (!f && !chatStick) return;
+    if (!f && t && t.isConnected && t.offsetHeight > timeline.clientHeight - 24) {
       chatUnpin();
-      timeline.scrollTop += top.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
+      timeline.scrollTop += t.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
       chatStick = timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40;
       $("#chat-jump").hidden = chatStick;
     } else { timeline.scrollTop = timeline.scrollHeight; chatStick = true; $("#chat-jump").hidden = true; }
@@ -7311,7 +7434,7 @@ const CH_OPT = /^\s*(?:\*\*)?\s*(\d+)\)\s*(.+?)\s*(?:\*\*)?\s*$/;
 function stripRecMark(text) { return text.replace(/^([ \t]*>?[ \t]*(?:\*\*)?[ \t]*\d{1,2}(?:\)|\.[ \t]).*?)[ \t]*(?:(?:←|<-)[ \t]*(?:추천|recommended)|\([ \t]*(?:추천|권장|recommended)[ \t]*\))/gim, "$1"); }
 const CH_HEAD = /^\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:\s*#?\d{1,2})?\s*[:：]\s*(.*?)\s*(?:\*\*)?\s*$/i;
 // A head written twice ("결정: [ask] 결정: <question>") is one head. Mirrors oneHead in hub/choices.ts.
-const CH_DOUBLED = /^(\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:\s*#?\d{1,2})?\s*[:：]\s*)(?:\[[^\]\n]{1,10}\][ \t]*|(?:결정|decision(?: needed)?)\s*[:：][ \t]*)+/i, chHead = l => CH_HEAD.exec(l.replace(CH_DOUBLED, "$1"));
+const CH_DOUBLED = /^(\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:\s*#?\d{1,2})?\s*[:：]\s*)(?:\[[^\[\]`\n]{1,10}\](?!\()[ \t]*|(?:결정|decision(?: needed)?)\s*[:：][ \t]*)+/i, chHead = l => CH_HEAD.exec(l.replace(CH_DOUBLED, "$1"));
 const CH_CLOSE = /번호(?:로|를).*(?:답|알려)/;
 // An option that needs detail (tap opens a text field; the answer goes out as `n) label - <text>`): the bot marks it with a trailing ` …` on the name
 // (stripped from the label), or it is guessed from a negative / edit label or a description that asks for text. Mirrors hub/choices.ts detailOf.
@@ -11239,7 +11362,8 @@ function chatPush(en, bulk) {
       csWho(who, t);
       if (convIncoming(e)) fresh = n;
       if (held) n.style.minHeight = `${held}px`;
-      tlHome(n).append(n); if (!bulk && !held) motionIn(n, "rise", M_MS.fast);   // a message that arrives live rises in (150ms); the drawn history never moves
+      const optSwapped = !!(e.cid && typeof optSendDrop === "function" && optSendDrop(e.cid));
+      tlHome(n).append(n); if (!bulk && !held && !optSwapped) motionIn(n, "rise", M_MS.fast);   // a message that arrives live rises in (150ms); the drawn history never moves
       if (pkey) csProgSet(pkey, { node: n, target: laneT || String(e.target ?? "") });
     }
   } else {
@@ -11898,10 +12022,27 @@ function ingestMsg(e) {
   if (s.mk.has(k)) return;
   s.mk.add(k); s.msgs.push(e);
   const was = isFixedT(t) ? keyedReplace(s, e) : null;
-  if (s.msgs.length > 400) s.mk.delete(msgKey(s.msgs.shift()));
+  const dropped = s.msgs.length > 400 ? s.msgs.shift() : null;
+  if (dropped) s.mk.delete(msgKey(dropped));
   if (isRestart(e)) paintRestartBanner();
   convNote(e, t, was);
-  if (t === target && s.hLoaded && CV.full) { chatPush({ m: e }); if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e)); }   // CV.full: drawn (until then the draw takes it from msgs)
+  if (e.cid && t !== target && typeof optSendDrop === "function") optSendDrop(e.cid);
+  if (t === target && s.hLoaded && CV.full) {
+    chatPush({ m: e });
+    if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e));
+    if (TL_RENDER.ready && TL_RENDER.target === t) {
+      if (was || (TL_RENDER.lastTs && e.ts < TL_RENDER.lastTs)) tlResetState();
+      else {
+        if (dropped && TL_RENDER.msgObjs[0] === dropped) {
+          TL_RENDER.msgObjs.shift();
+          TL_RENDER.msgSigs.shift();
+        }
+        TL_RENDER.msgObjs.push(e);
+        TL_RENDER.msgSigs.push(tlMsgSig(e));
+        if (!TL_RENDER.lastTs || e.ts > TL_RENDER.lastTs) TL_RENDER.lastTs = e.ts;
+      }
+    }
+  }
   if (t === target) paintDecision();
   if (isLaneT(t) && isLaneReport(e) && LP[t.slice(5)]) laneRefresh(LP[t.slice(5)]);
   if (chatAnswer(t, e) && !quietReply(s, e)) noteDone(t, e.ts, true);
@@ -11931,8 +12072,24 @@ function ingestAct(a) {
     const s = ts(t), k = actKey(a);
     if (s.ak.has(k)) continue;
     s.ak.add(k); s.acts.push(a);
-    if (s.acts.length > s.cap) s.ak.delete(actKey(s.acts.shift()));
-    if (t === target && s.aLoaded && CV.full) { if (!isProjT(t)) chatPush({ a }); if (LOG_VIEW) termPush(a); }
+    const dropped = s.acts.length > s.cap ? s.acts.shift() : null;
+    if (dropped) s.ak.delete(actKey(dropped));
+    if (t === target && s.aLoaded && CV.full) {
+      if (!isProjT(t)) chatPush({ a });
+      if (LOG_VIEW) termPush(a);
+      if (TL_RENDER.ready && TL_RENDER.target === t) {
+        if (TL_RENDER.lastTs && a.ts < TL_RENDER.lastTs) tlResetState();
+        else {
+          if (dropped && TL_RENDER.actObjs[0] === dropped) {
+            TL_RENDER.actObjs.shift();
+            TL_RENDER.actSigs.shift();
+          }
+          TL_RENDER.actObjs.push(a);
+          TL_RENDER.actSigs.push(tlActSig(a));
+          if (!TL_RENDER.lastTs || a.ts > TL_RENDER.lastTs) TL_RENDER.lastTs = a.ts;
+        }
+      }
+    }
   }
 }
 // What the store already holds for a conversation: it is drawn at once and refreshed behind it, so coming back to one never blanks it.
@@ -11962,7 +12119,7 @@ async function targetRead(t, s) {
       // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
       const top = s.msgs.at(-1)?.ts;
       if (full && top && got[0].ts > top) s.gaps.add(top);
-      for (const e of r.events || []) { const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
+      for (const e of r.events || []) { if (e.cid && typeof optSendDrop === "function") optSendDrop(e.cid); const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
     isRowT(t) || isMailT(t) ? null : api(`/api/activity?source=${enc(sourceOf(t))}&limit=300`).then(r => { settle("acts", r.items || []); s.ahist = !!r.history; s.amore = !!r.more; for (const a of r.items || []) { const k = actKey(a); if (!s.ak.has(k) && !(a.type === "text" && isLaterText(a.text))) { s.ak.add(k); s.acts.push(a); } } s.acts.sort(byTs); }, () => {}),
   ]);
   s.hLoaded = s.aLoaded = true;
@@ -11982,6 +12139,7 @@ function resync() {
   loadTarget(target, hasCached(ts(target))); loadSubs(); loadQueue(); convLoad();
   if (typeof spListLoad === "function" && current === "spaces") spListLoad();
   if (typeof spDetailLoad === "function" && current === "space" && typeof SP !== "undefined" && SP && SP.cur) spDetailLoad(SP.cur);
+  if (typeof spSideSyncChanged === "function" && current === "chat" && typeof SPS !== "undefined" && SPS && SPS.id && typeof canvasPane !== "undefined" && canvasPane && !canvasPane.hidden) spSideSyncChanged(SPS.id, false);
   if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
 }
 // Older activity from the saved session transcript, 300 at a time, prepended while the scroll position stays put.
@@ -12049,6 +12207,10 @@ async function loadOlderMsgs(auto = false) {
         else timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
         cvRange("", s.msgs[0] ? s.msgs[0].ts : "");
         cvDrawn(chatSig(s));
+        if (TL_RENDER.ready && TL_RENDER.target === t && !TL_RENDER.from) {
+          TL_RENDER.msgObjs = add.concat(TL_RENDER.msgObjs);
+          TL_RENDER.msgSigs = add.map(tlMsgSig).concat(TL_RENDER.msgSigs);
+        } else tlResetState();
       } else {
         renderAll(true);
         if (pinned) chatPlace();
@@ -12136,24 +12298,142 @@ function chatShow(at) {
   ts(target).whole = true;
   renderAll(true);
 }
+const TL_RENDER = {
+  target: "",
+  from: "",
+  div: "",
+  botName: "",
+  gone: -1,
+  gaps: "",
+  ahist: false,
+  amore: false,
+  herr: false,
+  logView: false,
+  ready: false,
+  lastTs: "",
+  msgObjs: [],
+  msgSigs: [],
+  actObjs: [],
+  actSigs: [],
+};
+const tlGapsSig = s => (s.gaps && s.gaps.size ? [...s.gaps].sort().join(",") : "");
+const tlMsgSig = m => `${msgKey(m)}|${String(m.text ?? "").length}|${Array.isArray(m.files) ? m.files.length : 0}`;
+const tlActSig = a => `${actKey(a)}|${String(a.text ?? "").length}|${a.is_error ? 1 : 0}`;
+function tlResetState() {
+  TL_RENDER.target = "";
+  TL_RENDER.ready = false;
+  TL_RENDER.lastTs = "";
+  TL_RENDER.msgObjs = [];
+  TL_RENDER.msgSigs = [];
+  TL_RENDER.actObjs = [];
+  TL_RENDER.actSigs = [];
+}
+function tlRecordState(s, from, curM, curA) {
+  TL_RENDER.target = target;
+  TL_RENDER.from = from;
+  TL_RENDER.div = CV.div || "";
+  TL_RENDER.botName = botName;
+  TL_RENDER.gone = NT.gone.size;
+  TL_RENDER.gaps = tlGapsSig(s);
+  TL_RENDER.ahist = !!s.ahist;
+  TL_RENDER.amore = !!s.amore;
+  TL_RENDER.herr = !!s.herr;
+  TL_RENDER.logView = !!LOG_VIEW;
+  TL_RENDER.ready = true;
+  TL_RENDER.msgObjs = curM.slice();
+  TL_RENDER.msgSigs = curM.map(tlMsgSig);
+  TL_RENDER.actObjs = curA.slice();
+  TL_RENDER.actSigs = curA.map(tlActSig);
+  const mLast = curM.length ? curM[curM.length - 1].ts : "";
+  const aLast = curA.length ? curA[curA.length - 1].ts : "";
+  TL_RENDER.lastTs = mLast >= aLast ? mLast : aLast;
+}
+function tlPrefixMatch(prevObjs, prevSigs, cur, sigOf) {
+  if (cur.length < prevObjs.length) return false;
+  for (let k = 0; k < prevObjs.length; k++) {
+    if (cur[k] !== prevObjs[k] || sigOf(cur[k]) !== prevSigs[k]) return false;
+  }
+  return true;
+}
+function tlCanInc(s, from) {
+  if (!TL_RENDER.ready || TL_RENDER.target !== target || isRelayT(target) || CS.empty) return false;
+  const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
+  const tailOnly = tl.querySelectorAll(":scope > .opt-send, :scope > .qd").length;
+  if (tl.children.length - fixed - tailOnly <= 0) return false;
+  if (TL_RENDER.div !== (CV.div || "")) return false;
+  if (TL_RENDER.botName !== botName || TL_RENDER.gone !== NT.gone.size) return false;
+  if (TL_RENDER.gaps !== tlGapsSig(s)) return false;
+  if (TL_RENDER.ahist !== !!s.ahist || TL_RENDER.herr !== !!s.herr || TL_RENDER.logView !== !!LOG_VIEW) return false;
+  if (LOG_VIEW && TL_RENDER.amore !== !!s.amore) return false;
+  if (TL_RENDER.from && (!from || from < TL_RENDER.from)) return false;
+  return true;
+}
 function renderAll0(keepScroll) {
-  if (current !== "chat") return;   // nothing is shown: entering the chat draws it (go, convSync)
+  if (current !== "chat") return;
   const s = ts(target);
   if (!keepScroll && chatReuse(s)) return;
-  if (CV.full) { cvStash({ top: timeline.scrollTop, stick: chatStick }); }   // a redraw keeps the owner's place (chatOpen)
-  const lit = tl.querySelector(".nt-hl")?.closest("[data-ts]")?.dataset.ts;   // the glow of a jump (ntFlash) sits on a row this draw replaces: it moves to the new row
+  const ready = ((s.hLoaded && s.aLoaded) || hasCached(s)) && chatReady();
+  const A = s.acts, M = s.msgs, first = A.length ? A[0].ts : null, from = ready ? chatFrom(s) : "";
+  if (ready && tlCanInc(s, from)) {
+    const useFrom = TL_RENDER.from;
+    const rawA = useFrom ? A.findIndex(a => a.ts >= useFrom) : 0;
+    const rawM = useFrom ? M.findIndex(m => m.ts >= useFrom) : 0;
+    const curA = A.slice(rawA < 0 ? A.length : rawA);
+    const curM = M.slice(rawM < 0 ? M.length : rawM);
+    if (tlPrefixMatch(TL_RENDER.msgObjs, TL_RENDER.msgSigs, curM, tlMsgSig) && tlPrefixMatch(TL_RENDER.actObjs, TL_RENDER.actSigs, curA, tlActSig)) {
+      const addM = curM.slice(TL_RENDER.msgObjs.length);
+      const addA = curA.slice(TL_RENDER.actObjs.length);
+      const tailOrdered = (!addM.length || !TL_RENDER.lastTs || addM[0].ts >= TL_RENDER.lastTs) && (!addA.length || !TL_RENDER.lastTs || addA[0].ts >= TL_RENDER.lastTs);
+      if (tailOrdered) {
+        const wasStick = chatStick;
+        if (addM.length || addA.length) {
+          let i = TL_RENDER.actObjs.length, j = TL_RENDER.msgObjs.length;
+          while (i < curA.length || j < curM.length) {
+            if (j < curM.length && (i >= curA.length || (curM[j].kind === "out" && curM[j].system ? curM[j].ts < curA[i].ts : curM[j].ts <= curA[i].ts))) {
+              const m = curM[j++];
+              chatPush({ m }, true);
+              if (s.gaps.has(m.ts) && curM[j]?.ts !== m.ts) { tl.append(chatGapNode(m.ts)); csGroupDrop(); csBreak(); }
+              if (LOG_VIEW && ownerish(m) && first && m.ts >= first) termPush(ownerAct(m), true);
+            } else {
+              const a = curA[i++];
+              if (!isProjT(target) && !isFixedT(target)) chatPush({ a }, true);
+              if (LOG_VIEW) termPush(a, true);
+            }
+          }
+          tlRecordState(s, useFrom, curM, curA);
+        }
+        paintOlderTop();
+        cvRange(useFrom, useFrom || (M[0] ? M[0].ts : ""));
+        if (!keepScroll) {
+          if (!CV.placed) { chatOpen(); if (LOG_VIEW) scrollTerm(true); }
+          else if (CV.pin) chatPlace();
+          else if ((addM.length || addA.length) && wasStick) { scrollChat(true); if (LOG_VIEW) scrollTerm(true); }
+        } else if (!CV.full) cvKeep();
+        markLive();
+        if (typeof optSendPaint === "function") optSendPaint(tl, target);
+        paintQueue(tl, target);
+        cvDrawn(chatSig(s));
+        return;
+      }
+    }
+  }
+  if (CV.full) { cvStash({ top: timeline.scrollTop, stick: chatStick }); }
+  const lit = tl.querySelector(".nt-hl")?.closest("[data-ts]")?.dataset.ts;
+  tlResetState();
   resetChat(); resetTerm();
-  if (!((s.hLoaded && s.aLoaded) || hasCached(s)) || !chatReady()) {
+  if (!ready) {
     csEmptySet(tl.appendChild(el("div", { class: "a-div", text: TX("common.loading") })));
     termNote(TX("common.loading"));
     return;
   }
-  const A = s.acts, M = s.msgs, first = A.length ? A[0].ts : null, from = chatFrom(s);
   cvRange(from, from || (M[0] ? M[0].ts : ""));
   if (s.amore && A.length) term.append(el("button", { class: "btn text tmore", type: "button", onclick: () => loadOlder() }, TX("chat.older.more")));
   if (s.ahist && A.length && !from) { tl.append(el("div", { class: "a-div", text: TX("chat.history.divider") })); term.append(el("div", { class: "tdv", text: TX("chat.history.divider") })); }
-  let i = from ? A.findIndex(a => a.ts >= from) : 0, j = from ? M.findIndex(m => m.ts >= from) : 0;
-  if (i < 0) i = A.length;
+  const rawA = from ? A.findIndex(a => a.ts >= from) : 0;
+  const rawM = from ? M.findIndex(m => m.ts >= from) : 0;
+  const startA = rawA < 0 ? A.length : rawA;
+  const startM = rawM < 0 ? M.length : rawM;
+  let i = startA, j = startM;
   while (i < A.length || j < M.length) {
     if (j < M.length && (i >= A.length || (M[j].kind === "out" && M[j].system ? M[j].ts < A[i].ts : M[j].ts <= A[i].ts))) {
       const m = M[j++];
@@ -12162,17 +12442,20 @@ function renderAll0(keepScroll) {
       if (LOG_VIEW && ownerish(m) && first && m.ts >= first) termPush(ownerAct(m), true);
     } else { const a = A[i++]; if (!isProjT(target) && !isFixedT(target)) chatPush({ a }, true); if (LOG_VIEW) termPush(a, true); }
   }
-  if (isRelayT(target)) relayTail(s);   // a send still waiting for its line and the last error, before the "no conversation yet" line is considered
+  if (isRelayT(target)) relayTail(s);
   if (tl.children.length <= 1) {
     csEmptySet(tl.appendChild(s.herr ? emptyNode(TX("chat.empty.load_failed"), () => loadTarget(target).catch(() => { /* the card says it failed again */ })) : el("div", {}, emptyNode(TX("chat.empty.none")), acctConnectRow())));
-    if (!P && !s.herr) loadProviderData().then(() => current === "chat" && CS.empty && renderAll(true), () => {});   // the account line needs the list: draw again once it has come
-  }   // only the top sentinel is there
+    if (!P && !s.herr) loadProviderData().then(() => current === "chat" && CS.empty && renderAll(true), () => {});
+  } else if (!isRelayT(target)) {
+    tlRecordState(s, from, M.slice(startM), A.slice(startA));
+  }
   if (LOG_VIEW && !term.children.length) termNote(TX("chat.empty.no_activity"));
   if (lit) { const n = [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === lit); if (n) ntFlash(n); }
   if (!keepScroll) { chatOpen(); if (LOG_VIEW) scrollTerm(true); } else cvKeep();
   markLive();
+  if (typeof optSendPaint === "function") optSendPaint(tl, target);
   paintQueue(tl, target);
-  cvDrawn(chatSig(s));   // a divider belongs to one opening: the next one draws anew
+  cvDrawn(chatSig(s));
 }
 // Coming back to the conversation still in the timeline, with nothing new while it was away: the drawn rows stay (their images too) and only the place is set.
 // Live changes skipped while hidden reach the store first, so its counts and newest times tell. An opening with a read divider or a pending draw redraws.
@@ -12184,7 +12467,8 @@ function chatReuse(s) {
   return true;
 }
 function onActivity(a) {
-  if (a.type === "turn_start" || a.type === "turn_end" || a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
+  if (a.type === "turn_start" || a.type === "turn_end") scheduleState(150);
+  else if (a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
   ingestAct(a); todoActivity(a);
   if (a.type === "turn_end" && isLaneT(targetOfSource(a.source))) noteDone(targetOfSource(a.source), a.ts, true);
 }
@@ -12802,6 +13086,7 @@ async function sendChat(how) {
   }
   const mode = how || (isWorking(t) ? "steer" : undefined), reply = rpTake();
   if (isSettingsT(t) && !TURN.has(t)) turnStart(t, Date.now() - 5000);
+  let sentCid = "";
   try {
     const ctx = activeCtxInfo();
     const activeCtx = ctx && ctxPillDismissed !== ctx.key ? ctx : null;
@@ -12810,21 +13095,25 @@ async function sendChat(how) {
       : activeCtx.kind === "space" ? { activeSpace: { id: activeCtx.id, title: activeCtx.title, ...(activeCtx.subContext ? { subContext: activeCtx.subContext } : {}) } }
       : { visualContext: { kind: activeCtx.kind, path: activeCtx.path, title: activeCtx.title, ...(activeCtx.slide ? { slide: activeCtx.slide } : {}), ...(activeCtx.section ? { section: activeCtx.section } : {}) } };
     if (!sendCid || sendCid.text !== sendText) sendCid = { text: sendText, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10) };
+    const cid = sentCid = sendCid.id;
     const { decision, ...quote } = reply || {};
-    const body = { text: sendText, cid: sendCid.id, ...ctxFields, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
+    const body = { text: sendText, cid, ...ctxFields, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
     const owner = pqAct("/api/message", body);
+    if (mode !== "queue" && sendText) optSendShow(t, cid, sendText);
     if (owner && owner.pc && files.length) body.files = (await pqUpload(owner.pc, sentAtt)).map((f, i) => ({ ...f, label: sentAtt[i].no }));
     const r = await sendMsgOut(t, sendText, body, owner && owner.pc);
     sendCid = null;
     if (body.computer) cpcPick("");   // the pick was for this one message
-    // A peer's conversation is not on this computer's event stream: its history is read again now, so the sent bubble shows at once.
-    if (owner && owner.pc) loadTarget(t, true);
+    if (r === null || (r && r.queued)) optSendDrop(cid);
+    if (owner && owner.pc) loadTarget(t, true).finally(() => optSendDrop(cid));
+    else if (r && !r.queued) scheduleState(150);
     scrollChat(true); scrollTerm(true);
     if (r && r.queued) { putQueue(QUEUE.filter(i => i.id !== r.queued.id).concat(r.queued)); renderQueue(); toast(TX("chat.send.queued")); }
     // Steering is the default for a message sent mid-turn, so it gets no toast (owner 2026-10-20); interrupting still does.
   else if (mode === "interrupt" && r !== null) toast(TX("chat.send.interrupted"));
   }
   catch (e) {
+    if (sentCid) optSendDrop(sentCid);
     // a failed send goes back to the conversation it came from, even when the owner has moved to another one meanwhile
     if (t !== target) { ts(t).draft = text; ts(t).att = sentAtt.concat(ts(t).att || []); ts(t).pick = sentPicks.concat(ts(t).pick || []); lsSet(DRAFT_KEY(t), text); atkStore(t, ts(t).att); toast(TX("chat.send.kept", { message: e.message }), true); return; }
     toast(e.message, true); ta.value = text; MENTIONS = sentMentions.concat(MENTIONS); autosize(); putAtt(sentAtt.concat(ATT)); renderAtt(); pkRestore(sentPicks); rpRestore(reply);
@@ -12923,14 +13212,52 @@ async function loadQueue() {
 function renderQueue() { if (paintQueue(tl, target)) scrollChat(false); paneStrips(); }
 // A queued message is a dimmed bubble of the owner's at the end of the conversation, with its two ways out under it; it goes when the server delivers it, and
 // the delivered message is then the ordinary bubble. The last child of a timeline that is not one of these is tlTail.
+const OPT_SEND = new Map();
+function optSendBubble(o) {
+  return el("div", { class: "um opt-send", "data-cid": o.cid }, el("div", { class: "ub", text: o.text }), el("div", { class: "mt", text: o.hm }));
+}
+function optSendInsert(list, node) {
+  const firstQd = list.querySelector(":scope > .qd");
+  if (firstQd) list.insertBefore(node, firstQd);
+  else list.append(node);
+}
+function optSendShow(t, cid, text) {
+  const item = { t, cid, text, hm: kstHM(new Date().toISOString()) };
+  if (OPT_SEND.size >= 20) OPT_SEND.delete(OPT_SEND.keys().next().value);
+  OPT_SEND.set(cid, item);
+  if (t !== target || current !== "chat" || !ts(t).hLoaded || !CV.full) return;
+  csEmptyDrop();
+  const prev = [...tl.querySelectorAll(":scope > .opt-send")].find(n => n.dataset.cid === cid);
+  if (prev) prev.remove();
+  optSendInsert(tl, optSendBubble(item));
+  scrollChat(true);
+}
+function optSendDrop(cid) {
+  if (!cid) return false;
+  const had = OPT_SEND.delete(cid);
+  let removed = false;
+  for (const n of [...tl.querySelectorAll(":scope > .opt-send")]) {
+    if (n.dataset.cid === cid) { n.remove(); removed = true; }
+  }
+  return had || removed;
+}
+function optSendPaint(list, t) {
+  const mine = [...OPT_SEND.values()].filter(item => item.t === t);
+  const found = [...list.querySelectorAll(":scope > .opt-send")];
+  const firstQd = list.querySelector(":scope > .qd");
+  const expectedTail = firstQd ? firstQd.previousElementSibling : list.lastElementChild;
+  if (found.length === mine.length && found.every((n, k) => n.dataset.cid === mine[k].cid) && (!found.length || expectedTail === found[found.length - 1])) return;
+  for (const n of found) n.remove();
+  for (const item of mine) optSendInsert(list, optSendBubble(item));
+}
 const QD = new WeakMap();
-const tlTail = () => { let n = tl.lastElementChild; while (n && n.classList.contains("qd")) n = n.previousElementSibling; return n; };
+const tlTail = () => { let n = tl.lastElementChild; while (n && (n.classList.contains("qd") || n.classList.contains("opt-send"))) n = n.previousElementSibling; return n; };
 function qdBubble(i) {
   if (i.local) return outboxBubble(i);
   const sep = () => el("span", { class: "qd-sep", "aria-hidden": "true", text: "·" });
   return el("div", { class: "um qd" }, el("div", { class: "ub", text: i.text }),
     el("div", { class: "qd-ln" }, el("span", { text: TX("chat.queue.label") }), sep(),
-      el("button", { class: "btn text inrow", type: "button", onclick: ev => { const b = ev.currentTarget; busy(b, async () => { await api(`/api/queue/${enc(i.id)}/send`, "POST", {}); QUEUE = QUEUE.filter(x => x.id !== i.id); await motionGone(b.closest(".qd")); renderQueue(); scheduleState(); }); } }, TX("chat.queue.now")), sep(),
+      el("button", { class: "btn text inrow", type: "button", onclick: ev => { const b = ev.currentTarget; busy(b, async () => { await api(`/api/queue/${enc(i.id)}/send`, "POST", {}); QUEUE = QUEUE.filter(x => x.id !== i.id); await motionGone(b.closest(".qd")); renderQueue(); scheduleState(150); }); } }, TX("chat.queue.now")), sep(),
       el("button", { class: "btn text inrow", type: "button", onclick: ev => { const b = ev.currentTarget; busy(b, () => takeBack(i, b.closest(".qd"))); } }, TX("common.cancel"))));
 }
 // The queued messages of conversation t at the end of list: the open timeline, or an inactive pane's. A message drawn after them moves them to the end again.
@@ -13476,6 +13803,60 @@ const fileOpen = (f, name = f.name, inChat = true) => VID_RE.test(name) ? { oncl
   : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) }
   : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) }
   : { href: fileUrl(f.path, false, f.pc) };
+const FILE_HEAD_MAX = 200, FILE_HEAD_FAIL_MS = 15000;
+const FILE_HEAD_CACHE = new Map(), FILE_HEAD_INFLIGHT = new Map();
+function fileHeadGet(url) {
+  const hit = FILE_HEAD_CACHE.get(url);
+  if (!hit) return null;
+  if (!hit.ok && Date.now() - hit.at > FILE_HEAD_FAIL_MS) {
+    FILE_HEAD_CACHE.delete(url);
+    return null;
+  }
+  FILE_HEAD_CACHE.delete(url);
+  FILE_HEAD_CACHE.set(url, hit);
+  return hit;
+}
+function fileHeadPut(url, r) {
+  const info = {
+    ok: r.ok,
+    len: r.ok ? Number(r.headers.get("content-length") || 0) : 0,
+    note: r.ok ? "" : refusedNote(r),
+    at: Date.now(),
+  };
+  FILE_HEAD_CACHE.delete(url);
+  FILE_HEAD_CACHE.set(url, info);
+  if (FILE_HEAD_CACHE.size > FILE_HEAD_MAX) FILE_HEAD_CACHE.delete(FILE_HEAD_CACHE.keys().next().value);
+  return info;
+}
+function fileHead(url) {
+  const hit = fileHeadGet(url);
+  if (hit) return Promise.resolve(hit);
+  const inflight = FILE_HEAD_INFLIGHT.get(url);
+  if (inflight) return inflight;
+  const p = fetch(url, { method: "HEAD" }).then(r => fileHeadPut(url, r)).finally(() => {
+    if (FILE_HEAD_INFLIGHT.get(url) === p) FILE_HEAD_INFLIGHT.delete(url);
+  });
+  FILE_HEAD_INFLIGHT.set(url, p);
+  return p;
+}
+let vThumbObs = null;
+function vThumbWatch(vEl) {
+  if (typeof IntersectionObserver !== "function") return;
+  if (!vThumbObs) {
+    vThumbObs = new IntersectionObserver(entries => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const v = en.target;
+        vThumbObs.unobserve(v);
+        if (v.preload === "none") {
+          v.preload = "metadata";
+          if (v.readyState === 0 && v.paused && typeof v.load === "function") v.load();
+        }
+      }
+    }, { rootMargin: "120px 0px" });
+  }
+  vThumbObs.observe(vEl);
+}
 function fileItem(f, n = 0, sibs = null, opts = null) {
   const name = f.name || f.path;
   const img = IMG_RE.test(name), vid = !img && VID_RE.test(name), deck = !img && !vid && PPTX_RE.test(name);
@@ -13490,10 +13871,8 @@ function fileItem(f, n = 0, sibs = null, opts = null) {
     main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, resolveSibs()) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
     fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
   } else if (vid) {
-    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
-    vEl.addEventListener("loadedmetadata", () => {
-      try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
-    }, { once: true });
+    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "none", muted: true, src: fileUrl(f.path, false, f.pc) });
+    vThumbWatch(vEl);
     main = el("div", { class: "vwrap" }, vEl);
     const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, resolveSibs()); } }, icon("open"));
     fbox = el("div", { class: "fbox has-vid" }, main, el("div", { class: "vacts" }, editBtn, expBtn, dlLink));
@@ -13528,13 +13907,13 @@ function fileItem(f, n = 0, sibs = null, opts = null) {
     if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why));
     notifyDrop();
   };
-  const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
-  if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
-  if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(refusedNote(r)); }, () => off(TX("chat.att.cant_check")));
+  const head = fileHead(fileUrl(f.path, false, f.pc));
+  if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : r.note), () => off(TX("chat.att.cant_check")));
+  if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(r.note); }, () => off(TX("chat.att.cant_check")));
   head.then(r => {
-    if (!r.ok) return off(refusedNote(r));
-    const len = Number(r.headers.get("content-length") || 0), m = !img && !vid && main.querySelector(".fi-m");
-    if (m && len) m.textContent = fileMeta(f.name, len);
+    if (!r.ok) return off(r.note);
+    const m = !img && !vid && main.querySelector(".fi-m");
+    if (m && r.len) m.textContent = fileMeta(f.name, r.len);
   }, () => off(TX("chat.att.cant_check")));
   return item;
 }
@@ -13761,8 +14140,9 @@ function lightboxAt(items, start) {
   document.body.append(d); d.showModal(); dialogHist(d);
 }
 async function openPath(p, pc) {
-  const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
-  if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
+  const url = fileUrl(p, false, pc);
+  const r = fileHeadGet(url) || await fetch(url, { method: "HEAD" }).then(res => fileHeadPut(url, res)).catch(() => null);
+  if (!r || !r.ok) { toast(r ? r.note : TX("chat.att.cant_check"), true); return; }
   const name = p.split("/").pop();
   if (IMG_RE.test(p) || VID_RE.test(p)) lightbox(p, name, pc);
   else if (PPTX_RE.test(name)) openDeckViewer(p, name, pc);
@@ -14489,11 +14869,12 @@ function stateRenderErr(e) {
   fetch("/api/input-diag", { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true, body: JSON.stringify({ app: typeof WEB_BUILD === "string" ? WEB_BUILD : "", entries: [entry] }) })
     .catch(err => console.warn("state-err report", err));
 }
-let stateEtag = "", stateInflight = null;
+let stateEtag = "", stateInflight = null, stateCtxTimer = 0;
 function stateSet(next) { S = next; stateEtag = ""; }
 function stateMerge(part) { if (S) Object.assign(S, part); }
 function refreshState() {
   if (stateInflight) return stateInflight;
+  if (stateTimer) { clearTimeout(stateTimer); stateTimer = 0; stateDue = 0; }
   const run = (async () => {
     let meta;
     try {
@@ -14521,15 +14902,25 @@ function refreshState() {
       if (pmShown()) pmPaint();
       if (current === "home") renderHome();
       if (current === "settings") renderSettings();
-      loadContext(true);
+      if (!C || current === "context" || !stateCtxTimer) {
+        clearTimeout(stateCtxTimer);
+        stateCtxTimer = setTimeout(() => { stateCtxTimer = 0; }, 3000);
+        loadContext(true);
+      }
       snapHomeSoon();
     } catch (e) { stateRenderErr(e); }
   })().finally(() => { if (stateInflight === run) stateInflight = null; });
   stateInflight = run;
   return run;
 }
-let stateTimer;
-const scheduleState = () => { clearTimeout(stateTimer); stateTimer = setTimeout(refreshState, 800); };
+let stateTimer, stateDue = 0;
+const scheduleState = (ms = 800) => {
+  const due = Date.now() + ms;
+  if (stateTimer && stateDue <= due) return;
+  clearTimeout(stateTimer);
+  stateDue = due;
+  stateTimer = setTimeout(() => { stateTimer = 0; stateDue = 0; refreshState(); }, ms);
+};
 // Collapsed tool row label: the intent the model gave (`i`), else the first line of the command/path. Code stays in the body.
 function toolLabel(a) {
   if (a.intent) return firstLine(a.intent);
@@ -14621,7 +15012,7 @@ async function workGo(row) {
 }
 // One short Korean sentence out of a free-form message: code, links, hashes and markup dropped; English-only lines are not shown.
 function plainKo(text) {
-  const s = String(text ?? "").replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/`[^`]*`/g, " ").replace(/(?:https?|file):\/\/\S+/gi, " ").replace(/\b[0-9a-f]{7,40}\b/gi, " ").replace(/[*_#>\[\]|]/g, " ");
+  const s = stripMdLinks(String(text ?? "").replace(/```[\s\S]*?```/g, " ")).replace(/`[^`]*`/g, " ").replace(/(?:https?|file):\/\/\S+/gi, " ").replace(/\b[0-9a-f]{7,40}\b/gi, " ").replace(/[*_#>\[\]|]/g, " ");
   const line = s.split("\n").map(oneLine).find(x => txInLang(x));
   if (!line) return "";
   const cut = line.match(/^.*?(?:[요다죠음함]\.|[.!?])(?=\s|$)/);
@@ -31006,8 +31397,7 @@ const ntAt = n => Date.parse(n.updated || n.ts) || 0;
 const ntTime = t => kstDay(t) === kstDay(Date.now()) ? kstHM(t) : `${dayLabel(t)} ${kstHM(t)}`;
 const ntWhen = n => ntTime(n.updated || n.ts);
 // Row text is plain: markdown marks (links, headings, bullets, emphasis, code) are dropped.
-const NT_QUOTED = new Set(), ntPlain = s => plainTable(NT_QUOTED.has(s) ? peerMsgLine(s) : noticeKo(peerMsgLine(s), NK))
-  .replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1")
+const NT_QUOTED = new Set(), ntPlain = s => stripMdLinks(plainTable(NT_QUOTED.has(s) ? peerMsgLine(s) : noticeKo(peerMsgLine(s), NK)))
   .replace(/^\s{0,3}(?:#{1,6}|>|-#|[-*+]|\d+\.)\s+/gm, "")
   .replace(/\*+|~~|`+/g, "")
   .replace(/^\s*결정\s*[:：]\s*/gm, "")
@@ -31639,7 +32029,7 @@ function ntBody(n, text) {
 }
 // Ids, hashes and paths in the body read as `code` (they wrap anywhere); text already in backticks stays as it is.
 function ntCode(text) {
-  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(~-])(?:~\/[\w./-]*\w|\/[\w.-]+\/[\w./-]*\w|[\w.-]+\/[\w./-]*\w)|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
+  return mapOutsideMdLinks(text, s => s.replace(/(?<![\w:/.@(~-])(?:~\/[\w./-]*\w|\/[\w.-]+\/[\w./-]*\w|[\w.-]+\/[\w./-]*\w)|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``));
 }
 // The first sentence of a line, 60 characters at most (cut at a word boundary with "…"), without its closing period (hub/notice-title.ts).
 function ntShort(line, max = 60) {
@@ -31655,7 +32045,7 @@ function ntParts(n) {
   const text = stripMarkers(noticeKo(peerMsgLine(n.text), { ...NK, keepFiles: true }), true).replace(/^\s*\[[^\]\n]{1,10}\][ \t]*/, "").trim(), title0 = ntPlain(n.title);
   const first = (text.split("\n").find(l => l.trim()) || "").trim();
   const m = /^.*?[.!?。？！](?=\s|$)/.exec(first), sent = m ? m[0] : first;
-  const head = ntShort(sent.replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/[*`#>]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")), a = head.replace(/…$/, ""), b = title0.replace(/…$/, "");
+  const head = ntShort(stripMdLinks(sent).replace(/[*`#>]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")), a = head.replace(/…$/, ""), b = title0.replace(/…$/, "");
   if (!title0 || !a || !(a.startsWith(b) || b.startsWith(a))) return { title: ntHeaded(n, text) ? title0 : ntShort(title0), rest: text };
   return { title: head, rest: head.endsWith("…") ? text : text.replace(sent, "").trim() };
 }
@@ -33094,19 +33484,45 @@ function spRelTime(iso) {
   return kstShort(iso);
 }
 
-function spMessageBody(text, tgt) {
+function spMessageBody(text, tgt, extra) {
   const t = tgt || MAIN;
-  if (t === MAIN || !validTarget(t) || isRelayT(t) || t === "alert" || t === "worklog") {
-    return { text };
+  const base =
+    t === MAIN || !validTarget(t) || isRelayT(t) || t === "alert" || t === "worklog"
+      ? { text }
+      : {
+          text,
+          ...(isLaneT(t) ? { lane: laneOf(t) } : {}),
+          ...(isProjT(t) ? { project: projOf(t) } : {}),
+          ...(isMailT(t) ? { mail: mailOf(t) } : {}),
+          ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}),
+          ...(isRowT(t) ? { conv: t } : {}),
+        };
+  return extra && typeof extra === "object" ? { ...base, ...extra } : base;
+}
+
+function spSafeCreateTarget(explicitTarget) {
+  if (explicitTarget && typeof explicitTarget === "string" && validTarget(explicitTarget) && !isMailT(explicitTarget) && !isLaneT(explicitTarget) && !isRelayT(explicitTarget) && explicitTarget !== "alert" && explicitTarget !== "worklog") {
+    return explicitTarget;
   }
-  return {
-    text,
-    ...(isLaneT(t) ? { lane: laneOf(t) } : {}),
-    ...(isProjT(t) ? { project: projOf(t) } : {}),
-    ...(isMailT(t) ? { mail: mailOf(t) } : {}),
-    ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}),
-    ...(isRowT(t) ? { conv: t } : {}),
-  };
+  if (typeof current === "string" && current === "chat" && typeof target === "string" && target && (target === MAIN || isProjT(target))) {
+    return target;
+  }
+  return MAIN;
+}
+
+function spDispatchAgentBuild(meta, req, arch, reqTarget, attachments) {
+  if (!meta || !meta.id) return Promise.resolve();
+  const safeTarget = spSafeCreateTarget(reqTarget);
+  const archLabel = typeof spArchLabel === "function" ? spArchLabel(arch || meta.archetype || "tracker") : (arch || "tracker");
+  const attList = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+  const attNote = attList.length ? `\n첨부 파일: ${attList.join(", ")}` : "";
+  const fillPrompt = TX("spaces.create.fill_prompt", { title: meta.title, id: meta.id, arch: archLabel, req: `${req}${attNote}` });
+  const body = spMessageBody(fillPrompt, safeTarget, {
+    activeSpace: meta.id,
+    refs: [{ kind: "space", id: meta.id, label: meta.title || meta.id }],
+    ...(attList.length ? { files: attList } : {}),
+  });
+  return api("/api/message", "POST", body);
 }
 
 function spaceLines(text) {
@@ -33407,8 +33823,18 @@ function spChatLive(e) {
         ...(e.updatedAt ? { stateUpdatedAt: e.updatedAt } : {}),
       });
       spChatPaintCards();
-      spChatFetch();
     }
+  } else if (e.kind === "space_converged") {
+    const cid = e.id || e.spaceId || "";
+    if (cid) {
+      const cur = SPC.cache.get(cid);
+      if (cur && typeof e.pendingCount === "number") {
+        SPC.cache.set(cid, { ...cur, pendingConvergeCount: e.pendingCount });
+        spChatPaintCards();
+      }
+    }
+  } else if (e.kind === "space_action") {
+    if (e.summary) toast(TX("spaces.action.done", { summary: e.summary }));
   }
   if (typeof spLive === "function") spLive(e);
   if (typeof spSideLive === "function") spSideLive(e);
@@ -33464,8 +33890,17 @@ async function spShareUpdateRole(meta, member, nextRole, btn, onDone) {
 
 async function spShareSubmit(meta, contact, role, btn, onDone) {
   await busy(btn, async () => {
-    await api(`/api/spaces/${enc(meta.id)}/share`, "POST", { contactId: contact.userId, role });
-    toast(TX("spaces.share.shared_toast", { name: contact.displayName }));
+    const r = await api(`/api/spaces/${enc(meta.id)}/share`, "POST", { contactId: contact.userId, role });
+    const d = r && r.delivery;
+    const msg =
+      d && d.via === "direct"
+        ? TX("spaces.share.shared_direct", { name: contact.displayName })
+        : d && (d.via === "relay" || d.via === "mesh")
+          ? TX("spaces.share.shared_relay", { name: contact.displayName })
+          : d && d.queued
+            ? TX("spaces.share.shared_queued", { name: contact.displayName })
+            : TX("spaces.share.shared_toast", { name: contact.displayName });
+    toast(msg);
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
@@ -33863,27 +34298,117 @@ function spFollowupRow(f) {
   );
 }
 
+function spRenameDialog(meta, onSaved) {
+  if (!meta || !meta.id) return;
+  const titleIn = el("input", { class: "in", type: "text", value: meta.title || "", maxlength: "60", placeholder: TX("spaces.rename_name") });
+  const descIn = el("input", { class: "in", type: "text", value: meta.description || "", maxlength: "200", placeholder: TX("spaces.rename_desc") });
+  const form = el(
+    "form",
+    { class: "col sp-rename-form" },
+    el("label", { class: "col sp-rename-fld" }, el("span", { class: "sup", text: TX("spaces.rename_name") }), titleIn),
+    el("label", { class: "col sp-rename-fld" }, el("span", { class: "sup", text: TX("spaces.rename_desc") }), descIn),
+  );
+  const saveBtn = el("button", { type: "submit", class: "btn pri sm", text: TX("common.save") });
+  const cancelBtn = el("button", { type: "button", class: "btn text sm", text: TX("common.cancel") });
+  const foot = el("div", { class: "row sp-rename-foot" }, cancelBtn, saveBtn);
+  form.append(foot);
+  const h = dialog({ title: TX("spaces.rename_title"), body: form, mid: true });
+  cancelBtn.onclick = () => h.close();
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const nextTitle = titleIn.value.trim();
+    if (!nextTitle) {
+      titleIn.focus();
+      return;
+    }
+    const nextDesc = descIn.value.trim();
+    await busy(saveBtn, async () => {
+      const r = await api(`/api/spaces/${enc(meta.id)}`, "PATCH", {
+        title: nextTitle,
+        description: nextDesc || null,
+      });
+      if (r && r.meta) {
+        if (typeof spApplyMeta === "function") spApplyMeta(r.meta);
+        if (typeof spSideApplyMeta === "function") spSideApplyMeta(r.meta);
+        if (typeof spListLoad === "function") spListLoad();
+        if (onSaved) onSaved(r.meta);
+      }
+      toast(TX("spaces.rename_saved"));
+      h.close();
+    });
+  };
+  setTimeout(() => { titleIn.focus(); titleIn.select(); }, 20);
+}
+
+async function spDuplicateSpace(meta) {
+  if (!meta || !meta.id) return;
+  try {
+    const src = await api(`/api/spaces/${enc(meta.id)}`);
+    if (!src || !src.meta || !src.html) return;
+    const copyTitle = `${src.meta.title} (복사본)`.slice(0, 60);
+    const created = await api("/api/spaces", "POST", {
+      title: copyTitle,
+      description: src.meta.description,
+      icon: src.meta.icon,
+      archetype: src.meta.archetype,
+      html: src.html,
+      state: src.state && src.state.data ? src.state.data : {},
+    });
+    const nextMeta = created && created.meta;
+    if (nextMeta && nextMeta.id) {
+      toast(TX("spaces.duplicated_toast", { title: nextMeta.title }));
+      if (typeof spListLoad === "function") spListLoad();
+    }
+  } catch (e) {
+    toast((e && e.message) || TX("spaces.sync_failed"), true);
+  }
+}
+
+function spCardQuickMenu(anchor, s) {
+  const readonly = !!(s.shared && (s.shared.revoked || s.shared.role === "viewer")), viewer = !!(s.shared && s.shared.role === "viewer");
+  const items = [];
+  if (!readonly) items.push({ value: "rename", label: TX("spaces.rename") });
+  if (!viewer && !readonly) items.push({ value: "pin", label: s.pinned ? TX("spaces.unpin") : TX("spaces.pin") });
+  items.push({ value: "share", label: TX("spaces.share.btn") }, { value: "duplicate", label: TX("spaces.duplicate") }, { value: "delete", label: TX("common.delete"), danger: true });
+  showMenu(anchor, items, {
+    onPick: v => {
+      if (v === "rename") spRenameDialog(s);
+      else if (v === "pin") spTogglePin(s);
+      else if (v === "share") spShareDialog(s);
+      else if (v === "duplicate") spDuplicateSpace(s);
+      else if (v === "delete") spDelete(s);
+    },
+  });
+}
+
 function spMenu(anchor, meta, opts) {
   const readonly = !!(opts && opts.readonly);
   const viewer = !!(opts && opts.viewer);
   const narrow = !!(opts && opts.narrow);
+  const side = !!(opts && opts.side);
   const items = [];
-  if (narrow && !readonly) items.push({ value: "edit", label: TX("spaces.edit_agent") });
-  if (narrow) items.push({ value: "print", label: TX("spaces.print_pdf") });
-  if (narrow && !readonly) items.push({ value: "history", label: TX("spaces.history") });
+  if (narrow && !readonly && !side) items.push({ value: "edit", label: TX("spaces.edit_agent") });
+  if (!readonly) items.push({ value: "rename", label: TX("spaces.rename") });
+  if (narrow && !side) items.push({ value: "print", label: TX("spaces.print_pdf") });
+  if (narrow && !readonly && !side) items.push({ value: "history", label: TX("spaces.history") });
   items.push({ value: "activity", label: TX("spaces.activity.title") });
   if (!viewer && !readonly) items.push({ value: "pin", label: meta.pinned ? TX("spaces.unpin") : TX("spaces.pin") });
+  items.push({ value: "duplicate", label: TX("spaces.duplicate") });
   items.push({ value: "reload", label: TX("spaces.reload") });
   items.push({ value: "delete", label: TX("common.delete"), danger: true });
   showMenu(anchor, items, {
     onPick: v => {
       if (v === "edit") spEditWithAgent(meta);
+      else if (v === "rename") spRenameDialog(meta);
       else if (v === "print") spOpenPrint(meta.id);
       else if (v === "history") spHistoryOpen(meta, { readonly });
       else if (v === "activity") spActivityDialog(meta);
       else if (v === "pin") spTogglePin(meta);
-      else if (v === "reload") spReloadFrame();
-      else if (v === "delete") spDelete(meta);
+      else if (v === "duplicate") spDuplicateSpace(meta);
+      else if (v === "reload") {
+        if (opts && typeof opts.onReload === "function") opts.onReload();
+        else spReloadFrame();
+      } else if (v === "delete") spDelete(meta);
     },
   });
 }
@@ -33900,15 +34425,25 @@ function spFreshnessText(meta, state) {
 }
 
 async function spConvertOpen(text, btn) {
-  const reqTarget = typeof target === "string" && target ? target : MAIN;
+  const reqTarget = typeof spSafeCreateTarget === "function" ? spSafeCreateTarget() : MAIN;
+  const prompt = String(text || "").slice(0, 1800);
   await busy(btn, async () => {
-    const r = await api("/api/spaces/smart-create", "POST", { prompt: String(text || "").slice(0, 1800), target: reqTarget, gatherContext: false });
+    const r = await api("/api/spaces/smart-create", "POST", { prompt, target: reqTarget, gatherContext: true });
     const meta = (r && r.space && r.space.meta) || (r && r.meta);
     if (!meta || !meta.id) return;
+    if (typeof spPrependItem === "function") spPrependItem(meta);
     if (typeof spListLoad === "function") spListLoad();
     if (typeof narrowChat === "function" && narrowChat()) go("space", meta.id);
     else spOpenBeside(meta.id);
-    toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
+    const arch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
+    if (r && r.needsEnrichment === true && typeof spDispatchAgentBuild === "function") {
+      spDispatchAgentBuild(meta, prompt, arch, reqTarget).catch(e => {
+        toast((e && e.message) || TX("spaces.sync_failed"), true);
+      });
+      toast(TX("spaces.create.shell_ready"));
+    } else {
+      toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
+    }
   });
 }
 
@@ -34033,7 +34568,6 @@ const SPS = {
   frame: null,
   frameRev: 0,
   nonce: 0,
-  pickNonce: "",
   subContext: "",
   narrow: null,
   askAt: 0,
@@ -34160,24 +34694,9 @@ function spPostFrame(frame, msg, transfer) {
   frame.contentWindow.postMessage(msg, "*");
 }
 
-function spPushTheme(frame, id) {
-  if (!id || typeof dotzTheme === "undefined") return;
-  spPostFrame(frame, { source: "dotz-space", id, kind: "theme", theme: dotzTheme.get() });
-}
-
-function spSyncFramePicks(frame) {
-  spPostFrame(frame, { source: "dotz-pick", kind: "sync", ids: PICK.filter(p => p.remote).map(p => p.id) });
-}
-
-function spPushState(state, frame, id) {
-  if (!id || !state) return;
-  spPostFrame(frame, { source: "dotz-space", id, kind: "state", state });
-}
-
-function spReplyFrame(id, reqId, payload, frame, transfer) {
-  if (!reqId) return;
-  spPostFrame(frame, { source: "dotz-space", id, reqId, ...payload }, transfer);
-}
+function spPushTheme(frame, id) { if (id && typeof dotzTheme !== "undefined") spPostFrame(frame, { source: "dotz-space", id, kind: "theme", theme: dotzTheme.get() }); }
+function spPushState(state, frame, id) { if (id && state) spPostFrame(frame, { source: "dotz-space", id, kind: "state", state }); }
+function spReplyFrame(id, reqId, payload, frame, transfer) { if (reqId) spPostFrame(frame, { source: "dotz-space", id, reqId, ...payload }, transfer); }
 
 function spResolveImageUrl(id, d) {
   const opts = d && d.opts && typeof d.opts === "object" ? d.opts : null;
@@ -34464,28 +34983,6 @@ function spBridgeMessage(ev, ctx) {
   const detail = ctx.detail;
   const title = (detail && detail.meta && detail.meta.title) || id;
   const access = spSpaceAccess(detail);
-  if (d.source === "dotz-pick") {
-    const msgNonce =
-      typeof d.nonce === "string"
-        ? d.nonce
-        : typeof d.pickNonce === "string"
-          ? d.pickNonce
-          : d.pick && typeof d.pick.nonce === "string"
-            ? d.pick.nonce
-            : "";
-    if (d.kind === "pick") {
-      if (access.untrusted) return;
-      if (!ctx.pickNonce || msgNonce !== ctx.pickNonce) return;
-      spPick(d.pick, id, title);
-      return;
-    }
-    if (d.kind === "load-image") {
-      if (access.untrusted || !ctx.pickNonce || msgNonce !== ctx.pickNonce) return;
-      canvasHandlePickLoadImage(frame, d, raw => spResolveImageUrl(id, raw));
-      return;
-    }
-    return;
-  }
   if (d.type === "dotz-space:action") {
     if (!id || typeof d.id !== "string" || d.id !== id) return;
     spHandleSpaceAction(id, d.reqId, d.action, { frame, detail });
@@ -34496,7 +34993,6 @@ function spBridgeMessage(ev, ctx) {
   if (d.kind === "ready") {
     if (detail && detail.state) spPushState(detail.state, frame, id);
     spPushTheme(frame, id);
-    if (!access.untrusted) spSyncFramePicks(frame);
     return;
   }
   if (d.kind === "get-state") {
@@ -34557,57 +35053,81 @@ function spBridgeMessage(ev, ctx) {
 }
 
 function spSideReset() {
+  if (SPS.frame) {
+    try { SPS.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   SPS.id = "";
   SPS.detail = null;
   SPS.frame = null;
   SPS.frameRev = 0;
-  SPS.pickNonce = "";
   SPS.subContext = "";
 }
 
-function spSideSyncPicks() {
-  if (SPS.frame && !spSpaceAccess(SPS.detail).untrusted) spSyncFramePicks(SPS.frame);
+function spSideApplyMeta(meta) {
+  if (!meta || !meta.id || SPS.id !== meta.id || !SPS.detail || !SPS.detail.meta) return;
+  SPS.detail.meta = meta;
+  if (typeof spSideSet === "function") spSideSet(meta.id, meta.title, SPS.subContext);
+  spSideUpdateHeader();
+}
+
+function spSideOnDelete(id) {
+  if (id && SPS.id === id) spaceSideClose();
+}
+
+function spSideApplyStoredWidth() {
+  try {
+    const w = Number(localStorage.getItem("dotz.spSideW")), chatEl = $("#v-chat");
+    if (chatEl && Number.isFinite(w) && w >= 360 && w <= 1200) chatEl.style.setProperty("--sp-side-w", `${Math.round(w)}px`);
+  } catch (err) { void err; }
+}
+
+function spSideSplitterNode() {
+  const handle = el("div", { class: "sp-splitter", role: "separator", "aria-orientation": "vertical", "aria-label": TX("spaces.side.open") });
+  handle.addEventListener("pointerdown", ev => {
+    if (narrowChat()) return;
+    ev.preventDefault();
+    const chatEl = $("#v-chat");
+    if (!chatEl || !canvasPane) return;
+    const startX = ev.clientX, startW = canvasPane.getBoundingClientRect().width, maxW = Math.max(420, Math.floor(window.innerWidth * 0.72));
+    handle.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    if (SPS.frame) SPS.frame.style.pointerEvents = "none";
+    const onMove = mv => chatEl.style.setProperty("--sp-side-w", `${Math.max(360, Math.min(maxW, Math.round(startW + (startX - mv.clientX))))}px`);
+    const onUp = () => {
+      handle.classList.remove("dragging");
+      document.body.style.cursor = "";
+      if (SPS.frame) SPS.frame.style.pointerEvents = "";
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onUp);
+      try { const curW = Math.round(canvasPane.getBoundingClientRect().width); if (curW >= 360) localStorage.setItem("dotz.spSideW", String(curW)); } catch (err) { void err; }
+    };
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onUp);
+  });
+  return handle;
 }
 
 function spSideHeader(meta, state, detail) {
-  const narrow = narrowChat();
-  const access = spSpaceAccess(detail);
-  const sub = spFreshnessText(meta, state);
-  const roTag = access.readonly
-    ? el("span", {
-        class: access.revoked ? "tag err sp-ro-tag" : "tag off sp-ro-tag",
-        text: access.revoked ? TX("spaces.share.revoked_tag") : TX("spaces.share.readonly_tag"),
-      })
-    : null;
+  const narrow = narrowChat(), access = spSpaceAccess(detail), sub = spFreshnessText(meta, state);
+  const roTag = access.readonly ? el("span", { class: access.revoked ? "tag err sp-ro-tag" : "tag off sp-ro-tag", text: access.revoked ? TX("spaces.share.revoked_tag") : TX("spaces.share.readonly_tag") }) : null;
+  const ib = (label, ic, onclick, extra) => el("button", { class: "ib", type: "button", "aria-label": label, title: label, onclick, ...(extra || {}) }, icon(ic));
   return el(
     "header",
     { class: "apps-hd sp-side-hd" },
-    narrow
-      ? el(
-          "button",
-          {
-            class: "ib",
-            type: "button",
-            "aria-label": TX("spaces.side.close"),
-            title: TX("common.close"),
-            onclick: spaceSideClose,
-          },
-          icon("back"),
-        )
-      : null,
+    narrow ? ib(TX("spaces.side.close"), "back", spaceSideClose, { title: TX("common.close") }) : null,
     el("span", { class: "cv-av app-av", "aria-hidden": "true" }, spIcon(meta)),
-    el(
-      "div",
-      { class: "apps-hb" },
-      el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag),
-      sub ? el("div", { class: "sp-side-meta" }, el("span", { class: "apps-p", text: sub })) : null,
-    ),
+    el("div", { class: "apps-hb" }, el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag), sub ? el("div", { class: "sp-side-meta" }, el("span", { class: "apps-p", text: sub })) : null),
     el(
       "div",
       { class: "sp-side-acts" },
-      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("print")),
-      el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.fullscreen"), title: TX("spaces.side.fullscreen"), onclick: () => { const curId = meta.id; spaceSideClose(); go("space", curId); } }, icon("open")),
-      narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.close"), title: TX("common.close"), onclick: spaceSideClose }, icon("close")),
+      ib(TX("spaces.share.btn"), "network", () => { if (typeof spShareDialog === "function") spShareDialog(meta); }, { "data-sp-act": "share" }),
+      access.readonly ? null : ib(TX("spaces.history"), "list", () => { if (typeof spHistoryOpen === "function") spHistoryOpen(meta, { readonly: access.readonly }); }, { "data-sp-act": "history" }),
+      ib(TX("spaces.print_pdf"), "print", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
+      ib(TX("spaces.menu"), "more", ev => { if (typeof spMenu === "function") spMenu(ev.currentTarget, meta, { readonly: access.readonly, viewer: access.viewer, narrow, side: true, onReload: () => spSideSyncChanged(meta.id, true) }); }, { "data-sp-act": "more", "aria-haspopup": "listbox", "aria-expanded": "false" }),
+      ib(TX("spaces.side.fullscreen"), "open", () => { const curId = meta.id; spaceSideClose(); go("space", curId); }),
+      narrow ? null : ib(TX("spaces.side.close"), "close", spaceSideClose, { title: TX("common.close") }),
     ),
   );
 }
@@ -34672,23 +35192,27 @@ function spaceSideClose() {
   canvasClose();
 }
 
-function spSideMountFrame(pane, r) {
-  const pickNonce = "";
+function spSideMountFrame(pane, r, preserveSubContext = false) {
+  const prevSub = preserveSubContext ? SPS.subContext : "";
+  if (SPS.frame) {
+    try { spPostFrame(SPS.frame, { source: "dotz-space", id: r.meta.id, kind: "save-view" }); } catch (err) { void err; }
+    try { SPS.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   SPS.detail = r;
   SPS.frameRev = (r.meta && r.meta.uiRev) || 1;
-  SPS.pickNonce = pickNonce;
-  SPS.subContext = "";
-  if (typeof spSideSet === "function") spSideSet(r.meta.id, r.meta.title, "");
+  SPS.subContext = prevSub;
+  if (typeof spSideSet === "function") spSideSet(r.meta.id, r.meta.title, prevSub);
+  spSideApplyStoredWidth();
   const frame = el("iframe", {
     class: "apps-frame sp-frame sp-side-frame",
     sandbox: "allow-scripts allow-forms",
     referrerpolicy: "no-referrer",
-    src: spFrameSrc(r.meta, SPS.nonce, { pick: false, pickNonce, embed: true }),
+    src: spFrameSrc(r.meta, SPS.nonce, { embed: true }),
     title: r.meta.title,
   });
   SPS.frame = frame;
   const conv = spSideConverge(r, frame, null);
-  clear(pane).append(...[spSideHeader(r.meta, r.state, r), conv, frame].filter(Boolean));
+  clear(pane).append(...[spSideSplitterNode(), spSideHeader(r.meta, r.state, r), conv, frame].filter(Boolean));
 }
 
 async function spaceSideOpen(id, reload = false) {
@@ -34701,7 +35225,6 @@ async function spaceSideOpen(id, reload = false) {
   SPS.detail = null;
   SPS.frame = null;
   SPS.frameRev = 0;
-  SPS.pickNonce = "";
   SPS.subContext = "";
   SPS.narrow = narrowChat();
   if (reload) SPS.nonce++;
@@ -34709,7 +35232,7 @@ async function spaceSideOpen(id, reload = false) {
   try {
     const r = await api(`/api/spaces/${enc(id)}`);
     if (SPS.id !== id || canvasPane.hidden) return;
-    spSideMountFrame(pane, r);
+    spSideMountFrame(pane, r, false);
   } catch (e) {
     if (SPS.id !== id || canvasPane.hidden) return;
     if (typeof spSideSet === "function") spSideSet("", "", "");
@@ -34722,10 +35245,10 @@ async function spSideSyncChanged(id, forceFrame) {
     const r = await api(`/api/spaces/${enc(id)}`);
     if (SPS.id !== id || current !== "chat" || canvasPane.hidden) return;
     const nextRev = (r.meta && r.meta.uiRev) || 1;
-    const needReload = forceFrame || !SPS.frame || !SPS.frame.isConnected || nextRev > SPS.frameRev;
+    const needReload = forceFrame || !SPS.frame || !SPS.frame.isConnected || nextRev !== SPS.frameRev;
     if (needReload) {
       SPS.nonce++;
-      spSideMountFrame(canvasPane, r);
+      spSideMountFrame(canvasPane, r, true);
     } else {
       SPS.detail = r;
       if (typeof spSideSet === "function") spSideSet(r.meta.id, r.meta.title, SPS.subContext);
@@ -34800,7 +35323,6 @@ addEventListener("message", ev => {
     frame: SPS.frame,
     id: SPS.id,
     detail: SPS.detail,
-    pickNonce: SPS.pickNonce,
     side: true,
     onState: st => {
       if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === SPS.id) {
@@ -34827,111 +35349,67 @@ addEventListener("resize", () => {
 });
 
 const SP = {
-  items: [],
-  errors: [],
-  loaded: false,
-  fail: false,
-  filter: "all",
-  view: "grid",
-  cur: "",
-  detail: null,
-  detailFail: false,
-  loading: false,
-  loadId: "",
-  detailAt: 0,
-  frame: null,
-  frameId: "",
-  frameRev: 0,
-  nonce: 0,
-  pickNonce: "",
+  items: [], errors: [], loaded: false, fail: false, filter: "all", search: "", sort: "updated", archFilter: "", view: "grid",
+  createArch: "", createFiles: [], createStage: null, createSeq: 0, listReq: null, listTimer: 0, narrow: null,
+  cur: "", detail: null, detailFail: false, loading: false, loadId: "", detailAt: 0, frame: null, frameId: "", frameRev: 0, nonce: 0,
 };
 
 const spIcon = s => icon(typeof spArchIcon === "function" ? spArchIcon(s) : typeof s === "string" && ICONS[s] ? s : "spaces");
+const spListRoot = () => $("#v-spaces");
+const spDetailRoot = () => $("#v-space");
 
-function spListRoot() {
-  return $("#v-spaces");
+function spApplyMeta(meta) {
+  if (!meta || !meta.id) return;
+  if (SP.detail && SP.detail.meta && SP.detail.meta.id === meta.id) { SP.detail.meta = meta; spUpdateHeader(); }
 }
 
-function spDetailRoot() {
-  return $("#v-space");
-}
-
-function spSyncPicks() {
-  if (SP.frame && !spSpaceAccess(SP.detail).untrusted) spSyncFramePicks(SP.frame);
-}
-
-function spPick(d, spaceId, spaceTitle) {
-  if (!d || typeof d.id !== "string" || !d.id) return;
-  if (PICK.length >= 10) {
-    toast(TX("apps.canvas.pick_max"), true);
-    return;
-  }
-  if (PICK.some(p => p.remote && p.id === d.id)) return;
-  const curId = spaceId || SP.cur || "unknown";
-  const curTitle = spaceTitle || (SP.detail && SP.detail.meta && SP.detail.meta.title) || "";
-  pkAdd({
-    id: d.id,
-    n: PICK.length + 1,
-    tag: String(d.tag || "div").toLowerCase(),
-    sel: String(d.sel || ""),
-    text: String(d.text || "").slice(0, 200),
-    html: String(d.html || "").slice(0, 600),
-    view: `space:${curId}`,
-    title: String(d.title || curTitle),
-    node: null,
-    doc: null,
-    frame: null,
-    remote: true,
-  });
+function spPrependItem(meta) {
+  if (!meta || !meta.id) return;
+  SP.items = [meta, ...SP.items.filter(item => item.id !== meta.id)];
+  if (typeof spChatSeed === "function") spChatSeed(SP.items);
 }
 
 function spApplyDetailState(id, st) {
-  if (SP.detail && SP.detail.meta && SP.detail.meta.id === id) {
-    SP.detail.state = st;
-    spUpdateHeader();
-  }
+  if (SP.detail && SP.detail.meta && SP.detail.meta.id === id) { SP.detail.state = st; spUpdateHeader(); }
 }
 
-function spHandleMessage(ev) {
-  spBridgeMessage(ev, {
-    frame: SP.frame,
-    id: SP.cur,
-    detail: SP.detail,
-    pickNonce: SP.pickNonce,
-    side: false,
-    onState: st => spApplyDetailState(SP.cur, st),
-  });
-}
-
-addEventListener("message", spHandleMessage);
-addEventListener("dotz-theme", () => {
-  if (SP.frame && SP.cur) spPushTheme(SP.frame, SP.cur);
-});
+addEventListener("message", ev => spBridgeMessage(ev, { frame: SP.frame, id: SP.cur, detail: SP.detail, side: false, onState: st => spApplyDetailState(SP.cur, st) }));
+addEventListener("dotz-theme", () => { if (SP.frame && SP.cur) spPushTheme(SP.frame, SP.cur); });
+addEventListener("resize", () => { if (current === "space" && SP.detail && SP.narrow !== narrowChat()) { SP.narrow = narrowChat(); spUpdateHeader(); } });
 
 async function spFollowupsLoad() {
+  if (current !== "spaces") return;
   try {
     const r = await api("/api/spaces/proactive?all=1");
     if (typeof spFollowupsSet === "function") spFollowupsSet(Array.isArray(r.followups) ? r.followups : []);
     if (current === "spaces") spRenderList();
-  } catch (err) {
-    void err;
-  }
+  } catch (err) { void err; }
 }
 
-async function spListLoad() {
+async function spListLoad(opts) {
+  const forceSync = !!(opts && opts.sync);
+  if (!forceSync && SP.listReq) return SP.listReq;
   SP.fail = false;
-  spFollowupsLoad();
-  try {
-    const r = await api("/api/spaces");
-    SP.items = Array.isArray(r.items) ? r.items : [];
-    SP.errors = Array.isArray(r.errors) ? r.errors : [];
-    SP.loaded = true;
-    if (typeof spChatSeed === "function") spChatSeed(SP.items);
-  } catch (err) {
-    void err;
-    SP.fail = true;
-  }
-  if (current === "spaces") spRenderList();
+  if (current === "spaces") spFollowupsLoad();
+  const req = (async () => {
+    try {
+      const r = await api(forceSync ? "/api/spaces?sync=1" : "/api/spaces");
+      SP.items = Array.isArray(r.items) ? r.items : [];
+      SP.errors = Array.isArray(r.errors) ? r.errors : [];
+      SP.loaded = true;
+      if (typeof spChatSeed === "function") spChatSeed(SP.items);
+      if (forceSync) toast(TX("spaces.sync_done"));
+    } catch (err) { void err; SP.fail = true; }
+    finally { if (SP.listReq === req) SP.listReq = null; }
+    if (current === "spaces") spRenderList();
+  })();
+  SP.listReq = req;
+  return req;
+}
+
+function spListLoadSoon() {
+  if (SP.listTimer) return;
+  SP.listTimer = setTimeout(() => { SP.listTimer = 0; spListLoad(); }, 150);
 }
 
 function spPaintToggles(rootEl) {
@@ -34949,46 +35427,84 @@ function spPaintToggles(rootEl) {
   }
 }
 
-async function spCreateSubmit(ev) {
-  ev.preventDefault();
-  const form = ev.currentTarget;
-  const inp = $(".sp-create-in", form);
-  const btn = $(".sp-create-btn", form);
-  const req = inp ? inp.value.trim() : "";
-  if (!req) {
-    if (inp) inp.focus();
-    return;
+function spRenderCreateExtras(rootEl) {
+  const root = rootEl || spListRoot();
+  if (!root) return;
+  const filesWrap = $(".sp-create-files", root);
+  if (filesWrap) {
+    clear(filesWrap);
+    filesWrap.hidden = !SP.createFiles.length;
+    SP.createFiles.forEach((f, i) => filesWrap.append(el("span", { class: "tag sp-create-file" }, el("span", { class: "sp-create-file-name", text: f.name || f.path }), el("button", { type: "button", class: "sp-create-file-x", "aria-label": TX("common.delete"), onclick: () => { SP.createFiles.splice(i, 1); spRenderCreateExtras(root); } }, icon("close")))));
   }
-  const reqTarget = typeof target === "string" && target ? target : MAIN;
-  await busy(btn, async () => {
-    const r = await api("/api/spaces/smart-create", "POST", {
-      prompt: req,
-      target: reqTarget,
-      gatherContext: true,
-    });
-    if (inp) inp.value = "";
-    const meta = (r && r.space && r.space.meta) || (r && r.meta);
-    if (meta && meta.id) {
-      SP.items = [meta, ...SP.items.filter(item => item.id !== meta.id)];
-      if (typeof spChatSeed === "function") spChatSeed(SP.items);
-      spListLoad();
+  const stageWrap = $(".sp-create-stage", root);
+  if (!stageWrap) return;
+  clear(stageWrap);
+  const st = SP.createStage;
+  stageWrap.hidden = !st;
+  if (!st) return;
+  stageWrap.classList.toggle("is-err", st.kind === "error");
+  const msg = st.kind === "draft" ? TX("spaces.create.stage_draft") : st.kind === "agent" ? TX("spaces.create.stage_agent") : st.message || TX("spaces.create.stage_error");
+  const acts = [];
+  if (st.kind === "draft") acts.push(el("button", { type: "button", class: "btn text inrow", text: TX("spaces.create.cancel"), onclick: () => { SP.createSeq++; SP.createStage = null; spRenderCreateExtras(root); } }));
+  else if (st.kind === "agent") { acts.push(el("button", { type: "button", class: "btn tonal inrow", text: TX("spaces.create.open_chat"), onclick: () => { go("chat"); SP.createStage = null; spRenderCreateExtras(root); } })); acts.push(el("button", { type: "button", class: "ib", "aria-label": TX("common.close"), onclick: () => { SP.createStage = null; spRenderCreateExtras(root); } }, icon("close"))); }
+  else if (st.kind === "error") { if (st.req) acts.push(el("button", { type: "button", class: "btn tonal inrow", text: TX("spaces.create.retry"), onclick: () => spRunCreate(st.req, st.arch, st.files || []) })); acts.push(el("button", { type: "button", class: "ib", "aria-label": TX("common.close"), onclick: () => { SP.createStage = null; spRenderCreateExtras(root); } }, icon("close"))); }
+  stageWrap.append(el("span", { class: "sp-create-stage-tx", text: msg }), el("span", { class: "sp-create-stage-acts" }, ...acts));
+}
+
+async function spHandleAttachFiles(fileList) {
+  if (!fileList || !fileList.length || typeof uploadFile !== "function") return;
+  for (const file of [...fileList]) {
+    if (SP.createFiles.length >= 12) break;
+    try { const up = await uploadFile(file); if (up && up.path) SP.createFiles.push({ name: up.name || file.name, path: up.path }); }
+    catch (e) { toast((e && e.message) || TX("spaces.sync_failed"), true); }
+  }
+  spRenderCreateExtras();
+}
+
+async function spRunCreate(req, arch, files, inpEl, btnEl) {
+  const seq = ++SP.createSeq, reqTarget = typeof spSafeCreateTarget === "function" ? spSafeCreateTarget() : MAIN;
+  const attachments = (files || []).map(f => f.path).filter(Boolean);
+  SP.createStage = { kind: "draft", req, arch, files: [...(files || [])] };
+  spRenderCreateExtras();
+  const run = async () => {
+    try {
+      const payload = { prompt: req, target: reqTarget, gatherContext: true, ...(arch ? { archetype: arch } : {}), ...(attachments.length ? { attachments } : {}) };
+      const r = await api("/api/spaces/smart-create", "POST", payload);
+      if (SP.createSeq !== seq) return;
+      if (inpEl && inpEl.value.trim() === req) inpEl.value = "";
+      SP.createFiles = [];
+      const meta = (r && r.space && r.space.meta) || (r && r.meta);
+      if (!meta || !meta.id) return;
+      spPrependItem(meta);
+      spListLoadSoon();
       if (!narrowChat() && typeof spaceSideOpen === "function") spaceSideOpen(meta.id);
       else go("space", meta.id);
-      const arch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
-      const archLabel = typeof spArchLabel === "function" ? spArchLabel(arch) : arch;
-      if (r && r.needsEnrichment === true) {
-        const fillPrompt = TX("spaces.create.fill_prompt", { title: meta.title, id: meta.id, arch: archLabel, req });
-        api("/api/message", "POST", spMessageBody(fillPrompt, reqTarget)).catch(e => {
-          toast((e && e.message) || TX("spaces.sync_failed"), true);
-        });
+      const resolvedArch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
+      if ((r && r.needsEnrichment === true) || attachments.length > 0) {
+        SP.createStage = { kind: "agent", id: meta.id };
+        spRenderCreateExtras();
+        if (typeof spDispatchAgentBuild === "function") spDispatchAgentBuild(meta, req, resolvedArch, reqTarget, attachments).catch(e => toast((e && e.message) || TX("spaces.sync_failed"), true));
         toast(TX("spaces.create.shell_ready"));
-      } else if (r && r.seededCount > 0) {
-        toast(TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }));
       } else {
-        toast(TX("spaces.create.arch_ready", { title: meta.title }));
+        SP.createStage = null;
+        spRenderCreateExtras();
+        toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
       }
+    } catch (e) {
+      if (SP.createSeq !== seq) return;
+      SP.createStage = { kind: "error", req, arch, files: [...(files || [])], message: (e && e.message) || TX("spaces.create.stage_error") };
+      spRenderCreateExtras();
+      toast(SP.createStage.message, true);
     }
-  });
+  };
+  if (btnEl) await busy(btnEl, run); else await run();
+}
+
+async function spCreateSubmit(ev) {
+  ev.preventDefault();
+  const form = ev.currentTarget, inp = $(".sp-create-in", form), btn = $(".sp-create-btn", form), req = inp ? inp.value.trim() : "";
+  if (!req) { if (inp) inp.focus(); return; }
+  await spRunCreate(req, SP.createArch, SP.createFiles, inp, btn);
 }
 
 function spShareTag(s) {
@@ -35025,81 +35541,45 @@ function spCardMetaNode(s) {
 }
 
 function spListRow(s) {
-  const stamp = s.stateUpdatedAt || s.updatedAt || s.createdAt;
-  const when = spRelTime(stamp);
-  const shTag = spShareTag(s);
-  const pendTag = s.pendingConvergeCount > 0 ? el("span", { class: "tag pri", text: TX("spaces.converge.card_pending", { count: s.pendingConvergeCount }) }) : null;
-  const archAttr = s.archetype ? { "data-arch": s.archetype } : {};
-  const pinTag = s.pinned ? el("span", { class: "tag pri", text: TX("spaces.pinned_tag") }) : null;
+  const stamp = s.stateUpdatedAt || s.updatedAt || s.createdAt, when = spRelTime(stamp);
+  const shTag = spShareTag(s), pendTag = s.pendingConvergeCount > 0 ? el("span", { class: "tag pri", text: TX("spaces.converge.card_pending", { count: s.pendingConvergeCount }) }) : null;
+  const archAttr = s.archetype ? { "data-arch": s.archetype } : {}, pinTag = s.pinned ? el("span", { class: "tag pri", text: TX("spaces.pinned_tag") }) : null;
   const whenEl = when ? el("span", { class: "sup sp-when", title: kstStamp(stamp), text: when }) : null;
-  const open = () => go("space", s.id);
+  const open = () => go("space", s.id), onKey = ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); open(); } };
+  const moreBtn = el("button", { type: "button", class: "ib sp-card-more", "aria-label": TX("spaces.card.more"), title: TX("spaces.card.more"), "aria-haspopup": "listbox", onclick: ev => { ev.stopPropagation(); if (typeof spCardQuickMenu === "function") spCardQuickMenu(ev.currentTarget, s); } }, icon("more"));
   if (SP.view !== "list") {
     const sub = s.description && s.description !== s.title && s.description !== s.summaryLine ? s.description : "";
-    return el(
-      "button",
-      { class: "sp-card", type: "button", "data-space-id": s.id, onclick: open },
-      el("div", { class: "sp-card-top" }, el("div", { class: "sp-card-lead" }, el("span", { class: "sp-card-ic", "aria-hidden": "true", ...archAttr }, spIcon(s)), pinTag, shTag, pendTag), whenEl),
-      el("div", { class: "sp-card-body" }, el("div", { class: "sp-card-title", text: s.title }), sub ? el("div", { class: "sp-card-sub", text: sub }) : null),
-      spCardMetaNode(s),
-    );
+    return el("div", { class: "sp-card", role: "button", tabindex: "0", "data-space-id": s.id, onclick: open, onkeydown: onKey }, el("div", { class: "sp-card-top" }, el("div", { class: "sp-card-lead" }, el("span", { class: "sp-card-ic", "aria-hidden": "true", ...archAttr }, spIcon(s)), pinTag, shTag, pendTag), el("div", { class: "sp-card-top-end" }, whenEl, moreBtn)), el("div", { class: "sp-card-body" }, el("div", { class: "sp-card-title", text: s.title }), sub ? el("div", { class: "sp-card-sub", text: sub }) : null), spCardMetaNode(s));
   }
   const metaText = s.summaryLine || s.description || spFreshnessText(s);
-  return el(
-    "button",
-    { class: "li tap sp-row", type: "button", "data-space-id": s.id, onclick: open },
-    el("span", { class: "lead sp-av", "aria-hidden": "true", ...archAttr }, spIcon(s)),
-    el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd sp-row-title", text: s.title }), pinTag, shTag, pendTag), metaText ? el("div", { class: "sup sp-row-desc", text: metaText }) : null),
-    el("span", { class: "li-end sp-row-end" }, whenEl, icon("chev", "sp-chev")),
-  );
+  return el("div", { class: "li tap sp-row", role: "button", tabindex: "0", "data-space-id": s.id, onclick: open, onkeydown: onKey }, el("span", { class: "lead sp-av", "aria-hidden": "true", ...archAttr }, spIcon(s)), el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd sp-row-title", text: s.title }), pinTag, shTag, pendTag), metaText ? el("div", { class: "sup sp-row-desc", text: metaText }) : null), el("span", { class: "li-end sp-row-end" }, whenEl, moreBtn, icon("chev", "sp-chev")));
 }
 
 function spErrorRow(err) {
-  return el("div", { class: "li sp-err" }, el("span", { class: "lead", "aria-hidden": "true" }, icon("file")), el("span", { class: "tx" }, el("div", { class: "hd", text: err.id || "" }), el("div", { class: "sup sp-err-msg", text: err.reason || "" })));
+  const meta = { id: err.id || "", title: err.id || "" };
+  return el("div", { class: "li sp-err" }, el("span", { class: "lead", "aria-hidden": "true" }, icon("file")), el("span", { class: "tx" }, el("div", { class: "hd", text: meta.id }), el("div", { class: "sup sp-err-msg", text: err.reason || "" })), meta.id ? el("span", { class: "li-end sp-err-acts" }, el("button", { type: "button", class: "btn tonal inrow", text: TX("spaces.err_recover"), onclick: () => { if (typeof spHistoryOpen === "function") spHistoryOpen(meta, { readonly: false }); } }), el("button", { type: "button", class: "btn text inrow err-t", text: TX("spaces.err_delete"), onclick: () => spDelete(meta) })) : null);
 }
 
 function spEnsureListShell(root) {
   const existing = $(".sp-shell", root);
   if (existing) return existing;
   const fuWrap = el("div", { class: "sp-fu-wrap" });
-  const form = el(
-    "form",
-    { class: "sp-create", onsubmit: spCreateSubmit },
-    el(
-      "div",
-      { class: "sp-create-box" },
-      el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }),
-    ),
-    el("button", { class: "btn sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
-  );
-  const chips = el(
-    "div",
-    { class: "chips sp-filters", role: "tablist" },
-    ...[
-      ["all", TX("spaces.filter.all")],
-      ["pinned", TX("spaces.filter.pinned")],
-      ["shared", TX("spaces.filter.shared")],
-    ].map(([k, label]) => el("button", { type: "button", role: "tab", class: "chip", "aria-selected": "false", "data-sp-filter": k, text: label, onclick: () => { SP.filter = k; spRenderList(); } })),
-  );
-  const viewTog = el(
-    "div",
-    { class: "sp-view-tog", role: "group", "aria-label": TX("spaces.view.label") },
-    ...[
-      ["grid", "grid", TX("spaces.view.grid")],
-      ["list", "list", TX("spaces.view.list")],
-    ].map(([mode, ic, label]) => el("button", { type: "button", class: "sp-view-btn", "data-sp-view": mode, "aria-label": label, title: label, "aria-pressed": "false", onclick: () => { if (SP.view === mode) return; SP.view = mode; spRenderList(); } }, icon(ic))),
-  );
-  const bar = el(
-    "div",
-    { class: "sp-bar" },
-    chips,
-    el(
-      "div",
-      { class: "sp-bar-end" },
-      viewTog,
-      el("button", { type: "button", class: "btn tonal sm sp-net-btn", onclick: () => go("network") }, icon("network"), el("span", { text: TX("spaces.network_btn") })),
-    ),
-  );
-  const shell = el("div", { class: "sp-shell" }, fuWrap, form, bar, el("div", { class: "sp-list-body" }));
+  const fileIn = el("input", { type: "file", multiple: true, hidden: true, class: "sp-create-file-in", onchange: ev => { spHandleAttachFiles(ev.target.files); ev.target.value = ""; } });
+  const archOpts = [["", TX("spaces.create.arch_auto")], ["tracker", TX("spaces.arch.tracker")], ["planner", TX("spaces.arch.planner")], ["compare", TX("spaces.arch.compare")], ["research", TX("spaces.arch.research")], ["dashboard", TX("spaces.arch.dashboard")], ["report", TX("spaces.arch.report")], ["deck", TX("spaces.arch.deck")]];
+  const archItems = archOpts.map(([value, label]) => ({ value, label }));
+  const archSel = selectButton({ label: TX("spaces.create.arch_auto"), items: archItems, value: SP.createArch, onPick: v => { SP.createArch = v; } });
+  archSel.classList.add("sp-create-arch");
+  const form = el("form", { class: "sp-create", onsubmit: spCreateSubmit }, fileIn, el("div", { class: "sp-create-box" }, el("button", { type: "button", class: "ib sp-create-att", "aria-label": TX("spaces.create.attach"), title: TX("spaces.create.attach"), onclick: () => fileIn.click() }, icon("clip")), el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }), archSel), el("button", { class: "btn sp-create-btn", type: "submit", text: TX("spaces.create.submit") }));
+  const chips = el("div", { class: "chips sp-filters", role: "tablist" }, ...[["all", TX("spaces.filter.all")], ["pinned", TX("spaces.filter.pinned")], ["shared", TX("spaces.filter.shared")]].map(([k, label]) => el("button", { type: "button", role: "tab", class: "chip", "aria-selected": "false", "data-sp-filter": k, text: label, onclick: () => { SP.filter = k; spRenderList(); } })));
+  const searchIn = el("input", { type: "search", class: "sp-search-in", placeholder: TX("spaces.search.placeholder"), "aria-label": TX("spaces.search.placeholder"), oninput: ev => { SP.search = ev.target.value; spRenderList(); } });
+  const archFilterSel = selectButton({ label: TX("spaces.filter.arch_all"), items: [{ value: "", label: TX("spaces.filter.arch_all") }, ...archItems.slice(1)], value: SP.archFilter, onPick: v => { SP.archFilter = v; spRenderList(); } });
+  archFilterSel.classList.add("sp-arch-sel");
+  const sortSel = selectButton({ label: TX("spaces.sort.label"), items: [{ value: "updated", label: TX("spaces.sort.updated") }, { value: "name", label: TX("spaces.sort.name") }, { value: "pinned", label: TX("spaces.sort.pinned") }], value: SP.sort, onPick: v => { SP.sort = v; spRenderList(); } });
+  sortSel.classList.add("sp-sort-sel");
+  const syncBtn = el("button", { type: "button", class: "ib sp-sync-btn", "aria-label": TX("spaces.sync_btn"), title: TX("spaces.sync_btn"), onclick: ev => busy(ev.currentTarget, () => spListLoad({ sync: true })) }, icon("refresh"));
+  const viewTog = el("div", { class: "sp-view-tog", role: "group", "aria-label": TX("spaces.view.label") }, ...[["grid", "grid", TX("spaces.view.grid")], ["list", "list", TX("spaces.view.list")]].map(([mode, ic, label]) => el("button", { type: "button", class: "sp-view-btn", "data-sp-view": mode, "aria-label": label, title: label, "aria-pressed": "false", onclick: () => { if (SP.view === mode) return; SP.view = mode; spRenderList(); } }, icon(ic))));
+  const bar = el("div", { class: "sp-bar" }, chips, el("div", { class: "sp-bar-end" }, viewTog, el("button", { type: "button", class: "btn tonal sm sp-net-btn", onclick: () => go("network") }, icon("network"), el("span", { text: TX("spaces.network_btn") }))));
+  const shell = el("div", { class: "sp-shell" }, fuWrap, form, el("div", { class: "sp-create-files", hidden: true }), el("div", { class: "sp-create-stage", hidden: true, role: "status", "aria-live": "polite" }), bar, el("div", { class: "sp-tools" }, searchIn, archFilterSel, sortSel, syncBtn), el("div", { class: "sp-list-body" }));
   clear(root).append(shell);
   return shell;
 }
@@ -35109,6 +35589,7 @@ function spRenderList() {
   if (!root) return;
   const shell = spEnsureListShell(root);
   spPaintToggles(root);
+  spRenderCreateExtras(root);
 
   const fuWrap = $(".sp-fu-wrap", shell);
   const followups = typeof spFollowupsGet === "function" ? spFollowupsGet() : [];
@@ -35127,19 +35608,29 @@ function spRenderList() {
   } else if (SP.fail && !SP.items.length) {
     nodes.push(emptyNode(TX("spaces.load_failed"), () => spListLoad()));
   } else {
-    const filtered =
+    const q = SP.search.trim().toLowerCase();
+    let filtered =
       SP.filter === "pinned"
         ? SP.items.filter(s => s.pinned)
         : SP.filter === "shared"
           ? SP.items.filter(s => !!s.shared)
-          : SP.items;
+          : SP.items.slice();
+    if (SP.archFilter) filtered = filtered.filter(s => s.archetype === SP.archFilter);
+    if (q) filtered = filtered.filter(s => `${s.title || ""} ${s.description || ""} ${s.id || ""}`.toLowerCase().includes(q));
+    const stampOf = s => Date.parse(s.stateUpdatedAt || s.updatedAt || s.createdAt || "") || 0;
+    if (SP.sort === "name") filtered.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "ko"));
+    else if (SP.sort === "pinned") filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || stampOf(b) - stampOf(a));
+    else filtered.sort((a, b) => stampOf(b) - stampOf(a));
+
     if (!filtered.length) {
       nodes.push(
-        SP.filter === "pinned"
-          ? emptyNode(TX("spaces.empty_pinned"))
-          : SP.filter === "shared"
-            ? emptyNode(TX("spaces.empty_shared"))
-            : emptyNode(TX("spaces.empty"), null, { more: [el("div", { class: "sup", text: TX("spaces.empty_hint") })] }),
+        q || SP.archFilter
+          ? emptyNode(TX("spaces.empty_search"))
+          : SP.filter === "pinned"
+            ? emptyNode(TX("spaces.empty_pinned"))
+            : SP.filter === "shared"
+              ? emptyNode(TX("spaces.empty_shared"))
+              : emptyNode(TX("spaces.empty"), null, { more: [el("div", { class: "sup", text: TX("spaces.empty_hint") })] }),
       );
     } else {
       nodes.push(el("div", { class: SP.view === "list" ? "list sp-list" : "sp-list sp-grid" }, ...filtered.map(spListRow)));
@@ -35162,15 +35653,11 @@ function spEditWithAgent(meta) {
 async function spTogglePin(meta) {
   try {
     const r = await api(`/api/spaces/${enc(meta.id)}`, "PATCH", { pinned: !meta.pinned });
-    if (SP.detail && SP.detail.meta && SP.detail.meta.id === meta.id) {
-      SP.detail.meta = r.meta;
-      spUpdateHeader();
-    }
+    spApplyMeta(r.meta);
+    if (typeof spSideApplyMeta === "function") spSideApplyMeta(r.meta);
     toast(r.meta.pinned ? TX("spaces.pinned_toast") : TX("spaces.unpinned_toast"));
-    spListLoad();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    spListLoadSoon();
+  } catch (e) { toast(e.message, true); }
 }
 
 function spReloadFrame() {
@@ -35210,23 +35697,23 @@ async function spDelete(meta) {
       { label: TX("common.undo"), onclick: () => spRestoreSpace(delId, delTitle, trashId) },
       8000,
     );
-    SP.cur = "";
-    SP.detail = null;
-    SP.frame = null;
-    SP.frameId = "";
-    go("spaces");
-    spListLoad();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    if (SP.cur === delId) { SP.cur = ""; SP.detail = null; SP.frame = null; SP.frameId = ""; if (current === "space") go("spaces"); }
+    if (typeof spSideOnDelete === "function") spSideOnDelete(delId);
+    spListLoadSoon();
+  } catch (e) { toast(e.message, true); }
 }
 
 function spAfterRollback(r) {
   if (!r || !r.meta) return;
-  SP.detail = { ...(SP.detail || {}), meta: r.meta, state: r.state, href: r.href };
-  SP.frameId = "";
-  spRenderDetail();
-  spListLoad();
+  if (SP.cur === r.meta.id) {
+    SP.detail = { ...(SP.detail || {}), meta: r.meta, state: r.state, href: r.href };
+    SP.frameId = "";
+    if (current === "space") spRenderDetail();
+  }
+  if (typeof SPS !== "undefined" && SPS && SPS.id === r.meta.id && typeof spSideSyncChanged === "function") {
+    spSideSyncChanged(r.meta.id, true);
+  }
+  spListLoadSoon();
 }
 
 function spBuildHeader(meta, state) {
@@ -35303,33 +35790,30 @@ function spRenderDetail() {
   if (!SP.cur) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("spaces.not_found")));
     return;
   }
   if (SP.loading && !SP.detail) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("common.loading")));
     return;
   }
   if (SP.detailFail && !SP.detail) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("spaces.detail_failed"), () => spDetailLoad(SP.cur, true)));
     return;
   }
   if (!SP.detail || !SP.detail.meta) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("spaces.not_found")));
     return;
   }
 
   const { meta, state } = SP.detail;
+  SP.narrow = narrowChat();
   if (current === "space") $("#title").textContent = meta.title || titles.space;
   const needFrame =
     !SP.frame || !SP.frame.isConnected || SP.frameId !== meta.id || SP.frameRev !== (meta.uiRev || 1);
@@ -35340,9 +35824,12 @@ function spRenderDetail() {
     return;
   }
 
+  if (SP.frame) {
+    try { spPostFrame(SP.frame, { source: "dotz-space", id: meta.id, kind: "save-view" }); } catch (err) { void err; }
+    try { SP.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   const access = spSpaceAccess(SP.detail);
-  const pickNonce = "";
-  const src = spFrameSrc(meta, SP.nonce, { pick: false, pickNonce, embed: true });
+  const src = spFrameSrc(meta, SP.nonce, { embed: true });
   const frame = el("iframe", {
     class: "apps-frame sp-frame",
     sandbox: "allow-scripts allow-forms",
@@ -35353,7 +35840,6 @@ function spRenderDetail() {
   SP.frame = frame;
   SP.frameId = meta.id;
   SP.frameRev = meta.uiRev || 1;
-  SP.pickNonce = pickNonce;
   const head = spBuildHeader(meta, state);
   const conv = spConvergeBar(meta, state, {
     readonly: access.readonly,
@@ -35408,7 +35894,7 @@ async function spDetailLoad(id, forceFrame = false) {
 function spLive(e) {
   if (!e || typeof e !== "object") return;
   if (e.kind === "space_changed") {
-    if (current === "spaces" || SP.loaded) spListLoad();
+    if (current === "spaces") spListLoadSoon();
     if (e.id && e.id === SP.cur) {
       if (e.op === "deleted") {
         const title = (SP.detail && SP.detail.meta && SP.detail.meta.title) || SP.cur;
@@ -35416,7 +35902,6 @@ function spLive(e) {
         SP.detail = null;
         SP.frame = null;
         SP.frameId = "";
-        SP.pickNonce = "";
         if (current === "space") {
           toast(TX("spaces.remote_deleted", { title }), true);
           go("spaces");
@@ -35436,7 +35921,7 @@ function spLive(e) {
     return;
   }
   if (e.kind === "space_state_rev") {
-    if (current === "spaces") spListLoad();
+    if (current === "spaces") spListLoadSoon();
     if (e.id && e.id === SP.cur) {
       const id = SP.cur;
       api(`/api/spaces/${enc(id)}/state`)
@@ -35455,7 +35940,7 @@ function spLive(e) {
   }
   if (e.kind === "space_converged") {
     const cid = e.id || e.spaceId || "";
-    if (current === "spaces" || SP.loaded) spListLoad();
+    if (current === "spaces") spListLoadSoon();
     if (cid && cid === SP.cur) {
       if (e.state) {
         if (SP.detail) SP.detail.state = e.state;
@@ -35507,9 +35992,12 @@ function spDetailBack() {
 }
 
 function spDetailAway() {
+  if (SP.frame) {
+    try { SP.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   SP.frame = null;
   SP.frameId = "";
-  SP.pickNonce = "";
+  SP.detail = null;
   const root = spDetailRoot();
   if (root) clear(root);
 }
@@ -36369,7 +36857,7 @@ function previewLines(raw, max) {
   for (const line of text.split("\n")) {
     if (/^\s*```/.test(line)) { fence = !fence; continue; }
     if (fence) continue;
-    const plain = line.replace(/^\s*-#\s+/, "").replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_~`]+/g, "").replace(/\s+/g, " ").trim();
+    const plain = stripMdLinks(line.replace(/^\s*-#\s+/, "").replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")).replace(/[*_~`]+/g, "").replace(/\s+/g, " ").trim();
     if (plain && out.push(plain) >= max) break;
   }
   return out;
@@ -42096,7 +42584,7 @@ function rvMonitors(s) {
     else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") { if (typeof kkLive === "function") kkLive(e); }
     else if (e.kind === "mail_unreplied") mailLive();
     else if (e.kind === "project_info") pmLive(e);
-    else if (e.kind === "space_changed" || e.kind === "space_state" || e.kind === "space_state_rev") {
+    else if (e.kind === "space_changed" || e.kind === "space_state" || e.kind === "space_state_rev" || e.kind === "space_converged" || e.kind === "space_action") {
       if (typeof spChatLive === "function") spChatLive(e);
       else {
         if (typeof spLive === "function") spLive(e);
@@ -42111,7 +42599,7 @@ function rvMonitors(s) {
     // 구성 (lanes node, 프로젝트) is drawn from /api/harness, not the state: reload it too when a lane starts or ends.
     else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness" && typeof loadHarness === "function") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
     else {
-      ingestMsg(e); scheduleState();
+      ingestMsg(e); scheduleState(e.kind === "delivery" || e.kind === "message" || e.kind === "lane_message" ? 150 : 800);
       if (e.kind === "out" && !e.update_key && current === "chat" && eventTarget(e) === target && typeof spProactiveSoon === "function") spProactiveSoon(target);
       // Live notices only (not the replay after a reconnect): alert / worklog posts, the gateway's own notes (sent to the web
       // when Discord is off) and lane reports float in the corner.
