@@ -31,7 +31,7 @@ import { reconnectFromCard, reconnectWatch } from "./watch-reconnect.ts";
 import { isSettingsTarget } from "./app-settings.ts";
 import { markRead } from "./reads.ts";
 import { shownEvent } from "./owner-text.ts";
-import { activityItems, broadcast, historyEvents, historyPage, locateMessage, ownerMessage, recentEvents, sentFiles, sseResponse } from "./events.ts";
+import { activityItems, broadcast, historyEvents, historyPage, locateMessage, onBroadcast, ownerMessage, recentEvents, sentFiles, sseResponse } from "./events.ts";
 import { subagentLists } from "./activity.ts";
 import { cancelLaneWorker, type CancelResult, retryText, runningOmoWork, workConversation } from "./bgwork.ts";
 import { lastTurnActed, lastTurnEnd, lastTurnFailed, mailConversation, openTodos, runIntent, runState, stallStep, workConversationRuns, type RunState, type StallMemo } from "./runstate.ts";
@@ -78,7 +78,7 @@ import { queue, bgWork, workRows, out, fileRoots, deliverSpaceAlert, deliverConv
 import { convs, maxLiveView } from "./convsessions.ts";
 import { QUICK } from "./session-key.ts";
 import { sendWeb } from "./intake.ts";
-import { json, body, terminals, BodyError } from "./routes-util.ts";
+import { json, body, terminals, BodyError, createStateCache } from "./routes-util.ts";
 import { ptyRoute } from "./pty.ts";
 import { desk } from "./remote-desktop.ts";
 import { listedFileRoute } from "./listed-files.ts";
@@ -298,14 +298,16 @@ function networkPendingCount(dataDir = DATA_DIR): number {
 	return countPendingInContacts(dataDir) + countOpenPendingThreads(dataDir);
 }
 
+const stateCache = createStateCache<{ baseJson: string; etag: string }>(200); onBroadcast(() => stateCache.invalidate());
 function stateResponse(req: Request, url: URL): Response {
-	const convWorks = liveConvWorks(), mainWorks = bgWork.list(), summary = laneSummary();
-	const baseJson = JSON.stringify({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(summary, discord.channels), runs: stateRuns(convWorks, mainWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), networkPending: networkPendingCount(), work: mainWorks, convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks, summary, mainWorks), web_build: webBuild(), desk: desk.summary() });
-	const etag = `W/"${createHash("sha1").update(baseJson).digest("base64url").slice(0, 16)}"`;
+	const limit = Number(url.searchParams.get("limit") ?? 100);
+	const { baseJson, etag } = stateCache.get(String(limit), () => {
+		const convWorks = liveConvWorks(), mainWorks = bgWork.list(), summary = laneSummary();
+		const baseJson = JSON.stringify({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(summary, discord.channels), runs: stateRuns(convWorks, mainWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(limit).map(shownEvent), notices_unread: unreadCount(), networkPending: networkPendingCount(), work: mainWorks, convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks, summary, mainWorks), web_build: webBuild(), desk: desk.summary() });
+		return { baseJson, etag: `W/"${createHash("sha1").update(baseJson).digest("base64url").slice(0, 16)}"` };
+	}, process.env.NODE_ENV === "test" && process.env.DOTZ_TEST_STATE_CACHE !== "1");
 	const inm = req.headers.get("if-none-match");
-	if (inm && inm.split(",").some(raw => { const t = raw.trim(); return t === "*" || t === etag || t === etag.slice(2); })) {
-		return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
-	}
+	if (inm && inm.split(",").some(raw => { const t = raw.trim(); return t === "*" || t === etag || t === etag.slice(2); })) return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
 	return new Response(`${baseJson.slice(0, -1)},"work_now":${Date.now()}}`, { status: 200, headers: { "Content-Type": "application/json", ETag: etag, "Cache-Control": "no-cache" } });
 }
 

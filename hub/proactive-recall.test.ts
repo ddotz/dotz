@@ -43,10 +43,11 @@ describe("buildProactiveContext", () => {
 	test("skips empty, command, and trivial one-word replies", () => {
 		writeRecipe("deploy-site", "사이트 배포", "클라우드플레어 배포할 때", "1. bun run build");
 		writeFileSync(join(dir, "ledger.json"), JSON.stringify([{ id: "l1", what: "세금 신고", due: "2026-12-15", state: "open", source: { kind: "conversation" }, created: "2026-12-10T00:00:00Z" }]));
-		for (const trivial of ["", "  ", "응", "고마워", "고마워요!", "ok", "OK.", "확인", "/status", "!help", "1)", "1) 진행해 주세요", "2) 이번엔 둬요"]) {
+		for (const trivial of ["", "  ", "응", "고마워", "고마워요!", "ok", "OK.", "확인", "/status", "!help", "1)", "1) 진행해 주세요", "2) 이번엔 둬요", "응 알겠어", "네 알겠어요", "네 고마워요", "ㅇㅋ 알겠어", "ok thanks", "yes got it"]) {
 			expect(buildProactiveContext({ text: trivial, dataDir: dir, now: NOW })).toBe("");
 		}
 		expect(buildProactiveContext({ text: "12 시 정적 사이트 배포 진행해줘", dataDir: dir, now: NOW })).toContain("<proactive-context>");
+		expect(buildProactiveContext({ text: "확인?", dataDir: dir, now: NOW })).toContain("<proactive-context>");
 	});
 
 	test("matches recipes by when/title keywords and surfaces path and trigger hint", () => {
@@ -935,5 +936,68 @@ describe("buildProactiveContext", () => {
 			maxChars: 500,
 		});
 		expect(t2).not.toContain("세금 신고서 제출");
+	});
+
+	test("rejects old cross-project low-overlap and ASCII substring FTS noise while keeping relevant project recall", () => {
+		const db = openRecall(dir);
+		ingest(db, { roots: [], dataDir: dir });
+		db.close();
+		for (let i = 0; i < 32; i++) {
+			seedRecallDoc({
+				id: `filler-${i}`,
+				project: "misc",
+				tsMs: NOW - (i + 10) * 86_400_000,
+				owner: `일상 대화 기록 ${i} 브리핑 항목`,
+				answer: `기록 완료 ${i} 브리핑 정리`,
+			});
+		}
+		seedRecallDoc({
+			id: "old-alpha",
+			project: "proj-alpha",
+			tsMs: NOW - 120 * 86_400_000,
+			owner: "proj-alpha 캐시 인덱스 성능 최적화 작업",
+			answer: "proj-alpha 로컬 인덱스 캐시 성능 개선을 마쳤습니다.",
+		});
+		seedRecallDoc({
+			id: "old-beta-sub",
+			project: "proj-beta",
+			tsMs: NOW - 100 * 86_400_000,
+			owner: "proj-beta quick guide builder layout",
+			answer: "Updated build guide and capital dialog.",
+		});
+		seedRecallDoc({
+			id: "dotz-hit",
+			project: "dotz",
+			tsMs: NOW - 2 * 86_400_000,
+			owner: "dotz 웹 메시지 전송 캐시 성능 최적화",
+			answer: "dotz SSE 전송 지연과 캐시 성능을 개선했습니다.",
+		});
+
+		const noCrossOld = buildProactiveContext({
+			text: "dotz 웹 소켓 전송 지연이랑 캐시 성능 개선 확인해줘",
+			project: "dotz",
+			dataDir: dir,
+			now: NOW,
+			includePreferences: false,
+			includeSpaces: false,
+			includeMissions: false,
+			includeMail: false,
+			includeStatic: false,
+		});
+		expect(noCrossOld).toContain("dotz-hit");
+		expect(noCrossOld).not.toContain("old-alpha");
+
+		const noSubNoise = buildProactiveContext({
+			text: "dotz ui api log 점검",
+			project: "dotz",
+			dataDir: dir,
+			now: NOW,
+			includePreferences: false,
+			includeSpaces: false,
+			includeMissions: false,
+			includeMail: false,
+			includeStatic: false,
+		});
+		expect(noSubNoise).not.toContain("old-beta-sub");
 	});
 });

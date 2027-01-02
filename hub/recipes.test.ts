@@ -157,6 +157,7 @@ test("later work finds a saved recipe by name and path in the prompt, at a bound
 });
 
 test("the owner's answer is settled by the gateway with no model turn", async () => {
+	awaiting.delete("web");
 	proposed();
 	intake({ kind: "message", channel: "web", text: SAVE }, "web", "ask-1");
 	expect(bursts.has("web")).toBe(true);

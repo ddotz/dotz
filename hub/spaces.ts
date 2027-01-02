@@ -87,11 +87,9 @@ export class SpaceConflictError extends SpaceError {
 	}
 }
 
-let snapSeq = 0;
-let stageSeq = 0;
-const spaceLocks = new Map<string, Promise<unknown>>();
-const watchIndexCache = new Map<string, Map<string, SpaceSummary[]>>();
-const spaceSummaryCache = new Map<string, Map<string, { sig: string; space: SpaceSummary }>>();
+let snapSeq = 0, stageSeq = 0;
+const spaceLocks = new Map<string, Promise<unknown>>(), watchIndexCache = new Map<string, Map<string, SpaceSummary[]>>();
+const spaceSummaryCache = new Map<string, Map<string, { sig: string; space: SpaceSummary }>>(), spaceIndexEpochs = new Map<string, number>();
 
 export function withSpaceLock<T>(dataDir: string, id: string, fn: () => Promise<T> | T): Promise<T> {
 	const key = `${resolve(dataDir)}::${id}`;
@@ -106,8 +104,9 @@ export function withSpaceLock<T>(dataDir: string, id: string, fn: () => Promise<
 	return next;
 }
 
+export const spaceIndexEpoch = (dataDir: string): number => spaceIndexEpochs.get(resolve(dataDir)) ?? 0;
 export function invalidateSpaceIndex(dataDir: string): void {
-	watchIndexCache.delete(resolve(dataDir));
+	const key = resolve(dataDir); watchIndexCache.delete(key); spaceIndexEpochs.set(key, (spaceIndexEpochs.get(key) ?? 0) + 1);
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);

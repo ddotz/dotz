@@ -4,7 +4,7 @@ import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-
 import { homedir } from "node:os"; import { dirname, join } from "node:path";
 import { createLedger } from "./open-ledger.ts";
 import { ledgerIn } from "./recall-parts.ts";
-import { boundedMap } from "./bounded.ts";
+import { boundedMap } from "./bounded.ts"; import { coalescedWrite } from "./coalesced-write.ts";
 import { DATA_DIR, log, NAME, now, paths, readJsonOrQuarantine, TZ, writeAtomic } from "./config.ts";
 import { directRelay } from "./direct-relay.ts";
 import { autoReplaceBanned } from "./word-ban.ts";
@@ -107,12 +107,14 @@ export const send = (target: string, text: string, ref?: string): Promise<{ deli
 const convLabel = (target: string) => convs.forTarget(target)?.meta.name || convs.forTarget(target)?.primary || target;
 const workerName = (o: Orchestrator) => (id: string): string => { const s = o.ompWorkers().find(w => w.id === id); return runtimeFor("orchestrator").id === "agy" ? agyWorkerName(s, id) : (s?.name?.trim() || runName(id)); };
 const workerWords = (o: Orchestrator): WorkerWords => (runtimeFor("orchestrator").id === "omp" ? ompWords(workerName(o)) : runtimeFor("orchestrator").id === "agy" ? agyWords(workerName(o)) : OMO_WORDS);
+const dirtyPending = new Map<string, () => void>();
+const pendingWriter = coalescedWrite(() => { const jobs = [...dirtyPending.values()]; dirtyPending.clear(); for (const run of jobs) run(); }, 50);
+export const flushPending = (): void => pendingWriter.flush();
 function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => ReturnType<typeof createBgWork> | undefined) {
-	// Which request each worker serves, beside pending.json: read here once, written only when a link changes.
-	const linksFile = pendingFile.replace(/\.json$/, "-links.json");
-	const links: WorkLink[] = readJsonOrQuarantine<WorkLink[]>(linksFile, () => [], { keepGood: false });
-	// The owner's open requests, rewritten whenever the queue saves (hub/open-ledger.ts): what a compaction summary no longer has to carry.
+	const linksFile = pendingFile.replace(/\.json$/, "-links.json"), links: WorkLink[] = readJsonOrQuarantine<WorkLink[]>(linksFile, () => [], { keepGood: false });
 	const ledger = createLedger(ledgerIn(dirname(pendingFile)), { isAnswered: id => q.isAnswered(id), write: writeAtomic, log });
+	let lastOpen: Pending[] = [], lastJson = "";
+	const writePending = () => { const text = `${JSON.stringify(lastOpen, null, 2)}\n`; if (text !== lastJson) { lastJson = text; writeAtomic(pendingFile, text); } ledger.sync(lastOpen, q.openRequests()); };
 	const q: ReturnType<typeof createPrompts> = createPrompts({
 		links,
 		persistLinks: all => writeAtomic(linksFile, `${JSON.stringify(all)}\n`),
@@ -166,10 +168,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		cardsNote: target => cardsNoteFor(target),
 		hasCardsNote: text => text.startsWith(CARDS_LEAD) || text.includes(`\n${CARDS_LEAD}`),
 		clearProgress: target => void discord.clearProgress(target),
-		persist: open => {
-			writeAtomic(pendingFile, `${JSON.stringify(open, null, 2)}\n`);
-			ledger.sync(open, q.openRequests());
-		},
+		persist: open => { lastOpen = open; dirtyPending.set(pendingFile, writePending); pendingWriter.save(); },
 		log,
 		answered: answeredIds(),
 		pending: sends.pending,

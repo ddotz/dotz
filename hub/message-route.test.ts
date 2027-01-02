@@ -13,12 +13,17 @@ import { listNotices, resetNoticesForTest } from "./notices.ts";
 import { deliverAnswer, makeRoute } from "./routes.ts";
 import { routeSend } from "./routes-send.ts";
 import { dropPending, flushQueue } from "./intake.ts";
+import { awaiting } from "./outbound.ts";
 import { orch } from "./orchestrator.ts";
 import { queueItems } from "./queue.ts";
 
 // POST /api/message: what the composer sends is stored once, and nothing is stored for an empty message.
 const env = setupEnv();
-afterAll(env.cleanup);
+afterAll(() => {
+	dropPending("web");
+	awaiting.delete("web");
+	env.cleanup();
+});
 
 const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "" });
 const call = (method: string, path: string, body?: object) => route(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }));

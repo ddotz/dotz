@@ -3,14 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BURST_WAIT_MS, DATA_DIR, DEFAULTS, paths } from "./config.ts";
-import { bursts, createOwnerAmbientStager, dropPending, flushQueue, inboxText, intake } from "./intake.ts";
-import { awaiting } from "./outbound.ts";
+import { bursts, createOwnerAmbientStager, dropPending, flushQueue, inboxText, intake, sendWeb } from "./intake.ts";
+import { awaiting, flushPending, queue } from "./outbound.ts";
 import { createSpace } from "./spaces.ts";
 import { onEmit, type HubEvent } from "./events.ts";
 import { lanes, type Lane } from "./lanestate.ts";
 import { orch } from "./orchestrator.ts";
 import { enqueue, queueItems, take } from "./queue.ts";
-import { flush } from "./runtime/test-clock.ts";
+import { advance, flush } from "./runtime/test-clock.ts";
 
 const was = orch.status;
 const events: HubEvent[] = [];
@@ -224,7 +224,7 @@ test("choice picks and decision replies flush immediately with any pending burst
 	process.env.DOTZ_NO_ORCHESTRATOR = "1";
 	const before = events.length;
 	try {
-		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: "먼저 보낸 말", mid: "m-pre" }, T, "m-pre");
+		intake({ ts: new Date().toISOString(), kind: "message", source: "discord", channel: T, author: "local", text: "먼저 보낸 말", mid: "m-pre" }, T, "m-pre");
 		expect(bursts.has(T)).toBe(true);
 		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: "1) 진행해 주세요", mid: "m-pick", decision: "n1", picks: [{ q: "진행할까요?", n: 1, label: "진행해 주세요" }] }, T, "m-pick");
 		expect(bursts.has(T)).toBe(false);
@@ -275,6 +275,15 @@ test("inboxText skips proactive-context on button pick turns", () => {
 		});
 		expect(pickPrompt).not.toContain("<proactive-context>");
 		expect(pickPrompt).not.toContain(spaceId);
+		const steerPrompt = inboxText({
+			kind: "message",
+			channel: "web",
+			author: "owner",
+			mode: "steer",
+			text: "발리 신혼여행 비밀 비교에서 예산 빼고 정리해줘",
+		});
+		expect(steerPrompt).not.toContain("<proactive-context>");
+		expect(steerPrompt).not.toContain(spaceId);
 	} finally {
 		rmSync(spaceDir, { recursive: true, force: true });
 		const idxFile = join(DATA_DIR, "spaces", "index.json");
@@ -285,5 +294,108 @@ test("inboxText skips proactive-context on button pick turns", () => {
 				writeFileSync(idxFile, JSON.stringify(parsed, null, 2));
 			}
 		} catch {}
+	}
+});
+
+test("single interactive web send flushes at 0ms while discord waits coalesce_ms, and interrupt bypasses burst wait", async () => {
+	const W = "t-web-instant";
+	const D = "t-discord-coalesce";
+	process.env.DOTZ_NO_ORCHESTRATOR = "1";
+	try {
+		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: W, author: "local", text: "바로 보내기", mid: "m-w1" }, W, "m-w1");
+		intake({ ts: new Date().toISOString(), kind: "message", source: "discord", channel: D, author: "owner", text: "디스코드 대기", mid: "m-d1" }, D, "m-d1");
+		await advance(0);
+		expect(bursts.has(W)).toBe(false);
+		expect(bursts.has(D)).toBe(true);
+		await advance(DEFAULTS.coalesce_ms);
+		expect(bursts.has(D)).toBe(false);
+
+		awaiting.set(W, [{ ref: "m-active", by: "m-active" }]);
+		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: W, author: "local", text: "중단 후 새 요청", mid: "m-int", mode: "interrupt" }, W, "m-int");
+		expect(bursts.has(W)).toBe(false);
+	} finally {
+		awaiting.delete(W);
+		awaiting.delete(D);
+		dropPending(W);
+		dropPending(D);
+		delete process.env.DOTZ_NO_ORCHESTRATOR;
+	}
+});
+
+test("deferred [later] awaiting entry does not trigger BURST_WAIT_MS on next interactive web message", async () => {
+	const T = "t-later-defer";
+	process.env.DOTZ_NO_ORCHESTRATOR = "1";
+	try {
+		queue.deliver("오래 걸리는 조사", { target: T, replyTo: "m-later", owner: true });
+		queue.onPrompt("오래 걸리는 조사");
+		queue.workersSpawned([{ id: "w-later-1", description: "조사" }]);
+		queue.onAnswer("[later]");
+		queue.settleTurn();
+		expect(queue.deferredOpen().some(d => d.target === T && d.replyTo === "m-later")).toBe(true);
+		awaiting.set(T, [{ ref: "m-later", by: "m-later" }]);
+		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: "다른 질문 하나만", mid: "m-next" }, T, "m-next");
+		await advance(0);
+		expect(bursts.has(T)).toBe(false);
+	} finally {
+		queue.markAnswered("m-later");
+		flushPending();
+		awaiting.delete(T);
+		dropPending(T);
+		delete process.env.DOTZ_NO_ORCHESTRATOR;
+	}
+});
+
+test("lane interrupt returns immediately without blocking HTTP and delivers once the aborted lane goes idle", async () => {
+	const name = "int-lane";
+	let aborted = 0;
+	const sent: string[] = [];
+	const fakeLane = {
+		name,
+		cwd: "/tmp",
+		model: "m",
+		status: "working",
+		startedAt: new Date().toISOString(),
+		reports: 0,
+		ctx: { compaction: { state: "idle" } },
+		proc: {
+			abort: () => { aborted++; },
+			send: (text: string) => { sent.push(text); },
+		},
+	} as unknown as Lane;
+	lanes.set(name, fakeLane);
+	try {
+		let resolved = false;
+		const p = sendWeb({ lane: name, channel: "web", text: "새 지시", mode: "interrupt", login: "local" }).then(() => { resolved = true; });
+		await flush();
+		expect(resolved).toBe(true);
+		expect(aborted).toBe(1);
+		expect(sent).toEqual([]);
+		fakeLane.status = "idle";
+		await advance(40);
+		await p;
+		expect(sent.some(t => t.includes("새 지시"))).toBe(true);
+	} finally {
+		clearTimeout(fakeLane.watchdog);
+		lanes.delete(name);
+		dropPending(`lane:${name}`);
+	}
+});
+
+test("pending.json writes are coalesced and flushed cleanly by flushPending", () => {
+	process.env.DOTZ_NO_ORCHESTRATOR = "1";
+	const pendingFile = join(DATA_DIR, "pending.json");
+	try {
+		flushPending();
+		queue.deliver("coalesce-p1", { target: "web", replyTo: "cp1", owner: true });
+		queue.deliver("coalesce-p2", { target: "web", replyTo: "cp2", owner: true });
+		flushPending();
+		const onDisk = JSON.parse(readFileSync(pendingFile, "utf8")) as Array<{ replyTo?: string }>;
+		expect(onDisk.some(p => p.replyTo === "cp1")).toBe(true);
+		expect(onDisk.some(p => p.replyTo === "cp2")).toBe(true);
+	} finally {
+		queue.markAnswered("cp1");
+		queue.markAnswered("cp2");
+		flushPending();
+		delete process.env.DOTZ_NO_ORCHESTRATOR;
 	}
 });

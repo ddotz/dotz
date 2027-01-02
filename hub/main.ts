@@ -106,7 +106,7 @@ import { telemetryOff } from "./runtime/omo.ts";
 import { installDotzCommand } from "./dotz-command.ts";
 import { ensureCodingHarness } from "./dotz-core-install.ts";
 import { compressResponse } from "./compress.ts";
-import { sends, send, queue, deliver, deliverNow, lastOwner, receiptNote, laneFailed, out, alert, deliverSpaceAlert, deliverConvergeAlert, fileRoots, replayPending, replayOpen, installDelivery, clearLeftWebProgress, replies, bgWork, workRows, approvals, convOfTarget, setRefHandled } from "./outbound.ts";
+import { sends, send, queue, deliver, deliverNow, flushPending, lastOwner, receiptNote, laneFailed, out, alert, deliverSpaceAlert, deliverConvergeAlert, fileRoots, replayPending, replayOpen, installDelivery, clearLeftWebProgress, replies, bgWork, workRows, approvals, convOfTarget, setRefHandled } from "./outbound.ts";
 import { reconcileMailCards } from "./mail-card-reconcile.ts";
 import { laneBusyLines, sessionBusyLines } from "./busy-lines.ts";
 import { convs } from "./convsessions.ts";
@@ -297,7 +297,7 @@ const onOwner = (m: discord.Incoming) => {
 	if (m.id) discord.ack(m.ackChannelId, m.id);
 	const target = typeof m.channel === "string" ? m.channel : "lane" in m.channel ? `lane:${m.channel.lane}` : "work" in m.channel ? `ch:${m.channel.work}` : `th:${m.channel.thread}`;
 	if (m.id) lastOwner.set(target, m.id);
-	const event = { ts: now(), source: "discord", channel: target, message_id: m.id, author: m.author, text: m.content, attachments: m.attachments, reply: m.replyTo, ...(m.picks?.length ? { picks: m.picks } : {}) };
+	const event = { ts: now(), source: "discord", channel: target, message_id: m.id, author: m.author, text: m.content, attachments: m.attachments, reply: m.replyTo, ...(m.picks?.length ? { picks: m.picks } : {}), ...(!(typeof m.channel === "object" && "lane" in m.channel) && convs.forTarget(target)?.o.orch.status === "working" ? { mode: "steer" as const } : {}) };
 	if (parseCommand(m.content)) {
 		emit("inbox", { ...event, kind: "message" });
 		void answerCommand(target, m.content, m.id);
@@ -710,7 +710,7 @@ function shutdown(): Promise<never> {
 		{ name: "discord connection", run: () => discord.disconnect() },
 		{ name: "watch and schedule timers", run: () => (stopWatches(), stopSchedules(), stopKakaoLive(), stopReflection(), netSync?.stop(), clearTrackedTimers()) },
 		{ name: "cloudflare tunnel", run: async () => { await webAccess.stop(); await stopQuickTunnel(); stopRelayLogin(); } },
-		{ name: "notices", run: () => flushNotices() },
+		{ name: "notices", run: () => (flushNotices(), flushPending()) },
 	], 10_000 + (replies.size() ? outlangTimeoutMs() + 2000 : 0) + (sender.results().some(r => r.state === "queued" || r.state === "sending") ? 15_000 : 0));
 }
 

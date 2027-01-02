@@ -226,7 +226,7 @@ function inboxBody(e: Record<string, any>): string {
 	}
 	if (e.plugin_note) lines.push(e.plugin_note);
 	const home = e.parent?.startsWith("ch:") ? e.parent : e.channel;
-	if (!isPeerMessage(e as HubEvent) && !parts.every(isButtonPick)) {
+	if (!isPeerMessage(e as HubEvent) && e.mode !== "steer" && !parts.every(p => isButtonPick(p) || p.mode === "steer")) {
 		const ownerText = parts.map(p => String(p.text ?? "")).join(" ").trim();
 		const { stamp, booting } = sessionStampInfo(e.channel);
 		const proactive = buildProactiveContext({
@@ -252,9 +252,9 @@ function inboxBody(e: Record<string, any>): string {
 // Owners often send one thought as several short messages. Messages from the same channel that arrive within
 // COALESCE_MS of each other (at most COALESCE_MAX_MS after the first) become one turn, the way the earlier secretary's inbox monitor
 // batched lines that arrived together. Mid-burst the wait is BURST_WAIT_MS (config.ts): a lone message keeps the short one.
+const COALESCE_CONFIGURED = cfg.gateway?.coalesce_ms !== undefined;
 const COALESCE_MS = Number(cfg.gateway?.coalesce_ms ?? DEFAULTS.coalesce_ms);
-// Every owner message of every surface is emitted to the inbox first, so the ledger sees them all, lanes and commands included.
-onEmit(e => recordCorrection(e));
+onEmit(e => { if (isCorrection(e)) setImmediate(() => { try { recordCorrection(e); } catch (err) { log(`correction record failed: ${(err as Error).message}`); } }); });
 
 function recentContextMessages(target: string, exclude: readonly Record<string, any>[]): ConvergeContextMessage[] {
 	const skipRefs = new Set<string>();
@@ -450,9 +450,26 @@ setOwnerTurnHook((phase, convKey, promptText, meta) => {
 type Burst = { events: Record<string, any>[]; replyTo?: string; first: number; timer?: ReturnType<typeof setTimeout>; cardsRead?: true };
 export const bursts = new Map<string, Burst>();
 
-const lastAsked = boundedMap<string, number>(500);
-const quietMs = (target: string, gathering: number, last: number | undefined): number =>
-	COALESCE_MS && (gathering > 1 || (last !== undefined && Date.now() - last <= BURST_GAP_MS && Boolean(awaiting.get(target)?.length))) ? Math.max(COALESCE_MS, BURST_WAIT_MS) : coalesceFor(target, COALESCE_MS);
+const ambientGen = boundedMap<string, number>(200), laneInterrupts = new Map<string, () => void>(), lastAsked = boundedMap<string, number>(500);
+function deferAmbientStaging(target: string, events: readonly Record<string, any>[], promptText: string, steered: boolean): void {
+	if (process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1") return;
+	const snapshot = [...events], gen = ambientGen.get(target) ?? 0;
+	setImmediate(() => {
+		if ((ambientGen.get(target) ?? 0) !== gen) return;
+		stageOwnerBurstForAmbient(target, snapshot, promptText, steered);
+		const curPrompt = convs.forTarget(target)?.queue.current()?.text;
+		if (curPrompt && (curPrompt === promptText || curPrompt.includes(promptText))) ownerAmbientStager.onTurnStart(convs.keyOf(target), curPrompt);
+	});
+}
+function hasActiveAwaiting(target: string): boolean {
+	const list = awaiting.get(target);
+	if (!list?.length) return false;
+	const deferred = convs.forTarget(target)?.queue.deferredOpen() ?? [];
+	const deferredIds = deferred.length ? new Set(deferred.filter(d => d.target === target && d.replyTo).map(d => d.replyTo!)) : undefined;
+	return deferredIds?.size ? list.some(w => !deferredIds.has(w.by ?? w.ref) && !deferredIds.has(w.ref)) : true;
+}
+const quietMs = (target: string, gathering: number, last: number | undefined, source?: string): number =>
+	COALESCE_MS && (gathering > 1 || (last !== undefined && Date.now() - last <= BURST_GAP_MS && hasActiveAwaiting(target))) ? Math.max(COALESCE_MS, BURST_WAIT_MS) : !COALESCE_CONFIGURED && source === "web" && gathering === 1 ? 0 : coalesceFor(target, COALESCE_MS);
 
 export function intake(event: Record<string, any>, target: string, replyTo?: string): void {
 	let b = bursts.get(target);
@@ -468,11 +485,11 @@ export function intake(event: Record<string, any>, target: string, replyTo?: str
 	if (ref) lastOwner.set(target, ref);
 	const prev = lastAsked.get(target);
 	lastAsked.set(target, Date.now());
-	if (isButtonPick(event) || event.mode === "steer") {
+	if (isButtonPick(event) || event.mode === "steer" || event.mode === "interrupt") {
 		flush(target);
 		return;
 	}
-	const quiet = quietMs(target, b.events.length, prev);
+	const quiet = quietMs(target, b.events.length, prev, typeof event.source === "string" ? event.source : undefined);
 	b.timer = setTimeout(() => flush(target), Math.max(0, Math.min(quiet, b.first + COALESCE_MAX_MS - Date.now())));
 }
 
@@ -490,6 +507,8 @@ export function dropPending(target: string): number {
 		clearTimeout(b.timer);
 		bursts.delete(target);
 	}
+	if (target.startsWith("lane:")) laneInterrupts.get(target.slice(5))?.();
+	ambientGen.set(target, (ambientGen.get(target) ?? 0) + 1);
 	askFollowup.forget(target);
 	ownerAmbientStager.clearTarget(convs.keyOf(target), target);
 	const n = (b?.events.length ?? 0) + drain(target).length;
@@ -571,22 +590,15 @@ export function flush(target: string): void {
 	if (updateNow()?.hold(promptText, { target, replyTo: b.replyTo, ...(quoted.length ? { quoted } : {}), owner: true }, heldRefs)) return heldForUpdate(target, heldRefs, b.replyTo);
 	waitNotice(inbound, authWait);
 	const steered = deliver(promptText, { target, replyTo: b.replyTo, refs: heldRefs, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf(b.events) });
-	stageOwnerBurstForAmbient(target, b.events, promptText, steered);
-	const curPrompt = convs.forTarget(target)?.queue.current()?.text;
-	if (curPrompt && (curPrompt === promptText || curPrompt.includes(promptText))) ownerAmbientStager.onTurnStart(convs.keyOf(target), curPrompt);
 	askFollowup.asked(target, { key: convs.keyOf(target), refs: [...heldRefs, ...(b.replyTo ? [b.replyTo] : [])], listed: askedIn(merged as HubEvent), said: { ts: String(b.events.at(-1)!.ts), text: b.events.map(e => String(e.text ?? "")).join(" ") } });
-	// Another conversation's message waits for the running turn to end and goes in as its own turn (prompts.ts deliver); a parked
-	// conversation session was started again for it.
 	const status = convs.forTarget(target)?.o.orch.status;
 	const how = steered ? "steered" : status === "rate-limited" ? "held" : convs.forTarget(target)?.o.orch.ctx.compaction.state === "compacting" ? "compacting" : status === "working" ? "queued" : was === "parked" ? "resumed" : "received";
 	expectReply(target);
 	const refs = b.events.flatMap(e => refOf(e) ?? []);
 	for (const ref of refs) emitDelivery(target, ref, how);
 	if (refs.length) awaiting.set(target, [...(awaiting.get(target) ?? []), ...refs.map(ref => ({ ref, by: b.replyTo }))]);
-	// A project's web chat gets the same receipt and progress line as its Discord channel.
-	if (b.events.some(e => e.source === "web") && target.startsWith("ch:")) {
-		livestatus.begin(target, turnSource(target), true);
-	}
+	if (b.events.some(e => e.source === "web") && target.startsWith("ch:")) livestatus.begin(target, turnSource(target), true);
+	deferAmbientStaging(target, b.events, promptText, steered);
 }
 
 // Slash/bang commands (/model, /restart, ...) are answered by the gateway itself, never by the orchestrator.
@@ -653,18 +665,10 @@ export async function sendWeb(s: WebSend): Promise<void> {
 	// replyTo: the asking message of a decision answer; decision: its notice, which that answer settles alone (notices.ts ownerReplied).
 	const extra = { mid, ...(s.cid ? { cid: s.cid } : {}), ...(s.via ? { via: s.via } : {}), ...(s.mode === "default" ? {} : { mode: s.mode }), ...(s.files?.length ? { files: s.files } : {}), ...(s.replyTo ? { reply_to: s.replyTo } : {}), ...(s.reply ? { reply: s.reply } : {}), ...(s.quoted ? { quoted: true } : {}), ...(s.decision ? { decision: s.decision } : {}), ...(s.picks?.length ? { picks: s.picks } : {}), ...(s.elements?.length ? { elements: s.elements } : {}), ...(s.refs?.length ? { refs: s.refs } : {}) };
 	if (s.lane) {
-		const name = s.lane;
-		const channel = `lane:${name}`;
+		const name = s.lane, channel = `lane:${name}`;
 		const heard = { ts: now(), kind: "lane_message", source: s.source ?? "web", author: s.login, lane: name, text: s.text, ...extra };
 		if (!s.decision) emit("inbox", heard);
-		if (s.mode === "interrupt" && lanes.get(name)?.status === "working") {
-			abortLane(name);
-			// Let the aborted turn end first, or the message would be steered into it.
-			for (let i = 0; i < 250 && lanes.get(name)?.status === "working"; i++) await Bun.sleep(40);
-		}
-		// The state of this message shows in its meta line at once (hub/events.ts emitDelivery); a refusal comes back as a
-		// gateway message in the session's chat, not only as the request's error.
-		try {
+		const deliverToLane = () => {
 			const byOwner = s.login !== AGENT_AUTHOR;
 			if (byOwner && approvesBudget(name, s.text)) sendToLane(name, "/budget-ok");
 			const listed = isButtonPick(s) ? [] : openChoices(channel).filter(q => q.id !== s.decision);
@@ -673,11 +677,27 @@ export async function sendWeb(s: WebSend): Promise<void> {
 			if (s.decision) emit("inbox", heard);
 			else if (byOwner && judged.length) markJudging(judged, { ts: heard.ts, text: s.text });
 			emitDelivery(channel, mid, how);
-			// The web shows the receipt as the message's delivery state only (no canned receipt message, owner 2026-10-17).
 			livestatus.begin(channel, channel, true);
-		} catch (error) {
-			throw laneFailed(channel, name, mid, error);
+		};
+		if (s.mode === "interrupt" && lanes.get(name)?.status === "working") {
+			laneInterrupts.get(name)?.();
+			abortLane(name);
+			if (lanes.get(name)?.status === "working") {
+				let cancelled = false, tries = 0, timer: ReturnType<typeof setTimeout> | undefined;
+				const stop = () => { cancelled = true; clearTimeout(timer); if (laneInterrupts.get(name) === stop) laneInterrupts.delete(name); };
+				laneInterrupts.set(name, stop);
+				emitDelivery(channel, mid, "queued");
+				const step = () => {
+					if (cancelled) return;
+					if (lanes.get(name)?.status === "working" && ++tries < 250) { timer = setTimeout(step, 40); timer.unref?.(); return; }
+					stop();
+					try { deliverToLane(); } catch (error) { laneFailed(channel, name, mid, error); }
+				};
+				timer = setTimeout(step, 40); timer.unref?.();
+				return;
+			}
 		}
+		try { deliverToLane(); } catch (error) { throw laneFailed(channel, name, mid, error); }
 		return;
 	}
 	// conv: asked in the web's 알림 / 작업 기록 conversation; the answer comes back as target "web:<conv>" into the same one.
@@ -706,14 +726,12 @@ export async function sendWeb(s: WebSend): Promise<void> {
 		const quoted = quotedIdsOf([turn]);
 		const promptText = inboxText(turn);
 		const steered = deliver(promptText, { target: to, replyTo: mid, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf([turn]) });
-		stageOwnerBurstForAmbient(to, [turn], promptText, steered);
-		const curPrompt = convs.forTarget(to)?.queue.current()?.text;
-		if (curPrompt && (curPrompt === promptText || curPrompt.includes(promptText))) ownerAmbientStager.onTurnStart(convs.keyOf(to), curPrompt);
 		askFollowup.asked(to, { key: convs.keyOf(to), refs: [mid], listed: askedIn(turn), said: { ts: event.ts, text: s.text } });
 		expectReply(to);
 		emitDelivery(to, mid, steered ? "steered" : "queued");
 		awaiting.set(to, [...(awaiting.get(to) ?? []), { ref: mid, by: mid }]);
 		lastOwner.set(to, mid);
+		deferAmbientStaging(to, [turn], promptText, steered);
 	} else {
 		if (s.mode === "interrupt" && session?.orch.status === "working") {
 			askFollowup.forget(to);

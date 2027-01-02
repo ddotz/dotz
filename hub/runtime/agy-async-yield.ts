@@ -133,8 +133,14 @@ export function createSteerFlush(deps: SteerFlushDeps) {
 	const pending: string[] = [];
 	const flushedIds = new Set<number>();
 	let cursorBytes = 0;
+	let checkedBoundaryStamp: string | undefined;
+	let checkedInputStamp: string | undefined;
 	const u = deps.updates;
 	const quiet = () => u.silent || u.compacting || u.replaying || u.aborting;
+	const clearStamps = (): void => {
+		checkedBoundaryStamp = undefined;
+		checkedInputStamp = undefined;
+	};
 	const flushPending = (limit?: number): void => {
 		if (!pending.length) return;
 		const batch = limit === undefined ? pending.splice(0) : pending.splice(0, limit);
@@ -145,27 +151,43 @@ export function createSteerFlush(deps: SteerFlushDeps) {
 		reset(bytes?: number): void {
 			pending.length = 0;
 			flushedIds.clear();
+			clearStamps();
 			if (bytes !== undefined) cursorBytes = bytes;
 		},
 		clearFlushed: (): void => void flushedIds.clear(),
-		setCursor: (bytes: number): void => void (cursorBytes = bytes),
-		enqueue: (text: string): void => void pending.push(text),
+		setCursor(bytes: number): void {
+			cursorBytes = bytes;
+			clearStamps();
+		},
+		enqueue(text: string): void {
+			pending.push(text);
+			clearStamps();
+		},
 		onUpdate(startsNewStep: boolean, kind: string): void {
+			if (!pending.length || quiet()) return;
+			const checkBoundary = startsNewStep && deps.active() && u.busy && !u.hasOpenTools() && u.hasPendingText();
+			const checkInput = !u.hasPendingText() && (startsNewStep || kind === "agent_message_chunk");
+			if (!checkBoundary && !checkInput) return;
 			const file = deps.transcriptFile();
-			const hasTranscript = Boolean(file && transcriptStamp(file));
-			if (startsNewStep && deps.active() && u.busy && !quiet() && !u.hasOpenTools() && u.hasPendingText()) {
-				if (hasTranscript && file) {
-					const boundary = transcriptCompletedBeforeSteer(file, cursorBytes);
-					if (boundary) {
-						cursorBytes = boundary.steerEndBytes;
-						deps.advanceCursors(boundary.steerEndBytes);
-						const earliest = deps.earliestActivePrompt();
-						if (earliest !== undefined) flushedIds.add(earliest);
-						deps.push(...u.flushAnswer("end_turn"));
-						flushPending(1);
-						return;
+			const st = file ? transcriptStamp(file) : undefined;
+			const stamp = st ? `${st.mtimeMs}:${st.size}` : undefined;
+			if (checkBoundary) {
+				if (st && file) {
+					if (st.size > cursorBytes && stamp !== checkedBoundaryStamp) {
+						checkedBoundaryStamp = stamp;
+						const boundary = transcriptCompletedBeforeSteer(file, cursorBytes);
+						if (boundary) {
+							cursorBytes = boundary.steerEndBytes;
+							clearStamps();
+							deps.advanceCursors(boundary.steerEndBytes);
+							const earliest = deps.earliestActivePrompt();
+							if (earliest !== undefined) flushedIds.add(earliest);
+							deps.push(...u.flushAnswer("end_turn"));
+							flushPending(1);
+							return;
+						}
 					}
-				} else if (pending.length > 0 && u.isTextSealed()) {
+				} else if (u.isTextSealed()) {
 					const earliest = deps.earliestActivePrompt();
 					if (earliest !== undefined) flushedIds.add(earliest);
 					deps.push(...u.flushAnswer("end_turn"));
@@ -173,13 +195,17 @@ export function createSteerFlush(deps: SteerFlushDeps) {
 					return;
 				}
 			}
-			if (pending.length > 0 && !u.hasPendingText() && !quiet() && (startsNewStep || kind === "agent_message_chunk")) {
-				if (hasTranscript && file) {
-					while (pending.length > 0) {
-						const endBytes = transcriptSteerInput(file, cursorBytes, pending[0]!);
-						if (endBytes === undefined) break;
-						cursorBytes = endBytes;
-						flushPending(1);
+			if (checkInput) {
+				if (st && file) {
+					if (st.size > cursorBytes && stamp !== checkedInputStamp) {
+						checkedInputStamp = stamp;
+						while (pending.length > 0) {
+							const endBytes = transcriptSteerInput(file, cursorBytes, pending[0]!);
+							if (endBytes === undefined) break;
+							cursorBytes = endBytes;
+							clearStamps();
+							flushPending(1);
+						}
 					}
 				} else if (kind === "tool_call") {
 					flushPending();

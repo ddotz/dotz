@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPrompts, type WorkRow } from "../prompts.ts";
-import { createAsyncYield } from "./agy-async-yield.ts";
+import { createAsyncYield, createSteerFlush } from "./agy-async-yield.ts";
 import { transcriptCompletedBeforeSteer, transcriptCompletedBeforeWake, transcriptSteerInput } from "./agy-final-guard.ts";
 import { pollSubagentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { agy, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, AgyUpdates } from "./agy.ts";
@@ -538,4 +538,44 @@ test("mid-turn steer around a completed text-only PLANNER_RESPONSE emits pre-ste
 		]);
 		expect(q.deferredOpen()).toEqual([]);
 	}
+});
+
+test("createSteerFlush performs zero transcript lookups when pending is empty and caches unchanged stamp when pending", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-steer-cache-"));
+	const file = join(dir, "transcript.jsonl");
+	const initial = `${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "start" })}\n`;
+	writeFileSync(file, initial);
+	const u = new AgyUpdates();
+	u.startTurn([], "start");
+	u.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working..." } });
+	let lookups = 0;
+	const pushed: AgentEvent[] = [];
+	const sf = createSteerFlush({
+		updates: u,
+		active: () => true,
+		transcriptFile: () => {
+			lookups++;
+			return file;
+		},
+		transcriptSize: () => Buffer.byteLength(readFileSync(file)),
+		earliestActivePrompt: () => 1,
+		advanceCursors: () => {},
+		push: (...evs) => { pushed.push(...evs); },
+	});
+	sf.reset(Buffer.byteLength(initial));
+	for (let i = 0; i < 50; i++) {
+		sf.onUpdate(false, "agent_message_chunk");
+		sf.onUpdate(true, "agent_thought_chunk");
+	}
+	expect(lookups).toBe(0);
+	sf.enqueue("[dotz gateway] follow up");
+	sf.onUpdate(false, "agent_message_chunk");
+	expect(lookups).toBe(0);
+	sf.onUpdate(true, "agent_thought_chunk");
+	expect(lookups).toBe(1);
+	const afterFinal = `${initial}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "done A" })}\n${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "[dotz gateway] follow up" })}\n`;
+	writeFileSync(file, afterFinal);
+	sf.onUpdate(true, "agent_thought_chunk");
+	expect(pushed.some(e => e.type === "assistant" && e.text === "working...")).toBe(true);
+	expect(pushed.some(e => e.type === "user" && e.text === "[dotz gateway] follow up")).toBe(true);
 });

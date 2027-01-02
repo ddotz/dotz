@@ -6,7 +6,7 @@ import { preferenceSummaryForContext } from "./preference-graph.ts";
 import { indexPath, openRecall, tokenize } from "./recall-index.ts";
 import { matchOpenMissions, renderRecentCorrections, renderUrgentLedger } from "./recall-parts.ts";
 import { PROJECT_BOOST, projectMatches, recencyBoost } from "./recall-search.ts";
-import { loadSpaces } from "./spaces.ts";
+import { loadSpaces, spaceIndexEpoch } from "./spaces.ts";
 
 export const PROACTIVE_MAX_CHARS = 1450;
 
@@ -41,7 +41,8 @@ export interface RecentMailRecord {
 	readonly subjectTokens: ReadonlySet<string>;
 }
 
-const TRIVIAL_REPLY = /^(?:응|어|네|예|ㅇㅇ|ㄱㄱ|고마워|고마워요|감사|감사해|감사해요|감사합니다|알겠어|알겠어요|오케이|확인|확인했어|좋아|좋아요|됐어|됐어요|수고|수고했어|ok|okay|yes|no|yep|nope|thx|thanks|thank you|ty|k|kk|y|n|\d{1,2}(?:\)(?:\s+[^\n]{1,40})?)?)\s*[.!?~]*$/i;
+const ACK_WORD = "(?:응|어|네|예|ㅇㅇ|ㅇㅋ|ㄱㄱ|고마워|고마워요|감사|감사해|감사해요|감사합니다|알겠어|알겠어요|알겠습니다|오케이|오키|확인|확인했어|확인했어요|좋아|좋아요|됐어|됐어요|수고|수고했어|수고했어요|수고하셨습니다|고생했어|고생했어요|굿|맞아|맞아요|그래|그래요|ㅋㅋ+|ㅎㅎ+|ok|okay|yes|no|yep|nope|sure|cool|nice|great|good|got\\s+it|sounds\\s+good|all\\s+good|noted|thx|thanks|thank\\s+you|ty|np|k|kk|y|n)";
+const TRIVIAL_REPLY = new RegExp(`^(?:${ACK_WORD}(?:[\\s,]+${ACK_WORD}){0,2}|\\d{1,2}(?:\\)(?:\\s+[^\\n]{1,40})?)?)\\s*[.!~]*$`, "i");
 const COMMAND = /^\s*[/!]\S/;
 const STOPWORDS = new Set([
 	"그리고", "그래서", "그런데", "하지만", "그냥", "지금", "오늘", "내일", "어제", "이번", "저번", "여기", "거기", "저기",
@@ -380,43 +381,49 @@ function matchRecallFts(
 	const rows = entry.stmt.all(match, 8);
 	if (!rows.length) return "";
 	const ranked: { row: FtsRow; score: number }[] = [];
+	const ASCII_FORM = /^[a-z0-9]+$/;
 	for (const row of rows) {
 		if (row.kind === "recipe" || row.kind === "ledger") continue;
 		const hay = `${row.owner} ${row.answer} ${row.project ?? ""}`.toLowerCase();
+		const hayTokens = new Set(tokenize(hay));
+		const formHits = (f: string) => (ASCII_FORM.test(f) ? hayTokens.has(f) : hay.includes(f));
+		const sameProject = projectMatches(row, project);
+		const crossProject = Boolean(project?.trim()) && Boolean(row.project?.trim()) && !sameProject;
+		const staleCross = crossProject && row.ts_ms > 0 && nowMs - row.ts_ms > 60 * 86_400_000;
 		if (useIdf) {
-			let matched = 0;
-			let rareMatched = 0;
-			let informativeMatched = 0;
-			let matchedIdf = 0;
+			let matched = 0, rareMatched = 0, informativeMatched = 0, matchedIdf = 0;
 			for (const c of analyzed) {
-				if (!c.forms.some(f => hay.includes(f))) continue;
+				if (!c.forms.some(formHits)) continue;
 				matched++;
 				if (c.isRare) rareMatched++;
 				if (!c.isAbsent && !c.isGenericHighDf) informativeMatched++;
 				matchedIdf += c.idf;
 			}
 			if (rareMatched < 1) continue;
+			const ratio = matched / Math.max(1, analyzed.length);
+			if (analyzed.length === 1 && crossProject) continue;
 			const enoughOverlap = analyzed.length >= 2
 				? matched >= 2
+					&& (ratio >= 0.4 || matched >= 3)
 					&& (informativeCount < 2 || informativeMatched >= 2)
 					&& (absentCount < 2 || (rareMatched >= 2 && matched * 2 >= analyzed.length))
+					&& (!crossProject || (ratio >= 0.5 && (rareCount < 2 || rareMatched >= 2) && row.rank <= FTS_BM25_LIMIT))
+					&& (!staleCross || (matched >= 3 && ratio >= 0.6))
 				: row.rank <= FTS_BM25_LIMIT;
 			if (!enoughOverlap) continue;
-			const ratio = matched / Math.max(1, analyzed.length);
 			const base = Math.max(0.1, -row.rank) * (0.5 + ratio) * Math.max(0.5, matchedIdf);
-			const mult = (projectMatches(row, project) ? PROJECT_BOOST : 1) * recencyBoost(row.ts_ms, nowMs);
-			ranked.push({ row, score: base * mult });
+			ranked.push({ row, score: base * (sameProject ? PROJECT_BOOST : 1) * recencyBoost(row.ts_ms, nowMs) });
 		} else {
 			let matched = 0;
-			for (const c of concepts) {
-				if (c.forms.some(f => hay.includes(f))) matched++;
-			}
-			const enoughOverlap = concepts.length >= 2 ? matched >= 2 : (matched >= 1 && row.rank <= FTS_BM25_LIMIT);
-			if (!enoughOverlap) continue;
+			for (const c of concepts) if (c.forms.some(formHits)) matched++;
 			const ratio = matched / Math.max(1, concepts.length);
+			if (concepts.length === 1 && crossProject) continue;
+			const enoughOverlap = concepts.length >= 2
+				? matched >= 2 && (ratio >= 0.4 || matched >= 3) && (!crossProject || ratio >= 0.5) && (!staleCross || (matched >= 3 && ratio >= 0.6))
+				: (matched >= 1 && row.rank <= FTS_BM25_LIMIT);
+			if (!enoughOverlap) continue;
 			const base = Math.max(0.1, -row.rank) * (0.5 + ratio);
-			const mult = (projectMatches(row, project) ? PROJECT_BOOST : 1) * recencyBoost(row.ts_ms, nowMs);
-			ranked.push({ row, score: base * mult });
+			ranked.push({ row, score: base * (sameProject ? PROJECT_BOOST : 1) * recencyBoost(row.ts_ms, nowMs) });
 		}
 	}
 	if (!ranked.length) return "";
@@ -504,13 +511,15 @@ export function loadRecentMails(dataDir: string, nowMs = Date.now(), maxAgeDays 
 }
 
 const spaceTokenCache = new Map<string, { titleTokens: Set<string>; descTokens: Set<string> }>();
-const spacesCache = new Map<string, { sig: string; spaces: ReturnType<typeof loadSpaces>["spaces"] }>();
+const SPACES_CACHE_TTL_MS = 3_000;
+const spacesCache = new Map<string, { rootSig: string; epoch: number; checkedAt: number; sig: string; spaces: ReturnType<typeof loadSpaces>["spaces"] }>();
 const statSig = (f: string): string => { try { const s = statSync(f, { bigint: true }); return `${s.ino}:${s.mtimeNs}:${s.size}`; } catch (err) { void err; return "-"; } };
 
-function cachedSpaces(dataDir: string): ReturnType<typeof loadSpaces>["spaces"] {
-	const root = join(dataDir, "spaces");
-	const rootSig = statSig(root);
+function cachedSpaces(dataDir: string, nowMs = Date.now()): ReturnType<typeof loadSpaces>["spaces"] {
+	const root = join(dataDir, "spaces"), rootSig = statSig(root), epoch = spaceIndexEpoch(dataDir);
 	if (rootSig === "-") { spacesCache.delete(root); return []; }
+	const hit = spacesCache.get(root);
+	if (hit && hit.rootSig === rootSig && hit.epoch === epoch && nowMs - hit.checkedAt < SPACES_CACHE_TTL_MS) return hit.spaces;
 	const parts = [rootSig];
 	for (const d of readdirSync(root, { withFileTypes: true })) {
 		if (!d.isDirectory() || d.name.startsWith(".tmp-")) continue;
@@ -518,11 +527,15 @@ function cachedSpaces(dataDir: string): ReturnType<typeof loadSpaces>["spaces"] 
 		parts.push(`${d.name}=${statSig(join(sub, "space.json"))},${statSig(join(sub, "state.json"))},${statSig(join(sub, "index.html"))}`);
 	}
 	const sig = parts.sort().join("|");
-	const hit = spacesCache.get(root);
-	if (hit && hit.sig === sig) return hit.spaces;
+	if (hit && hit.sig === sig) {
+		hit.rootSig = rootSig;
+		hit.epoch = epoch;
+		hit.checkedAt = nowMs;
+		return hit.spaces;
+	}
 	const spaces = loadSpaces(dataDir).spaces;
 	if (spacesCache.size >= 16) spacesCache.clear();
-	spacesCache.set(root, { sig, spaces });
+	spacesCache.set(root, { rootSig, epoch, checkedAt: nowMs, sig, spaces });
 	return spaces;
 }
 
@@ -542,7 +555,7 @@ const SPACE_ANAPHORA_RE =
 function matchSpaces(queryTokens: readonly string[], dataDir: string, maxChars: number, sent?: Set<string>, opts?: { queryText?: string; nowMs?: number; allowAnaphora?: boolean }): string {
 	if ((!queryTokens.length && !opts?.queryText?.trim()) || maxChars < 40) return "";
 	let spaces: ReturnType<typeof loadSpaces>["spaces"];
-	try { spaces = cachedSpaces(dataDir); } catch (err) { void err; return ""; }
+	try { spaces = cachedSpaces(dataDir, opts?.nowMs); } catch (err) { void err; return ""; }
 	if (!spaces.length) return "";
 	const scored: { sp: (typeof spaces)[number]; spKey: string; score: number }[] = [];
 	for (const sp of spaces) {

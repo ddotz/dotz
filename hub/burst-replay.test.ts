@@ -246,7 +246,7 @@ test("each owner message of an answered burst stops waiting in the UI", () => {
 test("a lone message waits only the short window; 1-second gaps behind an unanswered message are gathered into one flush", async () => {
 	const T = "t-burst";
 	process.env.DOTZ_NO_ORCHESTRATOR = "1";
-	const msg = (id: string) => ({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: id, mid: id });
+	const msg = (id: string) => ({ ts: new Date().toISOString(), kind: "message", source: "discord", channel: T, author: "local", text: id, mid: id });
 	intake(msg("m1"), T, "m1");
 	await advance(DEFAULTS.coalesce_ms - 1);
 	expect(bursts.has(T)).toBe(true);
