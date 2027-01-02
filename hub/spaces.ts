@@ -4,24 +4,35 @@ import { isIP } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { writeAtomic } from "./atomic.ts";
 import type { SpaceArchetype } from "./spaces-archetypes.ts";
+import {
+	ARCHETYPE_NAMES,
+	buildSpaceSummary,
+	inferSpaceArchetype,
+	invalidateSpaceIndex,
+	isValidSpaceId,
+	loadSpacesFromIndex,
+	parseSpaceMeta,
+	parseSpaceState,
+	removeSpaceFromIndex,
+	RESERVED_SPACE_IDS,
+	SPACE_ID_RE,
+	SPACE_ROUTE_ROOT,
+	SPACES_DIR,
+	summarizeSpaceData,
+	syncSpaceFromDisk,
+	upsertSpaceInIndex,
+	watchSpacesFromIndex,
+} from "./spaces-index.ts";
 import { applySpaceItemOps, type SpaceItemPatchOps } from "./spaces-smart.ts";
 
-export const SPACES_DIR = "spaces";
+export { invalidateSpaceIndex, SPACE_ID_RE, SPACE_ROUTE_ROOT, SPACES_DIR, summarizeSpaceData };
 export const SPACES_REMOVED_DIR = "spaces-removed";
-export const SPACE_ROUTE_ROOT = "/spaces";
 export const SPACE_HTML_MAX = 512 * 1024;
 export const SPACE_STATE_MAX = 512 * 1024;
 export const SPACE_HISTORY_MAX = 20;
 export const SPACE_UNDO_MAX = 10;
-export const SPACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
-const RESERVED_IDS = new Set([
-	"new", "from-canvas", "from-report", "smart-create", "undo", "spaces", "space", "history", "state",
-	"archetypes", "context", "proactive", "sharing", "share", "activity",
-	"rollback", "assets", "restore", "verify", "fetch",
-]);
 const STATE_UNDO_FILE = "state-undo.json";
-const ARCHETYPE_NAMES = new Set<string>(["tracker", "planner", "compare", "research", "dashboard", "report", "deck"]);
 const ICON_RE = /^[a-z0-9-]{1,40}$/;
 const SNAP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REMOVED_NAME_RE = /^[A-Za-z0-9._-]{1,120}$/;
@@ -88,8 +99,7 @@ export class SpaceConflictError extends SpaceError {
 }
 
 let snapSeq = 0, stageSeq = 0;
-const spaceLocks = new Map<string, Promise<unknown>>(), watchIndexCache = new Map<string, Map<string, SpaceSummary[]>>();
-const spaceSummaryCache = new Map<string, Map<string, { sig: string; space: SpaceSummary }>>(), spaceIndexEpochs = new Map<string, number>();
+const spaceLocks = new Map<string, Promise<unknown>>();
 
 export function withSpaceLock<T>(dataDir: string, id: string, fn: () => Promise<T> | T): Promise<T> {
 	const key = `${resolve(dataDir)}::${id}`;
@@ -104,17 +114,12 @@ export function withSpaceLock<T>(dataDir: string, id: string, fn: () => Promise<
 	return next;
 }
 
-export const spaceIndexEpoch = (dataDir: string): number => spaceIndexEpochs.get(resolve(dataDir)) ?? 0;
-export function invalidateSpaceIndex(dataDir: string): void {
-	const key = resolve(dataDir); watchIndexCache.delete(key); spaceIndexEpochs.set(key, (spaceIndexEpochs.get(key) ?? 0) + 1);
-}
-
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const parseJsonFile = (filePath: string): unknown => JSON.parse(readFileSync(filePath, "utf8"));
 const spacesRoot = (dataDir: string): string => join(dataDir, SPACES_DIR);
 const spaceDir = (dataDir: string, id: string): string => join(spacesRoot(dataDir), id);
 const spaceHref = (id: string): string => `${SPACE_ROUTE_ROOT}/${id}`;
-const isValidId = (id: string): boolean => SPACE_ID_RE.test(id) && !RESERVED_IDS.has(id);
+const isValidId = isValidSpaceId;
 
 function assertSafeValue(value: unknown): void {
 	if (Array.isArray(value)) {
@@ -137,7 +142,7 @@ function cloneSafeObject(obj: Record<string, unknown>): Record<string, unknown> 
 
 function validateId(id: unknown): string {
 	if (typeof id !== "string" || !SPACE_ID_RE.test(id)) throw new SpaceError("스페이스 ID는 영문 소문자, 숫자, 하이픈(-)으로 1~40자여야 해요", 400);
-	if (RESERVED_IDS.has(id)) throw new SpaceError("사용할 수 없는 스페이스 ID예요", 400);
+	if (RESERVED_SPACE_IDS.has(id)) throw new SpaceError("사용할 수 없는 스페이스 ID예요", 400);
 	return id;
 }
 
@@ -236,78 +241,6 @@ function validateRefresh(refresh: unknown): SpaceRefresh | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
-function inferArchetype(metaArch: SpaceArchetype | undefined, data: Record<string, unknown>): SpaceArchetype | undefined {
-	if (metaArch) return metaArch;
-	if (Array.isArray(data.slides)) return "deck";
-	if (Array.isArray(data.sections)) return "report";
-	if (Array.isArray(data.days)) return "planner";
-	if (Array.isArray(data.options)) return "compare";
-	if (Array.isArray(data.notes)) return "research";
-	if (Array.isArray(data.metrics)) return "dashboard";
-	if (Array.isArray(data.items)) return "tracker";
-	return undefined;
-}
-
-export function summarizeSpaceData(data: Record<string, unknown>, archetype?: SpaceArchetype): string | undefined {
-	if (Array.isArray(data.slides)) return `슬라이드 ${data.slides.length}장`;
-	if (Array.isArray(data.sections)) return `섹션 ${data.sections.length}개`;
-	if (Array.isArray(data.days)) {
-		let total = 0;
-		for (const day of data.days) if (isPlainObject(day) && Array.isArray(day.items)) total += day.items.length;
-		return total > 0 ? `${data.days.length}일 · 일정 ${total}건` : `${data.days.length}일`;
-	}
-	if (Array.isArray(data.options)) {
-		const picked = data.options.filter(x => isPlainObject(x) && x.picked === true).length;
-		return picked > 0 ? `후보 ${data.options.length}개 · ${picked}개 선택` : `후보 ${data.options.length}개`;
-	}
-	if (Array.isArray(data.notes)) {
-		const pinned = data.notes.filter(x => isPlainObject(x) && x.pinned === true).length;
-		return pinned > 0 ? `노트 ${data.notes.length}개 · 고정 ${pinned}` : `노트 ${data.notes.length}개`;
-	}
-	if (Array.isArray(data.metrics)) {
-		const itemsLen = Array.isArray(data.items) ? data.items.length : 0;
-		return itemsLen > 0 ? `지표 ${data.metrics.length}개 · 항목 ${itemsLen}건` : `지표 ${data.metrics.length}개`;
-	}
-	if (Array.isArray(data.items)) {
-		const objs = data.items.filter(isPlainObject);
-		if (archetype === "tracker" || objs.some(x => typeof x.done === "boolean")) {
-			return `${objs.filter(x => x.done === true).length}/${data.items.length} 완료`;
-		}
-		return `항목 ${data.items.length}건`;
-	}
-	return undefined;
-}
-
-function parseMeta(raw: unknown, expectedId: string): SpaceMeta {
-	if (!isPlainObject(raw)) throw new Error("invalid space.json");
-	if (raw.id !== expectedId) throw new Error("space id mismatch");
-	if (typeof raw.title !== "string" || !raw.title.trim()) throw new Error("missing title");
-	if (typeof raw.uiRev !== "number" || !Number.isInteger(raw.uiRev) || raw.uiRev < 1) throw new Error("invalid uiRev");
-	if (typeof raw.createdAt !== "string" || typeof raw.updatedAt !== "string") throw new Error("invalid timestamps");
-	const meta: SpaceMeta = {
-		id: expectedId,
-		title: raw.title,
-		pinned: Boolean(raw.pinned),
-		uiRev: raw.uiRev,
-		createdAt: raw.createdAt,
-		updatedAt: raw.updatedAt,
-	};
-	if (typeof raw.description === "string" && raw.description) meta.description = raw.description;
-	if (typeof raw.icon === "string" && raw.icon) meta.icon = raw.icon;
-	if (typeof raw.archetype === "string" && ARCHETYPE_NAMES.has(raw.archetype)) meta.archetype = raw.archetype as SpaceArchetype;
-	if (isPlainObject(raw.refresh)) meta.refresh = raw.refresh as SpaceRefresh;
-	if (typeof raw.sourceCanvas === "string" && raw.sourceCanvas) meta.sourceCanvas = raw.sourceCanvas;
-	return meta;
-}
-
-function parseState(raw: unknown): SpaceState {
-	if (!isPlainObject(raw)) throw new Error("invalid state.json");
-	if (typeof raw.rev !== "number" || !Number.isInteger(raw.rev) || raw.rev < 1) throw new Error("invalid rev");
-	if (typeof raw.updatedAt !== "string" || typeof raw.updatedBy !== "string") throw new Error("invalid state metadata");
-	if (!isPlainObject(raw.data)) throw new Error("invalid state data");
-	return { rev: raw.rev, updatedAt: raw.updatedAt, updatedBy: raw.updatedBy, data: raw.data };
-}
-
 function makeSnapshotId(now: Date): string {
 	const stamp = now.toISOString().replace(/[-:.]/g, "").replace("T", "_").replace("Z", "");
 	return `${stamp}-${String(++snapSeq).padStart(4, "0")}-${randomBytes(2).toString("hex")}`;
@@ -335,28 +268,8 @@ function writeSnapshot(dir: string, detail: { meta: SpaceMeta; html: string; sta
 	return { id: snap.id, at: snap.at, reason: snap.reason, uiRev: snap.uiRev, stateRev: snap.stateRev };
 }
 
-function updateWatchIndex(dataDir: string, spaces: SpaceSummary[]): void {
-	const byWatch = new Map<string, SpaceSummary[]>();
-	for (const sp of spaces) {
-		const watch = sp.refresh?.watch?.trim();
-		if (!watch) continue;
-		const list = byWatch.get(watch);
-		if (list) list.push(sp);
-		else byWatch.set(watch, [sp]);
-	}
-	watchIndexCache.set(resolve(dataDir), byWatch);
-}
-
 export function watchSpacesFor(dataDir: string, watchName: string): SpaceSummary[] {
-	const target = watchName.trim();
-	if (!target) return [];
-	const key = resolve(dataDir);
-	let byWatch = watchIndexCache.get(key);
-	if (!byWatch) {
-		loadSpaces(dataDir);
-		byWatch = watchIndexCache.get(key);
-	}
-	return byWatch?.get(target) ? [...byWatch.get(target)!] : [];
+	return watchSpacesFromIndex(dataDir, watchName);
 }
 
 const KO_CHO = ["g","kk","n","d","tt","r","m","b","pp","s","ss","","j","jj","ch","k","t","p","h"] as const;
@@ -389,44 +302,7 @@ export function slugifySpaceId(title: string, taken: ReadonlySet<string>): strin
 }
 
 export function loadSpaces(dataDir: string): { spaces: SpaceSummary[]; errors: { id: string; dir: string; reason: string }[] } {
-	const root = spacesRoot(dataDir), rootKey = resolve(dataDir);
-	if (!existsSync(root)) { spaceSummaryCache.delete(rootKey); updateWatchIndex(dataDir, []); return { spaces: [], errors: [] }; }
-	let cache = spaceSummaryCache.get(rootKey);
-	if (!cache) { if (spaceSummaryCache.size >= 16) spaceSummaryCache.clear(); spaceSummaryCache.set(rootKey, (cache = new Map())); }
-	const spaces: SpaceSummary[] = [], errors: { id: string; dir: string; reason: string }[] = [], seen = new Set<string>();
-	const cloneSummary = (sp: SpaceSummary): SpaceSummary => ({ ...sp, ...(sp.refresh ? { refresh: { ...sp.refresh } } : {}) });
-	for (const entry of readdirSync(root, { withFileTypes: true })) {
-		if (!entry.isDirectory() || entry.name.startsWith(".tmp-")) continue;
-		const id = entry.name, dir = join(root, id);
-		if (!isValidId(id)) { errors.push({ id, dir, reason: "invalid space id" }); continue; }
-		try {
-			const stM = statSync(join(dir, "space.json"), { bigint: true }), stS = statSync(join(dir, "state.json"), { bigint: true }), stH = statSync(join(dir, "index.html"), { bigint: true });
-			if (!stH.isFile()) throw new Error("missing index.html");
-			const sig = `${stM.ino}:${stM.mtimeNs}:${stM.size}|${stS.ino}:${stS.mtimeNs}:${stS.size}|${stH.ino}:${stH.mtimeNs}:${stH.size}`;
-			seen.add(id);
-			const hit = cache.get(id);
-			if (hit && hit.sig === sig) { spaces.push(cloneSummary(hit.space)); continue; }
-			const meta = parseMeta(parseJsonFile(join(dir, "space.json")), id);
-			const state = parseState(parseJsonFile(join(dir, "state.json")));
-			const archetype = inferArchetype(meta.archetype, state.data);
-			const summaryLine = summarizeSpaceData(state.data, archetype);
-			const pendingConvergeCount = Array.isArray(state.data._pendingConverge) ? state.data._pendingConverge.length : 0;
-			const summary: SpaceSummary = {
-				...meta, ...(archetype ? { archetype } : {}), ...(summaryLine ? { summaryLine } : {}),
-				...(pendingConvergeCount > 0 ? { pendingConvergeCount } : {}),
-				stateRev: state.rev, stateUpdatedAt: state.updatedAt, htmlBytes: Number(stH.size), href: spaceHref(id),
-			};
-			cache.set(id, { sig, space: summary });
-			spaces.push(cloneSummary(summary));
-		} catch (err) {
-			cache.delete(id);
-			errors.push({ id, dir, reason: err instanceof Error ? err.message : "corrupt space" });
-		}
-	}
-	for (const k of cache.keys()) if (!seen.has(k)) cache.delete(k);
-	spaces.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : a.updatedAt !== b.updatedAt ? b.updatedAt.localeCompare(a.updatedAt) : a.title.localeCompare(b.title, "ko")));
-	updateWatchIndex(dataDir, spaces);
-	return { spaces, errors };
+	return loadSpacesFromIndex(dataDir);
 }
 
 export function inspectSpace(dataDir: string, id: string): SpaceInspection {
@@ -440,8 +316,8 @@ export function inspectSpace(dataDir: string, id: string): SpaceInspection {
 		return { kind: "missing" };
 	}
 	try {
-		const meta = parseMeta(parseJsonFile(join(dir, "space.json")), id);
-		const state = parseState(parseJsonFile(join(dir, "state.json")));
+		const meta = parseSpaceMeta(parseJsonFile(join(dir, "space.json")), id);
+		const state = parseSpaceState(parseJsonFile(join(dir, "state.json")));
 		const html = readFileSync(join(dir, "index.html"), "utf8");
 		return { kind: "ok", detail: { meta, state, html, href: spaceHref(id) } };
 	} catch (err) {
@@ -459,8 +335,8 @@ export function getSpaceState(dataDir: string, id: string): SpaceState | undefin
 	const dir = spaceDir(dataDir, id);
 	if (!existsSync(dir)) return undefined;
 	try {
-		parseMeta(parseJsonFile(join(dir, "space.json")), id);
-		return parseState(parseJsonFile(join(dir, "state.json")));
+		parseSpaceMeta(parseJsonFile(join(dir, "space.json")), id);
+		return parseSpaceState(parseJsonFile(join(dir, "state.json")));
 	} catch (err) {
 		void err;
 		return undefined;
@@ -501,7 +377,7 @@ export function createSpace(
 		id = slugifySpaceId(title, new Set<string>(existsSync(root) ? readdirSync(root) : []));
 	}
 	const now = new Date().toISOString();
-	const inferred = inferArchetype(archetype, stateData);
+	const inferred = inferSpaceArchetype(archetype, stateData);
 	const meta: SpaceMeta = {
 		id,
 		title,
@@ -530,7 +406,7 @@ export function createSpace(
 		rmSync(stageDir, { recursive: true, force: true });
 		throw err;
 	}
-	invalidateSpaceIndex(dataDir);
+	upsertSpaceInIndex(dataDir, buildSpaceSummary(meta, state, Buffer.byteLength(html, "utf8")));
 	return { meta, state, html, href: spaceHref(id) };
 }
 
@@ -584,7 +460,7 @@ export function updateSpace(
 	}
 	nextMeta.updatedAt = new Date().toISOString();
 	writeAtomic(join(dir, "space.json"), JSON.stringify(nextMeta, null, 2));
-	invalidateSpaceIndex(dataDir);
+	upsertSpaceInIndex(dataDir, buildSpaceSummary(nextMeta, current.state, Buffer.byteLength(nextHtml, "utf8")));
 	return { meta: nextMeta, state: current.state, html: nextHtml, href: spaceHref(id) };
 }
 
@@ -647,11 +523,12 @@ export function patchSpaceState(dataDir: string, id: string, input: SpaceStatePa
 	if (prevSerialized === nextSerialized) return current.state;
 	const now = new Date().toISOString();
 	const nextState: SpaceState = { rev: current.state.rev + 1, updatedAt: now, updatedBy: validateActor(input.actor), data: nextData };
+	const nextMeta: SpaceMeta = { ...current.meta, updatedAt: now };
 	const dir = spaceDir(dataDir, id);
 	pushUndoSnapshot(dir, current.state);
 	writeAtomic(join(dir, "state.json"), JSON.stringify(nextState));
-	writeAtomic(join(dir, "space.json"), JSON.stringify({ ...current.meta, updatedAt: now }, null, 2));
-	invalidateSpaceIndex(dataDir);
+	writeAtomic(join(dir, "space.json"), JSON.stringify(nextMeta, null, 2));
+	upsertSpaceInIndex(dataDir, buildSpaceSummary(nextMeta, nextState, Buffer.byteLength(current.html, "utf8")));
 	return nextState;
 }
 
@@ -665,10 +542,11 @@ export function undoSpaceState(dataDir: string, id: string, actor?: string): { s
 	const nextData = validateStateData(entry.data);
 	const now = new Date().toISOString();
 	const nextState: SpaceState = { rev: current.state.rev + 1, updatedAt: now, updatedBy: validateActor(actor), data: nextData };
+	const nextMeta: SpaceMeta = { ...current.meta, updatedAt: now };
 	writeAtomic(join(dir, STATE_UNDO_FILE), JSON.stringify(stack, null, 2));
 	writeAtomic(join(dir, "state.json"), JSON.stringify(nextState, null, 2));
-	writeAtomic(join(dir, "space.json"), JSON.stringify({ ...current.meta, updatedAt: now }, null, 2));
-	invalidateSpaceIndex(dataDir);
+	writeAtomic(join(dir, "space.json"), JSON.stringify(nextMeta, null, 2));
+	upsertSpaceInIndex(dataDir, buildSpaceSummary(nextMeta, nextState, Buffer.byteLength(current.html, "utf8")));
 	return { state: nextState, canUndo: stack.length > 0 };
 }
 
@@ -721,7 +599,7 @@ export function rollbackSpace(dataDir: string, id: string, snapId: string, actor
 	try {
 		const raw = parseJsonFile(snapPath);
 		if (!isPlainObject(raw) || typeof raw.html !== "string" || !isPlainObject(raw.state)) throw new Error("invalid snapshot");
-		const state = parseState(raw.state);
+		const state = parseSpaceState(raw.state);
 		const baseMeta: SpaceMeta = current?.meta ?? { id, title: id, pinned: false, uiRev: Math.max(1, Number(raw.uiRev ?? 1)), createdAt: now, updatedAt: now };
 		snap = {
 			id: snapId,
@@ -743,7 +621,7 @@ export function rollbackSpace(dataDir: string, id: string, snapId: string, actor
 	writeAtomic(join(dir, "index.html"), snap.html);
 	writeAtomic(join(dir, "state.json"), JSON.stringify(nextState, null, 2));
 	writeAtomic(join(dir, "space.json"), JSON.stringify(nextMeta, null, 2));
-	invalidateSpaceIndex(dataDir);
+	upsertSpaceInIndex(dataDir, buildSpaceSummary(nextMeta, nextState, Buffer.byteLength(snap.html, "utf8")));
 	return { meta: nextMeta, state: nextState, html: snap.html, href: spaceHref(id) };
 }
 
@@ -763,7 +641,7 @@ export function removeSpace(dataDir: string, id: string): { removed: string; kep
 	let dest = join(removedRoot, `${stamp}-${id}`);
 	if (existsSync(dest)) dest = join(removedRoot, `${stamp}-${randomBytes(2).toString("hex")}-${id}`);
 	renameSync(src, dest);
-	invalidateSpaceIndex(dataDir);
+	removeSpaceFromIndex(dataDir, id);
 	return { removed: id, kept: dest, removedName: basename(dest) };
 }
 
@@ -792,7 +670,7 @@ export function restoreRemovedSpace(dataDir: string, removedName: string): Space
 	const dest = spaceDir(dataDir, id);
 	if (existsSync(dest)) throw new SpaceError("같은 ID의 스페이스가 이미 있어요", 409);
 	renameSync(src, dest);
-	invalidateSpaceIndex(dataDir);
+	syncSpaceFromDisk(dataDir, id);
 	const restored = getSpace(dataDir, id);
 	if (!restored) throw new SpaceError("복원된 스페이스를 읽지 못했어요", 500);
 	return restored;

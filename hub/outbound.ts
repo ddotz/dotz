@@ -1,10 +1,11 @@
 // Outbound path of the hub: the owner's messages out (out, progress, alert), the send ledger, the prompt queue and the shared delivery state.
 // Split out of main.ts; it owns the one instance of that state and the other hub modules import it.
 import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts"; import { openRefsOf, useReplies } from "./reply-actions.ts"; import { providerLabel } from "./accounts-providers.ts"; import { existsSync } from "node:fs"; import { randomUUID } from "node:crypto";
-import { homedir } from "node:os"; import { dirname, join } from "node:path";
+import { homedir } from "node:os"; import { join } from "node:path";
 import { createLedger } from "./open-ledger.ts";
 import { ledgerIn } from "./recall-parts.ts";
-import { boundedMap } from "./bounded.ts"; import { coalescedWrite } from "./coalesced-write.ts";
+import { boundedMap } from "./bounded.ts";
+import { flushPendingDb, loadPending, replacePending, withPendingTx } from "./pending-db.ts";
 import { DATA_DIR, log, NAME, now, paths, readJsonOrQuarantine, TZ, writeAtomic } from "./config.ts";
 import { directRelay } from "./direct-relay.ts";
 import { autoReplaceBanned } from "./word-ban.ts";
@@ -68,12 +69,11 @@ import { withDoneLive } from "./done-live-wire.ts"; import { attachDraftPreviews
 import { postprocessMediaLines } from "./media-postprocess.ts";
 import { checkProjectPostVerify } from "./project-verify.ts";
 
-const PENDING = join(DATA_DIR, "pending.json");
 const cleanBanned = (s: string): string => { const f = autoReplaceBanned(s); return f.replaced.length && !f.remaining.length ? f.text : s; };
 const scrubOutbound = (target: string, s: string): string => { const r = maskSecrets(s, { dataDir: DATA_DIR }); if (r.masked) log(`masked secret before external delivery to ${target}`); return r.text; };
 const laneRetargets = boundedMap<string, string>(200);
 export const allowLaneRetarget = (session: string, target: string, cross = "lane-retarget"): void => void laneRetargets.set(`${session}\0${target}`, cross);
-let unanswered: Pending[] = readJsonOrQuarantine<Pending[]>(PENDING, () => [], { keepGood: false });
+let unanswered: Pending[] = loadPending(DATA_DIR);
 const UNSENT = join(DATA_DIR, "unsent.json");
 function editCard(target: string, ids: string[] | undefined, ref: string, text: string, card?: { to: string; text: string }): void {
 	const id = ids?.length === 1 ? ids[0] : undefined;
@@ -107,14 +107,10 @@ export const send = (target: string, text: string, ref?: string): Promise<{ deli
 const convLabel = (target: string) => convs.forTarget(target)?.meta.name || convs.forTarget(target)?.primary || target;
 const workerName = (o: Orchestrator) => (id: string): string => { const s = o.ompWorkers().find(w => w.id === id); return runtimeFor("orchestrator").id === "agy" ? agyWorkerName(s, id) : (s?.name?.trim() || runName(id)); };
 const workerWords = (o: Orchestrator): WorkerWords => (runtimeFor("orchestrator").id === "omp" ? ompWords(workerName(o)) : runtimeFor("orchestrator").id === "agy" ? agyWords(workerName(o)) : OMO_WORDS);
-const dirtyPending = new Map<string, () => void>();
-const pendingWriter = coalescedWrite(() => { const jobs = [...dirtyPending.values()]; dirtyPending.clear(); for (const run of jobs) run(); }, 50);
-export const flushPending = (): void => pendingWriter.flush();
-function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => ReturnType<typeof createBgWork> | undefined) {
-	const linksFile = pendingFile.replace(/\.json$/, "-links.json"), links: WorkLink[] = readJsonOrQuarantine<WorkLink[]>(linksFile, () => [], { keepGood: false });
-	const ledger = createLedger(ledgerIn(dirname(pendingFile)), { isAnswered: id => q.isAnswered(id), write: writeAtomic, log });
-	let lastOpen: Pending[] = [], lastJson = "";
-	const writePending = () => { const text = `${JSON.stringify(lastOpen, null, 2)}\n`; if (text !== lastJson) { lastJson = text; writeAtomic(pendingFile, text); } ledger.sync(lastOpen, q.openRequests()); };
+export const flushPending = (): void => flushPendingDb();
+function makeQueue(key: string, o: Orchestrator, dir: string, bg: () => ReturnType<typeof createBgWork> | undefined) {
+	const linksFile = join(dir, "pending-links.json"), links: WorkLink[] = readJsonOrQuarantine<WorkLink[]>(linksFile, () => [], { keepGood: false });
+	const ledger = createLedger(ledgerIn(dir), { isAnswered: id => q.isAnswered(id), log });
 	const q: ReturnType<typeof createPrompts> = createPrompts({
 		links,
 		persistLinks: all => writeAtomic(linksFile, `${JSON.stringify(all)}\n`),
@@ -168,7 +164,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		cardsNote: target => cardsNoteFor(target),
 		hasCardsNote: text => text.startsWith(CARDS_LEAD) || text.includes(`\n${CARDS_LEAD}`),
 		clearProgress: target => void discord.clearProgress(target),
-		persist: open => { lastOpen = open; dirtyPending.set(pendingFile, writePending); pendingWriter.save(); },
+		persist: open => withPendingTx(dir, () => { replacePending(dir, open); ledger.sync(open, q.openRequests()); }),
 		log,
 		answered: answeredIds(),
 		pending: sends.pending,
@@ -242,7 +238,7 @@ export function ownerSaid(id: unknown): OwnerSaid | undefined {
 	const m = typeof id === "string" && id ? ownerMessage(id) : undefined;
 	return m && !m.notOwner ? { ts: m.ts, text: m.text } : undefined;
 }
-export const queue = makeQueue(MAIN, main, PENDING, () => bgWork);
+export const queue = makeQueue(MAIN, main, DATA_DIR, () => bgWork);
 // The orchestrator's background task workers (what a `[later]` turn waits for), read from OmO's task store: /api/workers, /api/state `work`.
 export const bgWork = sessionBg(MAIN, main, queue);
 const mainConv = convs.setMain({ key: MAIN, o: main, queue, bg: bgWork });
@@ -785,7 +781,7 @@ export const setOwnerTurnHook = (fn: typeof ownerTurnHook): void => void (ownerT
 
 setWiring(c => {
 	let bg: ReturnType<typeof createBgWork> | undefined;
-	const q = makeQueue(c.key, c.o, join(c.dir!, "pending.json"), () => bg);
+	const q = makeQueue(c.key, c.o, c.dir!, () => bg);
 	bg = sessionBg(c.key, c.o, q);
 	Object.assign(c, { queue: q, bg });
 	wireAnswers(c);

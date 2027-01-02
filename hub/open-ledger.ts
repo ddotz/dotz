@@ -8,40 +8,44 @@
 // Closed: its final answer was delivered (the queue's answered set), it left the queue within 3 hours (the owner cancelled it, or a turn
 // took it), or a peer's handoff was handed back. A closed request leaves the file at once.
 import { existsSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { ownerView } from "./gateway-added.ts";
+import { loadLedger as loadLedgerFromDb, replaceLedger } from "./pending-db.ts";
 import { sameConv } from "./promptburst.ts";
 import { DEFER_MAX_AGE_MS, type OpenRequest, type Pending } from "./prompts-model.ts";
 import { loadLedger, type LedgerEntry } from "./recall-parts.ts";
 
-/** Entries kept in full; an older one loses its words (the id and time stay) rather than being dropped. */
 export const LEDGER_FULL = 60;
 export const LEDGER_MAX = 300;
 const WORDS = 400;
 
-type Deps = { isAnswered: (id: string) => boolean; write: (file: string, text: string) => void; log: (line: string) => void; now?: () => number };
+type Deps = { isAnswered: (id: string) => boolean; write?: (file: string, text: string) => void; log: (line: string) => void; now?: () => number };
 
 export function createLedger(file: string, deps: Deps) {
-	let entries: LedgerEntry[] = existsSync(file) ? loadLedger(file) : [];
-	let written = existsSync(file) ? readFileSync(file, "utf8") : "";
+	const dbDir = dirname(file);
+	let entries: LedgerEntry[] = deps.write ? (existsSync(file) ? loadLedger(file) : []) : loadLedgerFromDb(dbDir);
+	let written = deps.write && existsSync(file) ? readFileSync(file, "utf8") : "";
 	const now = deps.now ?? Date.now;
 	const flush = () => {
 		entries.sort((a, b) => a.at - b.at);
-		// Bound: the oldest entries lose their words first; only past LEDGER_MAX does the oldest go, and that is logged.
 		entries.forEach((e, i) => { if (i < entries.length - LEDGER_FULL) e.text = ""; });
 		for (const e of entries.splice(0, Math.max(0, entries.length - LEDGER_MAX))) deps.log(`open-request ledger full: ${e.id} (${e.target}) dropped, still unanswered`);
-		const text = `${JSON.stringify(entries)}\n`;
-		if (text === written) return;
-		written = text;
-		deps.write(file, text);
+		if (deps.write) {
+			const text = `${JSON.stringify(entries)}\n`;
+			if (text === written) return;
+			written = text;
+			deps.write(file, text);
+			return;
+		}
+		replaceLedger(dbDir, entries);
 	};
-	/** The queue's open prompts as they are now (called from its persist hook), with the requests waiting on workers. */
 	function sync(open: Pending[], waiting: OpenRequest[]): void {
+		const prevById = new Map(entries.map(e => [e.id, e]));
 		const live = new Map<string, LedgerEntry>();
 		for (const p of open) {
-			// A request is an owner message or a peer's handoff; a quiet check, a handed-back answer and a lane report are the gateway's own.
 			const id = p.replyTo ?? (p.from ? `from:${p.at ?? 0}` : "");
 			if (!id || !p.target || p.quiet || p.handback) continue;
-			const before = entries.find(e => e.id === id);
+			const before = prevById.get(id);
 			const workers = [...new Set(waiting.filter(w => w.target === p.target && w.replyTo === p.replyTo).flatMap(w => w.workers.map(x => x.name ?? x.id)))];
 			live.set(id, {
 				id, target: p.target, at: before?.at ?? p.at ?? now(),

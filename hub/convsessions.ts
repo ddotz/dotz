@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { ledgerIn } from "./recall-parts.ts";
 import type { createBgWork } from "./bgwork.ts";
 import { quietOmoWork, runningOmoWorkers } from "./bgwork.ts";
-import { convIdleStopMin, convKinds, convMaxLive, convQuickChatOn, convSessionsOn, DATA_DIR, log as hubLog, NAME, orchestratorModel, readJsonOrQuarantine, selectorOf, writeAtomic } from "./config.ts";
+import { convIdleStopMin, convKinds, convMaxLive, convQuickChatOn, convSessionsOn, DATA_DIR, log as hubLog, NAME, orchestratorModel, selectorOf, writeAtomic } from "./config.ts";
+import { loadPending, replacePending } from "./pending-db.ts";
 import { historyEvents, type HubEvent } from "./events.ts";
 import { readJson } from "./json-update.ts";
 import { mailByThread } from "./mail.ts";
@@ -317,12 +318,14 @@ export function createConvSessions(d: ConvDeps) {
 			const dir = join(root, name);
 			const stored = readMeta(join(dir, "state.json")) as Partial<ConvMeta>;
 			const pendingFile = join(dir, "pending.json");
-			const rawPending = readJsonOrQuarantine<unknown>(pendingFile, () => [], { keepGood: false });
-			const pending: Pending[] = Array.isArray(rawPending) ? (rawPending as Pending[]) : [];
+			const pending: Pending[] = loadPending(dir);
 			if (typeof stored.key !== "string" || !stored.key) continue;
 			if (!d.on()) {
-				if (pending.length) writeAtomic(pendingFile, "[]\n");
-				if (pending.length) out.push({ key: MAIN, pending });
+				if (pending.length) {
+					replacePending(dir, []);
+					if (existsSync(pendingFile)) writeAtomic(pendingFile, "[]\n");
+					out.push({ key: MAIN, pending });
+				}
 				continue;
 			}
 			if (convs.has(stored.key)) continue;

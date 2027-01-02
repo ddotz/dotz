@@ -2,6 +2,7 @@
 // runtime drops every entry before a compaction's first kept one, the first message included).
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { readLedgerForFile } from "./pending-db.ts";
 
 export const STATE_CAP = 2500;
 export const OWNER_CAP = 3000;
@@ -21,8 +22,11 @@ export type LedgerEntry = { id: string; target: string; at: number; text: string
 export const ledgerIn = (dir: string): string => join(dir, "pending-ledger.json");
 
 export function loadLedger(file: string | undefined): LedgerEntry[] {
+	if (!file) return [];
+	const fromDb = readLedgerForFile(file);
+	if (fromDb !== undefined) return fromDb;
 	try {
-		const list: unknown = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+		const list: unknown = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
 		return Array.isArray(list) ? list.filter((e): e is LedgerEntry => !!e && typeof e.id === "string" && typeof e.at === "number") : [];
 	} catch {
 		return [];

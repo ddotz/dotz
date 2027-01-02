@@ -6,7 +6,7 @@ import { preferenceSummaryForContext } from "./preference-graph.ts";
 import { indexPath, openRecall, tokenize } from "./recall-index.ts";
 import { matchOpenMissions, renderRecentCorrections, renderUrgentLedger } from "./recall-parts.ts";
 import { PROJECT_BOOST, projectMatches, recencyBoost } from "./recall-search.ts";
-import { loadSpaces, spaceIndexEpoch } from "./spaces.ts";
+import { extractFtsConcepts, getSpaceIndex, specificTopicTokens, STOPWORDS, type FtsConcept } from "./spaces-index.ts";
 
 export const PROACTIVE_MAX_CHARS = 1450;
 
@@ -44,71 +44,7 @@ export interface RecentMailRecord {
 const ACK_WORD = "(?:응|어|네|예|ㅇㅇ|ㅇㅋ|ㄱㄱ|고마워|고마워요|감사|감사해|감사해요|감사합니다|알겠어|알겠어요|알겠습니다|오케이|오키|확인|확인했어|확인했어요|좋아|좋아요|됐어|됐어요|수고|수고했어|수고했어요|수고하셨습니다|고생했어|고생했어요|굿|맞아|맞아요|그래|그래요|ㅋㅋ+|ㅎㅎ+|ok|okay|yes|no|yep|nope|sure|cool|nice|great|good|got\\s+it|sounds\\s+good|all\\s+good|noted|thx|thanks|thank\\s+you|ty|np|k|kk|y|n)";
 const TRIVIAL_REPLY = new RegExp(`^(?:${ACK_WORD}(?:[\\s,]+${ACK_WORD}){0,2}|\\d{1,2}(?:\\)(?:\\s+[^\\n]{1,40})?)?)\\s*[.!~]*$`, "i");
 const COMMAND = /^\s*[/!]\S/;
-const STOPWORDS = new Set([
-	"그리고", "그래서", "그런데", "하지만", "그냥", "지금", "오늘", "내일", "어제", "이번", "저번", "여기", "거기", "저기",
-	"이거", "그거", "저거", "이것", "그것", "저것", "좀", "해줘", "해주세요", "해줘요", "알려줘", "알려주세요", "보여줘",
-	"확인해", "확인", "부탁", "다시", "한번", "있어", "있나요", "없어", "어때", "어떻게", "무엇", "what", "when", "where",
-	"which", "with", "from", "that", "this", "have", "please", "about", "into", "your", "just", "also", "then", "than",
-]);
-const FTS_GENERIC_WORDS = new Set([
-	"일정", "확인", "정리", "수정", "작업", "문제", "부분", "기능", "관련", "내용", "진행", "요청", "테스트", "상태",
-	"메일", "채팅", "시간", "파일", "결과", "필요", "가능", "정도", "사용", "처리", "변경", "추가", "삭제", "생성",
-	"예정", "체크", "확인해줘", "알려줘", "정리해줘", "수정해줘", "보여줘", "해줘",
-	"check", "update", "status", "summary", "plan", "mail", "email", "list", "test", "file", "time", "work",
-	"issue", "fix", "task", "note", "for", "the", "and",
-]);
-const PROACTIVE_GENERIC_EXTRA = new Set([
-	"비교", "예산", "계약", "메시지", "스페이스", "계획", "조사", "할일", "문의", "답장", "회신", "예약", "견적",
-	"검토", "준비", "완료", "업데이트", "초안", "발송", "연락", "안내", "메모", "목록", "리스트", "최종", "대조",
-	"compare", "budget", "schedule", "contract", "request", "message", "space", "research", "todo", "memo",
-	"draft", "reply", "quote", "booking", "reservation", "inquiry", "pending", "waiting", "confirm", "send",
-]);
-const FTS_WORDS = /([\uAC00-\uD7A3\u4E00-\u9FFF\u3040-\u30FF]+)|((?:(?![\uAC00-\uD7A3\u4E00-\u9FFF\u3040-\u30FF])[\p{L}\p{N}])+)/gu;
-const FTS_LONG_SUFFIX = /^([\uAC00-\uD7A3]{2,}?)(에서는|으로는|이라도|이나마|해주세요|해줘요|할까요|할게요|해볼까|해봐요|이랑|에서|으로|부터|까지|처럼|만큼|보다|하고|한테|에게|인지|인가|해줘|할래|할게|하는|했어|했다|됐어|인가요|인데요|거든요|잖아요|네요|해요)$/;
-const FTS_SHORT_SUFFIX = /^([\uAC00-\uD7A3]{2,}?)(은|는|이|가|을|를|의|에|도|만|로|와|과)$/;
 const FTS_BM25_LIMIT = -1.2;
-
-interface FtsConcept {
-	readonly primary: string;
-	readonly forms: readonly string[];
-}
-
-function extractFtsConcepts(text: string): FtsConcept[] {
-	const seen = new Set<string>();
-	const out: FtsConcept[] = [];
-	for (const m of text.toLowerCase().matchAll(FTS_WORDS)) {
-		const cjk = m[1];
-		if (cjk === undefined) {
-			const w = m[2] ?? "";
-			if (w.length < 2 || w.length > 40 || STOPWORDS.has(w) || FTS_GENERIC_WORDS.has(w) || seen.has(w)) continue;
-			seen.add(w);
-			out.push({ primary: w, forms: [w] });
-			continue;
-		}
-		if (cjk.length < 2 || STOPWORDS.has(cjk) || FTS_GENERIC_WORDS.has(cjk)) continue;
-		let primary = cjk;
-		let forms: string[] = [cjk];
-		const lm = FTS_LONG_SUFFIX.exec(cjk);
-		if (lm) {
-			const base = lm[1]!;
-			if (STOPWORDS.has(base) || FTS_GENERIC_WORDS.has(base)) continue;
-			primary = base;
-			forms = [base, cjk];
-		} else {
-			const sm = FTS_SHORT_SUFFIX.exec(cjk);
-			if (sm) {
-				const base = sm[1]!;
-				if (STOPWORDS.has(base) || FTS_GENERIC_WORDS.has(base)) continue;
-				primary = base;
-				forms = [base, cjk];
-			}
-		}
-		if (seen.has(primary)) continue;
-		seen.add(primary);
-		out.push({ primary, forms });
-	}
-	return out;
-}
 
 const clip = (s: string, max: number): string => {
 	const flat = s.replace(/\s+/g, " ").trim();
@@ -125,9 +61,6 @@ function meaningfulTokens(text: string): string[] {
 	}
 	return out;
 }
-
-const specificTopicTokens = (text: string): string[] =>
-	extractFtsConcepts(text).map(c => c.primary).filter(w => !PROACTIVE_GENERIC_EXTRA.has(w));
 
 function formatDay(ms: number, tz?: string): string {
 	if (ms <= 0) return "";
@@ -510,62 +443,25 @@ export function loadRecentMails(dataDir: string, nowMs = Date.now(), maxAgeDays 
 	return items.filter(m => m.atMs === undefined || (m.atMs >= cutoff && m.atMs <= futureLimit));
 }
 
-const spaceTokenCache = new Map<string, { titleTokens: Set<string>; descTokens: Set<string> }>();
-const SPACES_CACHE_TTL_MS = 3_000;
-const spacesCache = new Map<string, { rootSig: string; epoch: number; checkedAt: number; sig: string; spaces: ReturnType<typeof loadSpaces>["spaces"] }>();
-const statSig = (f: string): string => { try { const s = statSync(f, { bigint: true }); return `${s.ino}:${s.mtimeNs}:${s.size}`; } catch (err) { void err; return "-"; } };
-
-function cachedSpaces(dataDir: string, nowMs = Date.now()): ReturnType<typeof loadSpaces>["spaces"] {
-	const root = join(dataDir, "spaces"), rootSig = statSig(root), epoch = spaceIndexEpoch(dataDir);
-	if (rootSig === "-") { spacesCache.delete(root); return []; }
-	const hit = spacesCache.get(root);
-	if (hit && hit.rootSig === rootSig && hit.epoch === epoch && nowMs - hit.checkedAt < SPACES_CACHE_TTL_MS) return hit.spaces;
-	const parts = [rootSig];
-	for (const d of readdirSync(root, { withFileTypes: true })) {
-		if (!d.isDirectory() || d.name.startsWith(".tmp-")) continue;
-		const sub = join(root, d.name);
-		parts.push(`${d.name}=${statSig(join(sub, "space.json"))},${statSig(join(sub, "state.json"))},${statSig(join(sub, "index.html"))}`);
-	}
-	const sig = parts.sort().join("|");
-	if (hit && hit.sig === sig) {
-		hit.rootSig = rootSig;
-		hit.epoch = epoch;
-		hit.checkedAt = nowMs;
-		return hit.spaces;
-	}
-	const spaces = loadSpaces(dataDir).spaces;
-	if (spacesCache.size >= 16) spacesCache.clear();
-	spacesCache.set(root, { rootSig, epoch, checkedAt: nowMs, sig, spaces });
-	return spaces;
-}
-
-function spaceTokensOf(sp: ReturnType<typeof loadSpaces>["spaces"][number]): { titleTokens: Set<string>; descTokens: Set<string> } {
-	const key = `${sp.id}|${sp.updatedAt}|${sp.title}|${sp.description ?? ""}`;
-	const hit = spaceTokenCache.get(key);
-	if (hit) return hit;
-	if (spaceTokenCache.size >= 128) spaceTokenCache.clear();
-	const entry = { titleTokens: new Set(specificTopicTokens(`${sp.id.replace(/-/g, " ")} ${sp.title}`)), descTokens: new Set(specificTopicTokens(sp.description ?? "")) };
-	spaceTokenCache.set(key, entry);
-	return entry;
-}
-
 const SPACE_ANAPHORA_RE =
 	/(?:비교표|일정표|스페이스|(?:^|[\s,(])그\s*(?:견적|후보|옵션|일정|표|리스트|숙소|호텔|업체|비교)|저번\s*(?:비교|일정|조사|견적|계획)|다시\s*(?:계산|비교|정리)|답장\s*왔|회신\s*왔|\b(?:that\s+(?:space|comparison|table|plan|quote|itinerary)|update\s+the\s+(?:table|space|plan))\b)/i;
 
 function matchSpaces(queryTokens: readonly string[], dataDir: string, maxChars: number, sent?: Set<string>, opts?: { queryText?: string; nowMs?: number; allowAnaphora?: boolean }): string {
 	if ((!queryTokens.length && !opts?.queryText?.trim()) || maxChars < 40) return "";
-	let spaces: ReturnType<typeof loadSpaces>["spaces"];
-	try { spaces = cachedSpaces(dataDir, opts?.nowMs); } catch (err) { void err; return ""; }
+	let idx: ReturnType<typeof getSpaceIndex>;
+	try { idx = getSpaceIndex(dataDir); } catch (err) { void err; return ""; }
+	const spaces = idx.list;
 	if (!spaces.length) return "";
 	const scored: { sp: (typeof spaces)[number]; spKey: string; score: number }[] = [];
 	for (const sp of spaces) {
 		const spKey = `${sp.id}|${sp.updatedAt}|${sp.stateUpdatedAt}`;
 		if (sent?.has(spKey)) continue;
-		const { titleTokens, descTokens } = spaceTokensOf(sp);
+		const tok = idx.tokens.get(sp.id);
+		if (!tok) continue;
 		let score = 0;
 		for (const t of queryTokens) {
-			if (titleTokens.has(t)) score += t.length >= 3 ? 2 : 1.5;
-			else if (descTokens.has(t)) score += t.length >= 3 ? 1.2 : 1;
+			if (tok.titleTokens.has(t)) score += t.length >= 3 ? 2 : 1.5;
+			else if (tok.descTokens.has(t)) score += t.length >= 3 ? 1.2 : 1;
 		}
 		if (score >= 1) scored.push({ sp, spKey, score });
 	}
