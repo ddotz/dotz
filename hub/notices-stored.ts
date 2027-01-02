@@ -41,31 +41,31 @@ export function retitleDraftCard(n: Notice): boolean {
 	}
 	if (retireStoredAsks(items, now())) save();
 }
-if (pruneWatch()) save();
+pruneWatch();
 
 // Watch reports stored before the resolver was set (or before the notice carried `app`) get their app now, once at start: the file keeps it from then on.
 export function tagStoredApps(): number {
-	const changed = items.filter(i => i.kind === "watch" && stampApp(i)).length;
-	if (changed) save();
-	return changed;
+	const changed = items.filter(i => i.kind === "watch" && stampApp(i));
+	if (changed.length) save(changed);
+	return changed.length;
 }
 // On load: items that were stored as "세션" (the title was not known when they were made) get their lane's real title when one
 // can be found, without touching anything else.
 function retitleStored(): void {
 	if (!items.some(i => i.key?.startsWith("lane:") && i.title === "세션")) return;
 	for (const e of tailEvents(paths.outbox)) if (e.kind === "lane_start") noteLaunch(e);
-	let changed = 0;
+	const changed: Notice[] = [];
 	for (const i of items) {
 		if (!i.key?.startsWith("lane:") || i.title !== "세션") continue;
 		const title = recordedTitle(i.key.slice(5));
 		if (title) {
 			i.title = title;
-			changed++;
+			changed.push(i);
 		}
 	}
-	if (changed) {
-		save();
-		log(`notices retitled: ${changed} lane items`);
+	if (changed.length) {
+		save(changed);
+		log(`notices retitled: ${changed.length} lane items`);
 	}
 }
 retitleStored();

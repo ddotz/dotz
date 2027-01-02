@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { log, now, paths, writeAtomic } from "./config.ts";
+import { log, now, paths } from "./config.ts";
 import type { DraftApproval } from "./draft-approval.ts";
 import { askDefaults } from "./ask-options.ts";
 import { FILLER_QUESTIONS } from "./choices.ts";
@@ -30,15 +30,17 @@ import { askedAgain, moreMatches, optionsOf, sameQuestion, withAskedLine } from 
 import { worklogKind } from "./worklog-kind.ts";
 import { en } from "./i18n-en.ts";
 import { ko } from "./i18n-ko.ts";
-import { coalescedWrite } from "./coalesced-write.ts";
-import { loadNotices } from "./notices-file.ts";
+import { createNoticesSync, type NoticeSync } from "./notices-db.ts";
+import { readStoredNotices } from "./notices-file.ts";
 
-export let items: Notice[] = loadNotices();
+export let items: Notice[] = readStoredNotices(paths.notices);
+let sync: NoticeSync = createNoticesSync(paths.notices, items, () => items, { onError: err => log(`notices exit flush failed: ${err}`) });
 // True while backfillNotices replays old events: upsert then neither writes the file nor broadcasts per item.
 let replaying = false;
 // The file paths on the chips of the stored notices (hub/listed-files.ts).
 export const noticeFilePaths = (): string[] => items.flatMap(n => n.files?.map(f => f.path) ?? []);
-export const { save, flush: flushNotices } = coalescedWrite(() => writeAtomic(paths.notices, `${JSON.stringify(items, (k, v) => (k === "hold" ? undefined : v), 1)}\n`), 200);
+export const save = (changed?: readonly Notice[]): void => sync.save(changed);
+export const flushNotices = (force = false): void => sync.flush(force);
 
 // The 알림 screen does not list quiet records (web/js/31-notices-screen.js nscListed), so the count must not hold what the owner cannot read there.
 // A conversation's unread answer (conv) is listed and counted: it is the bell's way to say an answer finished while he was elsewhere.
@@ -67,7 +69,9 @@ let replayClock: number | undefined;
 export function pruneWatch(): boolean {
 	const kept = keepWatchNewest(items, replayClock ?? Date.parse(now()));
 	if (kept === items) return false;
+	const prev = items;
 	items = kept;
+	sync.dropMissing(prev, kept, replaying);
 	return true;
 }
 // Oldest read item goes first; when everything is unread, the oldest one. An open decision is never dropped, nor is a closed card whose send
@@ -78,7 +82,9 @@ function trim(): void {
 	if (over <= 0) return;
 	const records = new Set(items.filter(i => i.kind === "worklog" && !i.decision && unlisted(i)));
 	const drop = new Set(items.filter(i => !keptByTrim(i)).sort((a, b) => Number(records.has(b)) - Number(records.has(a)) || Number(b.read) - Number(a.read) || (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).slice(0, over));
-	if (drop.size) items = items.filter(i => !drop.has(i));
+	if (!drop.size) return;
+	items = items.filter(i => !drop.has(i));
+	sync.drop(drop, replaying);
 }
 
 type Input = { kind: NoticeKind; tone: NoticeTone; title: string; text: string; open: string; files?: ResultFile[]; links?: ResultLink[]; key?: string; watch?: string; by?: string; ref?: string; item?: WatchItem; read?: boolean; unread?: boolean; src?: string; at?: string; msg?: string; repeat?: boolean; fold?: boolean; wk?: string; wst?: string; nk?: NoticeKindName; space?: string; ledger?: LedgerNoticePayload; order?: PublicWebOrder };
@@ -98,7 +104,7 @@ function closeWaiting(pick: (n: Notice) => boolean, at: string): Notice[] {
 	const hit = items.filter(n => waitsOf(n) && pick(n));
 	for (const n of hit) n.handled = at;
 	if (hit.length && !replaying) {
-		save();
+		sync.rows(hit);
 		for (const n of hit) broadcast({ ts: at, kind: "notice", source: "gateway", item: n, unread: unreadCount() });
 	}
 	return hit;
@@ -108,7 +114,7 @@ export const ANSWER_REPUSH_MS = 5 * 60_000;
 const answerPushed = boundedMap<string, number>(500, { lru: true });
 export function upsert(i: Input): Notice {
 	const at = i.at ?? now();
-	const old = i.key ? items.find(n => n.key === i.key) : i.fold ? foldTarget(i, at) : undefined;
+	const old = i.key ? sync.byKey.get(i.key) : i.fold ? foldTarget(i, at) : undefined;
 	const folded = !i.key && i.fold === true && old !== undefined;
 	const wasUnread = old ? !old.read && !old.dismissed : false, prevAt = old?.at, prevRef = old?.ref;
 	const quiet = appBlocked({ kind: i.kind, app: i.kind === "watch" ? appOf(i as unknown as Notice) : undefined, ...(i.watch ? { watch: i.watch } : {}), src: i.src ?? i.open, open: i.open });
@@ -118,24 +124,14 @@ export function upsert(i: Input): Notice {
 		const reopened = (LOUD.has(i.tone) && i.tone !== old.tone) || (i.kind === "result" && i.text !== old.text) || i.unread === true;
 		const waited = waitKind(old), closed = waited && !waitsOf(old);
 		if (i.repeat || folded) old.repeats = [{ at: old.at ?? old.ts, text: old.text.slice(0, REPEAT_TEXT).replace(/[\uD800-\uDBFF]$/, "") }, ...(old.repeats ?? [])].slice(0, REPEATS_MAX);
-		old.kind = i.kind;
-		old.tone = i.tone;
-		old.title = i.title;
-		old.text = i.text;
-		old.open = i.open;
-		old.src = i.src ?? i.open;
-		old.at = at;
-		old.updated = at;
+		Object.assign(old, { kind: i.kind, tone: i.tone, title: i.title, text: i.text, open: i.open, src: i.src ?? i.open, at, updated: at });
 		if (i.msg) old.msg = i.msg;
 		else delete old.msg;
 		if (!replaying) for (const k of ["files", "links"] as const) {
 			if (i[k]) old[k] = i[k] as never;
 			else delete old[k];
 		}
-		if (i.by) old.by = i.by;
-		if (i.ref) old.ref = i.ref;
-		if (i.watch) old.watch = i.watch;
-		if (i.item) old.item = i.item;
+		if (i.by) old.by = i.by; if (i.ref) old.ref = i.ref; if (i.watch) old.watch = i.watch; if (i.item) old.item = i.item;
 		if (i.ledger) old.ledger = i.ledger; if (i.order) old.order = i.order; if (i.space) old.space = i.space; else delete old.space;
 		if (i.read) old.read = true;
 		else if (reopened || (folded && !closed)) {
@@ -153,6 +149,7 @@ export function upsert(i: Input): Notice {
 		if (waitKind(item)) item.handled = null;
 		if (!quiet) {
 			items.push(item);
+			sync.add(item);
 			trim();
 		}
 	}
@@ -169,7 +166,7 @@ export function upsert(i: Input): Notice {
 	if (item.kind === "watch") stampApp(item);
 	if (i.kind === "watch") pruneWatch();
 	if (!replaying) {
-		save();
+		if (sync.byId.has(item.id)) sync.row(item);
 		broadcast({ ts: at, kind: "notice", source: "gateway", item, unread: unreadCount() });
 		// A folded report is a new matter for the phone even when its row was already unread (hub/push.ts tags it by report time).
 		const again = wasUnread && ((item.nk === "space-alert" && (item.ref !== prevRef || at !== prevAt)) || (item.kind === "message" && !!item.key && Date.parse(at) - (answerPushed.get(item.key) ?? Date.parse(prevAt ?? at)) >= ANSWER_REPUSH_MS));
@@ -229,7 +226,7 @@ function fromOutbox(e: HubEvent, asks = false): void {
 		const rest = body.replace(/^[^:\n]{1,60}:\s+/, "");
 		if (e.source === "gateway" && ((quiet && rest.startsWith(PROVIDER_BACK_KO)) || LIFTED.some(l => rest.startsWith(l)))) providerBack(e.ts);
 		const prior = e.repeat === true ? items.findLast(n => n.kind === "alert" && !n.dismissed && n.by === by && alertMatter(n.text) === alertMatter(body)) : undefined;
-		if (prior && !prior.key) prior.key = `alert:${prior.id}`;
+		if (prior && !prior.key) sync.setKey(prior, `alert:${prior.id}`);
 		return void upsert({ kind: "alert", tone, title: systemTitle(body, "알림"), text: body, open: "alert", key: prior?.key ?? key, ...(by ? { by } : {}), ...(refOf(e) ? { ref: refOf(e) } : {}), read: Boolean(recovered) || quiet, ...(prior ? { repeat: true } : {}), at: e.ts, ...named });
 	}
 	const row = nk && e.source === "gateway" ? NOTICE_KINDS[nk] : undefined;
@@ -284,10 +281,11 @@ function fromInbox(e: HubEvent): void {
 }
 
 function fromRunAnswer(e: HubEvent, run: string, loud: boolean): void {
-	const prev = items.find(n => n.key === runKey(run));
+	const prev = sync.byKey.get(runKey(run));
 	if (prev?.decision) {
 		settleDecision(prev, "", e.ts, true);
-		delete prev.key;
+		sync.setKey(prev, undefined);
+		if (!replaying) sync.row(prev);
 	}
 	upsert(answerRow(e, run, prev, loud || ["ask", "fail"].includes(clean(e.text).tone)));
 }
@@ -369,7 +367,7 @@ function fromAnswer(e: HubEvent): void {
 	const owner = conv.startsWith("lane:") ? conv.slice(5) : conv.startsWith("ch:") ? channelLanes().get(conv) : undefined;
 	const closing = [owner, lane ? src.slice(5) : undefined].some(name => name !== undefined && stoppedSince(name) !== undefined);
 	const sp = spaceOfReply(conv, e.text), title = conv.startsWith("lane:") ? laneTitle(conv.slice(5)) : conv === "alert" ? "알림" : conv === "worklog" ? "작업내역" : channelTitle(conv);
-	upsert({ kind: "message", tone: "", title, text: preview.length > MESSAGE_PREVIEW ? `${preview.slice(0, MESSAGE_PREVIEW - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : preview, open: conv, key: `msg:${conv}`, unread: true, src: conv, at: e.ts, ...(sp ? { space: sp } : {}), read: closing && items.find(n => n.key === `msg:${conv}`)?.read === true });
+	upsert({ kind: "message", tone: "", title, text: preview.length > MESSAGE_PREVIEW ? `${preview.slice(0, MESSAGE_PREVIEW - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : preview, open: conv, key: `msg:${conv}`, unread: true, src: conv, at: e.ts, ...(sp ? { space: sp } : {}), read: closing && sync.byKey.get(`msg:${conv}`)?.read === true });
 }
 
 // A repeat of an ask that is already answered or ignored makes its twin item before putDecision sees it: that twin ends the same way.
@@ -380,7 +378,7 @@ function closeRepeat(old: Notice, at: string): void {
 		if (old.ignored) n.ignored = old.ignored;
 	}
 	if (hit.length && !replaying) {
-		save();
+		sync.rows(hit);
 		for (const n of hit) broadcast({ ts: at, kind: "notice", source: "gateway", item: n, unread: unreadCount() });
 	}
 }
@@ -388,10 +386,11 @@ function closeRepeat(old: Notice, at: string): void {
 // A card posted again at the bottom (a confirm card, hub/notices-drafts.ts repostDraftCard) is the open notice it names, now asked by this post: a
 // web quote of it names the card and it counts as the newest post there. No second notice is made.
 function adoptRepost(e: HubEvent): boolean {
-	const n = typeof e.repost === "string" ? items.find(i => i.id === e.repost && isOpenDecision(i)) : undefined;
+	const cand = typeof e.repost === "string" ? sync.byId.get(e.repost) : undefined;
+	const n = cand && isOpenDecision(cand) ? cand : undefined;
 	if (!n) return false;
 	n.decision!.reply_to = e.ts;
-	if (!replaying) save();
+	if (!replaying) sync.row(n);
 	return true;
 }
 
@@ -402,13 +401,13 @@ function closeCardsWrittenBackTo(to: string, at: string, keep?: Notice, by?: str
 
 export function putDecision(d: { key: string; title: string; detail: string; to: string; open?: string; options: DecisionOpt[]; group: number; place?: number; replyTo?: string; draft?: DraftApproval; by?: string; ref?: string; assumed?: true; evidence?: string[]; card_id?: string; edit?: Decision["edit"] }, at: string): void {
 	const moreOld = d.group === 1 ? moreMatches(items, d, at, holds.by, undefined, true) : [];
-	const old = items.find(n => n.key === d.key) ?? (d.card_id || Object.values(FILLER_QUESTIONS).includes(d.title) ? undefined : d.draft ? items.findLast(n => n.decision?.to === d.to && !!d.draft!.ref && n.decision.draft?.ref === d.draft!.ref) : (items.findLast(n => n.decision?.to === d.to && !n.decision.draft && !n.decision.card_id && sameQuestion(n.title, d.title)) ?? (moreOld.length === 1 ? moreOld[0] : undefined))), asked = askedAgain(old, d, at);
+	const old = sync.byKey.get(d.key) ?? (d.card_id || Object.values(FILLER_QUESTIONS).includes(d.title) ? undefined : d.draft ? items.findLast(n => n.decision?.to === d.to && !!d.draft!.ref && n.decision.draft?.ref === d.draft!.ref) : (items.findLast(n => n.decision?.to === d.to && !n.decision.draft && !n.decision.card_id && sameQuestion(n.title, d.title)) ?? (moreOld.length === 1 ? moreOld[0] : undefined))), asked = askedAgain(old, d, at);
 	if (old?.decision) {
 		const openNow = isOpenDecision(old, at);
 		if (openNow && old.key === d.key && !asked && !old.decision.more_at) return;
 		if (!openNow && !old.decision.expired && !(d.draft && old.key !== d.key) && Date.parse(at) - Date.parse(old.ignored ?? old.decision.answered_at ?? "") < REASK_MS) return void closeRepeat(old, at);
 	}
-	if (old) old.key = d.key;
+	if (old) sync.setKey(old, d.key);
 	if (d.options.length && !d.draft) { closeCardsWrittenBackTo(d.to, at, old, d.by); for (const i of moreMatches(items, d, at, holds.by, old)) settleDecision(i, "", at, true); }
 	const open = d.open ?? d.to, expires_at = expiresAtOf(d, at);
 	if (d.draft && !shownAsStored(d.draft)) d = { ...d, draft: undefined };
@@ -422,6 +421,7 @@ export function putDecision(d: { key: string; title: string; detail: string; to:
 	} else {
 		item = { id: randomBytes(4).toString("hex"), ts: at, updated: at, kind: "decision", tone: "ask", title: d.title, text: d.detail, open, src: open, at, key: d.key, ...(d.by ? { by: d.by } : {}), ...(d.ref ? { ref: d.ref } : {}), read: false, decision };
 		items.push(item);
+		sync.add(item);
 		trim();
 	}
 	if (replaying) return;
@@ -433,9 +433,10 @@ export function putDecision(d: { key: string; title: string; detail: string; to:
 		for (const fn of repostHooks) fn(item, note);
 		return;
 	}
-	save();
+	if (sync.byId.has(item.id)) sync.row(item);
 	broadcast({ ts: at, kind: "notice", source: "gateway", item, unread: unreadCount() });
 	for (const fn of decisionHooks) fn(item);
+	if (item.confirms && sync.byId.has(item.id)) sync.row(item);
 }
 
 export function settleDecision(item: Notice, answer: string, at = now(), resolved = false, how?: Closing): void {
@@ -459,7 +460,7 @@ export function settleDecision(item: Notice, answer: string, at = now(), resolve
 	// An answer on one card of a draft answers the draft: its open cards elsewhere close (resolved); a card closed as misprinted (draftCardRedo) does not.
 	if (!resolved && d.draft?.ref && answer !== msg().draftCardRedo) for (const n of items) if (n !== item && isOpenDecision(n) && n.decision!.draft?.ref === d.draft.ref) settleDecision(n, "", at, true);
 	if (replaying) return;
-	save();
+	sync.row(item);
 	broadcast({ ts: at, kind: "notice", source: "gateway", item, unread: unreadCount() });
 	for (const fn of closedHooks) fn(d.to, d.draft?.ref, closedInfo(item, resolved ? "resolved" : "answered"));
 }
@@ -484,7 +485,7 @@ function ownerReplied(e: HubEvent): void {
 function readIds(ids: string[]): void {
 	if (!ids.length) return;
 	if (!replaying) return void markNoticesRead({ ids }, true);
-	for (const i of items) if (ids.includes(i.id) && !isOpenDecision(i)) i.read = true;
+	for (const id of ids) { const i = sync.byId.get(id); if (i && !isOpenDecision(i)) i.read = true; }
 }
 
 // Resolves every asking notice that `pick` accepts and that was raised before `at`. Returns how many it closed. Decisions with options (and
@@ -542,7 +543,7 @@ export function retire(list: Notice[], at = now()): void {
 		i.dismissed = true;
 	}
 	if (replaying) return;
-	save();
+	sync.rows(list);
 	const unread = unreadCount();
 	for (const i of list) broadcast({ ts: at, kind: "notice_dismiss", source: "gateway", id: i.id, unread });
 }
@@ -557,11 +558,12 @@ function rerenderPending(): number {
 			if (typeof e.ts === "string" && wanted.has(e.ts) && (e.kind === "out" || e.kind === "lane_report")) events.push(e);
 		}
 	}
-	const kept = items;
+	const kept = items, keptSync = sync;
 	let changed = 0;
 	for (const e of events) {
 		// The current rules draw the event into an empty list (replaying: nothing is saved or broadcast); the stored items take its fields.
 		items = [];
+		sync = createNoticesSync(paths.notices, items, () => items, { ephemeral: true });
 		try {
 			const ds = decisionsOf(e);
 			if (e.kind === "out") fromOutbox(e, ds.length > 0);
@@ -572,6 +574,7 @@ function rerenderPending(): number {
 		}
 		const fresh = items;
 		items = kept;
+		sync = keptSync;
 		const was = (i: Notice) => JSON.stringify(i);
 		const asked = pending.filter(i => isOpenDecision(i) && i.decision!.reply_to === e.ts && !rewrittenDraft(i));
 		const drawn = fresh.filter(n => n.decision);
@@ -581,7 +584,7 @@ function rerenderPending(): number {
 			const before = was(i);
 			i.title = n.title;
 			i.text = withAskedLine(n.text, i.decision!.asked);
-			if (n.key) i.key = n.key;
+			if (n.key) sync.setKey(i, n.key);
 			const d = i.decision!;
 			d.options = n.decision.options;
 			if (n.decision.evidence) d.evidence = n.decision.evidence;
@@ -699,7 +702,7 @@ export function reconcileStored(): void {
 			}
 		// An expiry given on load is kept in memory like the option defaults: the file is written by the next real change (the sweep's settle).
 		if (stale.length || read || retitled || twins.length || redrawn) {
-			save();
+			sync.all();
 			log(`notices reconciled on load: ${redrawn} waiting items redrawn by the current rules, ${stale.length} of gone sessions retired, ${read} read by position, ${twins.length} duplicate alert items folded`);
 		}
 		if (expiring) log(`notices on load: ${expiring} open questions given an expiry from their own time`);
@@ -742,17 +745,17 @@ export function backfillNotices(nowMs = Date.now()): number {
 		i.read = true;
 		if (i.handled === null) i.handled = i.updated;
 	}
-	if (items.length) save();
+	if (items.length) sync.all();
 	log(`notices backfilled: ${items.length} items from ${events.length} persisted events`);
 	return items.length;
 }
 
 // The model's sentence arrived for a watch notice: its text is replaced, the notice keeps its place and read state.
 function retextWatch(id: string, text: string): void {
-	const n = items.find(i => i.id === id);
+	const n = sync.byId.get(id);
 	if (!n || !text || n.text === text) return;
 	n.text = text;
-	save();
+	sync.row(n);
 	broadcast({ ts: now(), kind: "notice", source: "gateway", item: n, unread: unreadCount() });
 }
 
@@ -769,32 +772,21 @@ export function readConversationNotices(conv: string, upTo: string, scope: "all"
 // `force` is for the hub's own closing paths (an answer settled the ask, a resolving signal): the request body can never set it, so a client's
 // view / "read all" leaves every item that needsAnswer unread. The frame always names the ids that were read (never "all"), so clients agree.
 export function markNoticesRead(sel: { ids?: unknown; all?: unknown }, force = false): { unread: number } {
-	const ids = Array.isArray(sel.ids) ? new Set(sel.ids.map(String)) : new Set<string>();
-	const all = sel.all === true;
-	const hit = items.filter(i => !i.read && !i.dismissed && !(force ? isOpenDecision(i) : needsAnswer(i)) && (all || ids.has(i.id)));
-	if (hit.length) {
-		for (const i of hit) {
-			// An unread failure from before `handled` stays on the owner's list once read, like the ones made now.
-			if (i.handled === undefined && waitKind(i)) i.handled = null;
-			i.read = true;
-		}
-		save();
-		broadcast({ ts: now(), kind: "notice_read", source: "gateway", ids: hit.map(i => i.id), unread: unreadCount() });
-	}
-	return { unread: unreadCount() };
+	const ok = (i: Notice) => !i.read && !i.dismissed && !(force ? isOpenDecision(i) : needsAnswer(i));
+	const hit = sel.all === true ? items.filter(ok) : Array.isArray(sel.ids) ? [...new Set(sel.ids.map(String))].flatMap(id => { const i = sync.byId.get(id); return i && ok(i) ? [i] : []; }) : [];
+	if (!hit.length) return { unread: unreadCount() };
+	// An unread failure from before `handled` stays on the owner's list once read, like the ones made now.
+	sync.markRead(hit, i => i.handled === undefined && !!waitKind(i));
+	const unread = unreadCount();
+	broadcast({ ts: now(), kind: "notice_read", source: "gateway", ids: hit.map(i => i.id), unread });
+	return { unread };
 }
 
 // Test hook: an empty store and no per-conversation memory, so a test does not depend on what an earlier test left behind.
 export function resetNoticesForTest(): void {
 	items = [];
-	launchTitles.clear();
-	viewers.clear();
-	awaitingReply.clear();
-	quietReplies.clear();
-	ownerWroteAt.clear();
-	sending.clear();
-	holds.by.clear();
+	for (const m of [launchTitles, viewers, awaitingReply, quietReplies, ownerWroteAt, sending, holds.by]) m.clear();
 	holds.on = true;
 	orchTurnFrom = undefined;
-	flushNotices(true);
+	sync.reset();
 }
