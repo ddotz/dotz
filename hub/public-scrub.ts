@@ -54,15 +54,111 @@ export function scrub(input: string, terms: readonly Term[] = []): { text: strin
 	return { text, hits: [...hits] };
 }
 
+const MAX_WORDS_PER_HIT = 5;
+const MAX_WORD_CHARS = 40;
+
+export function formatPrivacyWords(words: readonly string[], extra: number): string {
+	const shown = words.map(w => `"${w}"`).join(", ");
+	return extra > 0 ? `${shown}, +${extra} more` : shown;
+}
+
+export function createLineScanner(terms: readonly Term[], onlyLabels: ReadonlySet<string>, probeText?: string) {
+	const compiled: { term: Term; re: RegExp }[] = [];
+	for (const term of [...terms].sort((a, b) => b.value.length - a.value.length)) {
+		if (!onlyLabels.has(term.label)) continue;
+		const re = termRe(term);
+		if (probeText !== undefined) {
+			re.lastIndex = 0;
+			if (!re.test(probeText)) continue;
+			re.lastIndex = 0;
+		}
+		compiled.push({ term, re });
+	}
+	const patterns = PATTERNS.filter(([label]) => onlyLabels.has(label));
+	return (line: string): { hits: string[]; privacyWords: string[]; privacyExtra: number } => {
+		const hits = new Set<string>();
+		const privacyWords: string[] = [];
+		const seenWords = new Set<string>();
+		let privacyExtra = 0;
+		let text = line;
+		for (const { term, re } of compiled) {
+			re.lastIndex = 0;
+			text = text.replace(re, found => {
+				if (term.except?.includes(found.toLowerCase())) return found;
+				hits.add(term.label);
+				if (term.label === "privacy list" && !seenWords.has(found)) {
+					seenWords.add(found);
+					if (privacyWords.length < MAX_WORDS_PER_HIT) privacyWords.push(found.length > MAX_WORD_CHARS ? `${found.slice(0, MAX_WORD_CHARS)}…` : found);
+					else privacyExtra++;
+				}
+				return "\0".repeat(found.length);
+			});
+		}
+		for (const [label, re] of patterns) {
+			re.lastIndex = 0;
+			text = text.replace(re, found => {
+				if (label === "email" && PUBLIC_EMAIL.test(found)) return found;
+				hits.add(label);
+				return "\0".repeat(found.length);
+			});
+		}
+		return { hits: [...hits], privacyWords, privacyExtra };
+	};
+}
+
 // Where each hit sits, so a refused post can be fixed: the kind and line, plus the word itself for the owner's privacy list (the allow list needs
 // that exact word); config values and secrets are never repeated.
 export function hitLines(input: string, terms: readonly Term[]): string[] {
-	const privacy = terms.filter(t => t.label === "privacy list");
-	return input.split("\n").flatMap((line, i) => scrub(line, terms).hits.map(label => {
-		if (label !== "privacy list") return `${label} at line ${i + 1}`;
-		const words = privacy.flatMap(t => [...line.matchAll(termRe(t))].map(m => m[0]).filter(w => !t.except?.includes(w.toLowerCase())));
-		return `${label} at line ${i + 1} (${[...new Set(words)].map(w => `"${w}"`).join(", ")})`;
-	}));
+	const overall = scrub(input, terms).hits;
+	if (!overall.length) return [];
+	const scan = createLineScanner(terms, new Set(overall), input);
+	const out: string[] = [];
+	const lines = input.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		const { hits, privacyWords, privacyExtra } = scan(lines[i] as string);
+		for (const label of hits) {
+			out.push(label === "privacy list" && privacyWords.length ? `${label} at line ${i + 1} (${formatPrivacyWords(privacyWords, privacyExtra)})` : `${label} at line ${i + 1}`);
+		}
+	}
+	return out;
+}
+
+export function describeMessageHits(text: string, terms: readonly Term[], maxPrivacy = 6): { labels: string[]; hasPrivacy: boolean } {
+	const overall = scrub(text, terms).hits;
+	if (!overall.length) return { labels: [], hasPrivacy: false };
+	const hitSet = new Set(overall);
+	const scan = createLineScanner(terms, hitSet, text);
+	const nonPrivacy = new Map<string, { line: number; count: number }>();
+	const privacy: string[] = [];
+	let privacyExtra = 0;
+	const lines = text.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		const { hits, privacyWords, privacyExtra: wordExtra } = scan(lines[i] as string);
+		for (const label of hits) {
+			if (label === "privacy list") {
+				if (privacy.length < maxPrivacy) {
+					const detail = privacyWords.length ? ` (${formatPrivacyWords(privacyWords, wordExtra)})` : "";
+					privacy.push(`message: privacy list at line ${i + 1}${detail}`);
+				} else privacyExtra++;
+			} else {
+				const prev = nonPrivacy.get(label);
+				if (!prev) nonPrivacy.set(label, { line: i + 1, count: 1 });
+				else prev.count++;
+			}
+		}
+	}
+	const labels: string[] = [];
+	for (const label of overall) {
+		if (label === "privacy list") continue;
+		const info = nonPrivacy.get(label);
+		labels.push(info ? `message: ${label} at line ${info.line}${info.count > 1 ? ` (+${info.count - 1} lines)` : ""}` : `message: ${label}`);
+	}
+	if (hitSet.has("privacy list")) {
+		if (privacy.length) labels.push(...privacy);
+		else labels.push("message: privacy list");
+		if (privacyExtra > 0) labels.push(`message: privacy list (+${privacyExtra} more)`);
+	}
+	return { labels, hasPrivacy: hitSet.has("privacy list") };
 }
 
 const MIN_SECRET = 8;
@@ -100,6 +196,7 @@ function fileText(file: string, max = MAX_SECRET_BYTES): string {
 }
 
 export const PRIVACY_ALLOW = "privacy-terms-allow.txt"; // beside the list, one ordinary word per line
+export const PRIVACY_ALLOW_HINT = `An ordinary word the privacy list caught by mistake goes in ${PRIVACY_ALLOW} in this install's secrets folder.`;
 export const listLines = (file: string) => fileText(file).split("\n").map(l => l.trim()).filter(Boolean);
 
 const installSecretTermsCache = new WeakMap<readonly string[], Term[]>();
@@ -565,7 +662,7 @@ export function publicPostDeny(command: string, dataDir: string, cwd: string): s
 	}
 	const where = hitLines(text, terms);
 	const more = where.length > MAX_REPORTED ? ` and ${where.length - MAX_REPORTED} more` : "";
-	const allowHint = hits.includes("privacy list") ? ` An ordinary word the privacy list caught by mistake goes in ${PRIVACY_ALLOW} in this install's secrets folder.` : "";
+	const allowHint = hits.includes("privacy list") ? ` ${PRIVACY_ALLOW_HINT}` : "";
 	return `this post to ${target} still carries personal or sensitive content: ${where.slice(0, MAX_REPORTED).join(", ")}${more} (lines count the command first, then each body file; only privacy-list words are repeated here).${allowHint} Remove every such value, de-identify and generalise it, keep the detail (symptom, steps, expected, actual, version, generalised logs), and post again; do not work around this check`;
 }
 

@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "./atomic.ts";
 import { gitText, identityOk, isDotzClone, noreplyMail } from "./commit-identity.ts";
-import { installTerms, postDir, scrub, shellPath } from "./public-scrub.ts";
+import { PRIVACY_ALLOW_HINT, describeMessageHits, installTerms, postDir, shellPath } from "./public-scrub.ts";
 import { addedByFile, addedLabels } from "./upstream-commits.ts";
 
 export type Login = { login: string; id: string };
@@ -25,8 +25,8 @@ const MESSAGE_FILE_MAX = 64 * 1024; // a message file above this is refused unre
 const TOO_BIG = Symbol("message file too big");
 // The pieces of a command's text: a double-quoted `$(cat <<EOF ... EOF)` (quotes inside its body stay inside), a heredoc, a quoted string, a shell separator, white space, a bare word.
 const PIECE = new RegExp([
-	'(?<sub>"\\$\\(\\s*cat\\s*<<-?\\s*["\']?(?<t1>\\w+)["\']?[ \\t]*\\n[\\s\\S]*?\\n[ \\t]*\\k<t1>[ \\t]*\\n?\\s*\\)")',
-	'(?<here><<-?\\s*["\']?(?<t2>\\w+)["\']?[ \\t]*\\n[\\s\\S]*?\\n[ \\t]*\\k<t2>\\b)',
+	'(?<sub>"\\$\\(\\s*cat\\s*<<-?\\s*["\']?(?<t1>\\w+)["\']?[ \\t]*\\n(?<b1>[\\s\\S]*?)\\n[ \\t]*\\k<t1>[ \\t]*\\n?\\s*\\)")',
+	'(?<here><<-?\\s*["\']?(?<t2>\\w+)["\']?[ \\t]*\\n(?<b2>[\\s\\S]*?)\\n[ \\t]*\\k<t2>\\b)',
 	'(?<dq>"(?:\\\\[\\s\\S]|[^"\\\\])*")',
 	"(?<sq>'[^']*')",
 	"(?<sep>;|&&|\\|\\||\\||\\n)",
@@ -111,10 +111,10 @@ function commitArgs(rest: string): CommitArgs {
 		if (g.ws !== undefined || g.sep !== undefined) {
 			if (word !== undefined) words.push(word);
 			word = undefined;
-		} else if (g.here !== undefined) out.heredocs.push(g.here);
+		} else if (g.here !== undefined) out.heredocs.push(g.b2 ?? g.here);
 		else {
-			const quoted = g.sub ?? g.dq ?? g.sq;
-			word = (word ?? "") + (quoted !== undefined ? quoted.slice(1, -1) : (g.bare ?? ""));
+			const quoted = g.dq ?? g.sq;
+			word = (word ?? "") + (g.sub !== undefined ? (g.b1 ?? g.sub.slice(1, -1)) : quoted !== undefined ? quoted.slice(1, -1) : (g.bare ?? ""));
 		}
 	}
 	if (word !== undefined) words.push(word);
@@ -171,12 +171,16 @@ function commitContentRefusal(dir: string, dataDir: string, rest: string): strin
 		if (text === TOO_BIG) return "the message file is larger than 64 KB, which dotz does not check. Use a shorter message file, then commit again";
 		parts.push(text);
 	}
-	const labels = scrub(parts.join("\n"), terms).hits.map(h => `message: ${h}`);
+	const msg = describeMessageHits(parts.join("\n"), terms);
 	const diffArgs = ["diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
 	const diff = (args.all ? gitText(dir, [...diffArgs, "HEAD"], 30_000) : undefined) ?? gitText(dir, [...diffArgs, "--cached"], 30_000) ?? "";
-	const { labels: lineLabels, files } = addedLabels(addedByFile(diff), terms);
-	labels.push(...lineLabels);
-	return labels.length ? `this commit would hold personal or sensitive content (${labels.join(", ")}${files.length ? `; in ${files.slice(0, 6).join(", ")}` : ""}). Leave it out of the message and the lines, then commit again` : undefined;
+	const line = addedLabels(addedByFile(diff), terms);
+	const labels = [...msg.labels, ...line.labels];
+	if (!labels.length) return undefined;
+	const extraFiles = line.files.filter(f => !labels.some(l => l.includes(f)));
+	const fileNote = extraFiles.length ? `; also in ${extraFiles.slice(0, 6).join(", ")}` : "";
+	const allowHint = msg.hasPrivacy || line.hasPrivacy ? ` ${PRIVACY_ALLOW_HINT}` : "";
+	return `this commit would hold personal or sensitive content (${labels.join(", ")}${fileNote}).${allowHint} Leave it out of the message and the lines, then commit again`;
 }
 
 // Run once all denies passed, right before the command: sets the identity (a side effect, so it is not part of any deny) and refuses a commit that would hold a value.

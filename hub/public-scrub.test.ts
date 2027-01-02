@@ -48,6 +48,19 @@ describe("scrub", () => {
 		expect(hitLines("plain\n푸른곰과 푸른이\nid 998877", terms)).toEqual(["privacy list at line 2 (\"푸른\")", "config owner at line 3"]);
 	});
 
+	test("hitLines never leaks a privacy substring inside a secret and caps words per line", () => {
+		const terms = [
+			{ value: "secret-alpha-1234", label: "secret" },
+			{ value: "alpha", label: "privacy list" },
+			...Array.from({ length: 7 }, (_, i) => ({ value: `pw0${i + 1}`, label: "privacy list" })),
+		];
+		const lines = hitLines("use secret-alpha-1234\npw01 pw02 pw03 pw04 pw05 pw06 pw07", terms);
+		expect(lines).toEqual([
+			"secret at line 1",
+			'privacy list at line 2 ("pw01", "pw02", "pw03", "pw04", "pw05", +2 more)',
+		]);
+	});
+
 	test("install terms match whole words only", () => {
 		const terms = [{ value: "box1", label: "machine name" }];
 		expect(scrub("on Box1 now", terms)).toEqual({ text: "on [비공개] now", hits: ["machine name"] });

@@ -5,7 +5,7 @@
 // check as a PR (plus the commit message rules of CONTRIBUTING.md: no English prefix, a polite ending, a 왜:/어떻게: line), and fails closed when git cannot be read. "Public main" is the clone's own tracking ref, so nothing here touches the network; a stale ref can list commits that are
 // already public, which refuses more, never less. A refusal names commits by short sha and labels and never a name, an address or a matched value; a subject is shown only when it holds none.
 import { FIX_COMMAND, PUBLIC_URL, badRows, gitText, identityRefusal, isDotzClone, isGithubRemote, isPublicRemote, newCommits, publicRefs, remoteUrls } from "./commit-identity.ts";
-import { MAYBE_POST, PUBLIC_REPO, installTerms, postDir, postKind, postStart, postsToDotz, scrub, shellPath, type Term } from "./public-scrub.ts";
+import { MAYBE_POST, PRIVACY_ALLOW_HINT, PUBLIC_REPO, createLineScanner, describeMessageHits, formatPrivacyWords, installTerms, postDir, postKind, postStart, postsToDotz, scrub, shellPath, type Term } from "./public-scrub.ts";
 
 const MAYBE_PUSH = /\bgit\b[^\n]*\bpush\b/;
 const PUSH = /(?:^|[;&|(\n])\s*(?:\w+=\S+\s+)*git((?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*)\s+push\b([^;&|\n]*)/g;
@@ -20,31 +20,91 @@ const noExampleId = (text: string) => text.replace(EXAMPLE_ID, id => ([...id].ev
 const FIXTURE = /\.test\.[jt]sx?$|(?:^|\/)(?:fixtures?|__tests__)\//;
 const FIXTURE_LABELS = new Set(["email", "phone", "tailnet host", "private address", "messenger id", "business id"]);
 
-export type Finding = { sha: string; labels: string[]; files: string[] };
+export type AddedLine = { line: number; text: string };
+export type Finding = { sha: string; labels: string[]; files: string[]; hasPrivacy?: boolean };
+
+const HUNK_HEAD = /^@@ -\d+(?:,\d+)? \+(\d+)/;
 
 // The added lines of a unified diff by file; a removed line never counts.
-export function addedByFile(diff: string): Map<string, string[]> {
-	const added = new Map<string, string[]>();
+export function addedByFile(diff: string): Map<string, AddedLine[]> {
+	const added = new Map<string, AddedLine[]>();
 	let file = "";
+	let lineNo = 0;
 	for (const line of diff.split("\n")) {
-		if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "");
-		else if (line.startsWith("+")) added.set(file, [...(added.get(file) ?? []), line.slice(1)]);
+		if (line.startsWith("+++ ")) {
+			file = line.slice(4).replace(/^b\//, "");
+			lineNo = 0;
+		} else if (line.startsWith("@@ ")) {
+			const m = HUNK_HEAD.exec(line);
+			if (m) lineNo = Number(m[1]);
+		} else if (line.startsWith("+")) {
+			let list = added.get(file);
+			if (!list) {
+				list = [];
+				added.set(file, list);
+			}
+			const at = lineNo > 0 ? lineNo++ : list.length + 1;
+			list.push({ line: at, text: line.slice(1) });
+		} else if (line.startsWith(" ") && lineNo > 0) {
+			lineNo++;
+		}
 	}
 	return added;
 }
 
-export function addedLabels(added: ReadonlyMap<string, string[]>, terms: readonly Term[]): { labels: string[]; files: string[] } {
-	const labels: string[] = [];
+export function addedLabels(added: ReadonlyMap<string, readonly AddedLine[]>, terms: readonly Term[], maxPrivacy = 6): { labels: string[]; files: string[]; hasPrivacy: boolean } {
+	const kept = [...added].map(([name, lines]) => {
+		const filtered = lines.filter(l => !PUBLIC_KEY_LINE.test(l.text));
+		return [name, filtered, noExampleId(filtered.map(l => l.text).join("\n"))] as const;
+	});
+	const overall = scrub(kept.map(([, , text]) => text).join("\n"), terms).hits;
+	if (!overall.length) return { labels: [], files: [], hasPrivacy: false };
 	const files: string[] = [];
-	const kept = [...added].map(([name, lines]) => [name, noExampleId(lines.filter(l => !PUBLIC_KEY_LINE.test(l)).join("\n"))] as const);
-	if (scrub(kept.map(([, text]) => text).join("\n"), terms).hits.length) {
-		for (const [name, text] of kept) {
-			const hits = scrub(text, terms).hits.filter(h => !(FIXTURE.test(name) && FIXTURE_LABELS.has(h)));
-			if (hits.length) files.push(name);
-			for (const h of hits) if (!labels.includes(`added line: ${h}`)) labels.push(`added line: ${h}`);
+	const nonPrivacy = new Map<string, { where: string; count: number }>();
+	const privacy: string[] = [];
+	let privacyExtra = 0;
+	for (const [name, filtered, text] of kept) {
+		const fixture = FIXTURE.test(name);
+		const fileHits = scrub(text, terms).hits.filter(h => !(fixture && FIXTURE_LABELS.has(h)));
+		if (!fileHits.length) continue;
+		files.push(name);
+		const scan = createLineScanner(terms, new Set(fileHits), text);
+		let filePrivacyAdded = false;
+		for (const { line, text: rawLine } of filtered) {
+			const { hits, privacyWords, privacyExtra: wordExtra } = scan(noExampleId(rawLine));
+			for (const label of hits) {
+				if (fixture && FIXTURE_LABELS.has(label)) continue;
+				if (label === "privacy list") {
+					filePrivacyAdded = true;
+					if (privacy.length < maxPrivacy) {
+						const detail = privacyWords.length ? ` (${formatPrivacyWords(privacyWords, wordExtra)})` : "";
+						privacy.push(`added line: privacy list at ${name}:${line}${detail}`);
+					} else privacyExtra++;
+				} else {
+					const prev = nonPrivacy.get(label);
+					if (!prev) nonPrivacy.set(label, { where: `${name}:${line}`, count: 1 });
+					else prev.count++;
+				}
+			}
+		}
+		for (const h of fileHits) {
+			if (h === "privacy list") {
+				if (!filePrivacyAdded) {
+					if (privacy.length < maxPrivacy) privacy.push(`added line: privacy list in ${name}`);
+					else privacyExtra++;
+				}
+			} else if (!nonPrivacy.has(h)) {
+				nonPrivacy.set(h, { where: name, count: 1 });
+			}
 		}
 	}
-	return { labels, files };
+	const labels: string[] = [];
+	for (const [label, { where, count }] of nonPrivacy) {
+		labels.push(`added line: ${label} at ${where}${count > 1 ? ` (+${count - 1} more)` : ""}`);
+	}
+	labels.push(...privacy);
+	if (privacyExtra > 0) labels.push(`added line: privacy list (+${privacyExtra} more)`);
+	return { labels, files, hasPrivacy: privacy.length > 0 || privacyExtra > 0 };
 }
 
 // Messages and added lines of the commits `revs` holds beyond `refs`; a removed line or a commit already on public main never counts.
@@ -56,10 +116,10 @@ export function contentFindings(dir: string, revs: readonly string[], refs: read
 		const first = chunk.indexOf("\x1f");
 		const second = chunk.indexOf("\x1f", first + 1);
 		const sha = chunk.slice(0, first);
-		const labels = scrub(noExampleId(chunk.slice(first + 1, second)), terms).hits.map(h => `message: ${h}`);
-		const { labels: lineLabels, files } = addedLabels(addedByFile(chunk.slice(second + 1)), terms);
-		labels.push(...lineLabels);
-		if (labels.length) found.push({ sha, labels, files });
+		const msg = describeMessageHits(noExampleId(chunk.slice(first + 1, second)), terms, 4);
+		const line = addedLabels(addedByFile(chunk.slice(second + 1)), terms, 4);
+		const labels = [...msg.labels, ...line.labels];
+		if (labels.length) found.push({ sha, labels, files: line.files, hasPrivacy: msg.hasPrivacy || line.hasPrivacy });
 	}
 	return found;
 }
@@ -113,8 +173,10 @@ export function subjectRefusal(found: readonly SubjectFinding[], terms: readonly
 }
 
 // The refusal for what contentFindings found; `again` is the verb that retries the command.
-export const contentRefusal = (found: readonly Finding[], again: "post" | "push"): string =>
-	`refused, ${found.length} commit(s) new to ${PUBLIC_REPO} carry personal or sensitive content: ${found.slice(0, 8).map(f => `${f.sha.slice(0, 8)} (${f.labels.join(", ")})`).join("; ")}. Remove the value from those commits (amend or rebase), keep the detail, and ${again} again${again === "push" ? ". A ref that is behind the public main can list commits that are already public: git fetch first" : ""}`;
+export const contentRefusal = (found: readonly Finding[], again: "post" | "push"): string => {
+	const allowHint = found.some(f => f.hasPrivacy || f.labels.some(l => l.includes("privacy list"))) ? ` ${PRIVACY_ALLOW_HINT}` : "";
+	return `refused, ${found.length} commit(s) new to ${PUBLIC_REPO} carry personal or sensitive content: ${found.slice(0, 8).map(f => `${f.sha.slice(0, 8)} (${f.labels.join(", ")})`).join("; ")}.${allowHint} Remove the value from those commits (amend or rebase), keep the detail, and ${again} again${again === "push" ? ". A ref that is behind the public main can list commits that are already public: git fetch first" : ""}`;
+};
 
 function headOf(post: string): string | undefined {
 	const m = /\bgh\s+pr\b/.test(post) ? /(?:--head[ =]|\s-H[ =]?)["']?([^\s"']+)/.exec(post) : /\bhead["']?\s*[=:]\s*\\?["']?([^\s"',\\&]+)/.exec(post);

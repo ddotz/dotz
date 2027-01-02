@@ -139,12 +139,13 @@ test("an install value in a staged added line is refused, as in a tracked file w
 	writeFileSync(join(work, "new.txt"), `has ${VALUE} inside\n`);
 	git(work, "add", "new.txt");
 	const staged = prepare(`git commit -m x`);
-	expect(staged).toContain("added line");
-	expect(staged).not.toContain(VALUE);
+	expect(staged).toContain("added line: privacy list at new.txt:1");
+	expect(staged).toContain(`"${VALUE}"`);
+	expect(staged).toContain("privacy-terms-allow.txt");
 	git(work, "rm", "-q", "-f", "--cached", "new.txt");
 	writeFileSync(join(work, "base"), `edited ${VALUE}\n`);
 	expect(prepare(`git commit -m x`)).toBeUndefined();
-	expect(prepare(`git commit -am x`)).toContain("added line");
+	expect(prepare(`git commit -am x`)).toContain("added line: privacy list at base:1");
 	git(work, "checkout", "-q", "--", "base");
 	writeFileSync(join(work, "base"), "clean\n");
 	git(work, "add", "base");
@@ -194,14 +195,14 @@ test("a path in the command is not recorded: a clean message file by an absolute
 	expect(prepare(`git -C ${clone} commit -F ${join(folder, "msg.txt")}`, root)).toBeUndefined();
 });
 
-test("the content of a -F / --file message file is the message: a term in it is refused by label, relative to the working folder or -C", () => {
+test("the content of a -F / --file message file is the message: a term in it is refused with line and word, relative to the working folder or -C", () => {
 	writeFileSync(join(work, "bad.txt"), `Fix it\n\nnote about ${VALUE}\n`);
 	for (const command of ["git commit -F bad.txt", "git commit --file bad.txt", "git commit --file=bad.txt", `git commit -F ${join(work, "bad.txt")}`, "git commit -aF bad.txt"]) {
 		const refused = prepare(command);
-		expect(refused).toContain("message:");
-		expect(refused).not.toContain(VALUE);
+		expect(refused).toContain(`message: privacy list at line 3 ("${VALUE}")`);
+		expect(refused).toContain("privacy-terms-allow.txt");
 	}
-	expect(prepare("git -C work commit -F bad.txt", root)).toContain("message:");
+	expect(prepare("git -C work commit -F bad.txt", root)).toContain(`message: privacy list at line 3 ("${VALUE}")`);
 	writeFileSync(join(work, "good.txt"), "fine\n");
 	expect(prepare("git commit -F good.txt")).toBeUndefined();
 });
@@ -283,4 +284,62 @@ test("without the public remote and without dotz's source nothing is a dotz clon
 		expect(localEmail(other)).toBe("");
 	}
 	expect(asked).toBe(0);
+});
+
+test("privacy list hits show exact line, word, and allow-list hint while secrets and config values are never echoed", () => {
+	const SECRET = "secret-tok-alpha-9876";
+	const OWNER = "778899";
+	const GUILD = "554433";
+	writeFileSync(join(data, "config.json"), JSON.stringify({ discord: { owner_id: OWNER, guild: GUILD } }));
+	writeFileSync(join(data, "secrets", "hub-token"), `${SECRET}\n`);
+	writeFileSync(join(data, "secrets", "privacy-terms.txt"), `${VALUE}\nalpha\n`);
+
+	const nonPrivacy = prepare(`git commit -m "tok ${SECRET} owner ${OWNER} call 010-1234-5678"`);
+	expect(nonPrivacy).toContain("message: secret at line 1");
+	expect(nonPrivacy).toContain("message: config discord at line 1");
+	expect(nonPrivacy).toContain("message: phone at line 1");
+	for (const hidden of [SECRET, "alpha", OWNER, "010-1234-5678", "privacy-terms-allow.txt"]) expect(nonPrivacy).not.toContain(hidden);
+
+	const heredoc = prepare(`git commit -F - <<'EOF'\n제목\n\n왜: ${VALUE} 와 ${SECRET}\nEOF`);
+	expect(heredoc).toContain(`message: privacy list at line 3 ("${VALUE}")`);
+	expect(heredoc).toContain("message: secret at line 3");
+	expect(heredoc).toContain("privacy-terms-allow.txt");
+	expect(heredoc).not.toContain(SECRET);
+	expect(heredoc).not.toContain('"alpha"');
+
+	const subHeredoc = prepare(`git commit -m "$(cat <<'EOF'\n제목\n\n어떻게: ${VALUE}\nEOF\n)"`);
+	expect(subHeredoc).toContain(`message: privacy list at line 3 ("${VALUE}")`);
+	expect(subHeredoc).toContain("privacy-terms-allow.txt");
+
+	writeFileSync(join(work, "notes.ts"), "l1\nl2\nl3\n");
+	git(work, "add", "notes.ts");
+	git(work, "commit", "-q", "-m", "seed");
+	writeFileSync(join(work, "notes.ts"), `l1\nl2\nl3\nconst a = "${VALUE}";\nok\nconst g = "${GUILD}";\n`);
+	git(work, "add", "notes.ts");
+	const diffRefused = prepare(`git commit -m "clean"`);
+	expect(diffRefused).toContain(`added line: privacy list at notes.ts:4 ("${VALUE}")`);
+	expect(diffRefused).toContain("added line: config discord at notes.ts:6");
+	expect(diffRefused).toContain("privacy-terms-allow.txt");
+	expect(diffRefused).not.toContain(GUILD);
+});
+
+test("repeated privacy-list hits in a commit message or staged diff are capped to keep refusals compact", () => {
+	const words = Array.from({ length: 8 }, (_, i) => `privterm0${i + 1}`);
+	writeFileSync(join(data, "secrets", "privacy-terms.txt"), `${words.join("\n")}\n`);
+	const manyLines = Array.from({ length: 12 }, (_, i) => `line ${i + 1} ${words.join(" ")}`).join("\n");
+	writeFileSync(join(work, "many.txt"), `${manyLines}\n`);
+	const msgRefused = prepare("git commit -F many.txt") ?? "";
+	expect(msgRefused).toContain("message: privacy list at line 1");
+	expect(msgRefused).toContain("+3 more");
+	expect(msgRefused).toContain("+6 more");
+	expect(msgRefused).toContain("privacy-terms-allow.txt");
+	expect(msgRefused.length).toBeLessThan(1200);
+
+	writeFileSync(join(work, "staged-many.ts"), `${manyLines}\n`);
+	git(work, "add", "staged-many.ts");
+	const stagedRefused = prepare(`git commit -m "clean"`) ?? "";
+	expect(stagedRefused).toContain("added line: privacy list at staged-many.ts:1");
+	expect(stagedRefused).toContain("+3 more");
+	expect(stagedRefused).toContain("+6 more");
+	expect(stagedRefused.length).toBeLessThan(1200);
 });

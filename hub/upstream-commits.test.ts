@@ -119,8 +119,8 @@ test("a phone number in a message and an install value in an added line are refu
 	git(work, "reset", "-q", "--hard", "HEAD~1");
 	commit("two", `has ${VALUE} inside`, "two", identity);
 	const added = deny(PR);
-	expect(added).toContain("added line");
-	expect(added).not.toContain(VALUE);
+	expect(added).toContain(`added line: privacy list at two:1 ("${VALUE}")`);
+	expect(added).toContain("privacy-terms-allow.txt");
 	git(work, "reset", "-q", "--hard", "HEAD~1");
 	git(work, "checkout", "-q", "main");
 	commit("three", `legacy ${VALUE}`, "legacy 010-1234-5678", identity);
@@ -284,4 +284,26 @@ test("a release commit and a merge commit need no 왜: line and no polite subjec
 	git(work, "add", "version");
 	git(work, "-c", `user.name=${CLEAN[0]}`, "-c", `user.email=${CLEAN[1]}`, "commit", "-q", "-m", "release: v1.0");
 	expect(deny("git push origin HEAD:main")).toBeUndefined();
+});
+
+test("push and PR refusals show privacy-list line, word, and allow-list hint while keeping secrets and config values hidden", () => {
+	const SECRET = "secret-push-tok-9876";
+	const OWNER = "889900";
+	writeFileSync(join(data, "config.json"), JSON.stringify({ discord: { owner_id: OWNER } }));
+	writeFileSync(join(data, "secrets", "hub-token"), `${SECRET}\n`);
+
+	commit("sec.txt", `key = ${SECRET}\n`, `owner ${OWNER} update`, CLEAN);
+	const secretRefused = deny("git push origin HEAD:main");
+	expect(secretRefused).toContain("message: config discord at line 1");
+	expect(secretRefused).toContain("added line: secret at sec.txt:1");
+	for (const hidden of [SECRET, OWNER, "privacy-terms-allow.txt"]) expect(secretRefused).not.toContain(hidden);
+
+	git(work, "reset", "-q", "--hard", "HEAD~1");
+	commit("priv.txt", `ok\nhas ${VALUE}\n`, `note ${VALUE} 고쳐요`, CLEAN);
+	for (const cmd of ["git push origin HEAD:main", PR]) {
+		const refused = deny(cmd);
+		expect(refused, cmd).toContain(`message: privacy list at line 1 ("${VALUE}")`);
+		expect(refused, cmd).toContain(`added line: privacy list at priv.txt:2 ("${VALUE}")`);
+		expect(refused, cmd).toContain("privacy-terms-allow.txt");
+	}
 });
