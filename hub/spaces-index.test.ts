@@ -10,6 +10,7 @@ import {
 	getSpaceIndex,
 	invalidateSpaceIndex,
 	removeSpaceFromIndex,
+	simulateSpaceWatcherErrorForTest,
 	syncSpaceFromDisk,
 	upsertSpaceInIndex,
 } from "./spaces-index.ts";
@@ -151,5 +152,16 @@ describe("SpaceIndex", () => {
 
 		closeSpaceIndex(dir);
 		expect(getSpaceIndex(dir).byId.get("disk-sync")?.title).toBe("갱신된 제목");
+	});
+
+	test("recovers from fs.watch error by marking dirtyAll, re-scanning subdirectories, and re-attaching watcher", () => {
+		writeRawSpace(dir, "watch-rec", "초기 제목");
+		expect(getSpaceIndex(dir).byId.get("watch-rec")?.title).toBe("초기 제목");
+
+		expect(simulateSpaceWatcherErrorForTest(dir)).toBe(true);
+		writeRawSpace(dir, "watch-rec", "에러 후 복구 제목");
+
+		expect(getSpaceIndex(dir).byId.get("watch-rec")?.title).toBe("에러 후 복구 제목");
+		expect(simulateSpaceWatcherErrorForTest(dir)).toBe(true);
 	});
 });

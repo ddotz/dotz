@@ -188,3 +188,34 @@ test("isolates multiple DATA_DIR handles independently and exportJsonSnapshot pr
 		rmSync(dirB, { recursive: true, force: true });
 	}
 });
+
+test("quarantines corrupt notices.db (+ wal/shm) and rebuilds from notices.json or empty DB", () => {
+	const dir = tempDir("dotz-ndb-corrupt-db-");
+	const jsonPath = join(dir, "notices.json");
+	const dbPath = noticesDbPath(jsonPath);
+	try {
+		writeFileSync(jsonPath, JSON.stringify([makeNotice("recover1", { text: "복구 알림" })]));
+		writeFileSync(dbPath, "not a sqlite database!!!");
+		writeFileSync(`${dbPath}-wal`, "garbage-wal");
+		writeFileSync(`${dbPath}-shm`, "garbage-shm");
+
+		const recovered = openAndLoadNotices(jsonPath);
+		expect(recovered.map(n => n.id)).toEqual(["recover1"]);
+		expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+		const files = readdirSync(dir);
+		expect(files.some(f => f.startsWith("notices.db.corrupt-"))).toBe(true);
+		expect(files.some(f => f.startsWith("notices.db-wal.corrupt-"))).toBe(true);
+		expect(files.some(f => f.startsWith("notices.db-shm.corrupt-"))).toBe(true);
+
+		closeNoticesDb(jsonPath);
+		rmSync(jsonPath, { force: true });
+		writeFileSync(dbPath, "corrupted again without json");
+		expect(openAndLoadNotices(jsonPath)).toEqual([]);
+		upsertRow(jsonPath, makeNotice("fresh1"), 0);
+		closeNoticesDb(jsonPath);
+		expect(openAndLoadNotices(jsonPath).map(n => n.id)).toEqual(["fresh1"]);
+	} finally {
+		closeNoticesDb(jsonPath);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

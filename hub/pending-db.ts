@@ -278,6 +278,72 @@ function finalizeHandle(h: PendingDbHandle): void {
 	try { h.db.close(); } catch (err) { void err; }
 }
 
+export function isSqliteCorruption(err: unknown): boolean {
+	const code = typeof err === "object" && err !== null && "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+	if (/^SQLITE_(?:CORRUPT|NOTADB|CANTOPEN_ISDIR|FORMAT)/i.test(code)) return true;
+	const msg = err instanceof Error ? err.message : String(err);
+	return /SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|file is not a database|malformed/i.test(msg);
+}
+
+export function quarantineCorruptDb(dbPath: string): void {
+	const stamp = Date.now();
+	for (const suffix of ["", "-wal", "-shm"]) {
+		const src = `${dbPath}${suffix}`;
+		if (existsSync(src)) {
+			try { renameSync(src, `${src}.corrupt-${stamp}`); } catch (err) { void err; }
+		}
+	}
+}
+
+export function chmodDbFiles(dbPath: string): void {
+	for (const suffix of ["", "-wal", "-shm"]) {
+		const p = `${dbPath}${suffix}`;
+		if (existsSync(p)) {
+			try { chmodSync(p, 0o600); } catch (err) { void err; }
+		}
+	}
+}
+
+function initPendingHandle(dir: string, dbPath: string): PendingDbHandle {
+	let db: Database | undefined;
+	try {
+		db = new Database(dbPath, { create: true });
+		chmodDbFiles(dbPath);
+		db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000");
+		db.exec(SCHEMA);
+		const h: PendingDbHandle = {
+			dir,
+			dbPath,
+			db,
+			upPending: db.prepare("INSERT OR REPLACE INTO pending_items(id, seq, json) VALUES (?, ?, ?)"),
+			delPending: db.prepare("DELETE FROM pending_items WHERE id = ?"),
+			allPending: db.prepare("SELECT id, seq, json FROM pending_items ORDER BY seq ASC, id ASC"),
+			upLedger: db.prepare("INSERT OR REPLACE INTO open_ledger(id, seq, json) VALUES (?, ?, ?)"),
+			delLedger: db.prepare("DELETE FROM open_ledger WHERE id = ?"),
+			allLedger: db.prepare("SELECT id, seq, json FROM open_ledger ORDER BY seq ASC, id ASC"),
+			getMeta: db.prepare("SELECT v FROM meta WHERE k = ?"),
+			setMeta: db.prepare("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)"),
+			delMeta: db.prepare("DELETE FROM meta WHERE k = ?"),
+			pendingRows: new Map(),
+			ledgerRows: new Map(),
+			nextPendingSeq: 0,
+			nextLedgerSeq: 0,
+			pendingJsonSig: undefined,
+			ledgerJsonSig: undefined,
+			txDepth: 0,
+			txActive: false,
+		};
+		reloadMemoryMaps(h);
+		chmodDbFiles(dbPath);
+		return h;
+	} catch (err) {
+		if (db) {
+			try { db.close(); } catch (closeErr) { void closeErr; }
+		}
+		throw err;
+	}
+}
+
 function openHandle(dataDir: string): PendingDbHandle {
 	const dir = resolve(dataDir);
 	const cached = handles.get(dir);
@@ -292,36 +358,18 @@ function openHandle(dataDir: string): PendingDbHandle {
 	}
 	mkdirSync(dir, { recursive: true });
 	const dbPath = pendingDbPath(dir);
-	const db = new Database(dbPath, { create: true });
-	try { chmodSync(dbPath, 0o600); } catch (err) { void err; }
-	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000");
-	db.exec(SCHEMA);
-	const h: PendingDbHandle = {
-		dir,
-		dbPath,
-		db,
-		upPending: db.prepare("INSERT OR REPLACE INTO pending_items(id, seq, json) VALUES (?, ?, ?)"),
-		delPending: db.prepare("DELETE FROM pending_items WHERE id = ?"),
-		allPending: db.prepare("SELECT id, seq, json FROM pending_items ORDER BY seq ASC, id ASC"),
-		upLedger: db.prepare("INSERT OR REPLACE INTO open_ledger(id, seq, json) VALUES (?, ?, ?)"),
-		delLedger: db.prepare("DELETE FROM open_ledger WHERE id = ?"),
-		allLedger: db.prepare("SELECT id, seq, json FROM open_ledger ORDER BY seq ASC, id ASC"),
-		getMeta: db.prepare("SELECT v FROM meta WHERE k = ?"),
-		setMeta: db.prepare("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)"),
-		delMeta: db.prepare("DELETE FROM meta WHERE k = ?"),
-		pendingRows: new Map(),
-		ledgerRows: new Map(),
-		nextPendingSeq: 0,
-		nextLedgerSeq: 0,
-		pendingJsonSig: undefined,
-		ledgerJsonSig: undefined,
-		txDepth: 0,
-		txActive: false,
-	};
-	reloadMemoryMaps(h);
+	let h: PendingDbHandle;
+	try {
+		h = initPendingHandle(dir, dbPath);
+	} catch (err) {
+		if (!isSqliteCorruption(err)) throw err;
+		quarantineCorruptDb(dbPath);
+		h = initPendingHandle(dir, dbPath);
+	}
 	handles.set(dir, h);
 	syncLegacyPendingIfNeeded(h);
 	syncLegacyLedgerIfNeeded(h);
+	chmodDbFiles(dbPath);
 	return h;
 }
 

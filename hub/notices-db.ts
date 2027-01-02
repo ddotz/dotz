@@ -1,10 +1,11 @@
 import { Database, type Statement } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { writeAtomic } from "./atomic.ts";
 import { readJsonOrQuarantine } from "./config.ts";
 import { restored } from "./notices-schedule.ts";
 import type { Notice } from "./notices-types.ts";
+import { chmodDbFiles, isSqliteCorruption, quarantineCorruptDb } from "./pending-db.ts";
 import { dropClaim } from "./tone.ts";
 
 const SCHEMA_VER = "1";
@@ -101,35 +102,54 @@ function runTx<T>(h: Handle, fn: () => T): T {
 	}
 }
 
+function initHandle(jsonPath: string, dbPath: string): Handle {
+	let db: Database | undefined;
+	try {
+		db = new Database(dbPath, { create: true });
+		chmodDbFiles(dbPath);
+		db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+		db.exec(SCHEMA);
+		const h: Handle = {
+			db,
+			dbPath,
+			getMeta: db.prepare<{ v: string }, [string]>("SELECT v FROM meta WHERE k = ?"),
+			setMeta: db.prepare<unknown, [string, string]>("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)"),
+			delMeta: db.prepare<unknown, [string]>("DELETE FROM meta WHERE k = ?"),
+			selectAll: db.prepare<{ json: string; read: number }, []>("SELECT json, read FROM notices ORDER BY seq ASC"),
+			upsert: db.prepare<unknown, UpsertArgs>(
+				"INSERT INTO notices(id, seq, key, kind, tone, updated, read, dismissed, decision_state, open, src, watch, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq, key=excluded.key, kind=excluded.kind, tone=excluded.tone, updated=excluded.updated, read=excluded.read, dismissed=excluded.dismissed, decision_state=excluded.decision_state, open=excluded.open, src=excluded.src, watch=excluded.watch, json=excluded.json",
+			),
+			markReadOnly: db.prepare<unknown, [number, string]>("UPDATE notices SET read = ? WHERE id = ?"),
+			markReadJson: db.prepare<unknown, [number, string, string]>("UPDATE notices SET read = ?, json = ? WHERE id = ?"),
+			deleteById: db.prepare<unknown, [string]>("DELETE FROM notices WHERE id = ?"),
+			clearAll: db.prepare<unknown, []>("DELETE FROM notices"),
+			beginImm: db.prepare<unknown, []>("BEGIN IMMEDIATE"),
+			commit: db.prepare<unknown, []>("COMMIT"),
+			rollback: db.prepare<unknown, []>("ROLLBACK"),
+		};
+		if (h.getMeta.get(META_SCHEMA_VER)?.v !== SCHEMA_VER) h.setMeta.run(META_SCHEMA_VER, SCHEMA_VER);
+		chmodDbFiles(dbPath);
+		handles.set(jsonPath, h);
+		return h;
+	} catch (err) {
+		if (db) {
+			try { db.close(); } catch (closeErr) { void closeErr; }
+		}
+		throw err;
+	}
+}
+
 function openHandle(jsonPath: string): Handle {
 	const dbPath = noticesDbPath(jsonPath);
 	const dir = dirname(dbPath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	const db = new Database(dbPath, { create: true });
-	chmodSync(dbPath, 0o600);
-	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
-	db.exec(SCHEMA);
-	const h: Handle = {
-		db,
-		dbPath,
-		getMeta: db.prepare<{ v: string }, [string]>("SELECT v FROM meta WHERE k = ?"),
-		setMeta: db.prepare<unknown, [string, string]>("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)"),
-		delMeta: db.prepare<unknown, [string]>("DELETE FROM meta WHERE k = ?"),
-		selectAll: db.prepare<{ json: string; read: number }, []>("SELECT json, read FROM notices ORDER BY seq ASC"),
-		upsert: db.prepare<unknown, UpsertArgs>(
-			"INSERT INTO notices(id, seq, key, kind, tone, updated, read, dismissed, decision_state, open, src, watch, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq, key=excluded.key, kind=excluded.kind, tone=excluded.tone, updated=excluded.updated, read=excluded.read, dismissed=excluded.dismissed, decision_state=excluded.decision_state, open=excluded.open, src=excluded.src, watch=excluded.watch, json=excluded.json",
-		),
-		markReadOnly: db.prepare<unknown, [number, string]>("UPDATE notices SET read = ? WHERE id = ?"),
-		markReadJson: db.prepare<unknown, [number, string, string]>("UPDATE notices SET read = ?, json = ? WHERE id = ?"),
-		deleteById: db.prepare<unknown, [string]>("DELETE FROM notices WHERE id = ?"),
-		clearAll: db.prepare<unknown, []>("DELETE FROM notices"),
-		beginImm: db.prepare<unknown, []>("BEGIN IMMEDIATE"),
-		commit: db.prepare<unknown, []>("COMMIT"),
-		rollback: db.prepare<unknown, []>("ROLLBACK"),
-	};
-	if (h.getMeta.get(META_SCHEMA_VER)?.v !== SCHEMA_VER) h.setMeta.run(META_SCHEMA_VER, SCHEMA_VER);
-	handles.set(jsonPath, h);
-	return h;
+	try {
+		return initHandle(jsonPath, dbPath);
+	} catch (err) {
+		if (!isSqliteCorruption(err)) throw err;
+		quarantineCorruptDb(dbPath);
+		return initHandle(jsonPath, dbPath);
+	}
 }
 
 function getHandle(noticesJsonPath: string): Handle {
@@ -155,52 +175,63 @@ function runUpsert(h: Handle, notice: Notice, seq: number, json: string): void {
 	);
 }
 
-export function openAndLoadNotices(noticesJsonPath: string): Notice[] {
-	const jsonPath = resolve(noticesJsonPath);
+function loadNoticesAttempt(jsonPath: string, allowRetry: boolean): Notice[] {
 	const dbPath = noticesDbPath(jsonPath);
 	const jsonExists = existsSync(jsonPath);
 	const dbExists = existsSync(dbPath);
 	if (!dbExists && handles.has(jsonPath)) closeNoticesDb(jsonPath);
 	if (!jsonExists && !dbExists) return [];
-	if (jsonExists) {
-		const sig = jsonFileSig(jsonPath)!;
-		const existingSig = dbExists ? getHandle(jsonPath).getMeta.get(META_JSON_SIG)?.v : undefined;
-		if (!dbExists || existingSig !== sig) {
-			const parsed = readJsonOrQuarantine<unknown>(jsonPath, () => [], { keepGood: false });
-			if (!existsSync(jsonPath)) {
-				if (dbExists) {
-					const h = getHandle(jsonPath);
-					runTx(h, () => {
-						h.clearAll.run();
-						h.delMeta.run(META_JSON_SIG);
-					});
+	try {
+		if (jsonExists) {
+			const sig = jsonFileSig(jsonPath)!;
+			const existingSig = dbExists ? getHandle(jsonPath).getMeta.get(META_JSON_SIG)?.v : undefined;
+			if (!dbExists || existingSig !== sig) {
+				const parsed = readJsonOrQuarantine<unknown>(jsonPath, () => [], { keepGood: false });
+				if (!existsSync(jsonPath)) {
+					if (dbExists) {
+						const h = getHandle(jsonPath);
+						runTx(h, () => {
+							h.clearAll.run();
+							h.delMeta.run(META_JSON_SIG);
+						});
+					}
+					return [];
 				}
-				return [];
+				const list = normalizeNotices(parsed);
+				const h = getHandle(jsonPath);
+				runTx(h, () => {
+					h.clearAll.run();
+					for (let seq = 0; seq < list.length; seq++) {
+						const n = list[seq]!;
+						runUpsert(h, n, seq, serializeNotice(n));
+					}
+					h.setMeta.run(META_JSON_SIG, sig);
+				});
+				chmodDbFiles(dbPath);
+				return list;
 			}
-			const list = normalizeNotices(parsed);
-			const h = getHandle(jsonPath);
-			runTx(h, () => {
-				h.clearAll.run();
-				for (let seq = 0; seq < list.length; seq++) {
-					const n = list[seq]!;
-					runUpsert(h, n, seq, serializeNotice(n));
-				}
-				h.setMeta.run(META_JSON_SIG, sig);
-			});
-			return list;
 		}
+		const h = getHandle(jsonPath);
+		const rows = h.selectAll.all();
+		const out: Notice[] = [];
+		for (const row of rows) {
+			const n = JSON.parse(row.json) as Notice;
+			if (!n || typeof n.id !== "string" || typeof n.text !== "string") continue;
+			n.read = row.read === 1;
+			n.text = restored({ ...n, text: dropClaim(n.text) });
+			out.push(n);
+		}
+		return out;
+	} catch (err) {
+		if (!allowRetry || !isSqliteCorruption(err)) throw err;
+		closeNoticesDb(jsonPath);
+		quarantineCorruptDb(dbPath);
+		return loadNoticesAttempt(jsonPath, false);
 	}
-	const h = getHandle(jsonPath);
-	const rows = h.selectAll.all();
-	const out: Notice[] = [];
-	for (const row of rows) {
-		const n = JSON.parse(row.json) as Notice;
-		if (!n || typeof n.id !== "string" || typeof n.text !== "string") continue;
-		n.read = row.read === 1;
-		n.text = restored({ ...n, text: dropClaim(n.text) });
-		out.push(n);
-	}
-	return out;
+}
+
+export function openAndLoadNotices(noticesJsonPath: string): Notice[] {
+	return loadNoticesAttempt(resolve(noticesJsonPath), true);
 }
 
 export function upsertRow(noticesJsonPath: string, notice: Notice, seq: number, preSerialized?: string): string {
@@ -463,16 +494,23 @@ export function exportJsonSnapshot(noticesJsonPath: string, items: readonly Noti
 	}
 }
 
+function finalizeHandle(h: Handle): void {
+	for (const s of [h.getMeta, h.setMeta, h.delMeta, h.selectAll, h.upsert, h.markReadOnly, h.markReadJson, h.deleteById, h.clearAll, h.beginImm, h.commit, h.rollback]) {
+		try { s.finalize(); } catch (err) { void err; }
+	}
+	try { h.db.close(); } catch (err) { void err; }
+}
+
 export function closeNoticesDb(noticesJsonPath?: string): void {
 	if (noticesJsonPath !== undefined) {
 		const key = resolve(noticesJsonPath);
 		const h = handles.get(key);
 		if (!h) return;
 		handles.delete(key);
-		h.db.close();
+		finalizeHandle(h);
 		return;
 	}
-	for (const h of handles.values()) h.db.close();
+	for (const h of handles.values()) finalizeHandle(h);
 	handles.clear();
 }
 

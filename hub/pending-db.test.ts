@@ -132,4 +132,45 @@ describe("pending-db SQLite WAL store", () => {
 		expect(snapPending.map(p => p.replyTo)).toEqual(["q1"]);
 		expect(snapLedger.map(e => e.id)).toEqual(["q1"]);
 	});
+
+	test("snapshotPendingJson after empty clear keeps pending sig in sync so future writes are never wiped", () => {
+		const initial: Pending = { text: "이전 대기", at: 100, target: "web", replyTo: "old1" };
+		writeFileSync(join(dir, "pending.json"), JSON.stringify([initial]));
+		expect(loadPending(dir)).toEqual([initial]);
+
+		replacePending(dir, []);
+		snapshotPendingJson(dir);
+		closePendingDb(dir);
+
+		const added: Pending = { text: "재활성화 후 새 요청", at: 200, target: "web", replyTo: "new1" };
+		upsertPending(dir, pendingItemId(added), added);
+		closePendingDb(dir);
+
+		expect(loadPending(dir)).toEqual([added]);
+	});
+
+	test("quarantines corrupt pending.db (+ wal/shm) and rebuilds cleanly from legacy JSON or empty", () => {
+		const legacy: Pending[] = [{ text: "백업 복구", at: 700, target: "web", replyTo: "rec1" }];
+		const dbPath = pendingDbPath(dir);
+		writeFileSync(join(dir, "pending.json"), JSON.stringify(legacy));
+		writeFileSync(dbPath, "not a sqlite file!");
+		writeFileSync(`${dbPath}-wal`, "bad-wal");
+		writeFileSync(`${dbPath}-shm`, "bad-shm");
+
+		expect(loadPending(dir)).toEqual(legacy);
+		expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+		const files = readdirSync(dir);
+		expect(files.some(f => f.startsWith("pending.db.corrupt-"))).toBe(true);
+		expect(files.some(f => f.startsWith("pending.db-wal.corrupt-"))).toBe(true);
+		expect(files.some(f => f.startsWith("pending.db-shm.corrupt-"))).toBe(true);
+
+		closePendingDb(dir);
+		rmSync(join(dir, "pending.json"), { force: true });
+		writeFileSync(dbPath, "corrupted without json");
+		expect(loadPending(dir)).toEqual([]);
+		const p: Pending = { text: "신규", at: 800, target: "web", replyTo: "ok1" };
+		upsertPending(dir, pendingItemId(p), p);
+		closePendingDb(dir);
+		expect(loadPending(dir)).toEqual([p]);
+	});
 });

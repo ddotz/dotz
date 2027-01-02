@@ -201,10 +201,11 @@ function spMentionNodes(parts) {
 }
 let spMnRaf = 0, spMnGen = 0;
 function spMentionRefresh() {
+  if (spMnRaf) { cancelAnimationFrame(spMnRaf); spMnRaf = 0; }
+  const gen = ++spMnGen;
   const c = spMentionCompiled(false);
   if (!c) return;
-  if (spMnRaf) { cancelAnimationFrame(spMnRaf); spMnRaf = 0; }
-  const gen = ++spMnGen, byTitle = c.byTitle, re = c.textRe, sig = c.sig, nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const byTitle = c.byTitle, re = c.textRe, sig = c.sig, nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
   const roots = [...document.querySelectorAll(".timeline .ub, .timeline .bm .md")].filter(r => r.dataset.spRefreshed !== sig);
   if (!roots.length) return;
   let idx = 0;

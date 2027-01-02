@@ -1,6 +1,6 @@
 import { DATA_DIR } from "./config.ts";
 import { broadcastEphemeral } from "./events.ts";
-import { maskSecrets, secretFileValues } from "./public-scrub.ts";
+import { maskSecrets, secretFileValues, secretMark } from "./public-scrub.ts";
 import { isLater, isSilent } from "./tone.ts";
 
 export type TextDeltaFrame = {
@@ -49,13 +49,18 @@ const HOLD_PREFIXES = [
 const TOKEN_PREFIXES = [
 	"sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
 	"glpat-", "glptt-", "gldt-", "glrt-", "glft-", "gloas-", "glcbt-", "glimt-", "glsoat-",
-	"xox", "xapp-", "aiza", "ya29.", "gocspx-", "1//0",
-	"akia", "asia", "abia", "acca", "eyj", "-----begin",
+	"xoxb-", "xoxa-", "xoxp-", "xoxo-", "xoxs-", "xoxr-", "xapp-",
+	"aiza", "ya29.", "gocspx-", "1//0",
+	"akia", "asia", "abia", "acca", "eyj", "-----begin", "bearer ",
 	"https://hooks.slack.com/", "https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/",
 ];
-const ACTIVE_SECRET_TAIL_RE = /(?:^|[\s"'`(\[{,;:=])(?:sk-[\w-]*|gh[pousr]_[A-Za-z0-9]*|github_pat_\w*|gl(?:pat|ptt|dt|rt|ft|oas|cbt|imt|soat)-[\w-]*|xox[abposr]?-[\w-]*|xapp-[\w-]*|AIza[\w-]*|ya29\.[\w.-]*|GOCSPX-[\w-]*|1\/\/0[\w-]*|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]*|eyJ[\w.-]*|-----BEGIN(?:\s+[A-Z0-9]+)*\s*(?:PRIVATE\s+KEY[\s\S]*)?|https:\/\/(?:hooks\.slack\.com\/services|(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks)\/[\w/]*|[MNO][\w-]{12,}\.[\w-]{4,}\.?[\w-]*)$/;
-const ACTIVE_KV_TAIL_RE = /(?:^|[\s"'`(\[{,;])(?:(?:(?:Proxy-)?Authorization|Set-Cookie|Cookie)\s*[:=]\s*(?:(?:Bearer|Basic|Token|Bot|Digest)\s+)?|Bearer\s+|[\w-]*?(?:passw(?:or)?d|pwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)[\w.~+/=@!#$%^*-]*$/i;
-const DELIM_RE = /[\s"'`)\]},;]/;
+const ACTIVE_SECRET_TAIL_RE = /(?:^|[\s"'`()[\]{},;:=/?&@<>])(?:sk-[\w-]*|gh[pousr]_[A-Za-z0-9]*|github_pat_\w*|gl(?:pat|ptt|dt|rt|ft|oas|cbt|imt|soat)-[\w-]*|xox[abposr]?(?:-[\w-]*)?|xapp-[\w-]*|AIza[\w-]*|ya29\.[\w.-]*|GOCSPX-[\w-]*|1\/\/0[\w-]*|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]*|eyJ[\w.-]*|https:\/\/(?:hooks\.slack\.com\/services|(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks)\/[\w/]*|[MNO][\w-]{12,}\.[\w-]{4,}\.?[\w-]*)$/;
+const ACTIVE_KV_TAIL_RE = /(?:^|[\s"'`()[\]{},;:=])(?:(?:(?:Proxy-)?Authorization|Set-Cookie|Cookie)\s*[:=]\s*(?:(?:Bearer|Basic|Token|Bot|Digest)\s+)?|Bearer\s+|[\w-]*?(?:passw(?:or)?d|pwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)[\w.~+/=@!#$%^*-]*$/i;
+const HARD_DELIM_RE = /[\s"'`()[\]{},;:=/?&@<>]/;
+const SOFT_DELIM_RE = /[\s"'`()[\]{},;=?&@<>]/;
+const SWALLOW_DELIM_RE = /[\s"'`()[\]{},;<>]/;
+const PEM_BEGIN_RE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
+const PEM_END_RE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
 
 type LeadDecision = { action: "hold" } | { action: "suppress" } | { action: "release"; text: string };
 
@@ -81,41 +86,70 @@ function classifyLead(raw: string): LeadDecision {
 	return { action: "release", text: work };
 }
 
+function lastDelimPos(slice: string, re: RegExp): number {
+	for (let i = slice.length - 1; i >= 0; i--) {
+		if (re.test(slice[i]!)) return i;
+	}
+	return -1;
+}
+
+function openPemStart(buf: string): number {
+	const idx = buf.lastIndexOf("-----BEGIN");
+	if (idx < 0) return buf.length;
+	const tail = buf.slice(idx);
+	const beginMatch = PEM_BEGIN_RE.exec(tail);
+	if (beginMatch) {
+		const afterBegin = tail.slice(beginMatch.index + beginMatch[0].length);
+		return PEM_END_RE.test(afterBegin) ? buf.length : idx;
+	}
+	if (!tail.includes("\n") && tail.length < 64 && /^-----BEGIN(?: [A-Z0-9-]+)* ?$/.test(tail)) return idx;
+	return buf.length;
+}
+
 function partialPrefixStart(buf: string, exactSecrets: readonly string[]): number {
+	let cut = buf.length;
 	const scanFrom = Math.max(0, buf.length - TAIL_WINDOW);
 	const slice = buf.slice(scanFrom);
-	let lastDelim = -1;
-	for (let i = slice.length - 1; i >= 0; i--) {
-		if (DELIM_RE.test(slice[i]!)) {
-			lastDelim = i;
-			break;
-		}
-	}
-	const tokenStart = scanFrom + lastDelim + 1;
-	const token = buf.slice(tokenStart);
-	if (token) {
+	const softStart = scanFrom + lastDelimPos(slice, SOFT_DELIM_RE) + 1;
+	const hardStart = scanFrom + lastDelimPos(slice, HARD_DELIM_RE) + 1;
+	for (const start of softStart === hardStart ? [softStart] : [softStart, hardStart]) {
+		const token = buf.slice(start);
+		if (!token) continue;
 		const low = token.toLowerCase();
 		for (const prefix of TOKEN_PREFIXES) {
-			if (prefix.startsWith(low) && token.length < prefix.length) return tokenStart;
-		}
-		for (const secret of exactSecrets) {
-			if (secret.startsWith(token)) return tokenStart;
+			if (prefix.startsWith(low) && token.length < prefix.length) {
+				if (start < cut) cut = start;
+				break;
+			}
 		}
 	}
-	return buf.length;
+	for (const secret of exactSecrets) {
+		if (secret.length < 2) continue;
+		const from = Math.max(0, buf.length - (secret.length - 1));
+		const firstChar = secret[0]!;
+		let pos = buf.indexOf(firstChar, from);
+		while (pos !== -1) {
+			if (secret.startsWith(buf.slice(pos))) {
+				if (pos < cut) cut = pos;
+				break;
+			}
+			pos = buf.indexOf(firstChar, pos + 1);
+		}
+	}
+	return cut;
 }
 
 function safeSecretCut(buf: string, exactSecrets: readonly string[]): number {
 	if (!buf) return 0;
+	let cut = openPemStart(buf);
 	const active = ACTIVE_SECRET_TAIL_RE.exec(buf);
-	let cut = buf.length;
 	if (active) {
-		const idx = active.index + (active[0] && DELIM_RE.test(active[0][0]!) ? 1 : 0);
+		const idx = active.index + (active[0] && HARD_DELIM_RE.test(active[0][0]!) ? 1 : 0);
 		cut = Math.min(cut, idx);
 	}
 	const kv = ACTIVE_KV_TAIL_RE.exec(buf);
 	if (kv) {
-		const idx = kv.index + (kv[0] && DELIM_RE.test(kv[0][0]!) ? 1 : 0);
+		const idx = kv.index + (kv[0] && HARD_DELIM_RE.test(kv[0][0]!) ? 1 : 0);
 		cut = Math.min(cut, idx);
 	}
 	cut = Math.min(cut, partialPrefixStart(buf, exactSecrets));
@@ -134,7 +168,8 @@ type StreamState = {
 	leadBuf: string;
 	leadResolved: boolean;
 	secretCarry: string;
-	swallowSecretTail: boolean;
+	swallowMode: "none" | "token" | "pem";
+	swallowCarry: string;
 };
 
 let cachedSecretList: { at: number; values: string[] } | undefined;
@@ -161,15 +196,30 @@ export function createStreamDelta(opts: StreamDeltaOpts = {}) {
 	}
 
 	function emitMasked(source: string, st: StreamState, raw: string, final: boolean): void {
-		if (!raw && !st.secretCarry) return;
+		if (!raw && !st.secretCarry && st.swallowMode === "none") return;
 		let input = raw;
-		if (st.swallowSecretTail) {
-			const delimIdx = input.search(DELIM_RE);
-			if (delimIdx < 0) {
-				if (final) st.swallowSecretTail = false;
+		if (st.swallowMode === "pem") {
+			const searchBuf = st.swallowCarry + input;
+			const endMatch = PEM_END_RE.exec(searchBuf);
+			if (!endMatch) {
+				if (final) {
+					st.swallowMode = "none";
+					st.swallowCarry = "";
+				} else {
+					st.swallowCarry = searchBuf.slice(-TAIL_WINDOW);
+				}
 				return;
 			}
-			st.swallowSecretTail = false;
+			st.swallowMode = "none";
+			st.swallowCarry = "";
+			input = searchBuf.slice(endMatch.index + endMatch[0].length);
+		} else if (st.swallowMode === "token") {
+			const delimIdx = input.search(SWALLOW_DELIM_RE);
+			if (delimIdx < 0) {
+				if (final) st.swallowMode = "none";
+				return;
+			}
+			st.swallowMode = "none";
 			input = input.slice(delimIdx);
 		}
 		const buf = st.secretCarry + input;
@@ -183,8 +233,26 @@ export function createStreamDelta(opts: StreamDeltaOpts = {}) {
 			const cut = safeSecretCut(buf, secrets);
 			const held = buf.slice(cut);
 			if (held.length > SECRET_CARRY_MAX) {
-				release = buf;
-				st.swallowSecretTail = true;
+				if (PEM_BEGIN_RE.test(held)) {
+					release = buf;
+					st.swallowMode = "pem";
+					st.swallowCarry = held.slice(-TAIL_WINDOW);
+				} else {
+					const jwtTail = /(?:^|[\s"'`()[\]{},;:=/?&@<>])(eyJ[\w.-]*)$/.exec(held);
+					if (jwtTail) {
+						const maskedHeld = maskSecrets(held, secrets);
+						if (Object.keys(maskedHeld.hits).length > 0) {
+							release = buf;
+						} else {
+							const jwtStart = cut + jwtTail.index + (jwtTail[0].length - jwtTail[1]!.length);
+							release = `${buf.slice(0, jwtStart)}${secretMark("jwt")}`;
+						}
+						st.swallowMode = "token";
+					} else {
+						release = buf;
+						st.swallowMode = "token";
+					}
+				}
 			} else {
 				release = buf.slice(0, cut);
 				st.secretCarry = held;
@@ -192,14 +260,19 @@ export function createStreamDelta(opts: StreamDeltaOpts = {}) {
 		}
 		if (!release) return;
 		let safe = maskSecrets(release, secrets).text;
+		let nextTail = (st.tail + safe).slice(-TAIL_WINDOW);
 		if (st.tail) {
 			const combined = maskSecrets(st.tail + release, secrets).text;
 			if (combined !== st.tail + safe) {
-				safe = combined.startsWith(st.tail) ? combined.slice(st.tail.length) : maskSecrets(safe, secrets).text;
+				let lcp = 0;
+				const maxLcp = Math.min(st.tail.length, combined.length);
+				while (lcp < maxLcp && st.tail.charCodeAt(lcp) === combined.charCodeAt(lcp)) lcp++;
+				safe = combined.slice(lcp);
+				nextTail = combined.slice(-TAIL_WINDOW);
 			}
 		}
 		if (!safe) return;
-		st.tail = (st.tail + safe).slice(-TAIL_WINDOW);
+		st.tail = nextTail;
 		st.started = true;
 		st.seq++;
 		emit({ kind: "text_delta", source, target: st.target, turn: st.turn, seq: st.seq, delta: safe });
@@ -238,7 +311,8 @@ export function createStreamDelta(opts: StreamDeltaOpts = {}) {
 			leadBuf: "",
 			leadResolved: false,
 			secretCarry: "",
-			swallowSecretTail: false,
+			swallowMode: "none",
+			swallowCarry: "",
 		};
 		streams.set(source, st);
 		return st;

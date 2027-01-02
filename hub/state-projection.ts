@@ -187,7 +187,7 @@ export function routeStateSlices(method: string, pathname: string): readonly Sta
 
 export type HubScalarInput = {
 	orch: { status: string; activeModel: string; lastText: string; sessionFile: string; rateLimitedUntil: string; pauseKind: string; pauseCause?: string; pauseProvider?: string; stoppedBy: string; resuming: boolean; error?: { since?: string; text?: string }; ctx: { compaction: { state: string } } };
-	lanes: Iterable<{ name: string; status: string; waiting?: string; pendingAsk?: { at?: string }; resuming?: boolean; lastText: string; sessionFile?: string; ctx: { compaction: { state: string } } }>;
+	lanes: Iterable<{ name: string; status: string; waiting?: string; pendingAsk?: { at?: string }; resuming?: boolean; lastText: string; sessionFile?: string; ctx: { compaction: { state: string } }; proc?: { awaitingAsync?: () => boolean } }>;
 	convs: readonly { key: string; status: string; works: number; deferred: number; held: number }[];
 	works: readonly { id: string; status: string; queued?: boolean; handled?: boolean }[];
 	held: number;
@@ -203,7 +203,7 @@ export type HubScalarInput = {
 
 export function hubScalarSig(i: HubScalarInput): string {
 	let laneSig = "";
-	for (const l of i.lanes) laneSig += `${l.name}:${l.status}:${l.waiting ?? ""}:${l.pendingAsk?.at ?? ""}:${l.resuming ? 1 : 0}:${l.lastText.length}:${l.sessionFile ?? ""}:${l.ctx.compaction.state},`;
+	for (const l of i.lanes) laneSig += `${l.name}:${l.status}:${l.waiting ?? ""}:${l.pendingAsk?.at ?? ""}:${l.resuming ? 1 : 0}:${l.lastText.length}:${l.sessionFile ?? ""}:${l.ctx.compaction.state}:${l.proc?.awaitingAsync?.() ? 1 : 0},`;
 	let convSig = "";
 	for (const c of i.convs) convSig += `${c.key}:${c.status}:${c.works}:${c.deferred}:${c.held},`;
 	let workSig = "";
@@ -376,6 +376,28 @@ function etagMatches(inm: string | null, etag: string): boolean {
 	return false;
 }
 
+function shallowStaticEqual(a: Record<string, unknown> | null, b: Record<string, unknown>): boolean {
+	if (!a) return false;
+	const ak = Object.keys(a);
+	const bk = Object.keys(b);
+	if (ak.length !== bk.length) return false;
+	for (const k of ak) {
+		const av = a[k];
+		const bv = b[k];
+		if (av === bv) continue;
+		if (av !== null && bv !== null && typeof av === "object" && typeof bv === "object" && stringifyVal(av) === stringifyVal(bv)) continue;
+		return false;
+	}
+	return true;
+}
+
+function parseLimit(raw: string | null): number {
+	if (raw === null || raw.trim() === "") return 100;
+	const n = Number(raw);
+	if (!Number.isFinite(n)) return 100;
+	return n <= 0 ? 0 : Math.floor(n);
+}
+
 export function createStateProjection(deps: StateProjectionDeps): StateProjection {
 	const getRecent = deps.recentEvents ?? ((limit: number) => recentEvents(limit).map(shownEvent));
 	const getRecentSeq = deps.recentSeq ?? recentSeq;
@@ -396,6 +418,7 @@ export function createStateProjection(deps: StateProjectionDeps): StateProjectio
 	let forceBump = false;
 	let flushQueued = false;
 	let lastScalarSig = "";
+	let lastStatic: Record<string, unknown> | null = null;
 	const watchedDisk = new Map<string, string>();
 	let disposed = false;
 
@@ -434,6 +457,7 @@ export function createStateProjection(deps: StateProjectionDeps): StateProjectio
 		}
 		snap = next;
 		lastScalarSig = deps.scalarSig();
+		lastStatic = { ...deps.staticFields() };
 		captureWatchedDisk();
 		return next;
 	};
@@ -517,17 +541,21 @@ export function createStateProjection(deps: StateProjectionDeps): StateProjectio
 	const syncExternalChanges = (): void => {
 		if (snap === null) return;
 		const nextScalar = deps.scalarSig();
-		if (nextScalar === lastScalarSig && !diskStampsChanged()) return;
+		const nextStatic = deps.staticFields();
+		const staticChanged = !shallowStaticEqual(lastStatic, nextStatic);
+		if (!staticChanged && nextScalar === lastScalarSig && !diskStampsChanged()) return;
 		const patch = computeSliceDiff(deps, snap, sliceJson, ALL_SLICES);
 		lastScalarSig = nextScalar;
+		lastStatic = { ...nextStatic };
 		captureWatchedDisk();
-		if (Object.keys(patch).length > 0) advanceVersion();
+		if (staticChanged || Object.keys(patch).length > 0) advanceVersion();
 	};
 
 	const etagOf = (limit = 0): string => {
-		if (limit <= 0) return `W/"v${ver}"`;
+		const lim = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+		if (lim <= 0) return `W/"v${ver}"`;
 		const evDelta = getRecentSeq() - verBaseEventsSeq;
-		return evDelta === 0 ? `W/"v${ver}-${limit}"` : `W/"v${ver}-${limit}.${evDelta}"`;
+		return evDelta === 0 ? `W/"v${ver}-${lim}"` : `W/"v${ver}-${lim}.${evDelta}"`;
 	};
 
 	const encodeState = (limit: number): { baseJson: string; etag: string } => {
@@ -553,8 +581,7 @@ export function createStateProjection(deps: StateProjectionDeps): StateProjectio
 	const handleRequest = (req: Request, url: URL): Response => {
 		if (flushQueued) flush();
 		syncExternalChanges();
-		const rawLimit = url.searchParams.get("limit");
-		const limit = rawLimit === null ? 100 : Number(rawLimit);
+		const limit = parseLimit(url.searchParams.get("limit"));
 		const tag = etagOf(limit);
 		if (snap !== null && etagMatches(req.headers.get("if-none-match"), tag)) {
 			return new Response(null, { status: 304, headers: { ETag: tag, "X-State-Version": String(ver), "Cache-Control": "no-cache" } });
@@ -583,6 +610,7 @@ export function createStateProjection(deps: StateProjectionDeps): StateProjectio
 		forceBump = false;
 		flushQueued = false;
 		lastScalarSig = "";
+		lastStatic = null;
 		watchedDisk.clear();
 		resetStateDiskCachesForTest(deps.dataDir);
 	};

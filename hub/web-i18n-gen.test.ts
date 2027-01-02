@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { en as shippedEn } from "./i18n-en.ts";
 import { webWords } from "./texts.ts";
 import { loadCatalog, diskReader, setCatalogProvider, setOwnerWords, placeholders, type Catalog, type Value } from "./web-i18n.ts";
-import { bundle, indexPage, setAppLang, webSources } from "./webapp.ts";
+import { APP_CHUNKS, bundle, chunkBundle, indexPage, setAppLang, webSources } from "./webapp.ts";
 import { createGenerator, parseReply, valueProblem, type CacheFile, type Call, type Generator } from "./web-i18n-gen.ts";
 
 let dir = "";
@@ -62,7 +62,7 @@ test("German from a fake model: cache file, bundle, html lang; the second page o
 	await gen.signal("start");
 	expect(existsSync(join(dir, "de.json"))).toBe(true);
 	expect(cacheFile().complete).toBe(true);
-	const js = bundle("js").text;
+	const js = [bundle("js").text, ...Object.keys(APP_CHUNKS).map(n => chunkBundle(n, "js")?.text ?? "")].join("\n");
 	expect(js).toContain('const I18N_LANG = "de"');
 	expect(js).toContain(`de: ${shippedEnHome()}`);
 	expect(await page()).toContain('<html lang="de">');
@@ -146,7 +146,7 @@ test("an owner's web: entry survives a full regeneration and wins; one with brok
 	const again = build(model.call);
 	await again.signal("start");
 	expect(model.calls()).toBeGreaterThan(0);
-	const js = bundle("js").text;
+	const js = [bundle("js").text, ...Object.keys(APP_CHUNKS).map(n => chunkBundle(n, "js")?.text ?? "")].join("\n");
 	expect(js).toContain("Mein Zuhause");
 	expect(js).not.toContain("ohne Platzhalter");
 	expect(js).toContain(`de: ${String(webSources().en[withPlaceholder])}`);

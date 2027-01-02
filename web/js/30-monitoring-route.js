@@ -67,7 +67,7 @@ function monHashOf(r) {
   return `monitoring/${enc(r.sel)}${x && (x.acct !== "all" || x.box !== "all" || x.scr) ? `/${enc(x.acct)}/${enc(enc(x.box))}${x.scr ? `/${x.scr}` : ""}` : ""}`;
 }
 // go("monitoring", key) opens that item; without one the list shows (the aim hook: read before current changes).
-function monRoute(tgt) { monEnsureChunks(); pqOpen(); monApply(monParse(tgt)); }
+function monRoute(tgt) { if (typeof monEnsureChunks === "function") monEnsureChunks(); pqOpen(); monApply(monParse(tgt)); }
 function monHash() { return monHashOf({ list: MON.list, sel: MON.sel, mx: MON.sel === MX.key || (MX.it && MX.it.key === MON.sel) ? MX : null }); }
 
 /* ---------- monitoring: what other files change on the screen ---------- */

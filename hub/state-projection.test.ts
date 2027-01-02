@@ -8,6 +8,7 @@ import { ev, fakeHub, inbox, json, on, run } from "./test-web.ts";
 
 function makeHarness(dir: string) {
 	let clock = 1_700_000_000_000;
+	let webBuildVal = "b1";
 	let orchStatus = "idle";
 	let orchLastText = "x".repeat(550);
 	let unread = 0;
@@ -33,7 +34,7 @@ function makeHarness(dir: string) {
 
 	const deps: StateProjectionDeps = {
 		dataDir: dir,
-		staticFields: () => ({ name: "dotz", address: "http://127.0.0.1:7420", upload_max: 1024, web_build: "b1" }),
+		staticFields: () => ({ name: "dotz", address: "http://127.0.0.1:7420", upload_max: 1024, web_build: webBuildVal }),
 		sharedContext: () => {
 			sharedBuilds++;
 			return {};
@@ -70,7 +71,7 @@ function makeHarness(dir: string) {
 			waitlist: () => waitlistData,
 			desk: () => undefined,
 		},
-		scalarSig: () => `${orchStatus}|${unread}|${netPending}|${lanesData.map(l => `${l.name}:${l.status}`).join(",")}|${Object.keys(runsData).length}|${waitlistData.length}|${workData.length}`,
+		scalarSig: () => `${orchStatus}|${unread}|${netPending}|${webBuildVal}|${lanesData.map(l => `${l.name}:${l.status}`).join(",")}|${Object.keys(runsData).length}|${waitlistData.length}|${workData.length}`,
 		watchedPaths: () => [join(dir, "state.json"), join(dir, "network")],
 		recentEvents: limit => (limit > 0 ? eventsList.slice(-limit) : []),
 		recentSeq: () => recentSeqVal,
@@ -90,6 +91,7 @@ function makeHarness(dir: string) {
 		counts: () => ({ sharedBuilds, sliceBuilds }),
 		resetCounts: () => { sharedBuilds = 0; sliceBuilds = 0; },
 		setClock: (ms: number) => { clock = ms; },
+		setWebBuild: (b: string) => { webBuildVal = b; },
 		setOrchStatus: (s: string) => { orchStatus = s; },
 		setOrchLastText: (t: string) => { orchLastText = t; },
 		setUnread: (n: number) => { unread = n; },
@@ -312,6 +314,36 @@ describe("Track A: versioned state projection, O(1) 304, compact state_delta, an
 		expect(routeStateSlices("POST", "/api/attach")).toEqual(["terminals"]);
 		expect(routeStateSlices("POST", "/api/lanes")).toEqual(["lanes", "capacity", "runs", "waitlist"]);
 	});
+
+	test("bumps state version and invalidates cached JSON when staticFields web_build changes, and sanitizes non-numeric limit", async () => {
+		const h = makeHarness(dir);
+		try {
+			const u0 = new URL("http://hub.test/api/state?limit=0");
+			const r1 = h.proj.handleRequest(new Request(u0), u0);
+			expect(r1.status).toBe(200);
+			expect(r1.headers.get("etag")).toBe('W/"v1"');
+			expect(((await r1.json()) as { web_build: string }).web_build).toBe("b1");
+
+			const uBad = new URL("http://hub.test/api/state?limit=abc");
+			const rBad = h.proj.handleRequest(new Request(uBad), uBad);
+			expect(rBad.status).toBe(200);
+			expect(rBad.headers.get("etag")).toBe('W/"v1-100"');
+			expect(h.proj.etag(Number.NaN)).toBe('W/"v1"');
+
+			h.setWebBuild("b2");
+			const r2 = h.proj.handleRequest(new Request(u0, { headers: { "if-none-match": 'W/"v1"' } }), u0);
+			expect(r2.status).toBe(200);
+			expect(r2.headers.get("etag")).toBe('W/"v2"');
+			expect(r2.headers.get("x-state-version")).toBe("2");
+			expect(((await r2.json()) as { web_build: string }).web_build).toBe("b2");
+			expect(h.proj.version()).toBe(2);
+
+			const r304 = h.proj.handleRequest(new Request(u0, { headers: { "if-none-match": 'W/"v2"' } }), u0);
+			expect(r304.status).toBe(304);
+		} finally {
+			h.proj.dispose();
+		}
+	});
 });
 
 describe("Track A: Web client state_delta sync, zero-poll activity burst, optimistic reconcile, and gap fallback", () => {
@@ -339,6 +371,10 @@ describe("Track A: Web client state_delta sync, zero-poll activity burst, optimi
 		for (const c of streamControllers) c.enqueue(chunk);
 	};
 
+	let holdStateFetch: (() => void) | null = null;
+	let holdNextState = false;
+	const stateFetchStarted = inbox<number>();
+
 	const hub = fakeHub({
 		slowTimers: true,
 		api: (req, url) => {
@@ -360,9 +396,21 @@ describe("Track A: Web client state_delta sync, zero-poll activity burst, optimi
 			if (url.pathname === "/api/state") {
 				const inm = req.headers.get("if-none-match");
 				stateReqs.push({ inm });
-				const etag = `W/"v${ver}"`;
-				if (inm === etag) return new Response(null, { status: 304, headers: { ETag: etag, "X-State-Version": String(ver), "Cache-Control": "no-cache" } });
-				return Response.json({ ...stateBody, work_now: Date.now() }, { headers: { ETag: etag, "X-State-Version": String(ver), "Cache-Control": "no-cache" } });
+				const snapVer = ver;
+				const snapBody = { ...stateBody, work_now: Date.now() };
+				const buildRes = () => {
+					const etag = `W/"v${snapVer}"`;
+					if (inm === etag) return new Response(null, { status: 304, headers: { ETag: etag, "X-State-Version": String(snapVer), "Cache-Control": "no-cache" } });
+					return Response.json(snapBody, { headers: { ETag: etag, "X-State-Version": String(snapVer), "Cache-Control": "no-cache" } });
+				};
+				if (holdNextState) {
+					holdNextState = false;
+					stateFetchStarted.push(snapVer);
+					return new Promise<Response>(resolve => {
+						holdStateFetch = () => resolve(buildRes());
+					});
+				}
+				return buildRes();
 			}
 			if (url.pathname === "/api/history") return json({ target: url.searchParams.get("target") || "main", events: [] });
 			if (url.pathname === "/api/activity") return json({ items: [], more: false, history: false });
@@ -446,5 +494,42 @@ describe("Track A: Web client state_delta sync, zero-poll activity burst, optimi
 		await stateReqs.until(a => a.length >= 1, 5000, "gap fallback refreshState");
 		await waitFor(`S.notices_unread === 5`);
 		expect(stateReqs.length).toBe(1);
+
+		await waitFor(`!stateInflight`);
+		holdNextState = true;
+		stateFetchStarted.length = 0;
+		const prevUnread = 5;
+		await run(view, `stateEtag = ""; refreshState();`);
+		await stateFetchStarted.until(a => a.length >= 1, 5000, "in-flight stale 200 started");
+
+		ver = 7;
+		stateBody = { ...stateBody, notices_unread: 9 };
+		pushSse({ kind: "state_delta", ver: 7, prev: 6, patch: { notices_unread: 9 }, work_now: Date.now() });
+		await waitFor(`S.notices_unread === 9 && stateVer === 7`);
+
+		holdStateFetch?.();
+		holdStateFetch = null;
+		await waitFor(`!stateInflight`);
+		expect(await ev<number>(view, `S.notices_unread`)).toBe(9);
+		expect(await ev<number>(view, `S.notices_unread`)).not.toBe(prevUnread);
+		expect(await ev<number>(view, `stateVer`)).toBe(7);
+		expect(await ev<string>(view, `stateEtag`)).toBe('W/"v7"');
+
+		holdNextState = true;
+		stateFetchStarted.length = 0;
+		await run(view, `refreshState();`);
+		await stateFetchStarted.until(a => a.length >= 1, 5000, "in-flight stale 304 started");
+
+		ver = 8;
+		stateBody = { ...stateBody, notices_unread: 11 };
+		pushSse({ kind: "state_delta", ver: 8, prev: 7, patch: { notices_unread: 11 }, work_now: Date.now() });
+		await waitFor(`S.notices_unread === 11 && stateVer === 8`);
+
+		holdStateFetch?.();
+		holdStateFetch = null;
+		await waitFor(`!stateInflight`);
+		expect(await ev<number>(view, `S.notices_unread`)).toBe(11);
+		expect(await ev<number>(view, `stateVer`)).toBe(8);
+		expect(await ev<string>(view, `stateEtag`)).toBe('W/"v8"');
 	}, 30_000);
 });

@@ -252,7 +252,6 @@ interface SpaceIndexEntry {
 	readonly errors: Map<string, SpaceLoadError>;
 	readonly errorList: SpaceLoadError[];
 	readonly fileSigs: Map<string, string>;
-	readonly dirtyIds: Set<string>;
 	readonly view: SpaceIndexView;
 	rootSig: string;
 	dirtyAll: boolean;
@@ -393,7 +392,6 @@ function clearEntry(entry: SpaceIndexEntry): void {
 	entry.errors.clear();
 	entry.errorList.length = 0;
 	entry.fileSigs.clear();
-	entry.dirtyIds.clear();
 	entry.dirtyAll = false;
 	entry.rootSig = "-";
 }
@@ -432,6 +430,7 @@ function attachWatcher(entry: SpaceIndexEntry): void {
 	w.unref?.();
 	w.on("error", () => {
 		closeWatcher(entry);
+		entry.dirtyAll = true;
 	});
 	entry.watcher = w;
 }
@@ -457,7 +456,6 @@ function fullHydrate(entry: SpaceIndexEntry, rootSig: string): void {
 	}
 	for (const id of [...entry.byId.keys()]) if (!seen.has(id)) applyRemove(entry, id);
 	for (const id of [...entry.errors.keys()]) if (!seen.has(id)) applyRemove(entry, id);
-	entry.dirtyIds.clear();
 	entry.dirtyAll = false;
 	entry.rootSig = rootSig;
 	attachWatcher(entry);
@@ -505,7 +503,6 @@ function createEntry(dataDir: string): SpaceIndexEntry {
 		errors,
 		errorList,
 		fileSigs: new Map(),
-		dirtyIds: new Set(),
 		view,
 		rootSig: "-",
 		dirtyAll: false,
@@ -531,7 +528,7 @@ function ensureEntry(dataDir: string): SpaceIndexEntry {
 		return entry;
 	}
 	const rootSig = statRootSig(entry.root);
-	if (!entry.dirtyAll && entry.dirtyIds.size === 0 && rootSig === entry.rootSig) return entry;
+	if (!entry.dirtyAll && rootSig === entry.rootSig) return entry;
 	if (rootSig === "-") {
 		clearEntry(entry);
 		return entry;
@@ -547,11 +544,6 @@ function ensureEntry(dataDir: string): SpaceIndexEntry {
 		} else {
 			reconcileRootDirs(entry, rootSig);
 		}
-	}
-	if (entry.dirtyIds.size > 0) {
-		const ids = [...entry.dirtyIds];
-		entry.dirtyIds.clear();
-		for (const id of ids) readSpaceEntryFromDisk(entry, id);
 	}
 	return entry;
 }
@@ -608,6 +600,13 @@ export function syncSpaceFromDisk(dataDir: string, id: string): SpaceSummary | u
 export function invalidateSpaceIndex(dataDir: string): void {
 	const entry = indices.get(resolve(dataDir));
 	if (entry) entry.dirtyAll = true;
+}
+
+export function simulateSpaceWatcherErrorForTest(dataDir: string): boolean {
+	const entry = indices.get(resolve(dataDir));
+	if (!entry?.watcher) return false;
+	entry.watcher.emit("error", new Error("simulated watcher error"));
+	return true;
 }
 
 export function closeSpaceIndex(dataDir?: string): void {

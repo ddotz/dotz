@@ -168,9 +168,20 @@ function refreshState(fromPoll = false, keepLater = false) {
       try { meta = await api("/api/state?limit=0", "GET", undefined, 0, false, { etag: stateEtag, withMeta: true }); } finally { clearTimeout(slow); }
     } catch (e) { netFailed = true; reachNote("state", e instanceof TypeError); setConn(false); return; }
     reachNote("state", false);
-    if (meta && meta.notModified) { if (meta.etag) { stateEtag = meta.etag; const v = parseStateVer(meta.etag); if (v) stateVer = v; } if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt); setConn(true); return; }
+    const v = parseStateVer(meta && meta.etag);
+    if (meta && meta.notModified) {
+      if (meta.etag && (!v || !stateVer || v >= stateVer)) { stateEtag = meta.etag; if (v) stateVer = v; }
+      if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt);
+      setConn(true);
+      return;
+    }
+    if (v && stateVer && v < stateVer) {
+      if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt);
+      setConn(true);
+      return;
+    }
     const next = meta && "data" in meta ? meta.data : meta;
-    if (meta && meta.etag) { stateEtag = meta.etag; stateVer = parseStateVer(meta.etag); } else stateVer = 0;
+    if (meta && meta.etag) { stateEtag = meta.etag; stateVer = v; } else stateVer = 0;
     const prevWorking = !!(S && S.orchestrator && S.orchestrator.status === "working");
     S = next;
     if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt);

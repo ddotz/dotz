@@ -153,6 +153,7 @@ test("split-secret boundary scrubbing never leaks sk-ant, ghp_, xoxb-, Bearer, o
 		secretValues: () => [exactSecret],
 	});
 
+	const anthSecret = ["sk", "ant", "api03", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"].join("-");
 	const parts = [
 		"안녕하세요 키는 ",
 		"sk-ant-api",
@@ -183,13 +184,147 @@ test("split-secret boundary scrubbing never leaks sk-ant, ghp_, xoxb-, Bearer, o
 		expect(f.delta).not.toContain("AbCdEfGh1234567890");
 		expect(f.delta).not.toContain(exactSecret);
 	}
-	expect(full).not.toContain(secret);
+	expect(full).not.toContain(anthSecret);
 	expect(full).toContain("[가림:anthropic]");
 	expect(full).toContain("[가림:github]");
 	expect(full).toContain("[가림:slack]");
 	expect(full).toContain("[가림:auth-header]");
 	expect(full).toContain("[가림:secret-file]");
 	expect(full).toContain("끝입니다.");
+});
+
+test("split-secret exhaustive offsets: xox prefixes, delimiter boundaries, exact secrets, >300B JWT, and multi-line PEM never leak", () => {
+	const runSplit = (prefix: string, secret: string, suffix: string, splitAt: number, exactSecrets: readonly string[] = []): string => {
+		const emitted: StreamFrame[] = [];
+		const sd = createStreamDelta({
+			emit: f => emitted.push(f),
+			flushMs: 16,
+			flushChars: 1,
+			secretValues: () => exactSecrets,
+		});
+		const lead = "출력 결과 준비 완료: ";
+		sd.push("orchestrator", "main", lead + prefix + secret.slice(0, splitAt));
+		advance(20);
+		sd.push("orchestrator", "main", secret.slice(splitAt) + suffix);
+		advance(20);
+		sd.end("orchestrator", "assistant");
+		return emitted.filter((f): f is Extract<StreamFrame, { kind: "text_delta" }> => f.kind === "text_delta").map(f => f.delta).join("");
+	};
+
+	const xoxToken = ["xoxb", "1234567890", "1234567890123", "abcdefghij"].join("-");
+	for (let i = 1; i < xoxToken.length; i++) {
+		const out = runSplit(" ", xoxToken, " 끝", i);
+		expect(out).not.toContain("1234567890");
+		expect(out).not.toContain("abcdefghij");
+		expect(out).toContain("[가림:slack]");
+	}
+	for (const kind of ["xoxa", "xoxp", "xoxo", "xoxs", "xoxr"]) {
+		const tok = [kind, "9876543210", "zyxwvut98765"].join("-");
+		for (const off of [1, 2, 3, 4, 5, 8]) {
+			const out = runSplit(" ", tok, " ok", off);
+			expect(out).not.toContain("9876543210");
+			expect(out).toContain("[가림:slack]");
+		}
+	}
+
+	const ghpToken = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789AB"].join("_");
+	const anthToken = ["sk", "ant", "api03", "ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210"].join("-");
+	for (const delim of ["foo=", "(", "[", "{", "key:", "path/", "user@", "q?", "a&", "<", ">"]) {
+		for (let i = 1; i <= 8; i++) {
+			const outGhp = runSplit(delim, ghpToken, ") end", i);
+			expect(outGhp).not.toContain("abcdefghijklmnopqrstuvwxyz");
+			expect(outGhp).toContain("[가림:github]");
+			const outAnth = runSplit(delim, anthToken, ") end", i);
+			expect(outAnth).not.toContain("ZyXwVuTsRqPoNmLk");
+			expect(outAnth).toContain("[가림:anthropic]");
+		}
+	}
+
+	const exact = "MySuperSecretValue987654";
+	for (const delim of ["foo=", "(", ":", "/", "@", "rawPrefix"]) {
+		for (let i = 1; i < exact.length; i++) {
+			const out = runSplit(delim, exact, " tail", i, [exact]);
+			expect(out).not.toContain(exact);
+			expect(out).not.toContain("SecretValue987654");
+			expect(out).toContain("[가림:secret-file]");
+		}
+	}
+
+	const longJwt = [
+		`eyJ${"A".repeat(160)}`,
+		`eyJ${"B".repeat(160)}`,
+		"SigPart9876543210XYZ",
+	].join(".");
+	const jwtEmitted: StreamFrame[] = [];
+	const sdJwt = createStreamDelta({ emit: f => jwtEmitted.push(f), flushMs: 16, flushChars: 1, secretValues: () => [] });
+	sdJwt.push("orchestrator", "main", `토큰 결과: token=${longJwt.slice(0, 140)}`);
+	advance(20);
+	sdJwt.push("orchestrator", "main", longJwt.slice(140, 290));
+	advance(20);
+	sdJwt.push("orchestrator", "main", `${longJwt.slice(290)} 이후텍스트`);
+	advance(20);
+	sdJwt.end("orchestrator", "assistant");
+	const jwtOut = jwtEmitted.filter((f): f is Extract<StreamFrame, { kind: "text_delta" }> => f.kind === "text_delta").map(f => f.delta).join("");
+	expect(jwtOut).not.toContain("A".repeat(32));
+	expect(jwtOut).not.toContain("B".repeat(32));
+	expect(jwtOut).not.toContain("SigPart9876543210XYZ");
+	expect(jwtOut).toContain("[가림:jwt]");
+	expect(jwtOut).toContain("이후텍스트");
+
+	const pemBegin = ["-----BEGIN RSA", "PRIVATE KEY-----"].join(" ");
+	const pemEnd = ["-----END RSA", "PRIVATE KEY-----"].join(" ");
+	const pemLines = [
+		pemBegin,
+		"MIIEowIBAAKCAQEA111111111111111111111111111111111111111111111111",
+		"LINE2SECRET22222222222222222222222222222222222222222222222222222",
+		"LINE3SECRET33333333333333333333333333333333333333333333333333333",
+		"LINE4SECRET44444444444444444444444444444444444444444444444444444",
+		"LINE5SECRET55555555555555555555555555555555555555555555555555555",
+		pemEnd,
+	].join("\n");
+	const pemEmitted: StreamFrame[] = [];
+	const sdPem = createStreamDelta({ emit: f => pemEmitted.push(f), flushMs: 16, flushChars: 1, secretValues: () => [] });
+	const fullPemPayload = `개인키 출력 시작:\n${pemLines}\n키종료후안전텍스트`;
+	for (let i = 0; i < fullPemPayload.length; i += 45) {
+		sdPem.push("orchestrator", "main", fullPemPayload.slice(i, i + 45));
+		advance(20);
+	}
+	sdPem.end("orchestrator", "assistant");
+	const pemOut = pemEmitted.filter((f): f is Extract<StreamFrame, { kind: "text_delta" }> => f.kind === "text_delta").map(f => f.delta).join("");
+	expect(pemOut).not.toContain("LINE2SECRET");
+	expect(pemOut).not.toContain("LINE3SECRET");
+	expect(pemOut).not.toContain("LINE4SECRET");
+	expect(pemOut).not.toContain("LINE5SECRET");
+	expect(pemOut).not.toContain("MIIEowIBAA");
+	expect(pemOut).toContain("[가림:private-key]");
+	expect(pemOut).toContain("키종료후안전텍스트");
+
+	const singlePemEmitted: StreamFrame[] = [];
+	const sdSinglePem = createStreamDelta({ emit: f => singlePemEmitted.push(f), flushMs: 16, flushChars: 1, secretValues: () => [] });
+	sdSinglePem.push("orchestrator", "main", `단일청크:\n${pemLines}\n후속안전문장`);
+	advance(20);
+	sdSinglePem.push("orchestrator", "main", " 추가문장");
+	advance(20);
+	sdSinglePem.end("orchestrator", "assistant");
+	const singlePemOut = singlePemEmitted.filter((f): f is Extract<StreamFrame, { kind: "text_delta" }> => f.kind === "text_delta").map(f => f.delta).join("");
+	expect(singlePemOut).not.toContain("LINE3SECRET");
+	expect(singlePemOut).toContain("[가림:private-key]");
+	expect(singlePemOut).toContain("후속안전문장 추가문장");
+
+	const lateSecrets: string[] = [];
+	const lateVal = "DynamicLateSecretValue55667788";
+	const tailEmitted: StreamFrame[] = [];
+	const sdTail = createStreamDelta({ emit: f => tailEmitted.push(f), flushMs: 16, flushChars: 1, secretValues: () => lateSecrets });
+	sdTail.push("orchestrator", "main", `진행 결과 안내: ${lateVal.slice(0, 10)}`);
+	advance(20);
+	lateSecrets.push(lateVal);
+	sdTail.push("orchestrator", "main", `${lateVal.slice(10)} 이후완료`);
+	advance(20);
+	sdTail.end("orchestrator", "assistant");
+	const tailOut = tailEmitted.filter((f): f is Extract<StreamFrame, { kind: "text_delta" }> => f.kind === "text_delta").map(f => f.delta).join("");
+	expect(tailOut).not.toContain(lateVal.slice(10));
+	expect(tailOut).toContain("[가림:secret-file]");
+	expect(tailOut).toContain("이후완료");
 });
 
 test("silent and control turns emit 0 SSE frames and leading status markers are stripped cleanly", async () => {
@@ -293,24 +428,30 @@ test("text_delta uses broadcastEphemeral: 0 replay-ring frames and 0 stateVersio
 	})();
 
 	const proj = createStateProjection({
-		base: () => ({ name: "dotz" }),
+		dataDir: tmpdir(),
+		staticFields: () => ({ name: "dotz" }),
+		sharedContext: () => ({}),
 		slices: {
-			orchestrator: () => ({ orchestrator: { status: "working" } }),
-			lanes: () => ({ lanes: [] }),
-			runs: () => ({ runs: {} }),
-			capacity: () => ({ capacity: {} }),
-			schedules: () => ({ schedules: [] }),
-			auth: () => ({ auth: [] }),
-			notices_unread: () => ({ notices_unread: 0 }),
-			networkPending: () => ({ networkPending: 0 }),
-			work: () => ({ work: [] }),
-			convs: () => ({ convs: [] }),
-			waitlist: () => ({ waitlist: [] }),
-			desk: () => ({ desk: null }),
-			terminals: () => ({ terminals: {} }),
+			discord: () => ({}),
+			channels: () => ({}),
+			orchestrator: () => ({ status: "working" }),
+			lanes: () => [],
+			runs: () => ({}),
+			capacity: () => ({}),
+			schedules: () => [],
+			auth: () => [],
+			notices_unread: () => 0,
+			networkPending: () => 0,
+			work: () => [],
+			convs: () => [],
+			waitlist: () => [],
+			desk: () => null,
+			terminals: () => ({}),
 		},
+		scalarSig: () => "ok",
+		watchedPaths: () => [],
 		recentEvents: () => [],
-		emitDelta: () => {},
+		broadcastDelta: () => {},
 		hasSubscribers: () => true,
 		now: () => 1000,
 	});
@@ -320,7 +461,7 @@ test("text_delta uses broadcastEphemeral: 0 replay-ring frames and 0 stateVersio
 	let broadcastCount = 0;
 	const untap = onStateBroadcast((_e, slices) => {
 		stateTaps++;
-		proj.markDirty(slices as readonly StateSlice[]);
+		proj.markStateDirty(slices as readonly StateSlice[]);
 	});
 	onBroadcast(ev => {
 		if (ev.kind === "text_delta" || ev.kind === "text_delta_end") broadcastCount++;
@@ -334,6 +475,7 @@ test("text_delta uses broadcastEphemeral: 0 replay-ring frames and 0 stateVersio
 		await flush();
 	} finally {
 		untap();
+		proj.dispose();
 		await reader.cancel();
 		ac.abort();
 		await pump.catch(() => undefined);
