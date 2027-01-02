@@ -77,7 +77,7 @@ function hubQuestionFromNotice(n, subkind = "decision") {
   return {
     id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n, isAuth,
     target: (d && d.to) || n.src || n.open || "", at: ntAt(n), title, rowTitle: title,
-    rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
+    rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx, options.length ? TX("decision.deck.opts_n", { n: options.length }) : ""].filter(Boolean).join(" · "),
     meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: rawBody.trim(),
     options, files: allFiles, spaces: Array.isArray(fl.spaces) ? fl.spaces : [], loginId,
   };
@@ -731,11 +731,11 @@ function hubTabsNode(q) {
 function hubListNode(q, list, active) {
   const showQuiet = HUB.filter === "all" && q.primary.length > 0 && q.alerts.length > 0;
   const rows = list.map(e => {
-    const on = !!active && active.id === e.id, isEdit = HUB.editingId === e.id, timeText = hubTimeText(e.at);
+    const on = !!active && active.id === e.id, isEdit = HUB.editingId === e.id, timeText = hubTimeText(e.at), subPri = isEdit || e.kind === "question", timeWarn = on && e.kind === "approval" && timeText === TX("home.ago.now");
     const subText = isEdit ? [TX("home.hub.editing_sub"), e.atts && e.atts.length ? TX("decision.attach.count", { n: e.atts.length }) : ""].filter(Boolean).join(" · ") : e.rowSub;
-    const subPri = isEdit || e.kind === "question", timeWarn = on && e.kind === "approval" && timeText === TX("home.ago.now");
+    const dotTone = e.sendSt === "failed" || e.tone === "fail" ? "err" : e.kind === "approval" || e.tone === "warn" ? "warn" : e.kind === "question" ? "pri" : "";
     return el("button", { type: "button", class: `hub-row tap-btn${on ? " on" : ""}`, "data-kind": e.kind, "data-id": e.id, "aria-current": on ? "true" : null, onclick: () => hubSelect(e.id) },
-      el("span", { class: "hub-row-tx" }, el("span", { class: "hub-row-t", text: e.rowTitle }), subText ? el("span", { class: `hub-row-s${subPri ? " pri" : ""}`, text: subText }) : null),
+      el("span", { class: `hub-row-dot${dotTone ? ` ${dotTone}` : ""}`, "aria-hidden": "true" }), el("span", { class: "hub-row-tx" }, el("span", { class: "hub-row-t", text: e.rowTitle }), subText ? el("span", { class: `hub-row-s${subPri ? " pri" : ""}`, text: subText }) : null),
       el("span", { class: "hub-row-end" }, timeText ? el("span", { class: `hub-time${timeWarn ? " warn" : ""}`, text: timeText }) : null, el("span", { class: "hub-chev", "aria-hidden": "true" }, icon("chev"))));
   });
   if (showQuiet) {
@@ -766,7 +766,7 @@ function hubExtrasNode(netPend, followups) {
 }
 function hubComputeSig(q, v, undos, netPend, followups) {
   const rowSig = e => `${e.id}:${e.at}:${e.rowTitle}:${e.rowSub}:${e.sendSt || ""}:${(e.atts || []).length}:${(e.spaces || []).join(",")}:${e.notice && typeof ledgerSig === "function" ? ledgerSig(e.notice.ledger) : ""}:${e.item && e.item.draft ? e.item.draft.hash || (e.item.draft.text || "").length : (e.body || "").length}`;
-  return JSON.stringify([HUB.filter, HUB.selectedId, HUB.editingId, HUB.busyId, HUB.toastMsg, HUB.pickedOpt, HUB.removedAtts.size, HUB.moreOpen.size, typeof dcGoneKey === "function" ? dcGoneKey() : "", netPend, followups.map(f => `${f.key || f.spaceId}:${f.title || ""}`), undos.map(u => `${u.ref}:${u.send && u.send.state}`), q.approvals.length, q.questions.length, q.alerts.length, v.list.map(rowSig)]);
+  return JSON.stringify([HUB.filter, HUB.selectedId, HUB.editingId, HUB.busyId, HUB.toastMsg, HUB.pickedOpt, HUB.removedAtts.size, HUB.moreOpen.size, typeof CDK !== "undefined" && CDK.openAll.has("hub"), typeof dcGoneKey === "function" ? dcGoneKey() : "", netPend, followups.map(f => `${f.key || f.spaceId}:${f.title || ""}`), undos.map(u => `${u.ref}:${u.send && u.send.state}`), q.approvals.length, q.questions.length, q.alerts.length, v.list.map(rowSig)]);
 }
 function hubBuildChildren() {
   const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
@@ -775,8 +775,9 @@ function hubBuildChildren() {
   const followups = typeof spFollowupsGet === "function" && !relayCur() ? spFollowupsGet() : [];
   const sig = hubComputeSig(q, v, undos, netPend, followups);
   const undoBar = typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "hub-undo") : null;
-  const nav = { pos: v.active ? Math.max(0, v.list.findIndex(e => e.id === v.active.id)) + 1 : 0, total: v.list.length };
+  const posIdx = v.active ? Math.max(0, v.list.findIndex(e => e.id === v.active.id)) : 0, nav = { pos: v.active ? posIdx + 1 : 0, total: v.list.length };
   const detail = !v.active ? hubEmptyDetail() : v.active.kind === "approval" ? hubDetailApproval(v.active, v.idx, v.total, nav) : v.active.kind === "question" ? hubDetailQuestion(v.active, v.idx, v.total, nav) : hubDetailAlert(v.active, v.idx, v.total, nav);
+  if (v.active && v.list.length >= 2 && typeof cdkWireHub === "function") cdkWireHub(detail, v.list, posIdx, hubStep, hubSelect, () => hubRepaint(true));
   const extras = hubExtrasNode(netPend, followups);
   return { kids: [undoBar, tabs, listNode, detail, extras].filter(Boolean), hasRows: listNode.childElementCount > 0, hasUndo: !!undoBar, hasExtras: !!extras, sig };
 }
@@ -790,8 +791,7 @@ function hubRepaint(force = true) {
   const { kids, hasRows, hasUndo, hasExtras, sig } = hubBuildChildren();
   if (!force && host.dataset.hubSig === sig) return;
   HUB.sig = sig; host.dataset.hubSig = sig;
-  host.classList.toggle("hub-single", !hasRows); host.classList.toggle("has-undo", hasUndo); host.classList.toggle("has-extras", hasExtras);
-  clear(host).append(...kids);
+  host.classList.toggle("hub-single", !hasRows); host.classList.toggle("has-undo", hasUndo); host.classList.toggle("has-extras", hasExtras); clear(host).append(...kids);
 }
 function homeHubNode() {
   const { kids, hasRows, hasUndo, hasExtras, sig } = hubBuildChildren();

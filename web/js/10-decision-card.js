@@ -87,27 +87,23 @@ const DRAFT_EDIT = "고치기", DRAFT_OWN = "어떻게 보낼지 직접 입력";
 // The draft options that carry the owner's text: 고치기 (what to change) and the send mode 직접 입력 (how to send). Mirrors hub draftNeedsText.
 const draftAsksText = o => o.label === DRAFT_EDIT || o.label === DRAFT_OWN;
 const hashOf = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
-// What the target waits on: a session's pendingAsk, else its last bot message when that is an [ask] with a choice block and no
-// owner message came after it. Null when nothing waits (so the card goes away once the answer lands).
-// Several decisions of one message are answered one by one (owner 2026-11-04): each open notice of the group is a block, a pick answers that
-// notice at once and the block leaves the card; the rest wait. A newer question of the conversation takes the dock first.
-// An open question with buttons stays here too once later messages pushed it up (decisionOne reads only the newest), until the owner answers its notice.
-const dcGone = t => isLaneT(t) && (i => i.known && !i.alive && !i.resumable)(targetInfo(t));   // a session that ended takes no answer
+// Several open decisions are navigable as a deck; each notice answers individually while the rest wait.
+const dcGone = t => isLaneT(t) && (i => i.known && !i.alive && !i.resumable)(targetInfo(t));
 const DC_GONE = TX("decision.gone");
 function decisionGroup(t) {
   if (dcGone(t)) return null;
   const open = NT.items.filter(n => ntOpenDec(n) && !n.pc && !n.decision.draft && !n.decision.assumed && n.decision.options.length && n.decision.to === t && n.decision.reply_to);
   if (!open.length) return null;
-  const at = open.map(n => n.decision.reply_to).sort().pop(), mine = open.filter(n => n.decision.reply_to === at), lone = mine.every(n => n.decision.group === 1);
-  // A lone question keeps the key its message gave it (decisionOne): a later message hands the card over to here, and the reason being typed
-  // (DC.edit/note, per key) stays, so its field is not rebuilt and the phone keyboard does not go down.
+  const at = typeof cdkDockActiveAt === "function" ? cdkDockActiveAt(t) : open.map(n => n.decision.reply_to).sort().pop();
+  const mine = open.filter(n => n.decision.reply_to === at), lone = mine.every(n => n.decision.group === 1);
   const m = lone && ts(t).msgs.find(e => e.ts === at && !e.update_key);
   return { key: m ? `${t}|${hashOf(parseTone(noHandoff(String(m.text ?? ""))).text.trim())}` : `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone, question: mine.length === 1 ? ntPlain(mine[0].title) : "", blocks: mine.map(n => ({ title: ntPlain(n.title), ...(n.decision.evidence ? { evidence: n.decision.evidence } : {}), options: n.decision.options, nd: n })) };
 }
 function decisionOf(t) {
-  if (isRelayT(t)) return typeof rvlDecision === "function" ? rvlDecision(t) : null;   // only a card that computer says is open, never one read out of its text
+  if (isRelayT(t)) return typeof rvlDecision === "function" ? rvlDecision(t) : null;
   const one = decisionOne(t), grp = decisionGroup(t);
   if (!grp || !one) return grp || one;
+  if (typeof cdkDockGroups === "function" && cdkDockGroups(t).length > 1 && grp.at !== one.at) return grp;
   return grp.lone || msOf(one.at) > msOf(grp.at) ? one : grp;
 }
 // A peer gateway's line (dotz_peer send, a handoff) sits in the conversation as a message, but the owner did not say it. Mirrors hub ownerReplied.
@@ -202,11 +198,11 @@ function dcSendAll(dc) {
   if (DC.st[dc.key] || dc.blocks.some((_, i) => !p[i])) return;
   answerDecision(dc, `결정 답: ${dc.blocks.map((_, i) => pickSay(p[i])).join(" · ")}`);
 }
-// Every decision of a several-decision card at once, each with its title and options, then one 보내기 that is on once each has a pick.
 function multiNodes(dc, picks, st) {
   const got = dc.blocks.filter((_, i) => picks[i]).length, all = got === dc.blocks.length;
-  return [...dc.blocks.flatMap((b, i) => [el("div", { class: "dc-sub", text: `${picks[i] ? "✓ " : ""}${b.title || TX("decision.n", { n: i + 1 })}` }), dcEvNode(b), ...b.options.map(o => choiceRow(dc, i, o, picks, st))]),
-    dc.each ? null : el("button", { class: "btn dc-send", type: "button", disabled: !!st || !all, onclick: () => dcSendAll(dc) }, all ? TX("common.send") : TX("decision.send_progress", { got, total: dc.blocks.length }))].filter(Boolean);
+  const blks = dc.blocks.map((b, i) => el("div", { class: "dc-blk" }, el("div", { class: "dc-sub", text: `${picks[i] ? "✓ " : ""}${b.title || TX("decision.n", { n: i + 1 })}` }), dcEvNode(b), ...b.options.map(o => choiceRow(dc, i, o, picks, st))));
+  const deck = dc.blocks.length > 1 ? el("div", { class: "dc-multi-deck" }, ...blks) : blks[0];
+  return [deck, dc.each ? null : el("button", { class: "btn dc-send", type: "button", disabled: !!st || !all, onclick: () => dcSendAll(dc) }, all ? TX("common.send") : TX("decision.send_progress", { got, total: dc.blocks.length }))].filter(Boolean);
 }
 // The files a draft sends along (hub/draft-approval.ts `> 첨부:` lines): one row per file, the row opens the file that will go out
 // (GET /api/drafts/<ref>/files/<n>, hub/draft-files.ts; through the peer proxy for a peer's draft). `첨부 없음` = the draft carries no file, said on
@@ -560,7 +556,8 @@ function renderDecision(box, dc, picks, step) {
     qText ? mdNode(qText, "md dc-q") : null, fold ? el("span", { class: "dc-sum", text: dcFoldSum(dc) }) : null, decideNode(dc.draft)),
     el("div", { class: "dc-hb" },
       el("button", { class: "dc-fold", type: "button", "aria-expanded": String(!fold), "aria-label": fold ? TX("decision.more") : TX("decision.less"), onclick: () => { DC.fold[dc.t] = !fold; paintDecision(); } }, icon("drop"))));
-  const kids = [head];
+  const dkBar = !st && typeof cdkDockBarNode === "function" ? cdkDockBarNode(dc.t) : null;
+  const kids = [dkBar, head].filter(Boolean);
   if (!fold) {
     const body = el("div", { class: "dc-body" }), ed = DC.edit[dc.key] && !st.startsWith("sent") ? DC.edit[dc.key] : null;
     if (dc.draft && !(ed && ed.opt.label === DRAFT_EDIT && raDraftEditable(dc.draft))) body.append(draftNode(dc.draft, { t: dc.t, edit: !st }));
@@ -574,6 +571,7 @@ function renderDecision(box, dc, picks, step) {
   }
   const goneN = dcGoneNotice(dc), sn = dcStNode(dc, st), ax = fold || st ? null : askCardNode(dc); if (ax) kids.push(ax); if (goneN) kids.push(el("div", { class: "dc-gonebox" }, ...dcGoneNodes(goneN, true))); if (sn) kids.push(sn);
   if (!paintKeep(box, kids, dcAgain(box))) return;
+  if (typeof cdkWireDock === "function") cdkWireDock(box, dc.t);
   box.classList.toggle("fold", fold);
   const nb = $(".dc-body", box); if (nb) nb.scrollTop = top;
   const nn = $(".dc-note", box); if (nn && DC.fresh === dc.key) { DC.fresh = ""; nn.focus({ preventScroll: true }); }   // the field a tap just opened takes the focus
@@ -781,8 +779,8 @@ function dcPointer(box, n) {
 // What a decision card shows; the card (docked or in the sheet) is redrawn only when this changes. A redraw replaces the reason field, and on
 // a phone the keyboard closes and reopens while the owner types (owner 2026-10-22), so a live update that changes none of it leaves the card alone.
 function dcSig(dc, picks, step) {
-  const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0;
-  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, DC.fold[dc.t] === true || (dcFolded(dc.t) && !DC.edit[dc.key]), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
+  const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0, dq = typeof cdkDockGroups === "function" ? [cdkDockGroups(dc.t).length, CDK.openAll.has(`dock:${dc.t}`)] : 0;
+  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, DC.fold[dc.t] === true || (dcFolded(dc.t) && !DC.edit[dc.key]), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dq, dcGoneKey(), askSig(dc)]);
 }
 // What was decided stays in the conversation once the card is gone (owner 2026-11-03): the owner's answer message already carries the
 // question and the chosen option (hub/intake.ts decisionLines, `picks`), so the record is drawn from it here and from history after a

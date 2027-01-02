@@ -124,7 +124,7 @@ flowchart LR
   subgraph a_notices["notices"]
     c_notices(["notices code"])
     o_notices_fsOpen["fsOpen (2)"]
-    o_notices_toast["toast (27)"]
+    o_notices_toast["toast (28)"]
   end
   subgraph a_panes["panes"]
     c_panes(["panes code"])

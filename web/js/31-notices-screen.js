@@ -144,7 +144,8 @@ function nscList(rows, defer = false) {
     room -= head.length;
     const list = el("div", { class: "list", "data-g": g }, ...head.flatMap(n => nscRows(n, g)), tail.length ? null : more);
     if (tail.length) nscTodo.push({ list, tail, g, more });
-    out.push(el("div", { class: "sec", text: label }), list);
+    const deck = g === "need" && all.length >= 2 && typeof cdkNeedDeckNode === "function" ? cdkNeedDeckNode(all, nscTap, nscQuickAnswer, (it, btn) => nscX(it, "need", btn)) : null;
+    out.push(el("div", { class: "sec", text: label }), ...(deck ? [deck] : []), list);
   }
   return out;
 }
@@ -185,7 +186,7 @@ function nscPaint(force, fresh = false) {
     if (el0.dataset.c !== String(c)) { el0.dataset.c = String(c); rollCount(el0, c ? String(c) : ""); }
   }
   nscBox.all.hidden = !(NT.loaded && readable);   // the unread count is the tabs' own
-  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
+  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], typeof CDK !== "undefined" && CDK.nscFold, rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
   if (!force && sig === NSC.sig) return;
   NSC.sig = sig;
   const first = !nscBox.list.firstChild, arrived = NT.loaded ? freshKeys(NSC.seen, rows.map(n => n.id)) : new Set();
@@ -263,14 +264,33 @@ function nscNav(n) {
   noticeOpen(n);
 }
 
-// The x: the hub answers first (`post` sends and returns what to change here once it said yes, or shows the failure and returns null). Only then the
-// local data changes and the row folds away (motionGone); the one that stays comes in at the top of its new group. On a failure the row stays and the button comes back.
+// Quick 1-tap answer from the "처리할 것" horizontal card deck with optimistic pending state and automatic rollback on failure.
+async function nscQuickAnswer(n, opt, btn) {
+  if (NSC.busy.has(n.id)) return;
+  NSC.busy.add(n.id);
+  const undo = pressWait(btn), card = btn && btn.closest ? btn.closest(".nsc-dcard") : null;
+  if (card) card.classList.add("nsc-opt");
+  try {
+    const held = await ntPost(n, opt.n, undefined, undefined, opt.label);
+    if (typeof dcHeldToast === "function") dcHeldToast(n, held, false);
+    ntPaint(); homeSoon();
+  } catch (err) {
+    if (card) card.classList.remove("nsc-opt");
+    undo();
+    if (!(typeof dcGoneFail === "function" && dcGoneFail(n, err, opt))) toast((err && err.message) || TX("decision.fail.act"), true);
+  } finally {
+    NSC.busy.delete(n.id);
+  }
+}
+
+// Optimistic perceived-latency feedback on ✕: immediately dims the row so the tap feels instant, rolls back cleanly if the hub rejects.
 async function nscLeave(n, btn, post) {
   if (NSC.busy.has(n.id)) return;
   NSC.busy.add(n.id);
-  const undo = pressWait(btn), apply = await post();
-  if (!apply) { undo(); NSC.busy.delete(n.id); return; }
-  const row = nscRowOf(n.id);
+  const undo = pressWait(btn), row = nscRowOf(n.id);
+  if (row) row.classList.add("nsc-opt");
+  const apply = await post();
+  if (!apply) { if (row) row.classList.remove("nsc-opt"); undo(); NSC.busy.delete(n.id); return; }
   apply();
   const gone = motionGone(row);   // started before the redraw is asked for, so the redraw waits for it
   ntPaint(); homeSoon();

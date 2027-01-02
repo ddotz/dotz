@@ -400,6 +400,7 @@ function crvDesktopPaint(item, idx, items, undos) {
           chan ? el("span", { class: "crv-chan", title: chan, text: chan }) : null,
           crvNavNode(items))),
       el("h2", { class: "crv-title", text: crvTitle(item) }),
+      items.length >= 2 && typeof cdkDotsNode === "function" ? cdkDotsNode(items.map(it => ({ title: crvTitle(it), tone: it.send && (it.send.state === "failed" || it.send.state === "unsure") ? "err" : "warn" })), idx, (i, dir) => { if (items[i]) { CRV.ref = items[i].ref; CRV.tab = "draft"; CRV.sig = ""; crvSync(true); cdkSlideIn(CRV.pane, dir); } }) : null,
       el("div", { class: "crv-both" },
         el("div", { class: "crv-sec crv-sec-orig" },
           el("span", { class: "crv-sec-lbl", text: TX("chat.crv.orig_label") }),
@@ -410,6 +411,12 @@ function crvDesktopPaint(item, idx, items, undos) {
           el("div", { class: "crv-body-wrap" }, ...bodyNodes))),
       CRV.toast ? el("div", { class: "crv-toast", role: "status", "aria-live": "polite", text: CRV.toast }) : null),
     fx ? fx.foot : crvActionsNode(item, items));
+  if (items.length >= 2 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(CRV.pane, {
+    canPrev: () => crvItems().length > 1,
+    canNext: () => crvItems().length > 1,
+    onPrev: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, -1); cdkSlideIn(CRV.pane, dir); } },
+    onNext: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, 1); cdkSlideIn(CRV.pane, dir); } },
+  });
 }
 
 function crvMetaRow(label, value) {
@@ -473,6 +480,7 @@ function crvMobilePaint(item, idx, items, undos) {
       el("div", { class: "crv-hd-end" },
         crvNavNode(items),
         el("button", { class: "ib tap-btn crv-tog", type: "button", "aria-label": TX("chat.crv.collapse"), "aria-expanded": "true", onclick: () => setCollapsed(true) }, icon("drop")))),
+    items.length >= 2 && typeof cdkDotsNode === "function" ? cdkDotsNode(items.map(it => ({ title: crvTitle(it), tone: it.send && (it.send.state === "failed" || it.send.state === "unsure") ? "err" : "warn" })), idx, (i, dir) => { if (items[i]) { CRV.ref = items[i].ref; CRV.tab = "draft"; CRV.sig = ""; crvSync(true); cdkSlideIn(expanded, dir); } }) : null,
     crvTabsNode(isDraft, setTab),
     el("div", { class: "crv-panel", hidden: !isDraft }, ...draftPanelKids),
     el("div", { class: "crv-panel", hidden: isDraft },
@@ -490,6 +498,12 @@ function crvMobilePaint(item, idx, items, undos) {
       el("span", { text: TX("chat.crv.expand") }),
       icon("up")));
 
+  if (items.length >= 2 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(expanded, {
+    canPrev: () => crvItems().length > 1,
+    canNext: () => crvItems().length > 1,
+    onPrev: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, -1); cdkSlideIn($(".crv-sheet", CRV.sheet), dir); } },
+    onNext: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, 1); cdkSlideIn($(".crv-sheet", CRV.sheet), dir); } },
+  });
   clear(CRV.sheet).append(...[
     crvUndoNode(undos),
     CRV.toast ? el("div", { class: "crv-m-toast", role: "status", "aria-live": "polite" },

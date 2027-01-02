@@ -228,17 +228,27 @@ function rqDescs(shown, allMine) {
       out.push({
         key: "deck",
         sig: JSON.stringify([RQ.idx, cards.length, r.key, r.state, tagText, r.it, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || "", RA.linking.has(r.it.ref), typeof raChecking === "function" && raChecking(r.it.ref), RA.fix.has(r.it.ref)]),
-        make: () => el("div", { class: "rq-deck", role: "region", "aria-label": TX("triage.deck.aria") },
-          el("div", { class: "rq-deck-bar" },
-            el("div", { class: "rq-deck-nav" },
-              el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-prev", disabled: RQ.idx <= 0, onclick: () => rqDeckStep(-1, cards.length) }, icon("back"), el("span", { text: TX("triage.deck.prev") })),
-              el("div", { class: "rq-deck-info" },
-                el("span", { class: "rq-deck-pos", text: TX("triage.deck.pos", { i: RQ.idx + 1, n: cards.length }) }),
-                el("span", { class: `tag${r.state === "fail" ? " err" : " warn"}`, text: statusText }),
-                tagText ? el("span", { class: "rq-deck-app", text: tagText }) : null),
-              el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-next", disabled: RQ.idx >= cards.length - 1, onclick: () => rqDeckStep(1, cards.length) }, el("span", { text: TX("triage.deck.next") }), icon("chev"))),
-            el("button", { class: "btn text sm rq-deck-mode", type: "button", "data-k": "rq-mode", text: TX("triage.tog.list"), onclick: () => rqToggleMode() })),
-          el("div", { class: "rq-c rq-deck-card", "data-qr": r.key }, rqItemCard(r.it, RQ_SPLIT_OPTS))),
+        make: () => {
+          const deck = el("div", { class: "rq-deck", role: "region", "aria-label": TX("triage.deck.aria") },
+            el("div", { class: "rq-deck-bar" },
+              el("div", { class: "rq-deck-nav" },
+                el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-prev", disabled: RQ.idx <= 0, onclick: () => rqDeckStep(-1, cards.length) }, icon("back"), el("span", { text: TX("triage.deck.prev") })),
+                el("div", { class: "rq-deck-info" },
+                  el("span", { class: "rq-deck-pos", text: TX("triage.deck.pos", { i: RQ.idx + 1, n: cards.length }) }),
+                  el("span", { class: `tag${r.state === "fail" ? " err" : " warn"}`, text: statusText }),
+                  tagText ? el("span", { class: "rq-deck-app", text: tagText }) : null),
+                el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-next", disabled: RQ.idx >= cards.length - 1, onclick: () => rqDeckStep(1, cards.length) }, el("span", { text: TX("triage.deck.next") }), icon("chev"))),
+              cards.length >= 2 && typeof cdkDotsNode === "function" ? cdkDotsNode(cards.map(c => ({ title: c.who || c.app, tone: c.state === "fail" ? "err" : "warn" })), RQ.idx, (i, dir) => { RQ.idx = i; RQ.now = true; monRenderNow(); cdkSlideIn($(".rq-deck-card"), dir); }) : null,
+              el("button", { class: "btn text sm rq-deck-mode", type: "button", "data-k": "rq-mode", text: TX("triage.tog.list"), onclick: () => rqToggleMode() })),
+            el("div", { class: "rq-c rq-deck-card", "data-qr": r.key }, rqItemCard(r.it, RQ_SPLIT_OPTS)));
+          if (cards.length >= 2 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(deck, {
+            canPrev: () => RQ.idx > 0,
+            canNext: () => RQ.idx < cards.length - 1,
+            onPrev: dir => { rqDeckStep(-1, cards.length); cdkSlideIn($(".rq-deck-card"), dir); },
+            onNext: dir => { rqDeckStep(1, cards.length); cdkSlideIn($(".rq-deck-card"), dir); },
+          });
+          return deck;
+        },
       });
     } else if (!sent.length && !undoPart.length) {
       const text = RQ.loaded || NT.loaded ? RQ_EMPTY[RQ.tab] : TX("common.loading");

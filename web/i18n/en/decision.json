@@ -167,5 +167,17 @@
   "decision.q_left": "{n} left",
   "decision.q_lines": "Questions in this message",
   "decision.hold_lb": "Going out soon",
-  "decision.hold_failed": "{title} · {error}"
+  "decision.hold_failed": "{title} · {error}",
+  "decision.deck.aria": "Card deck navigation",
+  "decision.deck.prev": "Previous card",
+  "decision.deck.next": "Next card",
+  "decision.deck.all": "All {n}",
+  "decision.deck.all_close": "Hide list",
+  "decision.deck.pos": "{i} / {n}",
+  "decision.deck.opts_n": "{n} choices",
+  "decision.deck.need_more": "+{n} more alerts · View",
+  "decision.deck.swipe_hint": "Swipe to switch",
+  "decision.deck.quick_open": "Details",
+  "decision.deck.hide_cards": "Hide cards",
+  "decision.deck.show_cards": "Show cards"
 }

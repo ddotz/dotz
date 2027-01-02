@@ -119,7 +119,7 @@
     pushLand(PUSH_ADDR, { cold: true });
   }
   else if (!PUSH_FOLLOW) pushTapCold();
-  introStart();   // the screen tour (42-intro.js) asks the gateway after a pause; nothing here waits for it
+  introStart();
   loadModels(true);
   loadProviderData().then(() => { if (current === "home") renderHome(); }, () => {});
   loadSubs(); loadQueue(); loadContext(true).then(renderCtxRing);
@@ -158,3 +158,14 @@
   addEventListener("focus", wake);
   setInterval(unlessHidden("models", () => loadModels(true)), 60000);
 })();
+function introOpen() {
+  if (typeof introShow === "function") { introShow(); return Promise.resolve(); }
+  return loadChunk("intro").then(() => { if (typeof introShow === "function") introShow(); }, e => console.warn(e));
+}
+function introStart() {
+  try { if (sessionStorage.getItem("dotz-intro-seen")) return; } catch { /* storage blocked */ }
+  setTimeout(() => api("/api/intro").then(r => {
+    if (r.intro === "pending") { if (!document.querySelector("dialog[open]")) introOpen(); return; }
+    try { sessionStorage.setItem("dotz-intro-seen", "1"); } catch { /* ask again */ }
+  }, () => {}), 1500);
+}

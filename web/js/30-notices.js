@@ -726,20 +726,14 @@ function ntSheetPaint() {
   if (!n || !ntIsDec(n)) { ntSheetClose(false); return; }
   const d = n.decision, open = d.state === "open", ignd = d.state === "ignored", parts = ntParts(n), sibs = ntSibs(n), left = sibs.filter(ntOpenDec).length, keep = NS.node.contains(document.activeElement) ? document.activeElement.dataset.k : "";
   const fold = d.draft ? { head: parts.rest, rest: "" } : (d.options.length && ntEvFold(n, parts.rest)) || ntFold(d.options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest);
-  const kids = [
-    fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)],
-      { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
-    el("div", { class: "fs-body" },
-      el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }),
-      el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }),
-      ...ntBody(n, fold.head),
-      fold.rest ? el("details", { class: "ds-more", open: ntMoreOpen.has(String(n.id)), ontoggle: ev => { if (ev.currentTarget.open) ntMoreOpen.add(String(n.id)); else ntMoreOpen.delete(String(n.id)); } }, el("summary", { text: TX("conv.nt.more") }), ...ntBody(n, fold.rest)) : null),
-    el("button", { type: "button", class: "ds-hint", hidden: true }, TX("conv.nt.more_below"))];
+  const sheetJump = (id, dir) => { ntSheetGo(id); cdkSlideIn($(".fs-body", NS.h.box), dir); }, sheetQueue = typeof cdkSheetQueue === "function" ? cdkSheetQueue(n) : [];
+  const sheetBar = open && !d.draft && typeof cdkSheetBarNode === "function" ? cdkSheetBarNode(n, sheetJump, () => { NS.h.box.dataset.sig = ""; ntSheetPaint(); }) : null;
+  const bodyEl = el("div", { class: "fs-body" }, el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }), el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }), ...ntBody(n, fold.head), fold.rest ? el("details", { class: "ds-more", open: ntMoreOpen.has(String(n.id)), ontoggle: ev => { if (ev.currentTarget.open) ntMoreOpen.add(String(n.id)); else ntMoreOpen.delete(String(n.id)); } }, el("summary", { text: TX("conv.nt.more") }), ...ntBody(n, fold.rest)) : null);
+  if (typeof cdkWireSheet === "function") cdkWireSheet(bodyEl, sheetQueue, n.id, sheetJump);
+  const kids = [fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)], { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }), sheetBar, bodyEl, el("button", { type: "button", class: "ds-hint", hidden: true }, TX("conv.nt.more_below"))].filter(Boolean);
   dlMarks(kids, { ...n, ts: n.at });
   const foot = el("div", { class: "fs-ft" }), ed = open && NS.edit && NS.edit.id === String(n.id) ? NS.edit : null;
-  // Every notice event repaints the open sheet; one that changes nothing it shows leaves it alone, so the reason field being typed in is not
-  // replaced (a new field takes the focus and a phone closes and reopens its keyboard).
-  const sig = JSON.stringify([ntDecCtx(n), n.title, n.text, d, ntWhen(n), NS.busy, ed ? (ed.opt ? ed.opt.n : -1) : 0, sibs.map(x => [x.id, x.decision.state]), DCG.get(String(n.id)) || 0, ASK.later === String(n.id), ASK.busy === String(n.id), askLeft(n)]);
+  const sig = JSON.stringify([ntDecCtx(n), n.title, n.text, d, ntWhen(n), NS.busy, ed ? (ed.opt ? ed.opt.n : -1) : 0, sibs.map(x => [x.id, x.decision.state]), sheetQueue.length, typeof CDK !== "undefined" && CDK.openAll.has("sheet"), DCG.get(String(n.id)) || 0, ASK.later === String(n.id), ASK.busy === String(n.id), askLeft(n)]);
   if (NS.h.box.dataset.sig === sig) return;
   NS.h.box.dataset.sig = sig;
   const hadNote = !!NS.node.querySelector(".dc-note:focus");

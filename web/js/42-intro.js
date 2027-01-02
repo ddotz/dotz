@@ -54,7 +54,7 @@ function introKey(ev) {
   } else if (!ev.metaKey && !ev.ctrlKey) return;   // Enter and Space press the focused button
   ev.preventDefault(); ev.stopPropagation();
 }
-function introOpen() {
+function introShow() {
   if (introEl) return;
   introAt = 0; introFrom = document.activeElement;
   introEl = el("div", { class: "intro", role: "dialog", "aria-modal": "true", "aria-labelledby": "intro-h" });
@@ -71,11 +71,4 @@ function introDone() {
   api("/api/intro", "POST", { intro: "seen" }).catch(() => { /* the session flag already hides it here; the next visit asks the gateway again */ });
   go("home");
   if (introFrom?.isConnected) introFrom.focus();
-}
-function introStart() {
-  try { if (sessionStorage.getItem(INTRO_SEEN)) return; } catch { /* storage blocked: ask */ }
-  setTimeout(() => api("/api/intro").then(r => {
-    if (r.intro === "pending") { if (!document.querySelector("dialog[open]")) introOpen(); return; }
-    try { sessionStorage.setItem(INTRO_SEEN, "1"); } catch { /* ask again next time */ }
-  }, () => {}), 1500);
 }

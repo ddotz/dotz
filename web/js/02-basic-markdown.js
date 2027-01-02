@@ -595,9 +595,10 @@ function notify(e) {
     ntfDone.add(key);
     lsSet(NTF_KEY, JSON.stringify([...ntfDone].slice(-300)));
     n.classList.add("out");
-    setTimeout(() => n.remove(), M_MS.fast);
+    setTimeout(() => { n.remove(); if (typeof cdkNtfSyncOverflow === "function") cdkNtfSyncOverflow(box); }, M_MS.fast);
   }
   n.append(el("button", { type: "button", class: "x", "aria-label": TX("common.close"), text: "×", onclick: ev => { ev.stopPropagation(); close(); } }));
+  if (typeof cdkAttachDismiss === "function") cdkAttachDismiss(n, close);
   // A tap opens the item by its kind, like every other notice entry point (30-notices.js noticeOpen).
   n.addEventListener("click", () => { close(); noticeOpen(ntOfEvent(e)); });
   n.addEventListener("pointerenter", () => { hover = true; t.sync(); });
@@ -606,9 +607,12 @@ function notify(e) {
   box.prepend(n);
   ntfLive.add(t);
   if (e.kind === "needs" && e.target) NTF_BY.set(e.target, close);
-  // Over the cap the oldest card leaves; it was on screen, so it counts as dismissed.
+  // Over the cap the oldest card folds into the overflow badge so nothing disappears unseen.
   const cards = [...box.querySelectorAll(".ntf:not(.out)")];
-  for (const c of cards.slice(NTF_MAX)) c.querySelector(".x").click();
+  for (const c of cards.slice(NTF_MAX)) {
+    if (typeof cdkNtfOverflow === "function") cdkNtfOverflow(box, 1);
+    c.querySelector(".x").click();
+  }
   t.sync();
 }
 

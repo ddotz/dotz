@@ -123,6 +123,12 @@ function tqPaint() {
   // The body scrolls under the fixed head; a repaint (a pick, a live send state) keeps the place in a long list, a new card starts at its top.
   const was = TQ.h.box.querySelector(".tq-body"), top = was && was.dataset.at === String(TQ.list ? "list" : TQ.i) ? was.scrollTop : 0;
   const nb = el("div", { class: "tq-body", "data-at": TQ.list ? "list" : String(TQ.i) }, ...body);
+  if (!TQ.list && n > 1 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(nb, {
+    canPrev: () => TQ.i > 0,
+    canNext: () => TQ.i < n,
+    onPrev: dir => { tqStep(-1); cdkSlideIn(TQ.h && TQ.h.box.querySelector(".tq-body"), dir); },
+    onNext: dir => { tqStep(1); cdkSlideIn(TQ.h && TQ.h.box.querySelector(".tq-body"), dir); },
+  });
   clear(TQ.h.box).append(head, nb);
   nb.scrollTop = top;
 }
