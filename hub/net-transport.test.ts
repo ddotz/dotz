@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { advance } from "./runtime/test-clock.ts";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -599,5 +600,59 @@ test("pullRelayInbox caps oversized responses, DNS failure queues outbox, SSRF d
 		freshReceiver.stop(true);
 		rmSync(dirA, { recursive: true, force: true });
 		rmSync(dirB, { recursive: true, force: true });
+	}
+});
+
+test("startNetworkBackgroundSync caps backoff when active and debounces manual triggerDebounced", async () => {
+	const dirA = makeTempDir();
+	let pullCount = 0;
+	let onPoll: (() => void) | undefined;
+	const relayServer = Bun.serve({
+		port: 0,
+		fetch() {
+			pullCount++;
+			onPoll?.();
+			return Response.json({ items: [] });
+		},
+	});
+	try {
+		loadOrCreateIdentity(dirA, "Alice");
+		let active = true;
+		const sync = startNetworkBackgroundSync({
+			dataDir: dirA,
+			defaultName: "Alice",
+			getRelayUrl: () => `http://127.0.0.1:${relayServer.port}`,
+			onEnvelope: () => undefined,
+			minPollMs: 250,
+			activeMaxPollMs: 300,
+			maxPollMs: 60_000,
+			isActive: () => active,
+			allowLoopback: true,
+		});
+		try {
+			const ran1 = await sync.triggerDebounced(5_000);
+			expect(ran1).toBe(true);
+			const afterFirst = pullCount;
+			expect(afterFirst).toBeGreaterThanOrEqual(1);
+
+			// 5초 디바운스 안에서는 중복 실행 차단
+			const ran2 = await sync.triggerDebounced(5_000);
+			expect(ran2).toBe(false);
+			expect(pullCount).toBe(afterFirst);
+
+			// 활성 클라이언트 연결 시 activeMaxPollMs(300ms) 상한으로 빠르게 재폴링됨
+			let pollDone!: () => void;
+			const nextPoll = new Promise<void>(r => { pollDone = r; });
+			onPoll = () => pollDone();
+			await advance(400);
+			await nextPoll;
+			expect(pullCount).toBeGreaterThan(afterFirst);
+			active = false;
+		} finally {
+			sync.stop();
+		}
+	} finally {
+		relayServer.stop(true);
+		rmSync(dirA, { recursive: true, force: true });
 	}
 });

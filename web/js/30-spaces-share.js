@@ -48,8 +48,17 @@ async function spShareUpdateRole(meta, member, nextRole, btn, onDone) {
 
 async function spShareSubmit(meta, contact, role, btn, onDone) {
   await busy(btn, async () => {
-    await api(`/api/spaces/${enc(meta.id)}/share`, "POST", { contactId: contact.userId, role });
-    toast(TX("spaces.share.shared_toast", { name: contact.displayName }));
+    const r = await api(`/api/spaces/${enc(meta.id)}/share`, "POST", { contactId: contact.userId, role });
+    const d = r && r.delivery;
+    const msg =
+      d && d.via === "direct"
+        ? TX("spaces.share.shared_direct", { name: contact.displayName })
+        : d && (d.via === "relay" || d.via === "mesh")
+          ? TX("spaces.share.shared_relay", { name: contact.displayName })
+          : d && d.queued
+            ? TX("spaces.share.shared_queued", { name: contact.displayName })
+            : TX("spaces.share.shared_toast", { name: contact.displayName });
+    toast(msg);
     if (onDone) await onDone();
     if (typeof spDetailLoad === "function") spDetailLoad(meta.id);
     if (typeof spListLoad === "function") spListLoad();
@@ -447,27 +456,117 @@ function spFollowupRow(f) {
   );
 }
 
+function spRenameDialog(meta, onSaved) {
+  if (!meta || !meta.id) return;
+  const titleIn = el("input", { class: "in", type: "text", value: meta.title || "", maxlength: "60", placeholder: TX("spaces.rename_name") });
+  const descIn = el("input", { class: "in", type: "text", value: meta.description || "", maxlength: "200", placeholder: TX("spaces.rename_desc") });
+  const form = el(
+    "form",
+    { class: "col sp-rename-form" },
+    el("label", { class: "col sp-rename-fld" }, el("span", { class: "sup", text: TX("spaces.rename_name") }), titleIn),
+    el("label", { class: "col sp-rename-fld" }, el("span", { class: "sup", text: TX("spaces.rename_desc") }), descIn),
+  );
+  const saveBtn = el("button", { type: "submit", class: "btn pri sm", text: TX("common.save") });
+  const cancelBtn = el("button", { type: "button", class: "btn text sm", text: TX("common.cancel") });
+  const foot = el("div", { class: "row sp-rename-foot" }, cancelBtn, saveBtn);
+  form.append(foot);
+  const h = dialog({ title: TX("spaces.rename_title"), body: form, mid: true });
+  cancelBtn.onclick = () => h.close();
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const nextTitle = titleIn.value.trim();
+    if (!nextTitle) {
+      titleIn.focus();
+      return;
+    }
+    const nextDesc = descIn.value.trim();
+    await busy(saveBtn, async () => {
+      const r = await api(`/api/spaces/${enc(meta.id)}`, "PATCH", {
+        title: nextTitle,
+        description: nextDesc || null,
+      });
+      if (r && r.meta) {
+        if (typeof spApplyMeta === "function") spApplyMeta(r.meta);
+        if (typeof spSideApplyMeta === "function") spSideApplyMeta(r.meta);
+        if (typeof spListLoad === "function") spListLoad();
+        if (onSaved) onSaved(r.meta);
+      }
+      toast(TX("spaces.rename_saved"));
+      h.close();
+    });
+  };
+  setTimeout(() => { titleIn.focus(); titleIn.select(); }, 20);
+}
+
+async function spDuplicateSpace(meta) {
+  if (!meta || !meta.id) return;
+  try {
+    const src = await api(`/api/spaces/${enc(meta.id)}`);
+    if (!src || !src.meta || !src.html) return;
+    const copyTitle = `${src.meta.title} (복사본)`.slice(0, 60);
+    const created = await api("/api/spaces", "POST", {
+      title: copyTitle,
+      description: src.meta.description,
+      icon: src.meta.icon,
+      archetype: src.meta.archetype,
+      html: src.html,
+      state: src.state && src.state.data ? src.state.data : {},
+    });
+    const nextMeta = created && created.meta;
+    if (nextMeta && nextMeta.id) {
+      toast(TX("spaces.duplicated_toast", { title: nextMeta.title }));
+      if (typeof spListLoad === "function") spListLoad();
+    }
+  } catch (e) {
+    toast((e && e.message) || TX("spaces.sync_failed"), true);
+  }
+}
+
+function spCardQuickMenu(anchor, s) {
+  const readonly = !!(s.shared && (s.shared.revoked || s.shared.role === "viewer")), viewer = !!(s.shared && s.shared.role === "viewer");
+  const items = [];
+  if (!readonly) items.push({ value: "rename", label: TX("spaces.rename") });
+  if (!viewer && !readonly) items.push({ value: "pin", label: s.pinned ? TX("spaces.unpin") : TX("spaces.pin") });
+  items.push({ value: "share", label: TX("spaces.share.btn") }, { value: "duplicate", label: TX("spaces.duplicate") }, { value: "delete", label: TX("common.delete"), danger: true });
+  showMenu(anchor, items, {
+    onPick: v => {
+      if (v === "rename") spRenameDialog(s);
+      else if (v === "pin") spTogglePin(s);
+      else if (v === "share") spShareDialog(s);
+      else if (v === "duplicate") spDuplicateSpace(s);
+      else if (v === "delete") spDelete(s);
+    },
+  });
+}
+
 function spMenu(anchor, meta, opts) {
   const readonly = !!(opts && opts.readonly);
   const viewer = !!(opts && opts.viewer);
   const narrow = !!(opts && opts.narrow);
+  const side = !!(opts && opts.side);
   const items = [];
-  if (narrow && !readonly) items.push({ value: "edit", label: TX("spaces.edit_agent") });
-  if (narrow) items.push({ value: "print", label: TX("spaces.print_pdf") });
-  if (narrow && !readonly) items.push({ value: "history", label: TX("spaces.history") });
+  if (narrow && !readonly && !side) items.push({ value: "edit", label: TX("spaces.edit_agent") });
+  if (!readonly) items.push({ value: "rename", label: TX("spaces.rename") });
+  if (narrow && !side) items.push({ value: "print", label: TX("spaces.print_pdf") });
+  if (narrow && !readonly && !side) items.push({ value: "history", label: TX("spaces.history") });
   items.push({ value: "activity", label: TX("spaces.activity.title") });
   if (!viewer && !readonly) items.push({ value: "pin", label: meta.pinned ? TX("spaces.unpin") : TX("spaces.pin") });
+  items.push({ value: "duplicate", label: TX("spaces.duplicate") });
   items.push({ value: "reload", label: TX("spaces.reload") });
   items.push({ value: "delete", label: TX("common.delete"), danger: true });
   showMenu(anchor, items, {
     onPick: v => {
       if (v === "edit") spEditWithAgent(meta);
+      else if (v === "rename") spRenameDialog(meta);
       else if (v === "print") spOpenPrint(meta.id);
       else if (v === "history") spHistoryOpen(meta, { readonly });
       else if (v === "activity") spActivityDialog(meta);
       else if (v === "pin") spTogglePin(meta);
-      else if (v === "reload") spReloadFrame();
-      else if (v === "delete") spDelete(meta);
+      else if (v === "duplicate") spDuplicateSpace(meta);
+      else if (v === "reload") {
+        if (opts && typeof opts.onReload === "function") opts.onReload();
+        else spReloadFrame();
+      } else if (v === "delete") spDelete(meta);
     },
   });
 }
@@ -484,15 +583,25 @@ function spFreshnessText(meta, state) {
 }
 
 async function spConvertOpen(text, btn) {
-  const reqTarget = typeof target === "string" && target ? target : MAIN;
+  const reqTarget = typeof spSafeCreateTarget === "function" ? spSafeCreateTarget() : MAIN;
+  const prompt = String(text || "").slice(0, 1800);
   await busy(btn, async () => {
-    const r = await api("/api/spaces/smart-create", "POST", { prompt: String(text || "").slice(0, 1800), target: reqTarget, gatherContext: false });
+    const r = await api("/api/spaces/smart-create", "POST", { prompt, target: reqTarget, gatherContext: true });
     const meta = (r && r.space && r.space.meta) || (r && r.meta);
     if (!meta || !meta.id) return;
+    if (typeof spPrependItem === "function") spPrependItem(meta);
     if (typeof spListLoad === "function") spListLoad();
     if (typeof narrowChat === "function" && narrowChat()) go("space", meta.id);
     else spOpenBeside(meta.id);
-    toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
+    const arch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
+    if (r && r.needsEnrichment === true && typeof spDispatchAgentBuild === "function") {
+      spDispatchAgentBuild(meta, prompt, arch, reqTarget).catch(e => {
+        toast((e && e.message) || TX("spaces.sync_failed"), true);
+      });
+      toast(TX("spaces.create.shell_ready"));
+    } else {
+      toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
+    }
   });
 }
 

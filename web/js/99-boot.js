@@ -81,7 +81,7 @@
     else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") { if (typeof kkLive === "function") kkLive(e); }
     else if (e.kind === "mail_unreplied") mailLive();
     else if (e.kind === "project_info") pmLive(e);
-    else if (e.kind === "space_changed" || e.kind === "space_state" || e.kind === "space_state_rev") {
+    else if (e.kind === "space_changed" || e.kind === "space_state" || e.kind === "space_state_rev" || e.kind === "space_converged" || e.kind === "space_action") {
       if (typeof spChatLive === "function") spChatLive(e);
       else {
         if (typeof spLive === "function") spLive(e);

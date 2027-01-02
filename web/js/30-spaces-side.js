@@ -4,7 +4,6 @@ const SPS = {
   frame: null,
   frameRev: 0,
   nonce: 0,
-  pickNonce: "",
   subContext: "",
   narrow: null,
   askAt: 0,
@@ -131,24 +130,9 @@ function spPostFrame(frame, msg, transfer) {
   frame.contentWindow.postMessage(msg, "*");
 }
 
-function spPushTheme(frame, id) {
-  if (!id || typeof dotzTheme === "undefined") return;
-  spPostFrame(frame, { source: "dotz-space", id, kind: "theme", theme: dotzTheme.get() });
-}
-
-function spSyncFramePicks(frame) {
-  spPostFrame(frame, { source: "dotz-pick", kind: "sync", ids: PICK.filter(p => p.remote).map(p => p.id) });
-}
-
-function spPushState(state, frame, id) {
-  if (!id || !state) return;
-  spPostFrame(frame, { source: "dotz-space", id, kind: "state", state });
-}
-
-function spReplyFrame(id, reqId, payload, frame, transfer) {
-  if (!reqId) return;
-  spPostFrame(frame, { source: "dotz-space", id, reqId, ...payload }, transfer);
-}
+function spPushTheme(frame, id) { if (id && typeof dotzTheme !== "undefined") spPostFrame(frame, { source: "dotz-space", id, kind: "theme", theme: dotzTheme.get() }); }
+function spPushState(state, frame, id) { if (id && state) spPostFrame(frame, { source: "dotz-space", id, kind: "state", state }); }
+function spReplyFrame(id, reqId, payload, frame, transfer) { if (reqId) spPostFrame(frame, { source: "dotz-space", id, reqId, ...payload }, transfer); }
 
 function spResolveImageUrl(id, d) {
   const opts = d && d.opts && typeof d.opts === "object" ? d.opts : null;
@@ -435,28 +419,6 @@ function spBridgeMessage(ev, ctx) {
   const detail = ctx.detail;
   const title = (detail && detail.meta && detail.meta.title) || id;
   const access = spSpaceAccess(detail);
-  if (d.source === "dotz-pick") {
-    const msgNonce =
-      typeof d.nonce === "string"
-        ? d.nonce
-        : typeof d.pickNonce === "string"
-          ? d.pickNonce
-          : d.pick && typeof d.pick.nonce === "string"
-            ? d.pick.nonce
-            : "";
-    if (d.kind === "pick") {
-      if (access.untrusted) return;
-      if (!ctx.pickNonce || msgNonce !== ctx.pickNonce) return;
-      spPick(d.pick, id, title);
-      return;
-    }
-    if (d.kind === "load-image") {
-      if (access.untrusted || !ctx.pickNonce || msgNonce !== ctx.pickNonce) return;
-      canvasHandlePickLoadImage(frame, d, raw => spResolveImageUrl(id, raw));
-      return;
-    }
-    return;
-  }
   if (d.type === "dotz-space:action") {
     if (!id || typeof d.id !== "string" || d.id !== id) return;
     spHandleSpaceAction(id, d.reqId, d.action, { frame, detail });
@@ -467,7 +429,6 @@ function spBridgeMessage(ev, ctx) {
   if (d.kind === "ready") {
     if (detail && detail.state) spPushState(detail.state, frame, id);
     spPushTheme(frame, id);
-    if (!access.untrusted) spSyncFramePicks(frame);
     return;
   }
   if (d.kind === "get-state") {
@@ -528,57 +489,81 @@ function spBridgeMessage(ev, ctx) {
 }
 
 function spSideReset() {
+  if (SPS.frame) {
+    try { SPS.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   SPS.id = "";
   SPS.detail = null;
   SPS.frame = null;
   SPS.frameRev = 0;
-  SPS.pickNonce = "";
   SPS.subContext = "";
 }
 
-function spSideSyncPicks() {
-  if (SPS.frame && !spSpaceAccess(SPS.detail).untrusted) spSyncFramePicks(SPS.frame);
+function spSideApplyMeta(meta) {
+  if (!meta || !meta.id || SPS.id !== meta.id || !SPS.detail || !SPS.detail.meta) return;
+  SPS.detail.meta = meta;
+  if (typeof spSideSet === "function") spSideSet(meta.id, meta.title, SPS.subContext);
+  spSideUpdateHeader();
+}
+
+function spSideOnDelete(id) {
+  if (id && SPS.id === id) spaceSideClose();
+}
+
+function spSideApplyStoredWidth() {
+  try {
+    const w = Number(localStorage.getItem("dotz.spSideW")), chatEl = $("#v-chat");
+    if (chatEl && Number.isFinite(w) && w >= 360 && w <= 1200) chatEl.style.setProperty("--sp-side-w", `${Math.round(w)}px`);
+  } catch (err) { void err; }
+}
+
+function spSideSplitterNode() {
+  const handle = el("div", { class: "sp-splitter", role: "separator", "aria-orientation": "vertical", "aria-label": TX("spaces.side.open") });
+  handle.addEventListener("pointerdown", ev => {
+    if (narrowChat()) return;
+    ev.preventDefault();
+    const chatEl = $("#v-chat");
+    if (!chatEl || !canvasPane) return;
+    const startX = ev.clientX, startW = canvasPane.getBoundingClientRect().width, maxW = Math.max(420, Math.floor(window.innerWidth * 0.72));
+    handle.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    if (SPS.frame) SPS.frame.style.pointerEvents = "none";
+    const onMove = mv => chatEl.style.setProperty("--sp-side-w", `${Math.max(360, Math.min(maxW, Math.round(startW + (startX - mv.clientX))))}px`);
+    const onUp = () => {
+      handle.classList.remove("dragging");
+      document.body.style.cursor = "";
+      if (SPS.frame) SPS.frame.style.pointerEvents = "";
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onUp);
+      try { const curW = Math.round(canvasPane.getBoundingClientRect().width); if (curW >= 360) localStorage.setItem("dotz.spSideW", String(curW)); } catch (err) { void err; }
+    };
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onUp);
+  });
+  return handle;
 }
 
 function spSideHeader(meta, state, detail) {
-  const narrow = narrowChat();
-  const access = spSpaceAccess(detail);
-  const sub = spFreshnessText(meta, state);
-  const roTag = access.readonly
-    ? el("span", {
-        class: access.revoked ? "tag err sp-ro-tag" : "tag off sp-ro-tag",
-        text: access.revoked ? TX("spaces.share.revoked_tag") : TX("spaces.share.readonly_tag"),
-      })
-    : null;
+  const narrow = narrowChat(), access = spSpaceAccess(detail), sub = spFreshnessText(meta, state);
+  const roTag = access.readonly ? el("span", { class: access.revoked ? "tag err sp-ro-tag" : "tag off sp-ro-tag", text: access.revoked ? TX("spaces.share.revoked_tag") : TX("spaces.share.readonly_tag") }) : null;
+  const ib = (label, ic, onclick, extra) => el("button", { class: "ib", type: "button", "aria-label": label, title: label, onclick, ...(extra || {}) }, icon(ic));
   return el(
     "header",
     { class: "apps-hd sp-side-hd" },
-    narrow
-      ? el(
-          "button",
-          {
-            class: "ib",
-            type: "button",
-            "aria-label": TX("spaces.side.close"),
-            title: TX("common.close"),
-            onclick: spaceSideClose,
-          },
-          icon("back"),
-        )
-      : null,
+    narrow ? ib(TX("spaces.side.close"), "back", spaceSideClose, { title: TX("common.close") }) : null,
     el("span", { class: "cv-av app-av", "aria-hidden": "true" }, spIcon(meta)),
-    el(
-      "div",
-      { class: "apps-hb" },
-      el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag),
-      sub ? el("div", { class: "sp-side-meta" }, el("span", { class: "apps-p", text: sub })) : null,
-    ),
+    el("div", { class: "apps-hb" }, el("div", { class: "heads sp-hd-title" }, el("h2", { class: "apps-n", text: meta.title }), roTag), sub ? el("div", { class: "sp-side-meta" }, el("span", { class: "apps-p", text: sub })) : null),
     el(
       "div",
       { class: "sp-side-acts" },
-      el("button", { class: "ib", type: "button", "data-sp-act": "print", "aria-label": TX("spaces.print_pdf"), title: TX("spaces.print_pdf"), onclick: () => spOpenPrint(meta.id) }, icon("print")),
-      el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.fullscreen"), title: TX("spaces.side.fullscreen"), onclick: () => { const curId = meta.id; spaceSideClose(); go("space", curId); } }, icon("open")),
-      narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("spaces.side.close"), title: TX("common.close"), onclick: spaceSideClose }, icon("close")),
+      ib(TX("spaces.share.btn"), "network", () => { if (typeof spShareDialog === "function") spShareDialog(meta); }, { "data-sp-act": "share" }),
+      access.readonly ? null : ib(TX("spaces.history"), "list", () => { if (typeof spHistoryOpen === "function") spHistoryOpen(meta, { readonly: access.readonly }); }, { "data-sp-act": "history" }),
+      ib(TX("spaces.print_pdf"), "print", () => spOpenPrint(meta.id), { "data-sp-act": "print" }),
+      ib(TX("spaces.menu"), "more", ev => { if (typeof spMenu === "function") spMenu(ev.currentTarget, meta, { readonly: access.readonly, viewer: access.viewer, narrow, side: true, onReload: () => spSideSyncChanged(meta.id, true) }); }, { "data-sp-act": "more", "aria-haspopup": "listbox", "aria-expanded": "false" }),
+      ib(TX("spaces.side.fullscreen"), "open", () => { const curId = meta.id; spaceSideClose(); go("space", curId); }),
+      narrow ? null : ib(TX("spaces.side.close"), "close", spaceSideClose, { title: TX("common.close") }),
     ),
   );
 }
@@ -643,23 +628,27 @@ function spaceSideClose() {
   canvasClose();
 }
 
-function spSideMountFrame(pane, r) {
-  const pickNonce = "";
+function spSideMountFrame(pane, r, preserveSubContext = false) {
+  const prevSub = preserveSubContext ? SPS.subContext : "";
+  if (SPS.frame) {
+    try { spPostFrame(SPS.frame, { source: "dotz-space", id: r.meta.id, kind: "save-view" }); } catch (err) { void err; }
+    try { SPS.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   SPS.detail = r;
   SPS.frameRev = (r.meta && r.meta.uiRev) || 1;
-  SPS.pickNonce = pickNonce;
-  SPS.subContext = "";
-  if (typeof spSideSet === "function") spSideSet(r.meta.id, r.meta.title, "");
+  SPS.subContext = prevSub;
+  if (typeof spSideSet === "function") spSideSet(r.meta.id, r.meta.title, prevSub);
+  spSideApplyStoredWidth();
   const frame = el("iframe", {
     class: "apps-frame sp-frame sp-side-frame",
     sandbox: "allow-scripts allow-forms",
     referrerpolicy: "no-referrer",
-    src: spFrameSrc(r.meta, SPS.nonce, { pick: false, pickNonce, embed: true }),
+    src: spFrameSrc(r.meta, SPS.nonce, { embed: true }),
     title: r.meta.title,
   });
   SPS.frame = frame;
   const conv = spSideConverge(r, frame, null);
-  clear(pane).append(...[spSideHeader(r.meta, r.state, r), conv, frame].filter(Boolean));
+  clear(pane).append(...[spSideSplitterNode(), spSideHeader(r.meta, r.state, r), conv, frame].filter(Boolean));
 }
 
 async function spaceSideOpen(id, reload = false) {
@@ -672,7 +661,6 @@ async function spaceSideOpen(id, reload = false) {
   SPS.detail = null;
   SPS.frame = null;
   SPS.frameRev = 0;
-  SPS.pickNonce = "";
   SPS.subContext = "";
   SPS.narrow = narrowChat();
   if (reload) SPS.nonce++;
@@ -680,7 +668,7 @@ async function spaceSideOpen(id, reload = false) {
   try {
     const r = await api(`/api/spaces/${enc(id)}`);
     if (SPS.id !== id || canvasPane.hidden) return;
-    spSideMountFrame(pane, r);
+    spSideMountFrame(pane, r, false);
   } catch (e) {
     if (SPS.id !== id || canvasPane.hidden) return;
     if (typeof spSideSet === "function") spSideSet("", "", "");
@@ -693,10 +681,10 @@ async function spSideSyncChanged(id, forceFrame) {
     const r = await api(`/api/spaces/${enc(id)}`);
     if (SPS.id !== id || current !== "chat" || canvasPane.hidden) return;
     const nextRev = (r.meta && r.meta.uiRev) || 1;
-    const needReload = forceFrame || !SPS.frame || !SPS.frame.isConnected || nextRev > SPS.frameRev;
+    const needReload = forceFrame || !SPS.frame || !SPS.frame.isConnected || nextRev !== SPS.frameRev;
     if (needReload) {
       SPS.nonce++;
-      spSideMountFrame(canvasPane, r);
+      spSideMountFrame(canvasPane, r, true);
     } else {
       SPS.detail = r;
       if (typeof spSideSet === "function") spSideSet(r.meta.id, r.meta.title, SPS.subContext);
@@ -771,7 +759,6 @@ addEventListener("message", ev => {
     frame: SPS.frame,
     id: SPS.id,
     detail: SPS.detail,
-    pickNonce: SPS.pickNonce,
     side: true,
     onState: st => {
       if (SPS.detail && SPS.detail.meta && SPS.detail.meta.id === SPS.id) {

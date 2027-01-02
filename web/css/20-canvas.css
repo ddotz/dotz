@@ -21,13 +21,18 @@
    When the window cannot give both with the list column, the column folds like split panes' (.cnv-fold, 26-panes.css; 43-panes-view.js cnvFoldSync) and the list comes from its 목록 button. */
 @media (min-width: 1100px) {
   #v-chat { --cnv-conv: 280px; --cnv-min: 400px; }
-  #v-chat.canvas-open { grid-template-columns: var(--cv-w) minmax(var(--cnv-conv), 1fr) minmax(var(--cnv-min), 1.25fr); }
-  #v-chat.canvas-open > #canvas { grid-column: 3; grid-row: 1 / -1; min-width: var(--cnv-min); min-height: 0; margin-bottom: var(--sp-4); }
-  #v-chat.cnv-fold.canvas-open { grid-template-columns: minmax(var(--cnv-conv), 1fr) minmax(var(--cnv-min), 1.25fr); }
+  #v-chat.canvas-open { grid-template-columns: var(--cv-w) minmax(var(--cnv-conv), 1fr) var(--sp-side-w, minmax(var(--cnv-min), 1.25fr)); }
+  #v-chat.canvas-open > #canvas { position: relative; grid-column: 3; grid-row: 1 / -1; min-width: var(--cnv-min); min-height: 0; margin-bottom: var(--sp-4); }
+  #v-chat.cnv-fold.canvas-open { grid-template-columns: minmax(var(--cnv-conv), 1fr) var(--sp-side-w, minmax(var(--cnv-min), 1.25fr)); }
   #v-chat.cnv-fold.canvas-open::before, #v-chat.cnv-fold.canvas-open > * { grid-column: 1; }
   #v-chat.cnv-fold.canvas-open > #canvas { grid-column: 2; }
   #v-chat.cnv-fold > #cv-head { padding-left: calc(var(--sp-12) + var(--sp-4)); }
+  .sp-splitter { position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; cursor: col-resize; z-index: 5; }
+  .sp-splitter::after { content: ""; position: absolute; top: 50%; left: 4px; width: 2px; height: 36px; border-radius: 2px; background: var(--line-2); transform: translateY(-50%); opacity: 0; transition: opacity var(--m-fast) var(--m-ease); }
+  .sp-splitter.dragging::after { opacity: 1; background: var(--accent); }
+  @media (hover: hover) { .sp-splitter:hover::after { opacity: 1; background: var(--accent); } }
 }
+@media (max-width: 1099px) { .sp-splitter { display: none; } }
 
 /* the header's file mark sits on a surface of its own: the pane is on the page (--bg), where a --layer circle would vanish */
 .cvs-pane .apps-hd .cv-av, .apps-pane .apps-hd .cv-av { background: var(--card); color: var(--fg-2); }

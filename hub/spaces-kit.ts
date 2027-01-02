@@ -95,9 +95,10 @@ html,body{margin:0;padding:0;background:var(--dz-bg);color:var(--dz-text);font-f
 .dz-head-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dz-title{margin:0;font-size:22px;font-weight:700;letter-spacing:-.025em;line-height:1.35;text-wrap:balance;overflow-wrap:anywhere}
 .dz-sub{margin:4px 0 0;font-size:13px;line-height:1.45;color:var(--dz-sub);overflow-wrap:anywhere}
-:root[data-embed="1"] .dz-wrap{padding:16px 20px 40px}
+:root[data-embed="1"] .dz-wrap{padding:12px 18px 36px}
 :root[data-embed="1"] .dz-title{display:none}
-:root[data-embed="1"] .dz-head{align-items:center;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--dz-line)}
+:root[data-embed="1"] .dz-head{align-items:center;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--dz-line)}
+:root[data-embed="1"] .dz-head:not(:has(.dz-sub)):not(:has(.dz-head-acts > *)){display:none}
 :root[data-embed="1"] .dz-head .dz-btn{height:32px;min-height:32px;padding:0 12px}
 :root[data-embed="1"] .dz-sub{margin:0}
 :root[data-embed="1"] .dz-head-main:not(:has(.dz-sub)){display:none}
@@ -149,6 +150,7 @@ html,body{margin:0;padding:0;background:var(--dz-bg);color:var(--dz-text);font-f
 .dz-input,.dz-select{width:100%;min-width:0;border:1px solid var(--dz-line-2);background:var(--dz-bg);color:var(--dz-text);border-radius:var(--dz-radius-ctl);height:36px;padding:0 11px;font:inherit;font-size:14px;line-height:1.45;outline:none}
 textarea.dz-input{height:auto;padding:8px 11px}
 .dz-select{width:auto;background:var(--dz-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2357606a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center;appearance:none;-webkit-appearance:none;cursor:pointer;height:36px;padding:0 30px 0 12px;font-size:13px;font-weight:600}
+:root[data-theme="dark"] .dz-select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")}
 .dz-input:focus,.dz-select:focus{border-color:var(--dz-accent);background:var(--dz-surface)}
 .dz-btn{border:1px solid var(--dz-line-2);border-radius:var(--dz-radius-ctl);height:36px;min-height:36px;padding:0 12px;font:inherit;font-size:13px;line-height:1.4;font-weight:600;cursor:pointer;background:var(--dz-surface);color:var(--dz-text);display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;touch-action:manipulation;user-select:none}
 .dz-btn-primary{background:var(--dz-accent);border-color:var(--dz-accent);color:var(--dz-on-accent)}

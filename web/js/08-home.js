@@ -12,6 +12,7 @@ async function loadHomeData() {
     api("/api/quota").then(q => { HQ = q; noteQuota(q); }, () => { HQ = { error: true }; stripRetry(); }),
     loadProviderData().catch(() => {}),
     loadMonitors(),
+    api("/api/spaces/proactive?mode=followups").then(r => { if (typeof spFollowupsSet === "function") spFollowupsSet(Array.isArray(r && r.followups) ? r.followups : []); }, () => {}),
   ]);
   HOME_READY = true;
   if (current === "home") {

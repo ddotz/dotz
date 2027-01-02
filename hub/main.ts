@@ -464,7 +464,7 @@ trackTimer("queue sweep", setInterval(() => queuedTargets().forEach(flushQueue),
 
 const isDeskSocket = (ws: ServerWebSocket<unknown>): ws is ServerWebSocket<DeskWsData> => (ws.data as { kind?: string } | undefined)?.kind === "desk";
 let netSync: NetworkBackgroundSyncHandle | undefined;
-const route = makeRoute({ busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile: reconcileMails, onNetworkRelayChanged: () => void netSync?.triggerNow() });
+const route = makeRoute({ busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile: reconcileMails, onNetworkRelayChanged: () => void netSync?.triggerNow(), onSpacesSync: () => netSync?.triggerDebounced(5_000) });
 // Page, script, styles and JSON answers go out gzipped (hub/compress.ts); /api/file keeps its exact bytes and Content-Length.
 const server = Bun.serve({
 	hostname: HOST,
@@ -599,7 +599,7 @@ startRunWatch(target => {
 }, scheduleChannel);
 syncRoutineSchedules();
 const stopReflection = startReflection(process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createOrchestrator, () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock, alert, text => out("worklog", msg().scheduleCheckLine(text.replace(/\s+/g, " ").slice(0, 300)), undefined, { source: "gateway", wk: "check" }));
-netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, getRelayUrl: () => resolveEffectiveNetSettings(DATA_DIR).effectiveRelayUrl, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply, onSpaceAlert: deliverSpaceAlert, onConvergeAlert: deliverConvergeAlert, convergeModel: spaceModelCall }), onError: err => log(`network sync: ${err}`) });
+netSync = startNetworkBackgroundSync({ dataDir: DATA_DIR, defaultName: NAME, isActive: () => subscriberCount() > 0, activeMaxPollMs: 18_000, getRelayUrl: () => resolveEffectiveNetSettings(DATA_DIR).effectiveRelayUrl, onEnvelope: createRelayEnvelopeHandler({ dataDir: DATA_DIR, broadcast, defaultName: NAME, autoReply: netAutoReply, onSpaceAlert: deliverSpaceAlert, onConvergeAlert: deliverConvergeAlert, convergeModel: spaceModelCall }), onError: err => log(`network sync: ${err}`) });
 installNetworkAutoHeal({ dataDir: DATA_DIR, defaultName: NAME, localPort: server.port ?? PORT, webAccessMode: webAccess.mode(), broadcast, log });
 startDayNote();
 for (const l of telemetryOff()) log(l);

@@ -58,8 +58,8 @@ export function registerMeshPuller(puller: MeshPuller | undefined, counter?: Mes
 export type OutboxItem = { id: string; kind: "envelope" | "invite_accept"; targetUserId: string; endpoints: NetEndpoints; fallbackRelayUrl?: string; payload: NetEnvelope | InviteAcceptRequest; attempts: number; nextAttemptAt: number; createdAt: number; expiresAt: number; lastError?: string };
 export type DeadLetterRecord = { id: string; at: string; error: string; status?: number };
 export type ReplayGuard = { has(id: string, now?: number): boolean; record(id: string, now?: number): void; checkAndRecord(id: string, now?: number): boolean };
-export type NetworkBackgroundSyncDeps = { dataDir: string; defaultName?: string; getRelayUrl?: () => string | undefined; onEnvelope: (item: RelayInboxItem) => Promise<void> | void; minPollMs?: number; maxPollMs?: number; timeoutMs?: number; allowLoopback?: boolean; lookup?: SafeOriginOpts["lookup"]; onError?: (err: string) => void };
-export type NetworkBackgroundSyncHandle = { stop(): void; triggerNow(): Promise<void> };
+export type NetworkBackgroundSyncDeps = { dataDir: string; defaultName?: string; getRelayUrl?: () => string | undefined; onEnvelope: (item: RelayInboxItem) => Promise<void> | void; minPollMs?: number; maxPollMs?: number; activeMaxPollMs?: number; isActive?: () => boolean; timeoutMs?: number; allowLoopback?: boolean; lookup?: SafeOriginOpts["lookup"]; onError?: (err: string) => void };
+export type NetworkBackgroundSyncHandle = { stop(): void; triggerNow(): Promise<void>; triggerDebounced(minGapMs?: number): Promise<boolean> };
 type PostResult = { ok: boolean; status: number; retryable: boolean; hasDotzNetHeader: boolean; localReject?: boolean; error?: string };
 
 function sha256Hex(text: string): string {
@@ -586,27 +586,32 @@ export async function pullRelayInbox(opts: {
 export function startNetworkBackgroundSync(deps: NetworkBackgroundSyncDeps): NetworkBackgroundSyncHandle {
 	const minPollMs = Math.max(250, deps.minPollMs ?? 15_000);
 	const maxPollMs = Math.max(minPollMs, deps.maxPollMs ?? 5 * 60_000);
+	const activeMaxPollMs = Math.max(minPollMs, Math.min(maxPollMs, deps.activeMaxPollMs ?? 18_000));
+	const effectiveMaxPollMs = () => (deps.isActive?.() ? activeMaxPollMs : maxPollMs);
 	let stopped = false;
 	let running = false;
 	let delayMs = minPollMs;
+	let lastRunAt = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	const clearTimer = () => { if (timer) { clearTimeout(timer); timer = undefined; } };
 	const schedule = (ms: number) => {
 		if (stopped) return;
 		clearTimer();
-		timer = setTimeout(() => { timer = undefined; void runCycle(); }, ms);
+		const capped = Math.min(ms, effectiveMaxPollMs());
+		timer = setTimeout(() => { timer = undefined; void runCycle(); }, capped);
 		if (typeof timer === "object" && timer && "unref" in timer && typeof timer.unref === "function") timer.unref();
 	};
 
 	const runCycle = async (): Promise<void> => {
 		if (stopped || running) return;
 		running = true;
+		lastRunAt = Date.now();
 		try {
 			const relayUrl = deps.getRelayUrl ? deps.getRelayUrl() : resolveEffectiveNetSettings(deps.dataDir).effectiveRelayUrl;
 			const hasMesh = meshHelperCounter ? meshHelperCounter(deps.dataDir) > 0 : false;
 			if (!existsSync(join(deps.dataDir, "secrets", "net-identity.json")) && !relayUrl && !hasMesh && listOutbox(deps.dataDir).length === 0) {
-				delayMs = Math.min(maxPollMs, Math.round(delayMs * 1.6));
+				delayMs = Math.min(effectiveMaxPollMs(), Math.round(delayMs * 1.6));
 				return;
 			}
 			const identity = loadOrCreateIdentity(deps.dataDir, deps.defaultName);
@@ -624,11 +629,11 @@ export function startNetworkBackgroundSync(deps: NetworkBackgroundSyncDeps): Net
 				totalPulled += mesh.pulled;
 				errs.push(...mesh.errors);
 			}
-			delayMs = totalPulled > 0 ? minPollMs : Math.min(maxPollMs, Math.round(delayMs * 1.6));
+			delayMs = totalPulled > 0 ? minPollMs : Math.min(effectiveMaxPollMs(), Math.round(delayMs * 1.6));
 			if (errs.length > 0) deps.onError?.(errs.join("; "));
 		} catch (err) {
 			deps.onError?.(err instanceof Error ? err.message : String(err));
-			delayMs = Math.min(maxPollMs, Math.round(delayMs * 2));
+			delayMs = Math.min(effectiveMaxPollMs(), Math.round(delayMs * 2));
 		} finally {
 			running = false;
 			schedule(delayMs);
@@ -643,6 +648,14 @@ export function startNetworkBackgroundSync(deps: NetworkBackgroundSyncDeps): Net
 			clearTimer();
 			delayMs = minPollMs;
 			await runCycle();
+		},
+		async triggerDebounced(minGapMs = 5_000): Promise<boolean> {
+			if (stopped || running) return false;
+			if (Date.now() - lastRunAt < Math.max(0, minGapMs)) return false;
+			clearTimer();
+			delayMs = minPollMs;
+			await runCycle();
+			return true;
 		},
 	};
 }

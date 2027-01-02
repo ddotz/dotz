@@ -99,33 +99,25 @@ function spaceContentText(arch: ConvergeArch, data?: Record<string, unknown>): s
 	if (!data) return "";
 	const parts: string[] = [];
 	if (arch === "planner" && Array.isArray(data.days)) {
-		for (const d of data.days.slice(0, 14)) {
-			if (!isObjRecord(d) || !Array.isArray(d.items)) continue;
-			for (const it of d.items.slice(0, 12)) {
-				if (!isObjRecord(it)) continue;
-				if (typeof it.title === "string") parts.push(it.title);
-				if (typeof it.place === "string") parts.push(it.place);
-			}
-		}
+		for (const d of data.days.slice(0, 14)) if (isObjRecord(d) && Array.isArray(d.items)) for (const it of d.items.slice(0, 12)) if (isObjRecord(it)) { if (typeof it.title === "string") parts.push(it.title); if (typeof it.place === "string") parts.push(it.place); }
 	} else if (arch === "compare" && Array.isArray(data.options)) {
 		for (const o of data.options.slice(0, 12)) if (isObjRecord(o) && typeof o.name === "string") parts.push(o.name);
 	} else if (arch === "tracker" && Array.isArray(data.items)) {
-		for (const it of data.items.slice(0, 20)) {
-			if (!isObjRecord(it)) continue;
-			if (typeof it.text === "string") parts.push(it.text);
-			if (typeof it.title === "string") parts.push(it.title);
-		}
+		for (const it of data.items.slice(0, 20)) if (isObjRecord(it)) { if (typeof it.text === "string") parts.push(it.text); if (typeof it.title === "string") parts.push(it.title); }
 	} else if (arch === "dashboard" && Array.isArray(data.metrics)) {
 		for (const m of data.metrics.slice(0, 12)) if (isObjRecord(m) && typeof m.label === "string") parts.push(m.label);
 	} else if (arch === "research" && Array.isArray(data.notes)) {
-		for (const n of data.notes.slice(0, 12)) {
-			if (!isObjRecord(n)) continue;
-			if (typeof n.title === "string") parts.push(n.title);
-			if (Array.isArray(n.tags)) parts.push(n.tags.filter((t): t is string => typeof t === "string").join(" "));
-		}
+		for (const n of data.notes.slice(0, 12)) if (isObjRecord(n)) { if (typeof n.title === "string") parts.push(n.title); if (Array.isArray(n.tags)) parts.push(n.tags.filter((t): t is string => typeof t === "string").join(" ")); }
+	} else {
+		for (const [k, v] of Object.entries(data)) if (!k.startsWith("_") && Array.isArray(v)) for (const item of v.slice(0, 12)) if (isObjRecord(item)) for (const f of ["title", "name", "text", "label", "place"]) if (typeof item[f] === "string") parts.push(item[f] as string);
 	}
 	return parts.join(" ");
 }
+
+const isCustomSchemaSpace = (arch: ConvergeArch, data: Record<string, unknown>): boolean => {
+	const std = arch === "planner" ? Array.isArray(data.days) : arch === "compare" ? Array.isArray(data.options) : arch === "tracker" ? Array.isArray(data.items) : arch === "dashboard" ? Array.isArray(data.metrics) || Array.isArray(data.items) : Array.isArray(data.notes);
+	return !std && Object.keys(data).some(k => !k.startsWith("_"));
+};
 
 function topicMatchScore(space: SpaceSummary, arch: ConvergeArch, fullLower: string, data?: Record<string, unknown>): { matched: boolean; semanticMatched: boolean; score: number } {
 	const metaTokens = extractTokens(`${space.title} ${space.description ?? ""} ${space.id.replace(/-/g, " ")}`).filter(t => !GENERAL_STOP.has(t));
@@ -587,6 +579,7 @@ export async function convergeSignalDetailed(opts: ConvergeSignalOptions): Promi
 		if (!previewState) continue;
 		const arch = inferArch(space, previewState.data);
 		if (!arch) continue;
+		if (isCustomSchemaSpace(arch, previewState.data)) continue;
 		if (readSeenKeys(previewState.data).includes(sigKey)) { alreadySeenInAnySpace = true; continue; }
 
 		const tm = topicMatchScore(space, arch, fullLower, previewState.data);

@@ -328,7 +328,7 @@ function writeSnapshot(dir: string, detail: { meta: SpaceMeta; html: string; sta
 		html: detail.html,
 		state: detail.state,
 	};
-	writeAtomic(join(histDir, `${snap.id}.json`), JSON.stringify(snap, null, 2));
+	writeAtomic(join(histDir, `${snap.id}.json`), JSON.stringify(snap));
 	const files = readdirSync(histDir).filter(f => f.endsWith(".json")).sort();
 	if (files.length > SPACE_HISTORY_MAX) {
 		for (const stale of files.slice(0, files.length - SPACE_HISTORY_MAX)) rmSync(join(histDir, stale), { force: true });
@@ -360,20 +360,30 @@ export function watchSpacesFor(dataDir: string, watchName: string): SpaceSummary
 	return byWatch?.get(target) ? [...byWatch.get(target)!] : [];
 }
 
+const KO_CHO = ["g","kk","n","d","tt","r","m","b","pp","s","ss","","j","jj","ch","k","t","p","h"] as const;
+const KO_JUNG = ["a","ae","ya","yae","eo","e","yeo","ye","o","wa","wae","oe","yo","u","wo","we","wi","yu","eu","ui","i"] as const;
+const KO_JONG = ["","k","k","k","n","n","n","t","l","l","l","l","l","l","l","l","m","p","p","t","t","ng","t","t","k","t","p","t"] as const;
+const KO_SLUG_WORDS: readonly [string, string][] = [["오사카","osaka"],["도쿄","tokyo"],["제주도","jeju"],["제주","jeju"],["여행","trip"],["출장","biztrip"],["숙소","stay"],["호텔","hotel"],["리조트","resort"],["항공권","flight"],["비교표","compare"],["비교","compare"],["체크리스트","checklist"],["준비물","packing"],["할일","todo"],["일정표","plan"],["일정","plan"],["계획표","plan"],["계획","plan"],["예산","budget"],["대시보드","dashboard"],["보고서","report"],["리포트","report"],["리서치","research"],["슬라이드","deck"],["발표","deck"]];
+
+function romanizeKorean(input: string): string {
+	let text = input;
+	for (const [ko, en] of KO_SLUG_WORDS) if (text.includes(ko)) text = text.replaceAll(ko, ` ${en} `);
+	let out = "";
+	for (const ch of text) {
+		const code = ch.charCodeAt(0);
+		if (code >= 0xac00 && code <= 0xd7a3) { const idx = code - 0xac00; out += `${KO_CHO[Math.floor(idx / 588)]}${KO_JUNG[Math.floor((idx % 588) / 28)]}${KO_JONG[idx % 28]}`; }
+		else out += ch;
+	}
+	return out;
+}
+
 export function slugifySpaceId(title: string, taken: ReadonlySet<string>): string {
-	const normalized = String(title || "")
-		.normalize("NFKD")
-		.replace(/[\u0300-\u036f]/g, "")
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
-		.replace(/-{2,}/g, "-");
+	const raw = String(title || ""), source = /[가-힣]/.test(raw) ? romanizeKorean(raw) : raw;
+	const normalized = source.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-");
 	const base = (normalized || "space").slice(0, 40).replace(/-+$/g, "") || "space";
 	if (!taken.has(base) && isValidId(base)) return base;
 	for (let n = 2; n < 10_000; n++) {
-		const suffix = `-${n}`;
-		const prefix = base.slice(0, 40 - suffix.length).replace(/-+$/g, "") || "space";
-		const candidate = `${prefix}${suffix}`;
+		const suffix = `-${n}`, candidate = `${base.slice(0, 40 - suffix.length).replace(/-+$/g, "") || "space"}${suffix}`;
 		if (!taken.has(candidate) && isValidId(candidate)) return candidate;
 	}
 	return `space-${Date.now().toString(36)}`;
@@ -584,19 +594,14 @@ function readUndoStack(dir: string): StoredUndoEntry[] {
 	if (!existsSync(filePath)) return [];
 	try {
 		const raw = parseJsonFile(filePath);
-		if (!Array.isArray(raw)) return [];
-		return raw.filter((e): e is StoredUndoEntry => isPlainObject(e) && isPlainObject(e.data) && typeof e.rev === "number" && typeof e.at === "string" && typeof e.actor === "string");
-	} catch (err) {
-		console.warn("space undo stack read failed:", err instanceof Error ? err.message : String(err));
-		return [];
-	}
+		return Array.isArray(raw) ? raw.filter((e): e is StoredUndoEntry => isPlainObject(e) && isPlainObject(e.data) && typeof e.rev === "number" && typeof e.at === "string" && typeof e.actor === "string") : [];
+	} catch (err) { console.warn("space undo stack read failed:", err instanceof Error ? err.message : String(err)); return []; }
 }
 
 function pushUndoSnapshot(dir: string, prevState: SpaceState): void {
 	const stack = readUndoStack(dir);
 	stack.push({ rev: prevState.rev, at: prevState.updatedAt, actor: prevState.updatedBy, data: prevState.data });
-	const trimmed = stack.slice(-SPACE_UNDO_MAX);
-	writeAtomic(join(dir, STATE_UNDO_FILE), JSON.stringify(trimmed, null, 2));
+	writeAtomic(join(dir, STATE_UNDO_FILE), JSON.stringify(stack.slice(-SPACE_UNDO_MAX)));
 }
 
 export function canUndoSpaceState(dataDir: string, id: string): boolean {
@@ -638,11 +643,14 @@ export function patchSpaceState(dataDir: string, id: string, input: SpaceStatePa
 		}).data;
 	}
 	const nextData = validateStateData(working);
+	const prevSerialized = JSON.stringify(current.state.data);
+	const nextSerialized = JSON.stringify(nextData);
+	if (prevSerialized === nextSerialized) return current.state;
 	const now = new Date().toISOString();
 	const nextState: SpaceState = { rev: current.state.rev + 1, updatedAt: now, updatedBy: validateActor(input.actor), data: nextData };
 	const dir = spaceDir(dataDir, id);
 	pushUndoSnapshot(dir, current.state);
-	writeAtomic(join(dir, "state.json"), JSON.stringify(nextState, null, 2));
+	writeAtomic(join(dir, "state.json"), JSON.stringify(nextState));
 	writeAtomic(join(dir, "space.json"), JSON.stringify({ ...current.meta, updatedAt: now }, null, 2));
 	invalidateSpaceIndex(dataDir);
 	return nextState;

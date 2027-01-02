@@ -53,7 +53,12 @@ test("slugifySpaceId handles English, Korean fallback, deduplication, and expand
 
 	const ko1 = slugifySpaceId("주간 할일 보드", new Set());
 	expect(SPACE_ID_RE.test(ko1)).toBe(true);
-	expect(ko1.startsWith("space-")).toBe(true);
+	expect(ko1.startsWith("space-")).toBe(false);
+	expect(ko1).toContain("todo");
+
+	const koTrip = slugifySpaceId("제주 여행 숙소", new Set());
+	expect(SPACE_ID_RE.test(koTrip)).toBe(true);
+	expect(koTrip).toBe("jeju-trip-stay");
 
 	const ko2 = slugifySpaceId("주간 할일 보드", new Set([ko1]));
 	expect(ko2).not.toBe(ko1);

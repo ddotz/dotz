@@ -19,6 +19,7 @@ type ContextScheduleInput = {
 	name?: string;
 	text: string;
 	at: string;
+	kind?: string;
 	paused?: boolean;
 };
 
@@ -49,18 +50,74 @@ export type GatherContextResult = {
 
 const STOP = new Set([
 	"그리고", "그래서", "그런데", "하지만", "그냥", "지금", "오늘", "내일", "어제", "이번", "저번",
-	"이거", "그거", "저거", "해줘", "해주세요", "만들어", "만들어줘", "정리", "스페이스", "space",
+	"이거", "그거", "저거", "이런거", "이런것", "저런거", "하나", "조금", "많이", "전부", "모두",
+	"해줘", "해주세요", "만들어", "만들어줘", "만들자", "하자", "해야함", "정리", "표기", "스페이스", "space",
 	"the", "and", "for", "with", "that", "this", "from", "make", "create",
 ]);
 
-function extractTokens(text: string): string[] {
+const GENERAL_TODO_TOKENS = new Set([
+	"할일", "투두", "체크리스트", "일정", "일정표", "계획", "계획표", "스케줄", "주간", "오늘", "내일",
+	"이번주", "다음주", "담주", "마감", "준비물", "업무", "todo", "task", "tasks", "checklist", "schedule", "weekly",
+]);
+
+const KO_LONG_SUFFIX = /^([가-힣]{2,}?)(에서는|으로는|이라도|이나마|해야함|해주세요|해줘요|할까요|할게요|해볼까|해봐요|이랑|에서|으로|부터|까지|처럼|만큼|보다|하고|한테|에게|인지|인가|해줘|할래|할게|하는|했어|했다|됐어|인가요|인데요|거든요|잖아요|네요|해요|들도|들은|들을|들이|들의)$/;
+const KO_SHORT_SUFFIX = /^([가-힣]{2,}?)(은|는|이|가|을|를|의|에|도|만|로|와|과|랑|들)$/;
+
+const SYNONYM_GROUPS: readonly (readonly string[])[] = [
+	["항공권", "항공", "비행기", "티켓", "e-티켓", "이티켓", "공항", "flight", "airline", "ticket", "boarding", "airport"],
+	["숙소", "호텔", "리조트", "풀빌라", "에어비앤비", "체크인", "hotel", "resort", "stay", "airbnb", "villa", "checkin"],
+	["여행", "휴가", "투어", "trip", "travel", "vacation", "tour"],
+	["오사카", "osaka", "간사이", "난바", "도톤보리", "kansai", "namba"],
+	["도쿄", "tokyo", "하네다", "나리타", "신주쿠", "시부야", "haneda", "narita"],
+	["제주", "제주도", "jeju"],
+	["서울", "seoul", "인천", "incheon", "icn"],
+	["싱가포르", "singapore", "창이", "changi"],
+	["방콕", "bangkok"], ["파리", "paris"], ["런던", "london"], ["뉴욕", "nyc", "newyork"],
+	["견적", "견적서", "가격표", "제안서", "quote", "estimate", "invoice", "proposal"],
+	["예약", "확정", "예매", "reservation", "booking", "confirmed"],
+	["예산", "비용", "가격", "budget", "cost", "price"],
+	["미팅", "회의", "상담", "meeting", "consultation"],
+	["인테리어", "시공", "도면", "실측", "interior"],
+];
+
+const SYNONYM_MAP = new Map<string, readonly string[]>();
+for (const group of SYNONYM_GROUPS) {
+	for (const term of group) {
+		const prev = SYNONYM_MAP.get(term);
+		SYNONYM_MAP.set(term, prev ? [...new Set([...prev, ...group])] : group);
+	}
+}
+
+const SYSTEM_CRON_RE = /(?:^|\s)(?:ssh|bun|node|python3?|bash|sh|zsh|curl|wget|osascript|git)\s|\/Users\/|~\/|\/tmp\/|`[^`]+`|&&|\|\|/;
+
+function stripKoSuffix(tok: string): string {
+	if (!/^[가-힣]{3,}$/.test(tok)) return tok;
+	const lm = KO_LONG_SUFFIX.exec(tok);
+	if (lm && lm[1]!.length >= 2) return lm[1]!;
+	const sm = KO_SHORT_SUFFIX.exec(tok);
+	if (sm && sm[1]!.length >= 2) return sm[1]!;
+	return tok;
+}
+
+export function extractSpaceContextTokens(text: string): string[] {
 	const matches = text.toLowerCase().match(/[a-z0-9가-힣]{2,}/g) ?? [];
 	const out: string[] = [];
 	const seen = new Set<string>();
-	for (const tok of matches) {
-		if (STOP.has(tok) || seen.has(tok)) continue;
-		seen.add(tok);
-		out.push(tok);
+	const push = (w: string) => {
+		if (w.length < 2 || STOP.has(w) || seen.has(w)) return;
+		seen.add(w);
+		out.push(w);
+	};
+	for (const raw of matches) {
+		const base = stripKoSuffix(raw);
+		push(base);
+		if (base !== raw && !STOP.has(base)) push(raw);
+		// 복합어 매칭: 토큰 안에 사전 키워드가 포함되어 있으면 함께 추출 (예: "신혼여행숙소" -> "신혼여행", "숙소")
+		if (/^[가-힣]{4,}$/.test(base)) {
+			for (const key of SYNONYM_MAP.keys()) {
+				if (key.length >= 2 && key.length < base.length && base.includes(key)) push(key);
+			}
+		}
 	}
 	return out;
 }
@@ -74,10 +131,26 @@ function tokenHits(haystack: string, tokens: readonly string[]): number {
 	if (!tokens.length) return 0;
 	const lower = haystack.toLowerCase();
 	let hits = 0;
+	const matchedGroups = new Set<readonly string[]>();
 	for (const t of tokens) {
-		if (lower.includes(t)) hits++;
+		if (lower.includes(t)) {
+			hits++;
+			const grp = SYNONYM_MAP.get(t);
+			if (grp) matchedGroups.add(grp);
+			continue;
+		}
+		const grp = SYNONYM_MAP.get(t);
+		if (grp && !matchedGroups.has(grp) && grp.some(syn => lower.includes(syn))) {
+			hits++;
+			matchedGroups.add(grp);
+		}
 	}
 	return hits;
+}
+
+function isSystemCronSchedule(s: ContextScheduleInput & { kind?: string }): boolean {
+	if (s.kind === "task" || s.kind === "check") return true;
+	return SYSTEM_CRON_RE.test(s.text);
 }
 
 function isDueWithinDays(due: string | undefined, nowMs: number, maxDaysAhead: number): boolean {
@@ -115,6 +188,7 @@ function loadSchedulesFromDir(dataDir: string): ContextScheduleInput[] {
 				...(typeof s.name === "string" && s.name.trim() ? { name: s.name.trim() } : {}),
 				text,
 				at,
+				...(typeof s.kind === "string" && s.kind.trim() ? { kind: s.kind.trim() } : {}),
 				...(s.paused === true ? { paused: true } : {}),
 			});
 		}
@@ -128,7 +202,8 @@ function loadSchedulesFromDir(dataDir: string): ContextScheduleInput[] {
 export function gatherSpaceContext(opts: GatherContextOpts): GatherContextResult {
 	const maxChars = Math.max(200, Math.min(opts.maxChars ?? 4000, 12000));
 	const query = String(opts.query ?? "").trim();
-	const tokens = extractTokens(query);
+	const tokens = extractSpaceContextTokens(query);
+	const isGeneralTodo = tokens.length > 0 && tokens.every(t => GENERAL_TODO_TOKENS.has(t));
 	const nowMs = Date.now();
 
 	const relatedSpaces: { id: string; title: string }[] = [];
@@ -153,11 +228,14 @@ export function gatherSpaceContext(opts: GatherContextOpts): GatherContextResult
 	}
 
 	const ledgerLines: string[] = [];
-	if (Array.isArray(opts.ledgerItems)) {
+	if (Array.isArray(opts.ledgerItems) && tokens.length) {
 		const open = opts.ledgerItems.filter(x => x.state === "open");
 		const picked = open
-			.filter(x => tokenHits(`${x.what} ${x.next ?? ""}`, tokens) > 0 || isDueWithinDays(x.due, nowMs, 7))
-			.slice(0, 8);
+			.map(x => ({ x, hits: tokenHits(`${x.what} ${x.next ?? ""}`, tokens) }))
+			.filter(r => r.hits > 0 || (isGeneralTodo && isDueWithinDays(r.x.due, nowMs, 7)))
+			.sort((a, b) => b.hits - a.hits)
+			.slice(0, 8)
+			.map(r => r.x);
 		for (const item of picked) {
 			const due = item.due ? `[${item.due}] ` : "";
 			const next = item.next ? ` (다음: ${clipLine(item.next, 70)})` : "";
@@ -166,26 +244,26 @@ export function gatherSpaceContext(opts: GatherContextOpts): GatherContextResult
 	}
 
 	const convLines: string[] = [];
-	if (Array.isArray(opts.messages) && opts.messages.length) {
+	if (Array.isArray(opts.messages) && opts.messages.length && tokens.length) {
 		const nonEmpty = opts.messages.filter(m => typeof m.text === "string" && m.text.trim().length > 0);
 		const indexed = nonEmpty.map((m, idx) => ({
 			m,
 			idx,
 			hits: tokenHits(m.text, tokens),
 		}));
-		const tail = indexed.slice(-8);
-		const tailSet = new Set(tail.map(x => x.idx));
-		const olderMatches = indexed
-			.slice(0, Math.max(0, indexed.length - 8))
-			.filter(x => x.hits > 0)
-			.slice(-4);
-		const chosen = [...olderMatches, ...tail]
-			.filter((x, i, arr) => arr.findIndex(y => y.idx === x.idx) === i || !tailSet.has(x.idx))
-			.sort((a, b) => a.idx - b.idx)
-			.slice(-12);
-		for (const { m } of chosen) {
-			const role = m.role === "owner" || m.role === "user" ? "owner" : m.role || "assistant";
-			convLines.push(`- [${role}] ${clipLine(m.text, 240)}`);
+		const matchedIndices = new Set<number>();
+		for (const item of indexed) {
+			if (item.hits > 0) matchedIndices.add(item.idx);
+		}
+		// 관련 메시지가 있을 때만 수집 (무관한 최근 대화 오염 차단)
+		if (matchedIndices.size > 0) {
+			const chosen = indexed
+				.filter(x => matchedIndices.has(x.idx))
+				.slice(-10);
+			for (const { m } of chosen) {
+				const role = m.role === "owner" || m.role === "user" ? "owner" : m.role || "assistant";
+				convLines.push(`- [${role}] ${clipLine(m.text, 240)}`);
+			}
 		}
 	}
 
@@ -214,16 +292,16 @@ export function gatherSpaceContext(opts: GatherContextOpts): GatherContextResult
 
 	const scheduleLines: string[] = [];
 	const rawSchedules = Array.isArray(opts.schedules) ? opts.schedules : loadSchedulesFromDir(opts.dataDir);
-	if (rawSchedules.length) {
+	if (rawSchedules.length && tokens.length) {
 		const picked = rawSchedules
-			.filter(s => !s.paused)
+			.filter(s => !s.paused && !isSystemCronSchedule(s))
 			.map(s => {
 				const hits = tokenHits(`${s.name ?? ""} ${s.text}`, tokens);
 				const upcoming = isUpcomingSchedule(s.at, nowMs, 7);
 				const atMs = Date.parse(s.at);
 				return { s, hits, upcoming, atMs: Number.isFinite(atMs) ? atMs : Number.MAX_SAFE_INTEGER };
 			})
-			.filter(x => x.hits > 0 || x.upcoming)
+			.filter(x => x.hits > 0 || (isGeneralTodo && x.upcoming))
 			.sort((a, b) => (b.hits !== a.hits ? b.hits - a.hits : a.atMs - b.atMs))
 			.slice(0, 5);
 		for (const { s } of picked) {

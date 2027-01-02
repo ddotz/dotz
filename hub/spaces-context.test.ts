@@ -49,12 +49,13 @@ test("gatherSpaceContext collects related spaces, ledger items, and recent messa
 
 	expect(res.relatedSpaces).toEqual([{ id: "osaka-trip", title: "오사카 여행 일정" }]);
 	expect(res.sources.spaces).toBe(1);
-	expect(res.sources.ledger).toBe(2);
+	expect(res.sources.ledger).toBe(1);
 	expect(res.sources.conversation).toBe(3);
 	expect(res.packet).toContain("[Related Spaces]");
 	expect(res.packet).toContain("osaka-trip");
 	expect(res.packet).toContain("[Open Ledger]");
 	expect(res.packet).toContain("오사카 항공권 결제");
+	expect(res.packet).not.toContain("임박한 보고서 제출");
 	expect(res.packet).toContain("[Conversation]");
 	expect(res.packet.length).toBeLessThanOrEqual(1200);
 });
@@ -137,4 +138,55 @@ test("gatherSpaceContext loads recent mails and upcoming schedules from dataDir 
 	expect(res.packet).toContain("인테리어 현장 미팅");
 	expect(res.packet).not.toContain("중지된 알림");
 	expect(res.packet).not.toContain("먼 일정");
+});
+
+test("gatherSpaceContext blocks unrelated cron/ledger/messages and matches Korean particles & synonyms", () => {
+	const soonAt = new Date(Date.now() + 86_400_000).toISOString();
+	const soonDate = soonAt.slice(0, 10);
+	const res = gatherSpaceContext({
+		dataDir: dir,
+		query: "제주 여행 스페이스 하나 만들자. 리조트 숙소 골라야하고 항공권이랑 이런것도 다 표기해야함",
+		messages: [
+			{ role: "owner", text: "서버 배포 로그 확인해줘" },
+			{ role: "owner", text: "제주 리조트 견적 비교해 보자" },
+		],
+		ledgerItems: [
+			{ id: "l1", what: "치과 정기 검진", due: soonDate, state: "open" },
+			{ id: "l2", what: "제주 투어 상담 예약", due: soonDate, state: "open" },
+		],
+		mails: [
+			{
+				key: "m-flight",
+				subject: "[항공사A] e-티켓 확인증",
+				from: "noreply@airline.test",
+				summary: "김포-제주 왕복 항공편 확정",
+				at: new Date().toISOString(),
+			},
+			{
+				key: "m-noise",
+				subject: "월간 카드 명세서",
+				from: "card@example.test",
+				summary: "결제 예정 금액 안내",
+				at: new Date().toISOString(),
+			},
+		],
+		schedules: [
+			{ id: "cron-1", name: "일일 보고", text: "ssh -o BatchMode=yes peer@10.0.0.1 bun run report.ts", at: soonAt },
+			{ id: "s-trip", name: "제주 상담", text: "제주 리조트 투어 상담", at: soonAt },
+		],
+		maxChars: 3000,
+	});
+
+	expect(res.sources.mail).toBe(1);
+	expect(res.packet).toContain("e-티켓");
+	expect(res.packet).not.toContain("월간 카드 명세서");
+	expect(res.sources.schedules).toBe(1);
+	expect(res.packet).toContain("제주 상담");
+	expect(res.packet).not.toContain("ssh -o BatchMode");
+	expect(res.sources.ledger).toBe(1);
+	expect(res.packet).toContain("제주 투어 상담 예약");
+	expect(res.packet).not.toContain("치과 정기 검진");
+	expect(res.sources.conversation).toBe(1);
+	expect(res.packet).toContain("제주 리조트");
+	expect(res.packet).not.toContain("서버 배포 로그");
 });

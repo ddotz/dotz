@@ -24,7 +24,7 @@ import { convergeSignalDetailed, resolvePendingConverge, type ConvergeHit, type 
 import { broadcastSpaceChanged, broadcastSpaceState } from "./spaces-refresh.ts";
 import { serveSpace } from "./spaces-serve.ts";
 import { countSeededDataItems, deepMergeSpaceData, extractSmartSeed, inferSpaceArchetype, repairSpaceHtml } from "./spaces-smart.ts";
-import { enrichSmartBriefWithModel, mergeEnrichedSpaceData, type SmartModelCaller } from "./spaces-smart-llm.ts";
+import { enrichSmartBriefWithModelDetailed, mergeEnrichedSpaceData, type SmartModelCaller } from "./spaces-smart-llm.ts";
 import {
 	broadcastSpaceAlert, canEditSpace, deliverPreparedSpaceOp, prepareLocalStateChange, prepareLocalUiChange, prepareSpaceDeleteSync,
 	publicSharingView, readSpaceSharing, removeSharedMember, sharedSummaryOf, shareSpaceWithContact, type PreparedSpaceOp,
@@ -48,6 +48,7 @@ export type SpaceRouteDeps = {
 	onConvergeAlert?: (text: string, hit: ConvergeHit) => void;
 	onAgentSpaceTouch?: (spaceId: string) => void;
 	callModel?: SmartModelCaller;
+	triggerSync?: () => Promise<boolean | void> | void;
 };
 
 export type VisualPreviewDeps = { dataDir: string; fileRoots: () => string[]; listedFiles: () => ReadonlySet<string> };
@@ -129,39 +130,38 @@ async function handleSmartCreateSpace(req: Request, deps: SpaceRouteDeps): Promi
 	const messages = b.gatherContext !== false ? (target && deps.historyOf ? deps.historyOf(target, 30) : Array.isArray(b.messages) ? b.messages : undefined) : undefined;
 	const ledgerItems = b.gatherContext !== false && deps.ledgerItems ? deps.ledgerItems() : undefined;
 	const gathered = b.gatherContext !== false && prompt ? gatherSpaceContext({ dataDir: deps.dataDir, query: prompt, convTarget: target, messages, ledgerItems, maxChars: 3200 }) : undefined;
-	const seedCtx = { ...(gathered ?? {}), dataDir: deps.dataDir, ...(messages ? { messages } : {}), ...(ledgerItems ? { ledgerItems } : {}) };
+	const seedCtx = { ...(gathered ?? {}), dataDir: deps.dataDir };
 	const inferred = inferSpaceArchetype(prompt, gathered?.packet);
 	let archetype: SpaceArchetype = explicitArch ?? inferred.archetype;
 	const seed = extractSmartSeed(prompt, archetype, seedCtx);
 	const explicitData = isRecord(b.data) ? b.data : isRecord(b.state) ? b.state : undefined;
+	const attachments = Array.isArray(b.attachments) ? b.attachments.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 20) : [];
 	const seededFromSet = new Set<string>(seed.seededFrom ?? []);
-	let baseData = seed.data, llmTitle = "", llmDesc = "", enrichedByModel = false;
+	let baseData = seed.data, llmTitle = "", llmSlug = "", llmDesc = "", enrichedByModel = false, llmStatus: "ok" | "skipped" | "fallback" = "skipped", llmFallbackReason: string | undefined;
 	if (deps.callModel && prompt && !explicitData && (seed.needsEnrichment || inferred.confidence === "low") && b.useModel !== false) {
-		const llm = await enrichSmartBriefWithModel({ prompt, contextPacket: gathered?.packet, explicitArchetype: explicitArch, inferred, currentSeed: seed, callModel: deps.callModel });
-		if (llm?.enriched) {
-			const nextArch = explicitArch ?? llm.archetype;
+		const detailed = await enrichSmartBriefWithModelDetailed({ prompt, contextPacket: gathered?.packet, explicitArchetype: explicitArch, inferred, currentSeed: seed, callModel: deps.callModel });
+		if (detailed.ok && detailed.result.enriched) {
+			const llm = detailed.result, nextArch = explicitArch ?? llm.archetype;
 			baseData = nextArch === archetype ? mergeEnrichedSpaceData(nextArch, seed.data, llm.data) : llm.data;
-			archetype = nextArch;
-			llmTitle = llm.title;
-			llmDesc = llm.description ?? "";
-			seededFromSet.add("semantic");
-			enrichedByModel = true;
-		}
+			archetype = nextArch; llmTitle = llm.title; llmSlug = llm.slug ?? ""; llmDesc = llm.description ?? "";
+			seededFromSet.add("semantic"); enrichedByModel = true; llmStatus = "ok";
+		} else if (!detailed.ok) { llmStatus = "fallback"; llmFallbackReason = detailed.reason; }
 	}
 	const mergedData = explicitData ? deepMergeSpaceData(baseData, explicitData) : baseData;
 	const title = (pickNonEmpty(b.title) || llmTitle || inferred.title).slice(0, 60);
-	const description = pickNonEmpty(b.description).slice(0, 200) || llmDesc || (prompt.length > title.length ? prompt.slice(0, 140) : undefined);
+	const description = pickNonEmpty(b.description).slice(0, 200) || llmDesc || (prompt && prompt !== title ? prompt.slice(0, 140) : undefined);
 	const rendered = renderArchetypeSpace(archetype, { title, subtitle: description, data: mergedData });
 	const repaired = repairSpaceHtml(rendered.html);
 	const verify = verifySpaceHtml(repaired.html, rendered.state);
 	if (!verify.ok) return json({ error: verify.errors[0] ?? "HTML 검증에 실패했어요", verify, verification: verify }, 422);
 	const computedCount = countSeededDataItems(archetype, rendered.state);
 	const seededCount = enrichedByModel ? computedCount : explicitData ? Math.max(seed.seededCount, computedCount) : seed.seededCount;
-	const needsEnrichment = enrichedByModel ? computedCount < 1 : explicitData && seededCount >= 2 ? false : seed.needsEnrichment;
-	const lockKey = pickNonEmpty(b.id) || "__create__";
-	const created = await withSpaceLock(deps.dataDir, lockKey, () =>
+	const needsEnrichment = attachments.length > 0 ? true : enrichedByModel ? computedCount < 1 : explicitData && seededCount >= 2 ? false : seed.needsEnrichment;
+	const requestedId = pickNonEmpty(b.id) || (llmSlug || undefined);
+	const created = await withSpaceLock(deps.dataDir, requestedId || "__create__", () =>
 		createSpace(deps.dataDir, {
-			id: b.id, title, description, icon: b.icon, archetype, html: repaired.html, state: rendered.state,
+			id: requestedId && !getSpace(deps.dataDir, requestedId) ? requestedId : pickNonEmpty(b.id) || undefined,
+			title, description, icon: b.icon, archetype, html: repaired.html, state: rendered.state,
 			pinned: b.pinned, refresh: b.refresh, actor: pickActor(b.actor, deps.actor),
 		}),
 	);
@@ -170,7 +170,7 @@ async function handleSmartCreateSpace(req: Request, deps: SpaceRouteDeps): Promi
 	const space = { meta: created.meta, state: created.state, href: created.href };
 	const inferredOut = enrichedByModel && archetype !== inferred.archetype ? { ...inferred, archetype, confidence: "high" as const } : inferred;
 	const seededFrom = seededFromSet.size ? [...seededFromSet] : undefined;
-	return json({ ok: true, space, ...space, inferred: inferredOut, seededCount, needsEnrichment, ...(seededFrom !== undefined ? { seededFrom } : {}), verify }, 201);
+	return json({ ok: true, space, ...space, inferred: inferredOut, seededCount, needsEnrichment, llmStatus, ...(llmFallbackReason ? { llmFallbackReason } : {}), ...(attachments.length ? { attachments } : {}), ...(seededFrom !== undefined ? { seededFrom } : {}), verify }, 201);
 }
 
 async function handleUndoSpaceState(req: Request, id: string, deps: SpaceRouteDeps): Promise<Response> {
@@ -197,9 +197,7 @@ async function handleUndoSpaceState(req: Request, id: string, deps: SpaceRouteDe
 	return json({ ok: true, state, canUndo, ...(sync !== undefined ? { sync } : {}) });
 }
 
-function pickNonEmpty(raw: unknown): string {
-	return typeof raw === "string" ? raw.trim() : "";
-}
+function pickNonEmpty(raw: unknown): string { return typeof raw === "string" ? raw.trim() : ""; }
 
 async function deliverSyncOp(dataDir: string, prepared: PreparedSpaceOp | undefined, prepError: string | undefined): Promise<{ opId?: string; sent: number; total?: number; error?: string } | undefined> {
 	if (prepError !== undefined) return { sent: 0, error: prepError };
@@ -214,12 +212,7 @@ async function handleSpaceAction(req: Request, id: string, deps: SpaceRouteDeps)
 	if (!sp) return json({ error: "스페이스를 찾지 못했어요" }, 404);
 	if (!canEditSpace(deps.dataDir, id)) return json({ error: "보기 전용 공유 스페이스예요" }, 403);
 	const b = await body(req);
-	const result = await executeSpaceAction({
-		dataDir: deps.dataDir, spaceId: id, spaceTitle: sp.meta.title,
-		action: (b.action ?? b) as SpaceActionRequest, broadcast: deps.broadcast, sendMessage: deps.sendMessage,
-		addLedgerItem: deps.addLedgerItem, addSchedule: deps.addSchedule, deliverToPeer: deps.deliverToPeer,
-	});
-	return json(result, 200);
+	return json(await executeSpaceAction({ dataDir: deps.dataDir, spaceId: id, spaceTitle: sp.meta.title, action: (b.action ?? b) as SpaceActionRequest, broadcast: deps.broadcast, sendMessage: deps.sendMessage, addLedgerItem: deps.addLedgerItem, addSchedule: deps.addSchedule, deliverToPeer: deps.deliverToPeer }), 200);
 }
 
 async function handleConvergeSpaces(req: Request, deps: SpaceRouteDeps): Promise<Response> {
@@ -645,12 +638,18 @@ export async function routeSpaces(req: Request, url: URL, deps: SpaceRouteDeps):
 		}
 
 		if (p === "/api/spaces" && method === "GET") {
+			if (deps.triggerSync) {
+				const syncTask = Promise.resolve(deps.triggerSync()).catch(err => { console.warn("spaces sync trigger failed:", err instanceof Error ? err.message : String(err)); return false; });
+				if (url.searchParams.get("sync") === "1") await Promise.race([syncTask, new Promise<void>(r => setTimeout(r, 3_000))]);
+			}
 			const { spaces, errors } = loadSpaces(deps.dataDir);
-			const items = spaces.map(s => {
-				const shared = sharedSummaryOf(deps.dataDir, s.id);
-				return shared ? { ...s, shared } : s;
-			});
-			return json({ items, errors });
+			return json({ items: spaces.map(s => { const shared = sharedSummaryOf(deps.dataDir, s.id); return shared ? { ...s, shared } : s; }), errors });
+		}
+		if (p === "/api/spaces/sync" && method === "POST") {
+			const synced = deps.triggerSync
+				? Boolean(await Promise.race([Promise.resolve(deps.triggerSync()).catch(err => { console.warn("spaces manual sync failed:", err instanceof Error ? err.message : String(err)); return false; }), new Promise<boolean>(r => setTimeout(() => r(false), 4_000))]))
+				: false;
+			return json({ ok: true, synced });
 		}
 
 		const prefRes = await handlePreferencesRoute(req, p, deps);

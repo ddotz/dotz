@@ -501,4 +501,15 @@ describe("deterministic bare one-brief seeding", () => {
 		const r2 = applySpaceItemOps(r1.data, { toggleItem: { id: "t1" } }, () => {}, proto, fail);
 		expect((r2.data.items as Record<string, unknown>[])[0]).toMatchObject({ id: "t1", done: false, status: "todo" });
 	});
+
+	test("extractCleanTitle strips multi-sentence colloquial phrasing and parsePlanItem ignores email/ssh @hosts", () => {
+		const inf = inferSpaceArchetype("신혼여행 스페이스 하나 만들자. 몰디브 숙소 골라야하고 항공권이랑 이런것도 다 표기해야함");
+		expect(inf.title).toBe("신혼여행");
+		expect(inf.title.length).toBeLessThanOrEqual(24);
+
+		const seed = extractSmartSeed("1일차: 10:00 ssh user@10.0.0.1 점검, 14:00 리조트 체크인 @말레공항", "planner");
+		const items = (seed.data.days as { items: Record<string, unknown>[] }[])[0]!.items;
+		expect(items[0]!.place).toBeUndefined();
+		expect(items[1]!.place).toBe("말레공항");
+	});
 });

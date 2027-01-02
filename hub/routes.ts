@@ -364,7 +364,7 @@ const lastTurnStart = (items: ReturnType<typeof activityItems>): string | undefi
 const runningChildren = (source: string) =>
 	(subagentLists()[source] || []).filter(s => s.status === "running").map(s => ({ name: s.id, description: s.description || s.agent }));
 
-type RestartHooks = { /** This node's tailnet name (tests); default `tailscale status`. */ tailnetName?: () => Promise<string | undefined>; busyNow: () => string[]; restartGateway: (o?: { auto?: boolean; by?: RestartBy }) => string; restartGatewayNow: () => string; mailDeps?: () => MailDeps; /** One mail reconcile round of at most `limit` mails (hub/mail-reconcile.ts); absent = not wired in this process. */ mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }>; onNetworkRelayChanged?: () => void };
+type RestartHooks = { /** This node's tailnet name (tests); default `tailscale status`. */ tailnetName?: () => Promise<string | undefined>; busyNow: () => string[]; restartGateway: (o?: { auto?: boolean; by?: RestartBy }) => string; restartGatewayNow: () => string; mailDeps?: () => MailDeps; /** One mail reconcile round of at most `limit` mails (hub/mail-reconcile.ts); absent = not wired in this process. */ mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }>; onNetworkRelayChanged?: () => void; onSpacesSync?: () => Promise<boolean | void> | void };
 // A card's answer to where its question came from (chat, session, project chat, mail or login request): the bot's turn.
 export async function deliverAnswer(a: Parameters<DecisionSend>[0] & { login: string; via?: ReturnType<typeof viaOf> }): Promise<void> {
 	if (a.to.startsWith(RUN_DECISION)) return void answerRunDecision(a.to.slice(RUN_DECISION.length), a.action);
@@ -530,7 +530,7 @@ async function workerActionRoute(req: Request, url: URL, peer: PeerCheck, id: st
 	return json({ ok: true, to });
 }
 
-export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile, onNetworkRelayChanged }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
+export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile, onNetworkRelayChanged, onSpacesSync }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
 	lastCardSync = 0;
 	const setupGate = createSetupGate({ dir: DATA_DIR, localHeaders: () => localLogin.sessionHeaders(), restart: () => void restartGatewayNow(), providers: routeSettings, log });
 	setOnboardDeps(
@@ -672,6 +672,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			deliverToPeer: o => deliverA2AProposalForSpace({ dataDir: DATA_DIR, defaultName: NAME, broadcast, ...o }),
 			onConvergeAlert: deliverConvergeAlert,
 			callModel: spaceModelCall, onAgentSpaceTouch: noteOrchestratorSpaceTouch,
+			...(onSpacesSync ? { triggerSync: onSpacesSync } : {}),
 		});
 		if (spacesResponse) return spacesResponse;
 		const visualPreview = await routeVisualPreview(req, url, { dataDir: DATA_DIR, fileRoots, listedFiles: sentFiles }); if (visualPreview) return visualPreview;

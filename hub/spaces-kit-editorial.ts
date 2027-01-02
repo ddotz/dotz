@@ -121,7 +121,7 @@ export const SPACE_EDITORIAL_CSS = `
 
 export const SPACE_DECK_CSS = `
 @layer dotz-kit{
-:root[data-deck-theme="paper"]{
+:root[data-deck-theme="paper"]:not([data-theme="dark"]){
   --dz-bg:#f5f4ed;
   --dz-surface:#fbfaf5;
   --dz-surface-2:#ece9de;
@@ -136,7 +136,7 @@ export const SPACE_DECK_CSS = `
   color-scheme:light;
 }
 :root[data-deck-theme="paper"] .dk-slide-title,:root[data-deck-theme="paper"] .dk-quote{font-family:Charter,Georgia,"Noto Serif KR","AppleMyungjo",serif}
-:root[data-deck-theme="dark"]{
+:root[data-deck-theme="dark"]:not([data-theme="light"]){
   --dz-bg:#0d1017;
   --dz-surface:#141924;
   --dz-surface-2:#1e2534;

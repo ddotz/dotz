@@ -103,6 +103,7 @@ function resync() {
   loadTarget(target, hasCached(ts(target))); loadSubs(); loadQueue(); convLoad();
   if (typeof spListLoad === "function" && current === "spaces") spListLoad();
   if (typeof spDetailLoad === "function" && current === "space" && typeof SP !== "undefined" && SP && SP.cur) spDetailLoad(SP.cur);
+  if (typeof spSideSyncChanged === "function" && current === "chat" && typeof SPS !== "undefined" && SPS && SPS.id && typeof canvasPane !== "undefined" && canvasPane && !canvasPane.hidden) spSideSyncChanged(SPS.id, false);
   if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
 }
 // Older activity from the saved session transcript, 300 at a time, prepended while the scroll position stays put.

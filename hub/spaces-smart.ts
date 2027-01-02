@@ -29,7 +29,7 @@ const KV_METRIC_RE = new RegExp(`^([^:=\\n,;|]{1,36}?)\\s*[:=]\\s*([+-]?[$₩€
 const SPOKEN_KO_CMP_RE = /[가-힣A-Za-z0-9][^\n,;.!?]{0,40}(?:이랑|랑|하고|와|과)\s+[가-힣A-Za-z0-9][^\n,;.!?]{0,40}\s+(?:둘\s*)?(?:중에서|중에|뭐가|어느\s*게|어떤\s*게|고민|골라|추천)/;
 const SPOKEN_EN_CMP_RE = /\b(?:deciding\s+|choosing\s+|choose\s+|picking\s+|pick\s+|torn\s+)?between\s+[^\n,;.!?]{2,50}\s+and\s+[^\n,;.!?]{2,50}|\b[a-z0-9][^\n,;.!?]{1,40}\s+\bor\b\s+[a-z0-9][^\n,;.!?]{1,40}[,?\s]+which\b/i;
 const ARCH_RULES: Record<SpaceArchetype, readonly [RegExp, number, string][]> = {
-	compare: [[/\bvs\.?\b|\bversus\b|대비|비교표|비교\s*(?:해|분석|정리|보드)|후보\s*비교|장단점|pros\s*(?:and|&|\/)\s*cons|\bcompar(?:e|ison)\b|which\s+is\s+better/i, 6, "후보 비교/대조 의도가 감지되었어요"], [SPOKEN_KO_CMP_RE, 6, "후보 선택/비교 의도가 감지되었어요"], [SPOKEN_EN_CMP_RE, 6, "후보 선택/비교 의도가 감지되었어요"], [/후보|옵션|비교|견적|선택지/i, 3, "비교/선택 키워드가 포함되어 있어요"]],
+	compare: [[/\bvs\.?\b|\bversus\b|대비|비교표|비교\s*(?:해|분석|정리|보드)|후보\s*비교|장단점|pros\s*(?:and|&|\/)\s*cons|\bcompar(?:e|ison)\b|which\s+is\s+better/i, 6, "후보 비교/대조 의도가 감지되었어요"], [SPOKEN_KO_CMP_RE, 6, "후보 선택/비교 의도가 감지되었어요"], [SPOKEN_EN_CMP_RE, 6, "후보 선택/비교 의도가 감지되었어요"], [/후보|옵션|비교|견적|선택지|(?:숙소|호텔|리조트|제품|모델)\s*(?:골라|고르|추천)/i, 3, "비교/선택 키워드가 포함되어 있어요"]],
 	deck: [[/피치\s*덱|슬라이드|발표\s*자료|발표용|프레젠테이션|키노트|\bpptx?\b|\bdeck\b|\bslides?\b|\bpitch\s*deck\b|\bpresentation\b|\bkeynote\b/i, 6, "발표/슬라이드 덱 의도가 감지되었어요"], [/발표|장표|스토리보드/i, 3, "발표 관련 키워드가 포함되어 있어요"]],
 	report: [[/보고서|리포트|분석\s*보고|성과\s*보고|결과\s*보고|분기\s*보고|주간\s*보고|월간\s*보고|백서|제안서|기획서|\breport\b|\bwhitepaper\b|\bpostmortem\b|\bexecutive\s+summary\b/i, 6, "보고서/리포트 문서 의도가 감지되었어요"], [/\bbrief\b|\bmemo\b|문서\s*정리|인쇄용|요약\s*보고/i, 3, "문서 정리 키워드가 포함되어 있어요"]],
 	planner: [[/\d+\s*박(?:\s*\d+\s*일)?|\d+\s*일차|\bday\s*\d+|여행\s*(?:계획|일정|코스)|일정표|계획표|타임테이블|시간표|플래너|스케줄|동선\s*(?:짜|잡아|정리)|맛집\s*코스|\bitinerary\b|\bplanner\b|\bschedule\b|\btimetable\b|\btrip\s+plan\b/i, 6, "일자별 일정/계획 의도가 감지되었어요"], [/여행|동선|코스|루트|출장\s*일정|\b\d{1,2}:\d{2}\b|(?:주말|담주|다음\s*주|휴가)[^\n]{0,20}(?:갈\s*건데|가려고|가는데|놀러)/i, 3, "시간/여행 키워드가 포함되어 있어요"]],
@@ -90,10 +90,13 @@ const inferTone = (text: string): "ok" | "warn" | "err" | undefined =>
 		: /주의|지연|경계|\bwarn(?:ing)?\b|\bslow\b/i.test(text) ? "warn"
 		: /정상|안정|양호|\bok\b|\bhealthy\b|\bup\b/i.test(text) ? "ok" : undefined;
 
-function extractCleanTitle(prompt: string): string {
+export function extractCleanTitle(prompt: string): string {
 	const raw = String(prompt ?? "").trim();
 	if (!raw) return "새 스페이스";
 	let line = (raw.split(/\r?\n/).find(l => l.trim().length > 0) ?? raw).trim().replace(/^#{1,6}\s+/, "").replace(/^[-*•]\s+/, "");
+	// 다문장 분리: 첫 문장만 추출 (단 URL이나 소수점 제외)
+	const sentenceSplit = line.split(/(?<=[가-힣a-zA-Z0-9])[.!?]\s+/);
+	if (sentenceSplit.length > 1 && sentenceSplit[0]!.trim().length >= 2) line = sentenceSplit[0]!.trim();
 	const ci = line.indexOf(":");
 	if (ci >= 2 && !/^https?:/i.test(line.slice(0, ci + 1)) && !/\d{1,2}:\d{2}/.test(line.slice(Math.max(0, ci - 2), ci + 3))) {
 		const head = line.slice(0, ci).trim(), tail = line.slice(ci + 1).trim();
@@ -101,20 +104,25 @@ function extractCleanTitle(prompt: string): string {
 	}
 	line = line
 		.replace(/^(?:please\s+)?(?:create|build|make|generate)\s+(?:me\s+)?(?:a\s+|an\s+|new\s+)?(?:dotz\s+)?(?:space\s+)?(?:for\s+|about\s+|of\s+)?/i, "")
-		.replace(/^(?:새\s*)?스페이스(?:를|을|로)?\s*(?:만들어\s*줘요?|만들기)?\s*[:\-]?\s*/, "");
-	for (let i = 0; i < 3; i++) {
+		.replace(/^(?:새\s*)?스페이스(?:를|을|로)?\s*(?:하나\s*)?(?:만들어\s*줘요?|만들자|만들기)?\s*[:\-]?\s*/, "");
+	for (let i = 0; i < 4; i++) {
 		const next = line
-			.replace(/\s*(?:를|을|으로|로)?\s*(?:스페이스로\s*)?(?:만들어\s*주세요|만들어\s*줘요?|만들어주세요|만들어줘요?|만들어\s*봐줘요?|만들어|작성해\s*주세요|작성해\s*줘요?|작성해주세요|작성해줘요?|정리해\s*주세요|정리해\s*줘요?|정리해주세요|정리해줘요?|생성해\s*주세요|생성해\s*줘요?|생성해줘요?|짜\s*주세요|짜\s*줘요?|짜주세요|짜줘요?|구성해\s*주세요|구성해\s*줘요?|구성해줘요?|보여\s*줘요?|보여줘요?|해\s*주세요|해\s*줘요?|해주세요|해줘요?|부탁드립니다|부탁해요?)\s*[.!?~]*$/, "")
+			.replace(/\s*(?:를|을|으로|로)?\s*(?:스페이스(?:로|를|을)?\s*)?(?:하나\s*)?(?:만들어\s*주세요|만들어\s*줘요?|만들어주세요|만들어줘요?|만들어\s*봐줘요?|만들어\s*보자|만들자|만들래|만들고\s*싶어|만들어|작성해\s*주세요|작성해\s*줘요?|작성해주세요|작성해줘요?|정리해\s*주세요|정리해\s*줘요?|정리해주세요|정리해줘요?|정리해야함|표기해야함|생성해\s*주세요|생성해\s*줘요?|생성해줘요?|짜\s*주세요|짜\s*줘요?|짜주세요|짜줘요?|짜자|구성해\s*주세요|구성해\s*줘요?|구성해줘요?|보여\s*줘요?|보여줘요?|해\s*주세요|해\s*줘요?|해주세요|해줘요?|해야함|해야해|할거임|하자|부탁드립니다|부탁해요?)\s*[.!?~]*$/, "")
 			.replace(/\s*(?:for\s+me|please)\s*[.!?~]*$/i, "")
-			.replace(/\s+(?:스페이스로|스페이스)\s*$/, "")
+			.replace(/\s+(?:스페이스로|스페이스|하나)\s*$/, "")
 			.trim();
 		if (next === line) break;
 		line = next;
 	}
 	const noUrls = line.replace(URL_RE, "").replace(/\s+/g, " ").trim();
 	if (noUrls.length >= 2) line = noUrls;
+	// 구어체 긴 문장은 핵심 절로 압축 (영문 비교문 등 구조화 제목은 유지)
+	if (line.length > 26 && /[가-힣]/.test(line) && !/\bvs\.?\b/i.test(line)) {
+		const shortClause = line.split(/\s*(?:,|골라야|해야|표기해야|정리해야|다\s+표기|이런것|이런거)/)[0]?.trim();
+		if (shortClause && shortClause.length >= 2) line = shortClause;
+	}
 	line = line.replace(/^[\s:;,.\-•*#]+|[\s:;,.\-!?~]+$/g, "").replace(/\s+/g, " ").trim();
-	if (line) return line.slice(0, 60);
+	if (line) return line.length > 36 && /[가-힣]/.test(line) ? line.slice(0, 24).trim() : line.slice(0, 60);
 	const firstUrl = raw.match(URL_RE)?.[0];
 	if (firstUrl) { try { return new URL(cleanUrl(firstUrl)).hostname.replace(/^www\./, "").slice(0, 60); } catch (err) { void err; } }
 	return "새 스페이스";
@@ -200,16 +208,17 @@ function collectContextLines(context?: SpaceContextPacket): CollectedContext {
 
 function readPreferenceLines(prompt: string, context?: SpaceContextPacket): string[] {
 	const rawLines: string[] = [];
-	if (context && "dataDir" in context && typeof context.dataDir === "string" && context.dataDir) {
-		const summary = preferenceSummaryForContext(context.dataDir, prompt, 400);
-		if (summary) rawLines.push(...summary.split(/\r?\n/));
-	}
+	let hadPacketPrefs = false;
 	if (context && typeof context.packet === "string" && context.packet) {
 		let inPrefs = false;
 		for (const line of context.packet.split(/\r?\n/).map(l => l.trim())) {
-			if (line.startsWith("[") && line.endsWith("]")) { inPrefs = line === "[Owner Preferences]"; continue; }
+			if (line.startsWith("[") && line.endsWith("]")) { inPrefs = line === "[Owner Preferences]"; if (inPrefs) hadPacketPrefs = true; continue; }
 			if (inPrefs && line) rawLines.push(line);
 		}
+	}
+	if (!hadPacketPrefs && context && "dataDir" in context && typeof context.dataDir === "string" && context.dataDir) {
+		const summary = preferenceSummaryForContext(context.dataDir, prompt, 400);
+		if (summary) rawLines.push(...summary.split(/\r?\n/));
 	}
 	return rawLines;
 }
@@ -331,8 +340,10 @@ function parsePlanItem(raw: string, id: string): Record<string, unknown> | null 
 	}
 	const costM = /(?:(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)|([일이삼사오육칠팔구십백천]+))\s*(만\s*원|만원|만(?=$|[\s,;/·)])|천\s*원|천원|억\s*원|억원|억|원)/.exec(work), cost = costM ? parseKrwAmount(costM[1] ?? costM[2]!, costM[3]) : undefined;
 	if (costM) work = work.replace(costM[0], " ");
-	const atM = /@([^\s,()]{2,32})/.exec(work) ?? /\(([^()]{2,36})\)/.exec(work), place = atM ? atM[1]!.trim() : undefined;
-	if (atM) work = work.replace(atM[0], " ");
+	const atM = /(?:^|\s)@([^\s,()@]{2,32})/.exec(work) ?? /\(([^()]{2,36})\)/.exec(work);
+	const rawPlace = atM ? atM[1]!.trim() : undefined;
+	const place = rawPlace && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(rawPlace) && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(rawPlace) ? rawPlace : undefined;
+	if (atM && place) work = work.replace(atM[0], " ");
 	const title = work.replace(/^[\s:;,.\-]+|[\s:;,.\-]+$/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
 	return title ? { id, time, title, ...(place ? { place } : {}), ...(cost !== undefined ? { cost } : {}), done: false } : null;
 }

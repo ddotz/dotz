@@ -60,19 +60,45 @@ function spRelTime(iso) {
   return kstShort(iso);
 }
 
-function spMessageBody(text, tgt) {
+function spMessageBody(text, tgt, extra) {
   const t = tgt || MAIN;
-  if (t === MAIN || !validTarget(t) || isRelayT(t) || t === "alert" || t === "worklog") {
-    return { text };
+  const base =
+    t === MAIN || !validTarget(t) || isRelayT(t) || t === "alert" || t === "worklog"
+      ? { text }
+      : {
+          text,
+          ...(isLaneT(t) ? { lane: laneOf(t) } : {}),
+          ...(isProjT(t) ? { project: projOf(t) } : {}),
+          ...(isMailT(t) ? { mail: mailOf(t) } : {}),
+          ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}),
+          ...(isRowT(t) ? { conv: t } : {}),
+        };
+  return extra && typeof extra === "object" ? { ...base, ...extra } : base;
+}
+
+function spSafeCreateTarget(explicitTarget) {
+  if (explicitTarget && typeof explicitTarget === "string" && validTarget(explicitTarget) && !isMailT(explicitTarget) && !isLaneT(explicitTarget) && !isRelayT(explicitTarget) && explicitTarget !== "alert" && explicitTarget !== "worklog") {
+    return explicitTarget;
   }
-  return {
-    text,
-    ...(isLaneT(t) ? { lane: laneOf(t) } : {}),
-    ...(isProjT(t) ? { project: projOf(t) } : {}),
-    ...(isMailT(t) ? { mail: mailOf(t) } : {}),
-    ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}),
-    ...(isRowT(t) ? { conv: t } : {}),
-  };
+  if (typeof current === "string" && current === "chat" && typeof target === "string" && target && (target === MAIN || isProjT(target))) {
+    return target;
+  }
+  return MAIN;
+}
+
+function spDispatchAgentBuild(meta, req, arch, reqTarget, attachments) {
+  if (!meta || !meta.id) return Promise.resolve();
+  const safeTarget = spSafeCreateTarget(reqTarget);
+  const archLabel = typeof spArchLabel === "function" ? spArchLabel(arch || meta.archetype || "tracker") : (arch || "tracker");
+  const attList = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+  const attNote = attList.length ? `\n첨부 파일: ${attList.join(", ")}` : "";
+  const fillPrompt = TX("spaces.create.fill_prompt", { title: meta.title, id: meta.id, arch: archLabel, req: `${req}${attNote}` });
+  const body = spMessageBody(fillPrompt, safeTarget, {
+    activeSpace: meta.id,
+    refs: [{ kind: "space", id: meta.id, label: meta.title || meta.id }],
+    ...(attList.length ? { files: attList } : {}),
+  });
+  return api("/api/message", "POST", body);
 }
 
 function spaceLines(text) {
@@ -373,8 +399,18 @@ function spChatLive(e) {
         ...(e.updatedAt ? { stateUpdatedAt: e.updatedAt } : {}),
       });
       spChatPaintCards();
-      spChatFetch();
     }
+  } else if (e.kind === "space_converged") {
+    const cid = e.id || e.spaceId || "";
+    if (cid) {
+      const cur = SPC.cache.get(cid);
+      if (cur && typeof e.pendingCount === "number") {
+        SPC.cache.set(cid, { ...cur, pendingConvergeCount: e.pendingCount });
+        spChatPaintCards();
+      }
+    }
+  } else if (e.kind === "space_action") {
+    if (e.summary) toast(TX("spaces.action.done", { summary: e.summary }));
   }
   if (typeof spLive === "function") spLive(e);
   if (typeof spSideLive === "function") spSideLive(e);

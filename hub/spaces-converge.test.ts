@@ -1736,4 +1736,30 @@ describe("convergeSignalToSpaces", () => {
 		});
 		expect(llmCalls).toBe(1);
 	});
+
+	test("skips custom-schema spaces so converge never injects orphan archetype keys", async () => {
+		createSpace(dir, {
+			id: "maldives-custom",
+			title: "신혼여행 준비",
+			archetype: "planner",
+			html: "<html><head></head><body><h1>신혼여행</h1></body></html>",
+			state: {
+				resorts: [{ id: "r1", name: "소네바 자니", price: 1200 }],
+				flight: { carrier: "대한항공", code: "KE473" },
+			},
+		});
+		const hits = await convergeSignalToSpaces({
+			dataDir: dir,
+			signal: {
+				kind: "mail",
+				key: "mail-maldives-1",
+				subject: "신혼여행 항공편 확정",
+				text: "2027-02-01 10:00 인천 출발 예약 확정",
+			},
+		});
+		expect(hits).toEqual([]);
+		const st = getSpaceState(dir, "maldives-custom")!;
+		expect(st.data.days).toBeUndefined();
+		expect(Array.isArray(st.data.resorts)).toBe(true);
+	});
 });

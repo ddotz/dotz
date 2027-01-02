@@ -317,7 +317,14 @@ test("archetypes, mandatory verification (no verify:false bypass), agent share b
 	const ctx = await ctxRes.json();
 	expect(ctx.relatedSpaces.some((s: any) => s.id === "trip-check")).toBe(true);
 	expect(ctx.sources.ledger).toBe(1);
-	expect(ctx.sources.conversation).toBe(2);
+	expect(ctx.sources.conversation).toBe(0);
+
+	const laptopCtxRes = await hit("/api/spaces/context", {
+		method: "POST",
+		body: JSON.stringify({ query: "노트북 맥북 씽크패드 비교", target: "main", maxChars: 1500 }),
+	}, depsWithHistory);
+	expect(laptopCtxRes.status).toBe(200);
+	expect((await laptopCtxRes.json()).sources.conversation).toBe(2);
 
 	const promoOnly = await (await hit("/api/spaces/proactive?target=main&mode=promotion", {}, depsWithHistory)).json();
 	expect(promoOnly.promotion?.archetype).toBe("compare");

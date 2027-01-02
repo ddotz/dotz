@@ -1,109 +1,65 @@
 const SP = {
-  items: [],
-  errors: [],
-  loaded: false,
-  fail: false,
-  filter: "all",
-  view: "grid",
-  cur: "",
-  detail: null,
-  detailFail: false,
-  loading: false,
-  loadId: "",
-  detailAt: 0,
-  frame: null,
-  frameId: "",
-  frameRev: 0,
-  nonce: 0,
-  pickNonce: "",
+  items: [], errors: [], loaded: false, fail: false, filter: "all", search: "", sort: "updated", archFilter: "", view: "grid",
+  createArch: "", createFiles: [], createStage: null, createSeq: 0, listReq: null, listTimer: 0, narrow: null,
+  cur: "", detail: null, detailFail: false, loading: false, loadId: "", detailAt: 0, frame: null, frameId: "", frameRev: 0, nonce: 0,
 };
 
 const spIcon = s => icon(typeof spArchIcon === "function" ? spArchIcon(s) : typeof s === "string" && ICONS[s] ? s : "spaces");
+const spListRoot = () => $("#v-spaces");
+const spDetailRoot = () => $("#v-space");
 
-function spListRoot() {
-  return $("#v-spaces");
+function spApplyMeta(meta) {
+  if (!meta || !meta.id) return;
+  if (SP.detail && SP.detail.meta && SP.detail.meta.id === meta.id) { SP.detail.meta = meta; spUpdateHeader(); }
 }
 
-function spDetailRoot() {
-  return $("#v-space");
-}
-
-function spSyncPicks() {
-  if (SP.frame && !spSpaceAccess(SP.detail).untrusted) spSyncFramePicks(SP.frame);
-}
-
-function spPick(d, spaceId, spaceTitle) {
-  if (!d || typeof d.id !== "string" || !d.id) return;
-  if (PICK.length >= 10) {
-    toast(TX("apps.canvas.pick_max"), true);
-    return;
-  }
-  if (PICK.some(p => p.remote && p.id === d.id)) return;
-  const curId = spaceId || SP.cur || "unknown";
-  const curTitle = spaceTitle || (SP.detail && SP.detail.meta && SP.detail.meta.title) || "";
-  pkAdd({
-    id: d.id,
-    n: PICK.length + 1,
-    tag: String(d.tag || "div").toLowerCase(),
-    sel: String(d.sel || ""),
-    text: String(d.text || "").slice(0, 200),
-    html: String(d.html || "").slice(0, 600),
-    view: `space:${curId}`,
-    title: String(d.title || curTitle),
-    node: null,
-    doc: null,
-    frame: null,
-    remote: true,
-  });
+function spPrependItem(meta) {
+  if (!meta || !meta.id) return;
+  SP.items = [meta, ...SP.items.filter(item => item.id !== meta.id)];
+  if (typeof spChatSeed === "function") spChatSeed(SP.items);
 }
 
 function spApplyDetailState(id, st) {
-  if (SP.detail && SP.detail.meta && SP.detail.meta.id === id) {
-    SP.detail.state = st;
-    spUpdateHeader();
-  }
+  if (SP.detail && SP.detail.meta && SP.detail.meta.id === id) { SP.detail.state = st; spUpdateHeader(); }
 }
 
-function spHandleMessage(ev) {
-  spBridgeMessage(ev, {
-    frame: SP.frame,
-    id: SP.cur,
-    detail: SP.detail,
-    pickNonce: SP.pickNonce,
-    side: false,
-    onState: st => spApplyDetailState(SP.cur, st),
-  });
-}
-
-addEventListener("message", spHandleMessage);
-addEventListener("dotz-theme", () => {
-  if (SP.frame && SP.cur) spPushTheme(SP.frame, SP.cur);
-});
+addEventListener("message", ev => spBridgeMessage(ev, { frame: SP.frame, id: SP.cur, detail: SP.detail, side: false, onState: st => spApplyDetailState(SP.cur, st) }));
+addEventListener("dotz-theme", () => { if (SP.frame && SP.cur) spPushTheme(SP.frame, SP.cur); });
+addEventListener("resize", () => { if (current === "space" && SP.detail && SP.narrow !== narrowChat()) { SP.narrow = narrowChat(); spUpdateHeader(); } });
 
 async function spFollowupsLoad() {
+  if (current !== "spaces") return;
   try {
     const r = await api("/api/spaces/proactive?all=1");
     if (typeof spFollowupsSet === "function") spFollowupsSet(Array.isArray(r.followups) ? r.followups : []);
     if (current === "spaces") spRenderList();
-  } catch (err) {
-    void err;
-  }
+  } catch (err) { void err; }
 }
 
-async function spListLoad() {
+async function spListLoad(opts) {
+  const forceSync = !!(opts && opts.sync);
+  if (!forceSync && SP.listReq) return SP.listReq;
   SP.fail = false;
-  spFollowupsLoad();
-  try {
-    const r = await api("/api/spaces");
-    SP.items = Array.isArray(r.items) ? r.items : [];
-    SP.errors = Array.isArray(r.errors) ? r.errors : [];
-    SP.loaded = true;
-    if (typeof spChatSeed === "function") spChatSeed(SP.items);
-  } catch (err) {
-    void err;
-    SP.fail = true;
-  }
-  if (current === "spaces") spRenderList();
+  if (current === "spaces") spFollowupsLoad();
+  const req = (async () => {
+    try {
+      const r = await api(forceSync ? "/api/spaces?sync=1" : "/api/spaces");
+      SP.items = Array.isArray(r.items) ? r.items : [];
+      SP.errors = Array.isArray(r.errors) ? r.errors : [];
+      SP.loaded = true;
+      if (typeof spChatSeed === "function") spChatSeed(SP.items);
+      if (forceSync) toast(TX("spaces.sync_done"));
+    } catch (err) { void err; SP.fail = true; }
+    finally { if (SP.listReq === req) SP.listReq = null; }
+    if (current === "spaces") spRenderList();
+  })();
+  SP.listReq = req;
+  return req;
+}
+
+function spListLoadSoon() {
+  if (SP.listTimer) return;
+  SP.listTimer = setTimeout(() => { SP.listTimer = 0; spListLoad(); }, 150);
 }
 
 function spPaintToggles(rootEl) {
@@ -121,46 +77,84 @@ function spPaintToggles(rootEl) {
   }
 }
 
-async function spCreateSubmit(ev) {
-  ev.preventDefault();
-  const form = ev.currentTarget;
-  const inp = $(".sp-create-in", form);
-  const btn = $(".sp-create-btn", form);
-  const req = inp ? inp.value.trim() : "";
-  if (!req) {
-    if (inp) inp.focus();
-    return;
+function spRenderCreateExtras(rootEl) {
+  const root = rootEl || spListRoot();
+  if (!root) return;
+  const filesWrap = $(".sp-create-files", root);
+  if (filesWrap) {
+    clear(filesWrap);
+    filesWrap.hidden = !SP.createFiles.length;
+    SP.createFiles.forEach((f, i) => filesWrap.append(el("span", { class: "tag sp-create-file" }, el("span", { class: "sp-create-file-name", text: f.name || f.path }), el("button", { type: "button", class: "sp-create-file-x", "aria-label": TX("common.delete"), onclick: () => { SP.createFiles.splice(i, 1); spRenderCreateExtras(root); } }, icon("close")))));
   }
-  const reqTarget = typeof target === "string" && target ? target : MAIN;
-  await busy(btn, async () => {
-    const r = await api("/api/spaces/smart-create", "POST", {
-      prompt: req,
-      target: reqTarget,
-      gatherContext: true,
-    });
-    if (inp) inp.value = "";
-    const meta = (r && r.space && r.space.meta) || (r && r.meta);
-    if (meta && meta.id) {
-      SP.items = [meta, ...SP.items.filter(item => item.id !== meta.id)];
-      if (typeof spChatSeed === "function") spChatSeed(SP.items);
-      spListLoad();
+  const stageWrap = $(".sp-create-stage", root);
+  if (!stageWrap) return;
+  clear(stageWrap);
+  const st = SP.createStage;
+  stageWrap.hidden = !st;
+  if (!st) return;
+  stageWrap.classList.toggle("is-err", st.kind === "error");
+  const msg = st.kind === "draft" ? TX("spaces.create.stage_draft") : st.kind === "agent" ? TX("spaces.create.stage_agent") : st.message || TX("spaces.create.stage_error");
+  const acts = [];
+  if (st.kind === "draft") acts.push(el("button", { type: "button", class: "btn text inrow", text: TX("spaces.create.cancel"), onclick: () => { SP.createSeq++; SP.createStage = null; spRenderCreateExtras(root); } }));
+  else if (st.kind === "agent") { acts.push(el("button", { type: "button", class: "btn tonal inrow", text: TX("spaces.create.open_chat"), onclick: () => { go("chat"); SP.createStage = null; spRenderCreateExtras(root); } })); acts.push(el("button", { type: "button", class: "ib", "aria-label": TX("common.close"), onclick: () => { SP.createStage = null; spRenderCreateExtras(root); } }, icon("close"))); }
+  else if (st.kind === "error") { if (st.req) acts.push(el("button", { type: "button", class: "btn tonal inrow", text: TX("spaces.create.retry"), onclick: () => spRunCreate(st.req, st.arch, st.files || []) })); acts.push(el("button", { type: "button", class: "ib", "aria-label": TX("common.close"), onclick: () => { SP.createStage = null; spRenderCreateExtras(root); } }, icon("close"))); }
+  stageWrap.append(el("span", { class: "sp-create-stage-tx", text: msg }), el("span", { class: "sp-create-stage-acts" }, ...acts));
+}
+
+async function spHandleAttachFiles(fileList) {
+  if (!fileList || !fileList.length || typeof uploadFile !== "function") return;
+  for (const file of [...fileList]) {
+    if (SP.createFiles.length >= 12) break;
+    try { const up = await uploadFile(file); if (up && up.path) SP.createFiles.push({ name: up.name || file.name, path: up.path }); }
+    catch (e) { toast((e && e.message) || TX("spaces.sync_failed"), true); }
+  }
+  spRenderCreateExtras();
+}
+
+async function spRunCreate(req, arch, files, inpEl, btnEl) {
+  const seq = ++SP.createSeq, reqTarget = typeof spSafeCreateTarget === "function" ? spSafeCreateTarget() : MAIN;
+  const attachments = (files || []).map(f => f.path).filter(Boolean);
+  SP.createStage = { kind: "draft", req, arch, files: [...(files || [])] };
+  spRenderCreateExtras();
+  const run = async () => {
+    try {
+      const payload = { prompt: req, target: reqTarget, gatherContext: true, ...(arch ? { archetype: arch } : {}), ...(attachments.length ? { attachments } : {}) };
+      const r = await api("/api/spaces/smart-create", "POST", payload);
+      if (SP.createSeq !== seq) return;
+      if (inpEl && inpEl.value.trim() === req) inpEl.value = "";
+      SP.createFiles = [];
+      const meta = (r && r.space && r.space.meta) || (r && r.meta);
+      if (!meta || !meta.id) return;
+      spPrependItem(meta);
+      spListLoadSoon();
       if (!narrowChat() && typeof spaceSideOpen === "function") spaceSideOpen(meta.id);
       else go("space", meta.id);
-      const arch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
-      const archLabel = typeof spArchLabel === "function" ? spArchLabel(arch) : arch;
-      if (r && r.needsEnrichment === true) {
-        const fillPrompt = TX("spaces.create.fill_prompt", { title: meta.title, id: meta.id, arch: archLabel, req });
-        api("/api/message", "POST", spMessageBody(fillPrompt, reqTarget)).catch(e => {
-          toast((e && e.message) || TX("spaces.sync_failed"), true);
-        });
+      const resolvedArch = meta.archetype || (r && r.inferred && r.inferred.archetype) || "tracker";
+      if ((r && r.needsEnrichment === true) || attachments.length > 0) {
+        SP.createStage = { kind: "agent", id: meta.id };
+        spRenderCreateExtras();
+        if (typeof spDispatchAgentBuild === "function") spDispatchAgentBuild(meta, req, resolvedArch, reqTarget, attachments).catch(e => toast((e && e.message) || TX("spaces.sync_failed"), true));
         toast(TX("spaces.create.shell_ready"));
-      } else if (r && r.seededCount > 0) {
-        toast(TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }));
       } else {
-        toast(TX("spaces.create.arch_ready", { title: meta.title }));
+        SP.createStage = null;
+        spRenderCreateExtras();
+        toast(r && r.seededCount > 0 ? TX("spaces.create.smart_ready", { title: meta.title, n: r.seededCount }) : TX("spaces.create.arch_ready", { title: meta.title }));
       }
+    } catch (e) {
+      if (SP.createSeq !== seq) return;
+      SP.createStage = { kind: "error", req, arch, files: [...(files || [])], message: (e && e.message) || TX("spaces.create.stage_error") };
+      spRenderCreateExtras();
+      toast(SP.createStage.message, true);
     }
-  });
+  };
+  if (btnEl) await busy(btnEl, run); else await run();
+}
+
+async function spCreateSubmit(ev) {
+  ev.preventDefault();
+  const form = ev.currentTarget, inp = $(".sp-create-in", form), btn = $(".sp-create-btn", form), req = inp ? inp.value.trim() : "";
+  if (!req) { if (inp) inp.focus(); return; }
+  await spRunCreate(req, SP.createArch, SP.createFiles, inp, btn);
 }
 
 function spShareTag(s) {
@@ -197,81 +191,45 @@ function spCardMetaNode(s) {
 }
 
 function spListRow(s) {
-  const stamp = s.stateUpdatedAt || s.updatedAt || s.createdAt;
-  const when = spRelTime(stamp);
-  const shTag = spShareTag(s);
-  const pendTag = s.pendingConvergeCount > 0 ? el("span", { class: "tag pri", text: TX("spaces.converge.card_pending", { count: s.pendingConvergeCount }) }) : null;
-  const archAttr = s.archetype ? { "data-arch": s.archetype } : {};
-  const pinTag = s.pinned ? el("span", { class: "tag pri", text: TX("spaces.pinned_tag") }) : null;
+  const stamp = s.stateUpdatedAt || s.updatedAt || s.createdAt, when = spRelTime(stamp);
+  const shTag = spShareTag(s), pendTag = s.pendingConvergeCount > 0 ? el("span", { class: "tag pri", text: TX("spaces.converge.card_pending", { count: s.pendingConvergeCount }) }) : null;
+  const archAttr = s.archetype ? { "data-arch": s.archetype } : {}, pinTag = s.pinned ? el("span", { class: "tag pri", text: TX("spaces.pinned_tag") }) : null;
   const whenEl = when ? el("span", { class: "sup sp-when", title: kstStamp(stamp), text: when }) : null;
-  const open = () => go("space", s.id);
+  const open = () => go("space", s.id), onKey = ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); open(); } };
+  const moreBtn = el("button", { type: "button", class: "ib sp-card-more", "aria-label": TX("spaces.card.more"), title: TX("spaces.card.more"), "aria-haspopup": "listbox", onclick: ev => { ev.stopPropagation(); if (typeof spCardQuickMenu === "function") spCardQuickMenu(ev.currentTarget, s); } }, icon("more"));
   if (SP.view !== "list") {
     const sub = s.description && s.description !== s.title && s.description !== s.summaryLine ? s.description : "";
-    return el(
-      "button",
-      { class: "sp-card", type: "button", "data-space-id": s.id, onclick: open },
-      el("div", { class: "sp-card-top" }, el("div", { class: "sp-card-lead" }, el("span", { class: "sp-card-ic", "aria-hidden": "true", ...archAttr }, spIcon(s)), pinTag, shTag, pendTag), whenEl),
-      el("div", { class: "sp-card-body" }, el("div", { class: "sp-card-title", text: s.title }), sub ? el("div", { class: "sp-card-sub", text: sub }) : null),
-      spCardMetaNode(s),
-    );
+    return el("div", { class: "sp-card", role: "button", tabindex: "0", "data-space-id": s.id, onclick: open, onkeydown: onKey }, el("div", { class: "sp-card-top" }, el("div", { class: "sp-card-lead" }, el("span", { class: "sp-card-ic", "aria-hidden": "true", ...archAttr }, spIcon(s)), pinTag, shTag, pendTag), el("div", { class: "sp-card-top-end" }, whenEl, moreBtn)), el("div", { class: "sp-card-body" }, el("div", { class: "sp-card-title", text: s.title }), sub ? el("div", { class: "sp-card-sub", text: sub }) : null), spCardMetaNode(s));
   }
   const metaText = s.summaryLine || s.description || spFreshnessText(s);
-  return el(
-    "button",
-    { class: "li tap sp-row", type: "button", "data-space-id": s.id, onclick: open },
-    el("span", { class: "lead sp-av", "aria-hidden": "true", ...archAttr }, spIcon(s)),
-    el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd sp-row-title", text: s.title }), pinTag, shTag, pendTag), metaText ? el("div", { class: "sup sp-row-desc", text: metaText }) : null),
-    el("span", { class: "li-end sp-row-end" }, whenEl, icon("chev", "sp-chev")),
-  );
+  return el("div", { class: "li tap sp-row", role: "button", tabindex: "0", "data-space-id": s.id, onclick: open, onkeydown: onKey }, el("span", { class: "lead sp-av", "aria-hidden": "true", ...archAttr }, spIcon(s)), el("span", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd sp-row-title", text: s.title }), pinTag, shTag, pendTag), metaText ? el("div", { class: "sup sp-row-desc", text: metaText }) : null), el("span", { class: "li-end sp-row-end" }, whenEl, moreBtn, icon("chev", "sp-chev")));
 }
 
 function spErrorRow(err) {
-  return el("div", { class: "li sp-err" }, el("span", { class: "lead", "aria-hidden": "true" }, icon("file")), el("span", { class: "tx" }, el("div", { class: "hd", text: err.id || "" }), el("div", { class: "sup sp-err-msg", text: err.reason || "" })));
+  const meta = { id: err.id || "", title: err.id || "" };
+  return el("div", { class: "li sp-err" }, el("span", { class: "lead", "aria-hidden": "true" }, icon("file")), el("span", { class: "tx" }, el("div", { class: "hd", text: meta.id }), el("div", { class: "sup sp-err-msg", text: err.reason || "" })), meta.id ? el("span", { class: "li-end sp-err-acts" }, el("button", { type: "button", class: "btn tonal inrow", text: TX("spaces.err_recover"), onclick: () => { if (typeof spHistoryOpen === "function") spHistoryOpen(meta, { readonly: false }); } }), el("button", { type: "button", class: "btn text inrow err-t", text: TX("spaces.err_delete"), onclick: () => spDelete(meta) })) : null);
 }
 
 function spEnsureListShell(root) {
   const existing = $(".sp-shell", root);
   if (existing) return existing;
   const fuWrap = el("div", { class: "sp-fu-wrap" });
-  const form = el(
-    "form",
-    { class: "sp-create", onsubmit: spCreateSubmit },
-    el(
-      "div",
-      { class: "sp-create-box" },
-      el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }),
-    ),
-    el("button", { class: "btn sp-create-btn", type: "submit", text: TX("spaces.create.submit") }),
-  );
-  const chips = el(
-    "div",
-    { class: "chips sp-filters", role: "tablist" },
-    ...[
-      ["all", TX("spaces.filter.all")],
-      ["pinned", TX("spaces.filter.pinned")],
-      ["shared", TX("spaces.filter.shared")],
-    ].map(([k, label]) => el("button", { type: "button", role: "tab", class: "chip", "aria-selected": "false", "data-sp-filter": k, text: label, onclick: () => { SP.filter = k; spRenderList(); } })),
-  );
-  const viewTog = el(
-    "div",
-    { class: "sp-view-tog", role: "group", "aria-label": TX("spaces.view.label") },
-    ...[
-      ["grid", "grid", TX("spaces.view.grid")],
-      ["list", "list", TX("spaces.view.list")],
-    ].map(([mode, ic, label]) => el("button", { type: "button", class: "sp-view-btn", "data-sp-view": mode, "aria-label": label, title: label, "aria-pressed": "false", onclick: () => { if (SP.view === mode) return; SP.view = mode; spRenderList(); } }, icon(ic))),
-  );
-  const bar = el(
-    "div",
-    { class: "sp-bar" },
-    chips,
-    el(
-      "div",
-      { class: "sp-bar-end" },
-      viewTog,
-      el("button", { type: "button", class: "btn tonal sm sp-net-btn", onclick: () => go("network") }, icon("network"), el("span", { text: TX("spaces.network_btn") })),
-    ),
-  );
-  const shell = el("div", { class: "sp-shell" }, fuWrap, form, bar, el("div", { class: "sp-list-body" }));
+  const fileIn = el("input", { type: "file", multiple: true, hidden: true, class: "sp-create-file-in", onchange: ev => { spHandleAttachFiles(ev.target.files); ev.target.value = ""; } });
+  const archOpts = [["", TX("spaces.create.arch_auto")], ["tracker", TX("spaces.arch.tracker")], ["planner", TX("spaces.arch.planner")], ["compare", TX("spaces.arch.compare")], ["research", TX("spaces.arch.research")], ["dashboard", TX("spaces.arch.dashboard")], ["report", TX("spaces.arch.report")], ["deck", TX("spaces.arch.deck")]];
+  const archItems = archOpts.map(([value, label]) => ({ value, label }));
+  const archSel = selectButton({ label: TX("spaces.create.arch_auto"), items: archItems, value: SP.createArch, onPick: v => { SP.createArch = v; } });
+  archSel.classList.add("sp-create-arch");
+  const form = el("form", { class: "sp-create", onsubmit: spCreateSubmit }, fileIn, el("div", { class: "sp-create-box" }, el("button", { type: "button", class: "ib sp-create-att", "aria-label": TX("spaces.create.attach"), title: TX("spaces.create.attach"), onclick: () => fileIn.click() }, icon("clip")), el("input", { class: "sp-create-in", type: "text", placeholder: TX("spaces.create.placeholder"), "aria-label": TX("spaces.create.label"), autocomplete: "off" }), archSel), el("button", { class: "btn sp-create-btn", type: "submit", text: TX("spaces.create.submit") }));
+  const chips = el("div", { class: "chips sp-filters", role: "tablist" }, ...[["all", TX("spaces.filter.all")], ["pinned", TX("spaces.filter.pinned")], ["shared", TX("spaces.filter.shared")]].map(([k, label]) => el("button", { type: "button", role: "tab", class: "chip", "aria-selected": "false", "data-sp-filter": k, text: label, onclick: () => { SP.filter = k; spRenderList(); } })));
+  const searchIn = el("input", { type: "search", class: "sp-search-in", placeholder: TX("spaces.search.placeholder"), "aria-label": TX("spaces.search.placeholder"), oninput: ev => { SP.search = ev.target.value; spRenderList(); } });
+  const archFilterSel = selectButton({ label: TX("spaces.filter.arch_all"), items: [{ value: "", label: TX("spaces.filter.arch_all") }, ...archItems.slice(1)], value: SP.archFilter, onPick: v => { SP.archFilter = v; spRenderList(); } });
+  archFilterSel.classList.add("sp-arch-sel");
+  const sortSel = selectButton({ label: TX("spaces.sort.label"), items: [{ value: "updated", label: TX("spaces.sort.updated") }, { value: "name", label: TX("spaces.sort.name") }, { value: "pinned", label: TX("spaces.sort.pinned") }], value: SP.sort, onPick: v => { SP.sort = v; spRenderList(); } });
+  sortSel.classList.add("sp-sort-sel");
+  const syncBtn = el("button", { type: "button", class: "ib sp-sync-btn", "aria-label": TX("spaces.sync_btn"), title: TX("spaces.sync_btn"), onclick: ev => busy(ev.currentTarget, () => spListLoad({ sync: true })) }, icon("refresh"));
+  const viewTog = el("div", { class: "sp-view-tog", role: "group", "aria-label": TX("spaces.view.label") }, ...[["grid", "grid", TX("spaces.view.grid")], ["list", "list", TX("spaces.view.list")]].map(([mode, ic, label]) => el("button", { type: "button", class: "sp-view-btn", "data-sp-view": mode, "aria-label": label, title: label, "aria-pressed": "false", onclick: () => { if (SP.view === mode) return; SP.view = mode; spRenderList(); } }, icon(ic))));
+  const bar = el("div", { class: "sp-bar" }, chips, el("div", { class: "sp-bar-end" }, viewTog, el("button", { type: "button", class: "btn tonal sm sp-net-btn", onclick: () => go("network") }, icon("network"), el("span", { text: TX("spaces.network_btn") }))));
+  const shell = el("div", { class: "sp-shell" }, fuWrap, form, el("div", { class: "sp-create-files", hidden: true }), el("div", { class: "sp-create-stage", hidden: true, role: "status", "aria-live": "polite" }), bar, el("div", { class: "sp-tools" }, searchIn, archFilterSel, sortSel, syncBtn), el("div", { class: "sp-list-body" }));
   clear(root).append(shell);
   return shell;
 }
@@ -281,6 +239,7 @@ function spRenderList() {
   if (!root) return;
   const shell = spEnsureListShell(root);
   spPaintToggles(root);
+  spRenderCreateExtras(root);
 
   const fuWrap = $(".sp-fu-wrap", shell);
   const followups = typeof spFollowupsGet === "function" ? spFollowupsGet() : [];
@@ -299,19 +258,29 @@ function spRenderList() {
   } else if (SP.fail && !SP.items.length) {
     nodes.push(emptyNode(TX("spaces.load_failed"), () => spListLoad()));
   } else {
-    const filtered =
+    const q = SP.search.trim().toLowerCase();
+    let filtered =
       SP.filter === "pinned"
         ? SP.items.filter(s => s.pinned)
         : SP.filter === "shared"
           ? SP.items.filter(s => !!s.shared)
-          : SP.items;
+          : SP.items.slice();
+    if (SP.archFilter) filtered = filtered.filter(s => s.archetype === SP.archFilter);
+    if (q) filtered = filtered.filter(s => `${s.title || ""} ${s.description || ""} ${s.id || ""}`.toLowerCase().includes(q));
+    const stampOf = s => Date.parse(s.stateUpdatedAt || s.updatedAt || s.createdAt || "") || 0;
+    if (SP.sort === "name") filtered.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "ko"));
+    else if (SP.sort === "pinned") filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || stampOf(b) - stampOf(a));
+    else filtered.sort((a, b) => stampOf(b) - stampOf(a));
+
     if (!filtered.length) {
       nodes.push(
-        SP.filter === "pinned"
-          ? emptyNode(TX("spaces.empty_pinned"))
-          : SP.filter === "shared"
-            ? emptyNode(TX("spaces.empty_shared"))
-            : emptyNode(TX("spaces.empty"), null, { more: [el("div", { class: "sup", text: TX("spaces.empty_hint") })] }),
+        q || SP.archFilter
+          ? emptyNode(TX("spaces.empty_search"))
+          : SP.filter === "pinned"
+            ? emptyNode(TX("spaces.empty_pinned"))
+            : SP.filter === "shared"
+              ? emptyNode(TX("spaces.empty_shared"))
+              : emptyNode(TX("spaces.empty"), null, { more: [el("div", { class: "sup", text: TX("spaces.empty_hint") })] }),
       );
     } else {
       nodes.push(el("div", { class: SP.view === "list" ? "list sp-list" : "sp-list sp-grid" }, ...filtered.map(spListRow)));
@@ -334,15 +303,11 @@ function spEditWithAgent(meta) {
 async function spTogglePin(meta) {
   try {
     const r = await api(`/api/spaces/${enc(meta.id)}`, "PATCH", { pinned: !meta.pinned });
-    if (SP.detail && SP.detail.meta && SP.detail.meta.id === meta.id) {
-      SP.detail.meta = r.meta;
-      spUpdateHeader();
-    }
+    spApplyMeta(r.meta);
+    if (typeof spSideApplyMeta === "function") spSideApplyMeta(r.meta);
     toast(r.meta.pinned ? TX("spaces.pinned_toast") : TX("spaces.unpinned_toast"));
-    spListLoad();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    spListLoadSoon();
+  } catch (e) { toast(e.message, true); }
 }
 
 function spReloadFrame() {
@@ -382,23 +347,23 @@ async function spDelete(meta) {
       { label: TX("common.undo"), onclick: () => spRestoreSpace(delId, delTitle, trashId) },
       8000,
     );
-    SP.cur = "";
-    SP.detail = null;
-    SP.frame = null;
-    SP.frameId = "";
-    go("spaces");
-    spListLoad();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    if (SP.cur === delId) { SP.cur = ""; SP.detail = null; SP.frame = null; SP.frameId = ""; if (current === "space") go("spaces"); }
+    if (typeof spSideOnDelete === "function") spSideOnDelete(delId);
+    spListLoadSoon();
+  } catch (e) { toast(e.message, true); }
 }
 
 function spAfterRollback(r) {
   if (!r || !r.meta) return;
-  SP.detail = { ...(SP.detail || {}), meta: r.meta, state: r.state, href: r.href };
-  SP.frameId = "";
-  spRenderDetail();
-  spListLoad();
+  if (SP.cur === r.meta.id) {
+    SP.detail = { ...(SP.detail || {}), meta: r.meta, state: r.state, href: r.href };
+    SP.frameId = "";
+    if (current === "space") spRenderDetail();
+  }
+  if (typeof SPS !== "undefined" && SPS && SPS.id === r.meta.id && typeof spSideSyncChanged === "function") {
+    spSideSyncChanged(r.meta.id, true);
+  }
+  spListLoadSoon();
 }
 
 function spBuildHeader(meta, state) {
@@ -475,33 +440,30 @@ function spRenderDetail() {
   if (!SP.cur) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("spaces.not_found")));
     return;
   }
   if (SP.loading && !SP.detail) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("common.loading")));
     return;
   }
   if (SP.detailFail && !SP.detail) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("spaces.detail_failed"), () => spDetailLoad(SP.cur, true)));
     return;
   }
   if (!SP.detail || !SP.detail.meta) {
     SP.frame = null;
     SP.frameId = "";
-    SP.pickNonce = "";
     clear(root).append(emptyNode(TX("spaces.not_found")));
     return;
   }
 
   const { meta, state } = SP.detail;
+  SP.narrow = narrowChat();
   if (current === "space") $("#title").textContent = meta.title || titles.space;
   const needFrame =
     !SP.frame || !SP.frame.isConnected || SP.frameId !== meta.id || SP.frameRev !== (meta.uiRev || 1);
@@ -512,9 +474,12 @@ function spRenderDetail() {
     return;
   }
 
+  if (SP.frame) {
+    try { spPostFrame(SP.frame, { source: "dotz-space", id: meta.id, kind: "save-view" }); } catch (err) { void err; }
+    try { SP.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   const access = spSpaceAccess(SP.detail);
-  const pickNonce = "";
-  const src = spFrameSrc(meta, SP.nonce, { pick: false, pickNonce, embed: true });
+  const src = spFrameSrc(meta, SP.nonce, { embed: true });
   const frame = el("iframe", {
     class: "apps-frame sp-frame",
     sandbox: "allow-scripts allow-forms",
@@ -525,7 +490,6 @@ function spRenderDetail() {
   SP.frame = frame;
   SP.frameId = meta.id;
   SP.frameRev = meta.uiRev || 1;
-  SP.pickNonce = pickNonce;
   const head = spBuildHeader(meta, state);
   const conv = spConvergeBar(meta, state, {
     readonly: access.readonly,
@@ -580,7 +544,7 @@ async function spDetailLoad(id, forceFrame = false) {
 function spLive(e) {
   if (!e || typeof e !== "object") return;
   if (e.kind === "space_changed") {
-    if (current === "spaces" || SP.loaded) spListLoad();
+    if (current === "spaces") spListLoadSoon();
     if (e.id && e.id === SP.cur) {
       if (e.op === "deleted") {
         const title = (SP.detail && SP.detail.meta && SP.detail.meta.title) || SP.cur;
@@ -588,7 +552,6 @@ function spLive(e) {
         SP.detail = null;
         SP.frame = null;
         SP.frameId = "";
-        SP.pickNonce = "";
         if (current === "space") {
           toast(TX("spaces.remote_deleted", { title }), true);
           go("spaces");
@@ -608,7 +571,7 @@ function spLive(e) {
     return;
   }
   if (e.kind === "space_state_rev") {
-    if (current === "spaces") spListLoad();
+    if (current === "spaces") spListLoadSoon();
     if (e.id && e.id === SP.cur) {
       const id = SP.cur;
       api(`/api/spaces/${enc(id)}/state`)
@@ -627,7 +590,7 @@ function spLive(e) {
   }
   if (e.kind === "space_converged") {
     const cid = e.id || e.spaceId || "";
-    if (current === "spaces" || SP.loaded) spListLoad();
+    if (current === "spaces") spListLoadSoon();
     if (cid && cid === SP.cur) {
       if (e.state) {
         if (SP.detail) SP.detail.state = e.state;
@@ -679,9 +642,12 @@ function spDetailBack() {
 }
 
 function spDetailAway() {
+  if (SP.frame) {
+    try { SP.frame.src = "about:blank"; } catch (err) { void err; }
+  }
   SP.frame = null;
   SP.frameId = "";
-  SP.pickNonce = "";
+  SP.detail = null;
   const root = spDetailRoot();
   if (root) clear(root);
 }

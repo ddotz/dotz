@@ -185,14 +185,14 @@
 .tg-done { background: var(--fg-3); }
 .tg-done::after { content: ""; position: absolute; left: 4px; top: 1.5px; width: 3px; height: 6px; border: solid var(--card); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .tg-drop { border: 1.5px dashed var(--fg-3); }
-@media (pointer: coarse) { .dc-fold { width: 44px; height: 44px; margin: calc(var(--sp-15) * -1) calc(var(--sp-1) * -1) 0 0; } .td-bar { min-height: 44px; } }
+@media (pointer: coarse) { .dc-fold { width: 44px; height: 44px; margin: calc(var(--sp-15) * -1) calc(var(--sp-1) * -1) 0 0; } .td-bar { min-height: 44px; } .sp-ctx-x::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); } }
 @media (prefers-reduced-motion: reduce) { .dc-fold .ic, .td-ch { transition: none; } }
 
 .sp-ctx { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-15); padding: var(--sp-1) var(--sp-15) var(--sp-1) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .sp-ctx[hidden] { display: none; }
 .sp-ctx-ic { width: 14px; height: 14px; color: var(--accent); flex: none; }
 .sp-ctx-tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
-.sp-ctx-x { flex: none; width: 24px; height: 24px; color: var(--fg-3); }
+.sp-ctx-x { position: relative; flex: none; width: 24px; height: 24px; color: var(--fg-3); }
 
 .md .cb.cb-fold > pre { max-height: 22em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent); mask-image: linear-gradient(to bottom, #000 72%, transparent); }
 .cb-fold-btn { display: flex; align-items: center; justify-content: center; width: 100%; height: var(--ctl-h); padding: 0 var(--sp-3); border: 0; border-top: 1px solid var(--line); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; cursor: pointer; }
