@@ -6,6 +6,8 @@ import {
 	compareQcReports,
 	computeQualityScorecard,
 	evaluateCommercialGate,
+	NON_CHARACTER_VISUAL_CHECKLIST,
+	resolveVisualChecklist,
 	type CommercialGate,
 	type QcCheckChange,
 	type QcComparisonReport,
@@ -14,6 +16,8 @@ import {
 	type QualityScorecard,
 	type ScorecardAxis,
 	type ScorecardAxisId,
+	type VisualChecklistContext,
+	type VisualChecklistProfile,
 } from "./qc-scorecard.ts";
 import {
 	computePacingRhythm,
@@ -24,6 +28,7 @@ import {
 	parseSignalStats,
 	parseSignalStatsFrames,
 	parseSilenceDetect,
+	selectEffectiveSceneChanges,
 	type BlackInterval,
 	type CropDetectSummary,
 	type FreezeInterval,
@@ -52,12 +57,15 @@ export {
 	computeQualityScorecard,
 	computeShotContinuity,
 	evaluateCommercialGate,
+	NON_CHARACTER_VISUAL_CHECKLIST,
 	parseCropDetect,
 	parseSafeZoneEdgeActivity,
 	parseSceneChanges,
 	parseSignalStats,
 	parseSignalStatsFrames,
 	parseSilenceDetect,
+	resolveVisualChecklist,
+	selectEffectiveSceneChanges,
 };
 export type {
 	BlackInterval,
@@ -85,6 +93,8 @@ export type {
 	SilenceInterval,
 	SurgicalTarget,
 	VideoProbeMeta,
+	VisualChecklistContext,
+	VisualChecklistProfile,
 };
 
 const MODERN_ALT_CODECS = new Set(["hevc", "av1", "vp9"]);
@@ -401,7 +411,7 @@ function evaluatePacingRhythm(rhythm: PacingRhythmSummary, durationSec: number):
 
 	const issues: string[] = [];
 	if (rhythm.monotonous && rhythm.cv !== undefined) {
-		issues.push(`단조로운 동일 간격 메트로놈 리듬(CV ${rhythm.cv} < 0.08, ${rhythm.intervalsSec.length}구간)`);
+		issues.push(`단조로운 동일 간격 메트로놈 리듬(CV ${rhythm.cv} < 0.05, ${rhythm.intervalsSec.length}구간)`);
 	}
 	if (rhythm.meanIntervalSec !== undefined) {
 		if (rhythm.meanIntervalSec < rhythm.targetMinSec * 0.55) {
@@ -411,18 +421,21 @@ function evaluatePacingRhythm(rhythm: PacingRhythmSummary, durationSec: number):
 		}
 	}
 
+	const darkNote = rhythm.darkFallbackApplied && rhythm.thresholdUsed !== undefined
+		? ` · 다크 씬 보정 t=${rhythm.thresholdUsed}`
+		: "";
 	if (issues.length > 0) {
 		return {
 			id: "pacing_rhythm",
 			status: "warn",
-			summary: `페이싱 리듬 주의: ${issues.join(" · ")}`,
+			summary: `페이싱 리듬 주의: ${issues.join(" · ")}${darkNote}`,
 			fixHint: `플랫폼 목표(${rangeLabel}) 안에서 짧은 훅 컷과 긴 호흡 컷을 섞어 완급을 주세요`,
 		};
 	}
 	return {
 		id: "pacing_rhythm",
 		status: "pass",
-		summary: `페이싱 리듬 정상 (${rhythm.cutCount}컷 · 평균 ${rhythm.meanIntervalSec ?? durationSec}s · 목표 ${rangeLabel})`,
+		summary: `페이싱 리듬 정상 (${rhythm.cutCount}컷 · 평균 ${rhythm.meanIntervalSec ?? durationSec}s · 목표 ${rangeLabel}${darkNote})`,
 	};
 }
 
@@ -668,7 +681,10 @@ export function evaluateQcChecks(
 	checks.push(evaluateShotContinuity(shotContinuity));
 	checks.push(evaluateAiSlopSheen(signals.signalStats));
 	checks.push(evaluateBitrateQuality(meta));
-	const pacingRhythm = computePacingRhythm(meta, platform, signals.sceneChanges ?? []);
+	const pacingRhythm = computePacingRhythm(meta, platform, signals.sceneChanges ?? [], {
+		thresholdUsed: signals.sceneChangeThresholdUsed,
+		darkFallbackApplied: signals.darkSceneFallbackApplied,
+	});
 	checks.push(evaluatePacingRhythm(pacingRhythm, meta.durationSec));
 	checks.push(evaluateSafeZoneEdge(platform, signals.safeZoneEdge));
 

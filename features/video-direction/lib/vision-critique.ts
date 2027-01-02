@@ -66,12 +66,19 @@ export type MissedBeatEntry = {
 	offsetMs: number | null;
 };
 
+export type ScdetEvent = {
+	timeSec: number;
+	score: number;
+};
+
 export type BeatHitReport = {
 	ok: boolean;
 	grade: "tight" | "acceptable" | "off-beat" | "no-beats";
 	sourceKind: "beats" | "onsets" | "custom";
 	toleranceMs: number;
 	minHitRatio: number;
+	thresholdUsed?: number;
+	adaptiveThresholdApplied?: boolean;
 	totalBeats: number;
 	visualEventCount: number;
 	matchedBeats: number;
@@ -342,25 +349,119 @@ export function evaluateBeatHitAlignment(
 	};
 }
 
-export function parseScdetTimes(stderr: string): number[] {
-	const times: number[] = [];
-	const re = /lavfi\.scd\.time:\s*([0-9]+(?:\.[0-9]+)?)/g;
-	for (const match of stderr.matchAll(re)) {
-		const t = Number(match[1]);
-		if (Number.isFinite(t) && t >= 0) times.push(Math.round(t * 1000) / 1000);
+const DEFAULT_SCDET_THRESHOLD = 8;
+const ADAPTIVE_SCAN_THRESHOLD = 1.5;
+const ADAPTIVE_CANDIDATE_THRESHOLDS = [5, 3, 2, 1.5] as const;
+
+export function parseScdetEvents(stderr: string): ScdetEvent[] {
+	const byTime = new Map<number, number>();
+	const scoredRe = /lavfi\.scd\.score:\s*([0-9]+(?:\.[0-9]+)?),\s*lavfi\.scd\.time:\s*([0-9]+(?:\.[0-9]+)?)/;
+	const timeOnlyRe = /lavfi\.scd\.time:\s*([0-9]+(?:\.[0-9]+)?)/;
+	for (const line of stderr.split(/\r?\n/)) {
+		const scored = scoredRe.exec(line);
+		if (scored) {
+			const score = Number(scored[1]);
+			const timeSec = Number(scored[2]);
+			if (Number.isFinite(score) && Number.isFinite(timeSec) && timeSec >= 0) {
+				const t = Math.round(timeSec * 1000) / 1000;
+				const prev = byTime.get(t);
+				if (prev === undefined || score > prev) byTime.set(t, Math.round(score * 1000) / 1000);
+			}
+			continue;
+		}
+		const timeOnly = timeOnlyRe.exec(line);
+		if (timeOnly) {
+			const timeSec = Number(timeOnly[1]);
+			if (Number.isFinite(timeSec) && timeSec >= 0) {
+				const t = Math.round(timeSec * 1000) / 1000;
+				byTime.set(t, Number.POSITIVE_INFINITY);
+			}
+		}
 	}
-	return [...new Set(times)].sort((a, b) => a - b);
+	return [...byTime.entries()]
+		.map(([timeSec, score]) => ({ timeSec, score }))
+		.sort((a, b) => a.timeSec - b.timeSec);
 }
 
-export async function extractVisualChangeEvents(
+export function parseScdetTimes(stderr: string): number[] {
+	return parseScdetEvents(stderr).map(e => e.timeSec);
+}
+
+function countDistinctEventClusters(events: readonly ScdetEvent[], mergeWindowSec = 0.08): number {
+	if (events.length === 0) return 0;
+	let clusters = 1;
+	let lastTime = events[0]!.timeSec;
+	for (let i = 1; i < events.length; i++) {
+		const t = events[i]!.timeSec;
+		if (t - lastTime > mergeWindowSec) {
+			clusters++;
+		}
+		lastTime = t;
+	}
+	return clusters;
+}
+
+export function selectAdaptiveScdetEvents(
+	events: readonly ScdetEvent[],
+	targetBeats: readonly number[],
+	defaultThreshold = DEFAULT_SCDET_THRESHOLD,
+): { events: ScdetEvent[]; thresholdUsed: number; adaptiveApplied: boolean } {
+	const primary = events.filter(e => e.score >= defaultThreshold);
+	const minPrimary = Math.max(2, Math.ceil(targetBeats.length * 0.25));
+	if (targetBeats.length === 0 || primary.length >= minPrimary) {
+		return { events: primary, thresholdUsed: defaultThreshold, adaptiveApplied: false };
+	}
+
+	const sortedBeats = targetBeats.filter(n => Number.isFinite(n) && n >= 0).sort((a, b) => a - b);
+	const spanSec =
+		sortedBeats.length >= 2
+			? Math.max(1, sortedBeats[sortedBeats.length - 1]! - sortedBeats[0]!)
+			: Math.max(1, targetBeats.length * 0.5);
+	const beatRate = targetBeats.length / spanSec;
+	const maxRawEvents = Math.max(targetBeats.length * 4, 24);
+	const maxRawDensity = Math.max(8, beatRate * 3.5);
+	const targetDistinct = Math.ceil(targetBeats.length * 0.9);
+
+	let bestThreshold = defaultThreshold;
+	let bestEvents = primary;
+	let bestDistinct = countDistinctEventClusters(primary);
+
+	for (const cand of ADAPTIVE_CANDIDATE_THRESHOLDS) {
+		if (cand >= defaultThreshold) continue;
+		const filtered = events.filter(e => e.score >= cand);
+		const rawCount = filtered.length;
+		const rawDensity = rawCount / spanSec;
+		if (rawCount > maxRawEvents || rawDensity > maxRawDensity) {
+			break;
+		}
+		const distinct = countDistinctEventClusters(filtered);
+		if (distinct > bestDistinct) {
+			bestThreshold = cand;
+			bestEvents = filtered;
+			bestDistinct = distinct;
+		}
+		if (distinct >= targetDistinct) {
+			break;
+		}
+	}
+
+	const adaptiveApplied = bestThreshold !== defaultThreshold && bestEvents.length > primary.length;
+	return {
+		events: adaptiveApplied ? bestEvents : primary,
+		thresholdUsed: adaptiveApplied ? bestThreshold : defaultThreshold,
+		adaptiveApplied,
+	};
+}
+
+async function extractVisualChangeScdetEvents(
 	videoPath: string,
 	opts: { threshold?: number; timeoutMs?: number; runner?: BeatCheckRunner } = {},
-): Promise<number[]> {
+): Promise<ScdetEvent[]> {
 	const abs = resolve(videoPath);
 	if (!opts.runner && !existsSync(abs)) {
 		throw new Error(`영상 파일을 찾을 수 없어요: ${abs}`);
 	}
-	const threshold = opts.threshold ?? 8;
+	const threshold = opts.threshold ?? DEFAULT_SCDET_THRESHOLD;
 	if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 100) {
 		throw new Error(`유효하지 않은 --threshold 값이에요: ${threshold} (0~100)`);
 	}
@@ -382,7 +483,7 @@ export async function extractVisualChangeEvents(
 	if (res.exitCode !== 0) {
 		throw new Error(`시각 이벤트 추출 실패(scdet): ${res.stderr.trim() || `exit ${res.exitCode}`}`);
 	}
-	return parseScdetTimes(res.stderr);
+	return parseScdetEvents(res.stderr);
 }
 
 export async function checkVideoBeatAlignment(
@@ -394,15 +495,44 @@ export async function checkVideoBeatAlignment(
 	const useBeats = Array.isArray(syncMap.beatsSec) && syncMap.beatsSec.length > 0;
 	const targetBeats = useBeats ? syncMap.beatsSec : syncMap.onsetsSec ?? [];
 	const sourceKind: "beats" | "onsets" = useBeats ? "beats" : "onsets";
-	const visualEventsSec = opts.visualEventsSec
-		? [...opts.visualEventsSec]
-		: await extractVisualChangeEvents(videoPath, {
+
+	let visualEventsSec: number[];
+	let thresholdUsed: number | undefined;
+	let adaptiveThresholdApplied: boolean | undefined;
+
+	if (opts.visualEventsSec) {
+		visualEventsSec = [...opts.visualEventsSec];
+	} else if (opts.threshold !== undefined) {
+		const events = await extractVisualChangeScdetEvents(videoPath, {
 			threshold: opts.threshold,
 			timeoutMs: opts.timeoutMs,
 			runner: opts.runner,
 		});
-	return evaluateBeatHitAlignment(
+		visualEventsSec = events.filter(e => e.score >= opts.threshold!).map(e => e.timeSec);
+		thresholdUsed = opts.threshold;
+		adaptiveThresholdApplied = false;
+	} else {
+		const rawEvents = await extractVisualChangeScdetEvents(videoPath, {
+			threshold: ADAPTIVE_SCAN_THRESHOLD,
+			timeoutMs: opts.timeoutMs,
+			runner: opts.runner,
+		});
+		const selected = selectAdaptiveScdetEvents(rawEvents, targetBeats, DEFAULT_SCDET_THRESHOLD);
+		visualEventsSec = selected.events.map(e => e.timeSec);
+		thresholdUsed = selected.thresholdUsed;
+		adaptiveThresholdApplied = selected.adaptiveApplied;
+	}
+
+	const report = evaluateBeatHitAlignment(
 		{ beatsSec: targetBeats, visualEventsSec, sourceKind },
 		{ toleranceMs: opts.toleranceMs, minHitRatio: opts.minHitRatio },
 	);
+	if (thresholdUsed === undefined) return report;
+	const thresholdLine = `감지 임계치: scdet t=${thresholdUsed}${adaptiveThresholdApplied ? ` (다크/저대비 모션 자동 보정, 기본 ${DEFAULT_SCDET_THRESHOLD})` : ""}`;
+	return {
+		...report,
+		thresholdUsed,
+		adaptiveThresholdApplied: Boolean(adaptiveThresholdApplied),
+		summaryLines: [...report.summaryLines, thresholdLine],
+	};
 }

@@ -85,6 +85,8 @@ export type PacingRhythmSummary = {
 	targetMinSec: number;
 	targetMaxSec: number;
 	monotonous: boolean;
+	thresholdUsed?: number;
+	darkFallbackApplied?: boolean;
 };
 
 export type SafeZoneEdgeSummary = {
@@ -100,6 +102,8 @@ export type QcVisualSignals = {
 	signalFrames?: readonly SignalFrameSample[];
 	shotContinuity?: ShotContinuitySummary | null;
 	sceneChanges?: readonly SceneChangeEvent[];
+	sceneChangeThresholdUsed?: number;
+	darkSceneFallbackApplied?: boolean;
 	safeZoneEdge?: SafeZoneEdgeSummary | null;
 };
 
@@ -393,10 +397,87 @@ export function parseSafeZoneEdgeActivity(stderr: string): SafeZoneEdgeSummary |
 	return { topMean, bottomMean, rightMean, hotZones };
 }
 
+const PRIMARY_SCENE_THRESHOLD = 12;
+const DARK_SCENE_HIGH_THRESHOLD = 6;
+const DARK_SCENE_LOW_THRESHOLD = 5;
+
+function dedupeCutTimes(events: readonly SceneChangeEvent[], durationSec: number): SceneChangeEvent[] {
+	const dur = Math.max(0, durationSec);
+	const out: SceneChangeEvent[] = [];
+	for (const ev of [...events].sort((a, b) => a.timeSec - b.timeSec)) {
+		if (ev.timeSec <= 0.15 || (dur > 0.3 && ev.timeSec >= dur - 0.15)) continue;
+		const prev = out[out.length - 1];
+		if (prev && ev.timeSec - prev.timeSec < 0.2) {
+			if (ev.score > prev.score) out[out.length - 1] = ev;
+			continue;
+		}
+		out.push(ev);
+	}
+	return out;
+}
+
+export function selectEffectiveSceneChanges(
+	sceneChanges: readonly SceneChangeEvent[],
+	signalStats: SignalStatsSummary | null | undefined,
+	durationSec: number,
+): { events: SceneChangeEvent[]; thresholdUsed: number; darkFallbackApplied: boolean } {
+	const primary = dedupeCutTimes(
+		sceneChanges.filter(ev => ev.score >= PRIMARY_SCENE_THRESHOLD),
+		durationSec,
+	);
+	const isDarkOrLowLuma = Boolean(
+		signalStats &&
+			(signalStats.meanYavg < 85 ||
+				(signalStats.meanYhigh !== undefined && signalStats.meanYhigh < 140)),
+	);
+	const needsDarkFallback =
+		isDarkOrLowLuma &&
+		(primary.length === 0 || (durationSec >= 8 && primary.length < Math.floor(durationSec / 6)));
+	if (!needsDarkFallback) {
+		return { events: primary, thresholdUsed: PRIMARY_SCENE_THRESHOLD, darkFallbackApplied: false };
+	}
+
+	const dur = Math.max(1, durationSec);
+	const maxDarkHighCuts = Math.max(2, Math.ceil(dur / 1.0));
+	const darkHigh = dedupeCutTimes(
+		sceneChanges.filter(ev => ev.score >= DARK_SCENE_HIGH_THRESHOLD),
+		durationSec,
+	);
+	const darkLow = dedupeCutTimes(
+		sceneChanges.filter(ev => ev.score >= DARK_SCENE_LOW_THRESHOLD),
+		durationSec,
+	);
+
+	const isSparseDarkLow = (() => {
+		if (darkLow.length === 0) return false;
+		const maxDarkLowCuts = Math.max(2, Math.floor(dur / 1.5));
+		if (darkLow.length > maxDarkLowCuts) return false;
+		const gaps: number[] = [];
+		for (let i = 1; i < darkLow.length; i++) {
+			gaps.push(darkLow[i]!.timeSec - darkLow[i - 1]!.timeSec);
+		}
+		const medianGap = gaps.length > 0 ? median(gaps) : dur;
+		return medianGap >= 1.2;
+	})();
+
+	if (isSparseDarkLow && darkLow.length > Math.max(primary.length, darkHigh.length)) {
+		return { events: darkLow, thresholdUsed: DARK_SCENE_LOW_THRESHOLD, darkFallbackApplied: true };
+	}
+	if (darkHigh.length > primary.length && darkHigh.length <= maxDarkHighCuts) {
+		return { events: darkHigh, thresholdUsed: DARK_SCENE_HIGH_THRESHOLD, darkFallbackApplied: true };
+	}
+	if (isSparseDarkLow && darkLow.length > primary.length) {
+		return { events: darkLow, thresholdUsed: DARK_SCENE_LOW_THRESHOLD, darkFallbackApplied: true };
+	}
+
+	return { events: primary, thresholdUsed: PRIMARY_SCENE_THRESHOLD, darkFallbackApplied: false };
+}
+
 export function computePacingRhythm(
 	meta: VideoProbeMeta,
 	platform: PlatformId | undefined,
 	sceneChanges: readonly SceneChangeEvent[],
+	opts: { thresholdUsed?: number; darkFallbackApplied?: boolean } = {},
 ): PacingRhythmSummary {
 	const [targetMinSec, targetMaxSec] =
 		platform === "shorts" || platform === "reels"
@@ -420,6 +501,11 @@ export function computePacingRhythm(
 		if (span > 0) intervalsSec.push(span);
 	}
 
+	const metaExtra = {
+		...(opts.thresholdUsed !== undefined ? { thresholdUsed: opts.thresholdUsed } : {}),
+		...(opts.darkFallbackApplied !== undefined ? { darkFallbackApplied: opts.darkFallbackApplied } : {}),
+	};
+
 	if (intervalsSec.length < 2) {
 		return {
 			cutCount: validCuts.length,
@@ -428,6 +514,7 @@ export function computePacingRhythm(
 			targetMinSec,
 			targetMaxSec,
 			monotonous: false,
+			...metaExtra,
 		};
 	}
 
@@ -435,7 +522,7 @@ export function computePacingRhythm(
 	const variance = intervalsSec.reduce((acc, v) => acc + (v - mean) ** 2, 0) / intervalsSec.length;
 	const stdDev = Math.sqrt(variance);
 	const cv = mean > 0 ? stdDev / mean : 0;
-	const monotonous = intervalsSec.length >= 4 && cv < 0.08;
+	const monotonous = intervalsSec.length >= 4 && cv < 0.05;
 	return {
 		cutCount: validCuts.length,
 		intervalsSec,
@@ -445,6 +532,7 @@ export function computePacingRhythm(
 		targetMinSec,
 		targetMaxSec,
 		monotonous,
+		...metaExtra,
 	};
 }
 

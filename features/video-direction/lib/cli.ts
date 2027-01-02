@@ -157,6 +157,14 @@ async function handleQc(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJso
 	if (rawPlatform && !isPlatform(rawPlatform)) {
 		return fail(`지원하지 않는 platform이에요: "${rawPlatform}" (youtube | shorts | reels | square)`, asJson);
 	}
+	const rawCharMode = getStr(flags, "character-mode");
+	if (rawCharMode && !isCharacterMode(rawCharMode)) {
+		return fail(`지원하지 않는 --character-mode 값이에요: "${rawCharMode}"`, asJson);
+	}
+	const rawFormat = getStr(flags, "format");
+	if (rawFormat && !isDesignFormat(rawFormat)) {
+		return fail(`지원하지 않는 --format 값이에요: "${rawFormat}"`, asJson);
+	}
 	if (pos[1] === "compare") {
 		const beforeArg = pos[2];
 		const afterArg = pos[3];
@@ -190,6 +198,8 @@ async function handleQc(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJso
 	const report = await runVideoQc(videoPath, {
 		platform: rawPlatform as PlatformId | undefined,
 		bibleSlug: getStr(flags, "bible"),
+		characterMode: rawCharMode as CharacterModeId | undefined,
+		format: rawFormat as DesignFormatId | undefined,
 		dataDir: deps.dataDir,
 		outDir: getStr(flags, "out-dir"),
 		silentOk: getBool(flags, "silent-ok"),
@@ -590,7 +600,7 @@ const USAGE = [
 	"  compose export-remotion <scene25d.json> --out <dir> [--json]",
 	"  depth probe [--json] | estimate --in <img.png> --out <depth.png> [--mode auto|depth-anything|layered] [--force] [--strict] [--json]",
 	"  motion curve <spring|anticipation|overshoot|breathe|stagger> [--fps 30] [--duration 1.0] [--stiffness 180] [--damping 18] [--mass 1] [--from 0] [--to 1] [--pullback 0.15] [--amount 0.15] [--period 3.2] [--amplitude 0.03] [--count 5] [--step 0.08] [--stagger-curve ease-out] [--out <json>] [--json]",
-	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
+	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--format <id>] [--character-mode <id>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
 	"  qc compare <before.json|mp4> <after.json|mp4> [--platform <p>] [--bible <slug>] [--json]",
 	"  catalog [--json]",
 	"  sync <inputAudioOrVideo> [--fps 30] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",

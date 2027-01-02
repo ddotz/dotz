@@ -3,7 +3,9 @@ import { extname, resolve } from "node:path";
 import { buildExtraPath, writeAtomic } from "./store.ts";
 import {
 	buildSuggestedCues,
+	computeMaxEventSec,
 	computeSuggestedShotBounds,
+	conditionNoveltyForTempo,
 	downsampleEnergyCurve,
 	parseSubtitles,
 	round3,
@@ -15,7 +17,9 @@ import {
 } from "./sync-helpers.ts";
 
 export {
+	computeMaxEventSec,
 	computeSuggestedShotBounds,
+	conditionNoveltyForTempo,
 	downsampleEnergyCurve,
 	parseSubtitles,
 	smoothEnergyCurve,
@@ -70,10 +74,11 @@ function detectOnsets(
 	hopRms: readonly number[],
 	hopFlux: readonly number[],
 	minGapSec: number,
-): { onsetsSec: number[]; strengths: number[]; novelty: Float64Array } {
+	maxEventSec: number,
+): { onsetsSec: number[]; strengths: number[]; novelty: Float64Array; robustPeak: number } {
 	const n = hopRms.length;
 	const novelty = new Float64Array(n);
-	if (n < 3) return { onsetsSec: [], strengths: [], novelty };
+	if (n < 3) return { onsetsSec: [], strengths: [], novelty, robustPeak: 0 };
 
 	let maxRms = 0;
 	let maxFlux = 0;
@@ -81,7 +86,7 @@ function detectOnsets(
 		if (hopRms[i]! > maxRms) maxRms = hopRms[i]!;
 		if (hopFlux[i]! > maxFlux) maxFlux = hopFlux[i]!;
 	}
-	if (maxRms < 1e-4 && maxFlux < 1e-4) return { onsetsSec: [], strengths: [], novelty };
+	if (maxRms < 1e-4 && maxFlux < 1e-4) return { onsetsSec: [], strengths: [], novelty, robustPeak: 0 };
 
 	const rmsInv = maxRms > 1e-6 ? 1 / maxRms : 0;
 	const fluxInv = maxFlux > 1e-6 ? 1 / maxFlux : 0;
@@ -93,7 +98,7 @@ function detectOnsets(
 		novelty[i] = val;
 		if (val > peakNov) peakNov = val;
 	}
-	if (peakNov < 0.02) return { onsetsSec: [], strengths: [], novelty };
+	if (peakNov < 0.02) return { onsetsSec: [], strengths: [], novelty, robustPeak: 0 };
 
 	const win = 15;
 	const prefixSum = new Float64Array(n + 1);
@@ -104,13 +109,10 @@ function detectOnsets(
 		prefixSq[i + 1] = prefixSq[i]! + v * v;
 	}
 
-	const globalFloor = Math.max(0.035, peakNov * 0.14);
-	const minGapHops = Math.max(1, Math.round(minGapSec * HOP_RATE));
-	const candidates: { idx: number; strength: number }[] = [];
-
+	const localPeaks: { idx: number; val: number }[] = [];
 	for (let i = 1; i < n - 1; i++) {
 		const v = novelty[i]!;
-		if (v < globalFloor) continue;
+		if (v < 0.015) continue;
 		if (v < novelty[i - 1]! || v < novelty[i + 1]!) continue;
 		const lo = Math.max(0, i - win);
 		const hi = Math.min(n, i + win + 1);
@@ -118,19 +120,27 @@ function detectOnsets(
 		const mean = (prefixSum[hi]! - prefixSum[lo]!) / count;
 		const variance = Math.max(0, (prefixSq[hi]! - prefixSq[lo]!) / count - mean * mean);
 		const std = Math.sqrt(variance);
-		const thresh = Math.max(globalFloor, mean + 1.3 * std);
-		if (v > thresh) {
-			candidates.push({ idx: i, strength: v / peakNov });
+		if (v > mean + 1.3 * std) {
+			localPeaks.push({ idx: i, val: v });
 		}
 	}
 
+	const sortedVals = localPeaks.map(p => p.val).sort((a, b) => a - b);
+	const robustPeak = sortedVals.length >= 6 ? Math.max(0.02, percentile(sortedVals, 0.85)) : peakNov;
+	const globalFloor = Math.max(0.02, Math.min(peakNov * 0.14, robustPeak * 0.25));
+	const minGapHops = Math.max(1, Math.round(minGapSec * HOP_RATE));
+
 	const picked: { idx: number; strength: number }[] = [];
-	for (const c of candidates) {
+	for (const c of localPeaks) {
+		if (c.val < globalFloor) continue;
+		const t = round3(c.idx / HOP_RATE);
+		if (t >= maxEventSec) continue;
+		const strength = Math.min(1, c.val / peakNov);
 		const prev = picked[picked.length - 1];
 		if (!prev || c.idx - prev.idx >= minGapHops) {
-			picked.push(c);
-		} else if (c.strength > prev.strength) {
-			picked[picked.length - 1] = c;
+			picked.push({ idx: c.idx, strength });
+		} else if (strength > prev.strength) {
+			picked[picked.length - 1] = { idx: c.idx, strength };
 		}
 	}
 
@@ -138,11 +148,13 @@ function detectOnsets(
 		onsetsSec: picked.map(p => round3(p.idx / HOP_RATE)),
 		strengths: picked.map(p => round3(p.strength)),
 		novelty,
+		robustPeak,
 	};
 }
 
 function estimateBpmAndBeats(
 	novelty: Float64Array,
+	robustPeak: number,
 	onsetsSec: readonly number[],
 	durationSec: number,
 	fps: number,
@@ -152,8 +164,9 @@ function estimateBpmAndBeats(
 		return { bpm: null, beatsSec: [], beatFrames: [] };
 	}
 
+	const tempoNovelty = conditionNoveltyForTempo(novelty, robustPeak);
 	let energy0 = 0;
-	for (let i = 0; i < n; i++) energy0 += novelty[i]! * novelty[i]!;
+	for (let i = 0; i < n; i++) energy0 += tempoNovelty[i]! * tempoNovelty[i]!;
 	if (energy0 <= 1e-9) return { bpm: null, beatsSec: [], beatFrames: [] };
 
 	const minLag = Math.floor((60 / 180) * HOP_RATE);
@@ -168,7 +181,7 @@ function estimateBpmAndBeats(
 		let sum = 0;
 		const limit = n - lag;
 		for (let i = 0; i < limit; i++) {
-			sum += novelty[i]! * novelty[i + lag]!;
+			sum += tempoNovelty[i]! * tempoNovelty[i + lag]!;
 		}
 		const norm = sum / energy0;
 		rawSum += norm;
@@ -193,9 +206,9 @@ function estimateBpmAndBeats(
 	for (let phase = 0; phase < bestLag; phase++) {
 		let score = 0;
 		for (let i = phase; i < n; i += bestLag) {
-			score += novelty[i]!;
-			if (i > 0) score += novelty[i - 1]! * 0.5;
-			if (i + 1 < n) score += novelty[i + 1]! * 0.5;
+			score += tempoNovelty[i]!;
+			if (i > 0) score += tempoNovelty[i - 1]! * 0.5;
+			if (i + 1 < n) score += tempoNovelty[i + 1]! * 0.5;
 		}
 		if (score > bestPhaseScore) {
 			bestPhaseScore = score;
@@ -207,10 +220,12 @@ function estimateBpmAndBeats(
 	const bpm = Math.round(((60 / periodSec) * 10)) / 10;
 	if (bpm < 60 || bpm > 180) return { bpm: null, beatsSec: [], beatFrames: [] };
 
+	const maxEventSec = computeMaxEventSec(durationSec, fps);
 	const beatsSec: number[] = [];
 	const beatFrames: number[] = [];
-	for (let t = bestPhase / HOP_RATE; t <= durationSec + 1e-6; t += periodSec) {
+	for (let t = bestPhase / HOP_RATE; t < maxEventSec - 1e-9; t += periodSec) {
 		const rounded = round3(t);
+		if (rounded >= maxEventSec) break;
 		beatsSec.push(rounded);
 		beatFrames.push(timeToFrame(rounded, fps));
 	}
@@ -341,9 +356,10 @@ export function analyzePcmFeatures(
 	},
 ): { full: SyncAnalysisResult; compact: SyncAnalysisResult } {
 	const durationSec = round3(hopRms.length / HOP_RATE);
-	const { onsetsSec, strengths, novelty } = detectOnsets(hopRms, hopFlux, opts.minGapSec);
+	const maxEventSec = computeMaxEventSec(durationSec, opts.fps);
+	const { onsetsSec, strengths, novelty, robustPeak } = detectOnsets(hopRms, hopFlux, opts.minGapSec, maxEventSec);
 	const onsetFrames = onsetsSec.map(t => timeToFrame(t, opts.fps));
-	const { bpm, beatsSec, beatFrames } = estimateBpmAndBeats(novelty, onsetsSec, durationSec, opts.fps);
+	const { bpm, beatsSec, beatFrames } = estimateBpmAndBeats(novelty, robustPeak, onsetsSec, durationSec, opts.fps);
 	const { speechSegments, silenceSegments } = segmentSpeechAndSilence(hopRms, durationSec, opts.fps);
 	const fullCurve = buildFrameEnergyCurve(hopRms, durationSec, opts.fps);
 	const fullCurveSmooth = smoothEnergyCurve(fullCurve, 3);

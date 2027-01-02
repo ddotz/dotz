@@ -1,14 +1,65 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { getBible } from "./bible.ts";
-import { getPlatformSpec, isPlatform, type PlatformId, type SafeMargins } from "./catalog.ts";
-import { evaluateQcChecks } from "./qc-checks.ts";
-import { buildSurgicalTargets, COMMERCIAL_VISUAL_CHECKLIST, compareQcReports, computeQualityScorecard, evaluateCommercialGate, type CommercialGate, type QcCheckChange, type QcComparisonReport, type QcReportComparable, type QualityGrade, type QualityScorecard, type ScorecardAxis, type ScorecardAxisId } from "./qc-scorecard.ts";
-import { computePacingRhythm, computeShotContinuity, parseCropDetect, parseSafeZoneEdgeActivity, parseSceneChanges, parseSignalStats, parseSignalStatsFrames, parseSilenceDetect, type BlackInterval, type CropDetectSummary, type FreezeInterval, type LoudnormMetrics, type PacingRhythmSummary, type QcCheck, type QcStatus, type QcVisualSignals, type SafeZoneEdgeSummary, type SceneChangeEvent, type ShotContinuityJump, type ShotContinuitySummary, type SignalFrameSample, type SignalStatsSummary, type SilenceInterval, type SurgicalTarget, type VideoProbeMeta } from "./qc-signals.ts";
+import {
+	getPlatformSpec,
+	isPlatform,
+	type CharacterModeId,
+	type DesignFormatId,
+	type PlatformId,
+	type SafeMargins,
+	type StackId,
+} from "./catalog.ts";
+import {
+	buildSurgicalTargets,
+	COMMERCIAL_VISUAL_CHECKLIST,
+	compareQcReports,
+	computePacingRhythm,
+	computeQualityScorecard,
+	computeShotContinuity,
+	evaluateCommercialGate,
+	evaluateQcChecks,
+	NON_CHARACTER_VISUAL_CHECKLIST,
+	parseCropDetect,
+	parseSafeZoneEdgeActivity,
+	parseSceneChanges,
+	parseSignalStats,
+	parseSignalStatsFrames,
+	parseSilenceDetect,
+	resolveVisualChecklist,
+	selectEffectiveSceneChanges,
+	type BlackInterval,
+	type CommercialGate,
+	type CropDetectSummary,
+	type FreezeInterval,
+	type LoudnormMetrics,
+	type PacingRhythmSummary,
+	type QcCheck,
+	type QcCheckChange,
+	type QcComparisonReport,
+	type QcReportComparable,
+	type QcStatus,
+	type QcVisualSignals,
+	type QualityGrade,
+	type QualityScorecard,
+	type SafeZoneEdgeSummary,
+	type SceneChangeEvent,
+	type ScorecardAxis,
+	type ScorecardAxisId,
+	type ShotContinuityJump,
+	type ShotContinuitySummary,
+	type SignalFrameSample,
+	type SignalStatsSummary,
+	type SilenceInterval,
+	type SurgicalTarget,
+	type VideoProbeMeta,
+	type VisualChecklistContext,
+	type VisualChecklistProfile,
+} from "./qc-checks.ts";
 import { buildExtraPath, readStreamBounded } from "./store.ts";
 
-export type { BlackInterval, CommercialGate, CropDetectSummary, FreezeInterval, LoudnormMetrics, PacingRhythmSummary, QcCheck, QcCheckChange, QcComparisonReport, QcReportComparable, QcStatus, QcVisualSignals, QualityGrade, QualityScorecard, SafeZoneEdgeSummary, SceneChangeEvent, ScorecardAxis, ScorecardAxisId, ShotContinuityJump, ShotContinuitySummary, SignalFrameSample, SignalStatsSummary, SilenceInterval, SurgicalTarget, VideoProbeMeta };
-export { COMMERCIAL_VISUAL_CHECKLIST, compareQcReports, computePacingRhythm, computeQualityScorecard, computeShotContinuity, evaluateCommercialGate, parseCropDetect, parseSafeZoneEdgeActivity, parseSceneChanges, parseSignalStats, parseSignalStatsFrames, parseSilenceDetect };
+export type { BlackInterval, CommercialGate, CropDetectSummary, FreezeInterval, LoudnormMetrics, PacingRhythmSummary, QcCheck, QcCheckChange, QcComparisonReport, QcReportComparable, QcStatus, QcVisualSignals, QualityGrade, QualityScorecard, SafeZoneEdgeSummary, SceneChangeEvent, ScorecardAxis, ScorecardAxisId, ShotContinuityJump, ShotContinuitySummary, SignalFrameSample, SignalStatsSummary, SilenceInterval, SurgicalTarget, VideoProbeMeta, VisualChecklistContext, VisualChecklistProfile };
+export { COMMERCIAL_VISUAL_CHECKLIST, NON_CHARACTER_VISUAL_CHECKLIST, compareQcReports, computePacingRhythm, computeQualityScorecard, computeShotContinuity, evaluateCommercialGate, parseCropDetect, parseSafeZoneEdgeActivity, parseSceneChanges, parseSignalStats, parseSignalStatsFrames, parseSilenceDetect, resolveVisualChecklist, selectEffectiveSceneChanges };
 
 export type QcCommandResult = { exitCode: number; stdout: string; stderr: string; timedOut?: boolean };
 export type QcRunner = (cmd: string[], opts?: { timeoutMs?: number }) => QcCommandResult | Promise<QcCommandResult>;
@@ -16,6 +67,9 @@ export type QcRunner = (cmd: string[], opts?: { timeoutMs?: number }) => QcComma
 export type RunVideoQcOptions = {
 	platform?: PlatformId;
 	bibleSlug?: string;
+	characterMode?: CharacterModeId;
+	format?: DesignFormatId;
+	stack?: StackId;
 	dataDir?: string;
 	outDir?: string;
 	silentOk?: boolean;
@@ -366,7 +420,7 @@ function buildAnalysisFilterComplex(
 
 	const chains: string[] = [
 		`[0:V:0]${ANALYSIS_SCALE},format=yuv420p,split=${splits.length}${splits.join("")}`,
-		`[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0,scdet=t=12[vnull]`,
+		`[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0,scdet=t=5[vnull]`,
 		`[vm]${sigSampler},cropdetect=limit=24:round=2:reset=0:skip=0,signalstats,metadata@sig=mode=print[vsig]`,
 	];
 	const nullMaps = ["[vnull]", "[vsig]"];
@@ -488,7 +542,13 @@ function overallStatus(checks: readonly QcCheck[]): QcStatus {
 	return "pass";
 }
 
-function errorReport(videoPath: string, error: string, fixHints: string[] = []): VideoQcReport {
+function errorReport(
+	videoPath: string,
+	error: string,
+	fixHints: string[] = [],
+	visualCtx?: VisualChecklistContext,
+): VideoQcReport {
+	const resolvedChecklist = resolveVisualChecklist(visualCtx);
 	return {
 		ok: false,
 		status: "fail",
@@ -502,7 +562,8 @@ function errorReport(videoPath: string, error: string, fixHints: string[] = []):
 			score: 0,
 			grade: "F",
 			blockers: [error],
-			visualChecklist: [...COMMERCIAL_VISUAL_CHECKLIST],
+			visualChecklistProfile: resolvedChecklist.profile,
+			visualChecklist: resolvedChecklist.items,
 		},
 		checks: [],
 		fixHints,
@@ -533,6 +594,9 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	}
 
 	let platform = opts.platform;
+	let characterMode = opts.characterMode;
+	let format = opts.format;
+	let stack = opts.stack;
 	if (opts.bibleSlug) {
 		if (!opts.dataDir) return errorReport(absVideo, `바이블(${opts.bibleSlug}) 조회를 위한 dataDir이 없어요`);
 		const bible = getBible(opts.dataDir, opts.bibleSlug);
@@ -541,7 +605,15 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 			return errorReport(absVideo, `플랫폼 불일치: --platform ${platform}와 바이블(${bible.slug})의 platform ${bible.platform}이(가) 달라요`);
 		}
 		if (!platform && isPlatform(bible.platform)) platform = bible.platform;
+		if (!characterMode) characterMode = bible.characterMode;
+		if (!format) format = bible.format;
+		if (!stack) stack = bible.stack;
 	}
+	const visualCtx: VisualChecklistContext = {
+		...(characterMode !== undefined ? { characterMode } : {}),
+		...(format !== undefined ? { format } : {}),
+		...(stack !== undefined ? { stack } : {}),
+	};
 
 	const runner = opts.runner ?? createDefaultQcRunner(extraPath);
 	const probeRes = await runner(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", absVideo], { timeoutMs: 30_000 });
@@ -585,16 +657,23 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const cropSummary = parseCropDetect(analysisRes.stderr, analysisDims.width, analysisDims.height);
 	const signalFrames = parseSignalStatsFrames(analysisRes.stderr);
 	const signalStats = parseSignalStats(analysisRes.stderr);
-	const sceneChanges = parseSceneChanges(analysisRes.stderr);
+	const rawSceneChanges = parseSceneChanges(analysisRes.stderr);
+	const effectiveScenes = selectEffectiveSceneChanges(rawSceneChanges, signalStats, meta.durationSec);
+	const sceneChanges = effectiveScenes.events;
 	const shotContinuity = computeShotContinuity(signalFrames, sceneChanges);
 	const safeZoneEdge = platform ? parseSafeZoneEdgeActivity(analysisRes.stderr) : null;
-	const pacingRhythm = computePacingRhythm(meta, platform, sceneChanges);
+	const pacingRhythm = computePacingRhythm(meta, platform, sceneChanges, {
+		thresholdUsed: effectiveScenes.thresholdUsed,
+		darkFallbackApplied: effectiveScenes.darkFallbackApplied,
+	});
 	const checks = evaluateQcChecks(absVideo, meta, platform, blackIntervals, freezeIntervals, silenceIntervals, loudness, Boolean(opts.silentOk), {
 		cropSummary,
 		signalStats,
 		signalFrames,
 		shotContinuity,
 		sceneChanges,
+		sceneChangeThresholdUsed: effectiveScenes.thresholdUsed,
+		darkSceneFallbackApplied: effectiveScenes.darkFallbackApplied,
 		safeZoneEdge,
 	});
 	const surgicalTargets = buildSurgicalTargets(meta, checks, blackIntervals, freezeIntervals, silenceIntervals, loudness, shotContinuity);
@@ -628,7 +707,8 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		pacingRhythm,
 		safeZoneEdge,
 	});
-	const commercialGate = evaluateCommercialGate(scorecard, checks);
+	const commercialGate = evaluateCommercialGate(scorecard, checks, visualCtx);
+	const resolvedChecklist = resolveVisualChecklist(visualCtx);
 
 	const status = overallStatus(checks);
 	const fixHints = [...new Set(checks.map(c => c.fixHint).filter((v): v is string => Boolean(v)))];
@@ -642,7 +722,7 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		...commercialGate.blockers.map(b => `    - 차단: ${b}`),
 		...checks.map(c => `  [${c.status.toUpperCase()}] ${c.id}: ${c.summary}`),
 		...(artifacts?.contactSheet ? [`[file] ${artifacts.contactSheet}`] : []),
-		`  육안 체크리스트 (${commercialGate.visualChecklist.length}항목): 캐릭터 일관성 · on-model 표정 · 해부학 · 림라이트/그림자 접지 · 한글 자막/세이프존`,
+		`  육안 체크리스트 (${commercialGate.visualChecklist.length}항목 · ${resolvedChecklist.summaryLabel})`,
 		...(surgicalTargets.length > 0
 			? [
 				`국소 재렌더 대상 (${surgicalTargets.length}건):`,

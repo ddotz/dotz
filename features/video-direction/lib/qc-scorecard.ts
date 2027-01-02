@@ -1,3 +1,4 @@
+import type { CharacterModeId, DesignFormatId, StackId } from "./catalog.ts";
 import {
 	round3,
 	type BlackInterval,
@@ -35,12 +36,21 @@ export type QualityScorecard = {
 	deductions: string[];
 };
 
+export type VisualChecklistProfile = "character" | "non-character";
+
+export type VisualChecklistContext = {
+	characterMode?: CharacterModeId;
+	format?: DesignFormatId;
+	stack?: StackId;
+};
+
 export type CommercialGate = {
 	ready: boolean;
 	minScore: 85;
 	score: number;
 	grade: QualityGrade;
 	blockers: string[];
+	visualChecklistProfile?: VisualChecklistProfile;
 	visualChecklist: string[];
 };
 
@@ -51,6 +61,50 @@ export const COMMERCIAL_VISUAL_CHECKLIST: string[] = [
 	"캐릭터와 배경 사이 림라이트·콘택트 그림자·색온도가 자연스럽게 접지되는가(스티커 후광 0건)?",
 	"한글 자막이 keep-all·대비>=4.5:1·플랫폼 세이프존 안쪽에서 깨짐 없이 읽히는가?",
 ];
+
+export const NON_CHARACTER_VISUAL_CHECKLIST: string[] = [
+	"타이포그래피·자막이 keep-all·대비>=4.5:1 기준으로 깨짐·겹침 없이 선명하게 읽히는가?",
+	"블룸·글로우·다크 톤 대비가 하이라이트 클리핑이나 암부 뭉개짐 없이 균형 잡혀 있는가?",
+	"프레임 경계에서 텍스트·그래픽·3D 오브젝트가 의도치 않게 잘리거나 클리핑되지 않는가?",
+	"핵심 UI·자막·시각 요소가 플랫폼 세이프존(상·하·우측 오버레이 안전 영역) 안쪽에 배치됐는가?",
+	"비트·막 전환(컷·트랜지션·모션 펄스)이 팔레트·리듬·시각 언어 일관성을 유지하는가?",
+];
+
+const NON_CHARACTER_FORMATS = new Set<DesignFormatId>(["kinetic-infographic", "live-motion-overlay"]);
+const NON_CHARACTER_STACKS = new Set<StackId>([
+	"code-python",
+	"code-motion-canvas",
+	"code-remotion",
+	"code-threejs",
+	"code-blender",
+]);
+
+export function resolveVisualChecklist(ctx?: VisualChecklistContext): {
+	profile: VisualChecklistProfile;
+	items: string[];
+	summaryLabel: string;
+} {
+	let profile: VisualChecklistProfile = "character";
+	if (ctx?.characterMode !== undefined) {
+		profile = ctx.characterMode === "none" ? "non-character" : "character";
+	} else if (ctx?.format !== undefined) {
+		profile = NON_CHARACTER_FORMATS.has(ctx.format) ? "non-character" : "character";
+	} else if (ctx?.stack !== undefined) {
+		profile = NON_CHARACTER_STACKS.has(ctx.stack) ? "non-character" : "character";
+	}
+	if (profile === "non-character") {
+		return {
+			profile,
+			items: [...NON_CHARACTER_VISUAL_CHECKLIST],
+			summaryLabel: "비캐릭터: 타이포 가독성 · 블룸/대비 · 프레임 잘림 · 세이프존 · 비트/전환 일관성",
+		};
+	}
+	return {
+		profile,
+		items: [...COMMERCIAL_VISUAL_CHECKLIST],
+		summaryLabel: "캐릭터: 캐릭터 일관성 · on-model 표정 · 해부학 · 림라이트/그림자 접지 · 한글 자막/세이프존",
+	};
+}
 
 export type QcCheckChange = {
 	id: string;
@@ -84,7 +138,11 @@ export type QcReportComparable = {
 	commercialGate?: CommercialGate;
 };
 
-export function evaluateCommercialGate(scorecard: QualityScorecard, checks: readonly QcCheck[]): CommercialGate {
+export function evaluateCommercialGate(
+	scorecard: QualityScorecard,
+	checks: readonly QcCheck[],
+	visualCtx?: VisualChecklistContext,
+): CommercialGate {
 	const minScore = 85 as const;
 	const blockers: string[] = [];
 	if (scorecard.totalScore < minScore) {
@@ -95,13 +153,15 @@ export function evaluateCommercialGate(scorecard: QualityScorecard, checks: read
 		blockers.push(`[FAIL] ${c.id}: ${c.summary}`);
 	}
 	const ready = scorecard.totalScore >= minScore && failChecks.length === 0 && blockers.length === 0;
+	const resolved = resolveVisualChecklist(visualCtx);
 	return {
 		ready,
 		minScore,
 		score: scorecard.totalScore,
 		grade: scorecard.grade,
 		blockers,
-		visualChecklist: [...COMMERCIAL_VISUAL_CHECKLIST],
+		visualChecklistProfile: resolved.profile,
+		visualChecklist: resolved.items,
 	};
 }
 

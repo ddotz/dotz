@@ -32,6 +32,37 @@ export function timeToFrame(sec: number, fps: number): number {
 	return Math.max(0, Math.round(sec * fps));
 }
 
+export function computeMaxEventSec(durationSec: number, fps: number): number {
+	if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+	const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
+	const margin = Math.max(0.05, 0.5 / safeFps);
+	return Math.max(0, durationSec - margin);
+}
+
+export function conditionNoveltyForTempo(novelty: Float64Array, robustPeak: number): Float64Array {
+	const n = novelty.length;
+	const out = new Float64Array(n);
+	if (n < 3 || !Number.isFinite(robustPeak) || robustPeak <= 1e-6) return out;
+	const ref = robustPeak;
+	const ceiling = ref * 1.6;
+	const comp = new Float64Array(n);
+	for (let i = 0; i < n; i++) {
+		const v = novelty[i]!;
+		if (v <= 0) continue;
+		comp[i] = v <= ref ? v : Math.min(ceiling, ref * (1 + 0.5 * Math.log1p((v - ref) / ref)));
+	}
+	const halfWin = 20;
+	const prefix = new Float64Array(n + 1);
+	for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i]! + comp[i]!;
+	for (let i = 0; i < n; i++) {
+		const lo = Math.max(0, i - halfWin);
+		const hi = Math.min(n, i + halfWin + 1);
+		const mean = (prefix[hi]! - prefix[lo]!) / (hi - lo);
+		out[i] = Math.max(0, comp[i]! - mean);
+	}
+	return out;
+}
+
 function parseTimestamp(raw: string): number {
 	const cleaned = raw.trim().replace(",", ".");
 	const parts = cleaned.split(":").map(Number);
