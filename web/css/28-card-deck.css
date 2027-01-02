@@ -148,8 +148,8 @@
   .hub-detail > .cdk-bar { background: var(--layer); }
 }
 
-/* Chat Dock (#dcard): adaptive height under mobile virtual keyboard + horizontal snap blocks when 2+ blocks stack */
-#composer > .dcard { max-height: min(44dvh, calc(var(--vvh, 100dvh) * 0.44)); }
+/* Chat Dock (#dcard): adaptive height under mobile virtual keyboard (keeps 35% viewport contract) + horizontal snap blocks when 2+ blocks stack */
+#composer > .dcard { max-height: min(35dvh, calc(var(--vvh, 100dvh) * 0.35)); }
 .dcard > .cdk-wrap,
 .dcard > .cdk-bar { margin: var(--sp-2) var(--sp-3) 0; }
 .dc-multi-deck {
