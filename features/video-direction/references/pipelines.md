@@ -112,3 +112,19 @@ bun {repo}/features/video-direction/bin/video.ts qc compare raw.mp4 final.mp4 --
 | `platform_unset` | — (`--bible` 미존재·불일치는 즉시 오류) | `--platform`/`--bible` 모두 미지정 | `--platform youtube\|shorts\|reels\|square` 또는 `--bible <slug>` 지정 |
 | `visual_artifacts` | — | 컨택트 시트·키프레임 일부 생성 실패 | `ffmpeg` 디코딩·폴더 권한 확인 후 재검수 |
 | `surgicalTargets` / `flywheelNote` | `fail`/`warn` 구간 `{ startSec, endSec, checkId, severity, action }` 자동 출력 | 실패 시 `flywheelNote` 1줄 동반 | 지목 구간·레이어만 국소 교체; 2연속 동일 실패 시 바이블·레퍼런스 규칙 수정 |
+
+## 5. 3축 모션 아키텍처 (추가 구독 0원 원칙)
+
+전체 본편은 외부 유료 API 구독 없이 **로컬 무료 엔진 + 기존 Google Flow** 3축으로 조합하고, `video.ts flf2v assemble` → `fx concat`으로 단일 타임라인에 통합해요.
+
+| 축 | 역할 | 엔진 · 과금 | 핵심 CLI |
+|---|---|---|---|
+| **Axis 1 (2.5D 깊이·패럴랙스)** | 배경·레이어 Z-depth 패럴랙스, WebGL 셰이더·카메라 무빙, 자막·UI 오버레이 | 로컬 Depth Anything V2 Small + `video.ts compose` (0원) | `video.ts engines setup depth` → `video.ts compose render` |
+| **Axis 2 (표정·립싱크 연기)** | 인물·동물 캐릭터 정지 PNG의 자연스러운 표정·눈·입술 립싱크 | 로컬 **FasterLivePortrait-MLX** + 선택 JoyVASA (Apple Silicon, 0원; 비-macOS는 `live-portrait-onnx` 폴백; `external-motion`은 기본 비활성) | `video.ts engines setup portrait-mlx --with-joyvasa` → `video.ts portrait animate --source <png> (--audio <wav> \| --driving <mp4>) --out <mp4>` |
+| **Axis 3 (FLF2V 컷 브리지)** | Shot N 끝 프레임 === Shot N+1 시작 프레임 잠금으로 연속 컷 보간 | 기존 Google Flow `--start-frame`/`--end-frame` (0원) | `video.ts flf2v plan` → `flf2v render` → `flf2v verify` → `flf2v assemble` |
+
+### 3축 + 씬 자가비평 실행 흐름
+1. **엔진 점검·셋업**: `video.ts env --json` 또는 `video.ts engines status --json`으로 `depth`/`portrait-mlx` 준비 상태 확인(미설치 시 `engines setup <depth|portrait-mlx> [--with-joyvasa]`).
+2. **Axis 2 표정·립싱크**: `video.ts portrait animate --source char.png --audio voice.wav --profile speed --retarget-eyes --retarget-lip --out cut-talk.mp4 --json`.
+3. **Axis 3 FLF2V 컷 조립·검증**: `video.ts flf2v plan --keyframes kf1.png,kf2.png,kf3.png --out flf2v.json --json`(단일 카메라 무브 충돌 자동 경고) → `flf2v render flf2v.json` → `flf2v verify flf2v.json --max-mad 0.15`(첫/끝 프레임 픽셀 오차 검증) → `flf2v assemble segments.json --out final.mp4`.
+4. **씬 단위 Vision 비평·비트 적중 검수**: `video.ts critique contact-sheet --inputs f1.png,f2.png,f3.png,f4.png --out sheet.png`로 2~9장 키프레임을 1장 시트로 묶어 `read_file` 1회로 검수하고, `video.ts critique beat-check --sync sync.json --video final.mp4 --tolerance-ms 120 --json`으로 비트 적중률·평균 오차·엇박 구간을 정량 확인해요.

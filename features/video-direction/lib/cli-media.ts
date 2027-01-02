@@ -52,6 +52,11 @@ const BOOL_OPTIONS = new Set([
 	"beat-snap",
 	"include-setup",
 	"pilot",
+	"with-joyvasa",
+	"rebuild",
+	"animal",
+	"retarget-eyes",
+	"retarget-lip",
 ]);
 
 const OPTIONAL_VALUE_OPTIONS = new Set(["decision-card"]);

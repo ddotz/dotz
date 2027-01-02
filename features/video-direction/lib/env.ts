@@ -15,6 +15,7 @@ import {
 	type SyncPrecision,
 	type TurnaroundSpeed,
 } from "./catalog.ts";
+import { probeVideoEngines, type EngineStatus } from "./engines.ts";
 import { buildExtraPath } from "./store.ts";
 
 export type ToolName = "ffmpeg" | "ffprobe" | "python3" | "bun" | "node" | "npx" | "aside" | "blender" | "manim";
@@ -44,6 +45,10 @@ export type VideoEnvReport = {
 		flowStudio: FeatureProbe;
 		reelforge: FeatureProbe;
 	};
+	engines: {
+		depth: EngineStatus;
+		portraitMlx: EngineStatus;
+	};
 	readyStacks: StackId[];
 	setupNeededStacks: SetupNeededStack[];
 	stackNotes: Partial<Record<StackId, string>>;
@@ -54,6 +59,8 @@ export type ProbeEnvOptions = {
 	whichFn?: (bin: string) => string | null;
 	existsFn?: (path: string) => boolean;
 	readFileFn?: (path: string) => string | null;
+	platform?: NodeJS.Platform;
+	arch?: string;
 };
 
 const TOOL_NAMES: readonly ToolName[] = [
@@ -161,7 +168,7 @@ const envProbeCache = new Map<string, { at: number; report: VideoEnvReport }>();
 
 export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvOptions = {}): VideoEnvReport {
 	const extraPath = buildExtraPath();
-	const canCache = !opts.whichFn && !opts.existsFn && !opts.readFileFn;
+	const canCache = !opts.whichFn && !opts.existsFn && !opts.readFileFn && !opts.platform && !opts.arch;
 	const cacheKey = canCache ? `${dataDir}\0${repoRoot}\0${extraPath}` : "";
 	if (canCache) {
 		const hit = envProbeCache.get(cacheKey);
@@ -293,12 +300,25 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 	}
 	stackNotes["code-blender"] = "외부 GLB/FBX/USD·CAD 임포트 또는 Flow 2.5D 카메라 투영 전용 (빈 씬 bpy 프리미티브 모델링 금지)";
 
+	const enginesProbe = probeVideoEngines(dataDir, repoRoot, {
+		whichFn,
+		existsFn,
+		readFileFn,
+		platform: opts.platform,
+		arch: opts.arch,
+	});
+	const engines = {
+		depth: enginesProbe.depth,
+		portraitMlx: enginesProbe.portraitMlx,
+	};
+
 	const availableTools = TOOL_NAMES.filter(t => tools[t].available);
 	const missingTools = TOOL_NAMES.filter(t => !tools[t].available);
 
 	const summaryLines: string[] = [
 		`로컬 도구: 사용 가능 [${availableTools.join(", ") || "없음"}] · 미설치 [${missingTools.join(", ") || "없음"}]`,
 		`dotz 기능: flow-studio=${features.flowStudio.ready ? `준비됨${features.flowStudio.note ? ` (${features.flowStudio.note})` : ""}` : `대기(${features.flowStudio.reason})`} · reelforge=${features.reelforge.ready ? "준비됨" : `대기(${features.reelforge.reason})`}`,
+		enginesProbe.summaryLine,
 		`즉시 실행 가능 스택 (${readyStacks.length}): ${readyStacks.join(", ") || "없음"}`,
 		...(stackNotes["code-python"] ? [`code-python 참고: ${stackNotes["code-python"]}`] : []),
 		...(setupNeededStacks.length > 0
@@ -309,7 +329,7 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 			: []),
 	];
 
-	const report: VideoEnvReport = { tools, features, readyStacks, setupNeededStacks, stackNotes, summaryLines };
+	const report: VideoEnvReport = { tools, features, engines, readyStacks, setupNeededStacks, stackNotes, summaryLines };
 	if (canCache) envProbeCache.set(cacheKey, { at: Date.now(), report });
 	return report;
 }

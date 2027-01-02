@@ -18,6 +18,13 @@ import {
 	type PlatformId,
 } from "./catalog.ts";
 import {
+	handleCritique,
+	handleEngines,
+	handleFlf2v,
+	handlePortrait,
+	type ThreeAxisCliDeps,
+} from "./cli-3axis.ts";
+import {
 	fail,
 	getBool,
 	getOptionalBool,
@@ -58,9 +65,7 @@ import { writeAtomic } from "./store.ts";
 export { parseVideoArgs };
 export type { VideoCliOutcome };
 
-export type VideoCliDeps = {
-	dataDir: string;
-	repoRoot: string;
+export type VideoCliDeps = ThreeAxisCliDeps & {
 	lookbookRunner?: LookbookRunner;
 	qcRunner?: QcRunner;
 	envProbeOpts?: ProbeEnvOptions;
@@ -583,6 +588,10 @@ const USAGE = [
 	"  fx concat <c1> <c2> [...] --out <out.mp4> [--transition <id>] [--transitions t1,t2] [--transition-dur 0.35] [--transition-durs d1,d2] [--plan <plan.json>] [--audio-fade 0.25] [--jcut N] [--lcut N] [--emit-sfx-cues <p>] [--crf 18] [--json]",
 	"  lookbook create|get|render <slug> ... [--decision-card [md]] [--json]",
 	"  bible create|get|list|update|lock|delete|brief ... [--expression-range subtle|natural|expressive] [--character-detail <summary>] [--motion-preset ...] [--audio-preset ...] [--fx-preset ...] [--json]",
+	"  engines status | setup <depth|portrait-mlx> [--with-joyvasa] [--dry-run] [--rebuild] [--json]",
+	"  portrait backends | animate --source <img.png> (--audio <wav> | --driving <mp4>) --out <out.mp4> [--profile quality|speed|turbo|ultra] [--backend <id>] [--animal] [--retarget-eyes] [--retarget-lip] [--dry-run] [--json]",
+	"  flf2v plan (--keyframes a.png,b.png,... | --plan plan.json) [--out <p>] [--aspect 16:9|9:16] [--json] | render <plan.json> [--dry-run] [--force] [--json] | verify <plan.json> [--max-mad 0.15] [--json] | assemble <segments.json> --out <out.mp4> [--json]",
+	"  critique contact-sheet --inputs <a.png,b.png,...> --out <sheet.png> [--cols N] [--width 480] [--height 270] [--json] | beat-check --sync <sync.json> --video <clip.mp4> [--tolerance-ms 120] [--threshold 8] [--json]",
 ];
 
 export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDeps): Promise<VideoCliOutcome> {
@@ -615,6 +624,10 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 		if (cmd === "fx") return await handleFx(pos, flags, asJson);
 		if (cmd === "lookbook") return await handleLookbook(pos, flags, deps, asJson);
 		if (cmd === "bible") return handleBible(pos, flags, deps, asJson);
+		if (cmd === "engines") return await handleEngines(pos, flags, deps, asJson);
+		if (cmd === "portrait") return await handlePortrait(pos, flags, deps, asJson);
+		if (cmd === "flf2v") return await handleFlf2v(pos, flags, deps, asJson);
+		if (cmd === "critique") return await handleCritique(pos, flags, deps, asJson);
 		return fail(`알 수 없는 명령이에요: ${cmd}`, asJson);
 	} catch (err) {
 		return fail(err instanceof Error ? err.message : String(err), asJson);

@@ -174,3 +174,14 @@ AI 단독 생성 취약 4대 요소(**한글/영문 텍스트·수치/차트·�
 | **8** | 시리즈 규격·프리셋 충돌 | 플랜과 잠긴 바이블 불일치 | `VD-PLAN-007`(`fail`) + `bible lock` + `qc --bible <slug>` |
 | **9** | 단조로운 화면·카메라·리듬·과밀 자막 | 스케일/레이아웃 반복, `static` 정체·핑퐁, 메트로놈 컷, 긴 자막 | `VD-FLOW-001~004` + `motion curve` + `fx finish --ken-burns/--scrim-bottom` + `qc compare` |
 | **10** | AI 슬롭 · 캐릭터 표정 붕괴 · 컷 간 색감 튐 | 버즈워드·클리셰·전환 남발·과장 표정·컷 간 색온도 불일치 | `VD-CHAR-001~003` + `VD-UNSLOP-001~003` + `qc` `shot_continuity`/`ai_slop_sheen`/`commercialGate`(>=85) |
+
+---
+
+## 7. 2027-01 파이프라인 고도화 근거 (Opus 5.6 · 3D Builds · Grok Imagine 1.5 참고 · Vision 자가비평)
+
+- **Opus 5.6 코드-투-비디오 & 3D Builds(`cad-mesh`)**: `code-*` 스택은 `references/code-stacks/style-packs.md`의 5종 `STYLE.md` 팩(순수 시간 함수 `t = frame / fps`, 검증 팔레트·타이포·이징)을 프로젝트 루트에 고정하고, 3D Builds로 산출한 STL/3MF/STEP 메쉬는 `cad-mesh` 승인 경로로 `code-blender`에 임포트해 빈 씬 `bpy` 조형을 대체해요.
+- **Grok Imagine Video 1.5 Aurora (선택 참고, 구독 불필요)**: 네이티브 AV·립싱크·최대 15초 FLF2V·14장 멀티레퍼런스 벤치마크를 참고하되, dotz 기본 경로는 **추가 구독 0원**(로컬 `depth` + `portrait-mlx`/JoyVASA + 기존 Flow FLF2V)을 유지하고 외부 유료 API는 기본 비활성 `external-motion` 어댑터 슬롯으로만 격리해요.
+- **단일 카메라 무브 가드 & 씬 단위 Vision/비트 검수**:
+  1. `flf2v.ts`(`auditSingleCameraMove`): 단일 I2V/FLF2V 프롬프트에 다중·충돌 카메라 무브(`pan`+`orbit`+`zoom` 등) 혼재 시 얼굴·손 붕괴 위험을 사전 경고해요.
+  2. `video.ts critique contact-sheet`: 2~9장 키프레임(Blender 4각 턴테이블·Manim `-ql`·Remotion 스틸·2.5D 파일럿)을 `ffmpeg` `tile` 1장 PNG로 합쳐 `read_file` 1회로 겹침·클리핑을 조기 차단해요.
+  3. `video.ts critique beat-check`(`vvv check` 기법): `sync-map.json` 비트/온셋과 영상 시각 변화(`scdet`)를 ±120ms 기준으로 대조해 `hitRatio`·`meanOffsetMs`·`missedBeats`를 정량 판정해요.
