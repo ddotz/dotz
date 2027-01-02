@@ -9,6 +9,7 @@ description: 브리프·대본으로 나레이션·자막·모션그래픽 영�
 
 ## 역할 경계와 예외 범위
 
+- **사전 디렉팅 연계**: 새 영상 시리즈·포맷의 디자인 형식·캐릭터 표현·기술스택 선정과 시리즈 바이블 고정은 `{repo}/features/video-direction/SKILL.md`를 먼저 거쳐요.
 - **`flow-studio` vs `reelforge`**: 실사·시네마틱 AI 클립과 객체 편집은 `flow-studio`, 타이포·데이터·나레이션·자막·씬별 편집 모션그래픽은 `reelforge`를 써요.
 - **로컬 오프라인 렌더 전용 브라우저 예외**: `hyperframes`가 로컬 HTML 컴포지션을 오프라인으로 렌더·스냅샷할 때만 headless Chrome-for-Testing을 허용해요. 웹 탐색·로그인·스크래핑이나 `Google Chrome.app` 실행에는 절대 쓰지 않아요.
 - **자산·업로드 경계**: 검색·스톡 자산은 로컬 자산이나 CC0 BGM, `hyperframes` 내장 SFX를 쓰고, 생성 이미지는 `reelforge.ts images`(`flow-studio` 어댑터)만 써요. 완성 영상의 SNS 업로드는 오너 승인 후 `features/youtube-instagram/feature.md`로 넘겨요.
