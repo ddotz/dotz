@@ -221,12 +221,17 @@ test("directory paths keep segments that resemble commands, tools, hashes or Han
 });
 
 test("notice body code wrapping formats home and absolute directory paths as inline code", () => {
+	const mdSrc = readFileSync(join(import.meta.dir, "..", "web/js/02-basic-markdown.js"), "utf8");
+	const scanFn = /function scanMdLink\([\s\S]*?\n\}/.exec(mdSrc)?.[0];
+	const mapFn = /function mapOutsideMdLinks\([\s\S]*?\n\}/.exec(mdSrc)?.[0];
 	const src = readFileSync(join(import.meta.dir, "..", "web/js/30-notices.js"), "utf8");
 	const fn = /function ntCode\(text\) \{[\s\S]*?\n\}/.exec(src)?.[0];
-	expect(fn).toBeTruthy();
-	const ntCode = new Function(`${fn}; return ntCode;`)() as (text: string) => string;
+	expect(scanFn && mapFn && fn).toBeTruthy();
+	const ntCode = new Function(`${scanFn}\n${mapFn}\n${fn}; return ntCode;`)() as (text: string) => string;
 	expect(ntCode("대상: ~/Code/app-a/target, ~/.cache/plugins-target, ~/Code/.git., /tmp/build/cache")).toBe(
 		"대상: `~/Code/app-a/target`, `~/.cache/plugins-target`, `~/Code/.git`., `/tmp/build/cache`",
 	);
 	expect(ntCode("명령 /status 와 [링크](foo/bar) 는 그대로예요")).toBe("명령 /status 와 [링크](foo/bar) 는 그대로예요");
+	const repro = "[`[이해중심]졸업노래.hwpx`](file:///tmp/work/build/a1b2c3d4/%5B%EC%9D%B4%ED%95%B4%5D.hwpx)";
+	expect(ntCode(`완료: ${repro}`)).toBe(`완료: ${repro}`);
 });

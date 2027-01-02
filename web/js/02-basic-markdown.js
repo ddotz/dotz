@@ -11,6 +11,54 @@ function fileLinkCode(label, url) {
   const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
+function scanMdLink(s, at, allowSpace) {
+  if (s[at] !== "[") return null;
+  const eol = s.indexOf("\n", at), lim = eol < 0 ? s.length : eol;
+  let j = at + 1, d = 1;
+  for (; j < lim; j++) {
+    const c = s[j];
+    if (c === "\r") return null;
+    if (c === "`") { const bt = s.indexOf("`", j + 1); if (bt > j && bt < lim) { j = bt; continue; } }
+    else if (c === "[") { if (++d > 32) return null; }
+    else if (c === "]" && --d === 0) break;
+  }
+  if (d !== 0 || s[j + 1] !== "(") return null;
+  const u0 = j + 2, sp = allowSpace === "file" ? /^file:\/\//i.test(s.slice(u0, u0 + 7)) : allowSpace !== false;
+  let k = u0, pd = 1;
+  for (; k < lim; k++) {
+    const c = s[k];
+    if (c === "\r" || c === "<" || c === ">" || (!sp && (c === " " || c === "\t"))) return null;
+    if (c === "(") { if (++pd > 32) return null; }
+    else if (c === ")" && --pd === 0) break;
+  }
+  return pd === 0 ? { label: s.slice(at + 1, j), url: s.slice(u0, k), end: k + 1 } : null;
+}
+function stripMdLinks(text) {
+  const s = String(text ?? "");
+  if (!s.includes("](")) return s;
+  let out = "", last = 0, sep = s.indexOf("](");
+  for (let i = 0; i < s.length && sep >= 0; i++) {
+    if (i >= sep && (sep = s.indexOf("](", i)) < 0) break;
+    const img = s[i] === "!" && s[i + 1] === "[", m = (img || s[i] === "[") ? scanMdLink(s, img ? i + 1 : i, true) : null;
+    if (m) { out += s.slice(last, i) + m.label; last = m.end; i = m.end - 1; }
+  }
+  return last ? out + s.slice(last) : s;
+}
+function mapOutsideMdLinks(text, fn) {
+  const s = String(text ?? ""), bare = /(?:https?|file):\/\/\S+/iy;
+  let out = "", last = 0, sep = s.indexOf("](");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "`") { const bt = s.indexOf("`", i + 1); if (bt > i) { out += fn(s.slice(last, i)) + s.slice(i, bt + 1); last = bt + 1; i = bt; } continue; }
+    if (c === "[" && sep >= 0) {
+      if (i >= sep) sep = s.indexOf("](", i);
+      const m = sep > i ? scanMdLink(s, i, "file") : null;
+      if (m && m.label && /^(?:https?|file):\/\/./i.test(m.url)) { out += fn(s.slice(last, i)) + s.slice(i, m.end); last = m.end; i = m.end - 1; continue; }
+    }
+    if (c === "h" || c === "H" || c === "f" || c === "F") { bare.lastIndex = i; const bm = bare.exec(s); if (bm) { out += fn(s.slice(last, i)) + bm[0]; last = i + bm[0].length; i = last - 1; } }
+  }
+  return out + fn(s.slice(last));
+}
 function decodeInvitePill(code) {
   if (typeof code !== "string" || !code.startsWith("dotz-invite:v1:")) return { displayName: "", note: "", space: null };
   try {
@@ -175,18 +223,42 @@ function inline(s, plainLinks) {
     .replace(/\*\*(?=\S)((?:(?!\*\*(?!\*))[^\n])+?)(?<=\S)\*\*(?!\*)/g, "<b>$1</b>")
     .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>")
     .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1<i>$2</i>");
-  const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
-    if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
-    else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
-    return `\0${codes.length - 1}\0`;
-  });
-  let out = dropIdNote(esc(held))
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s()\0]|\((?:(?!&(?:lt|gt|quot|#39);)[^\s()\0])*\))+)\)/g, (_, label, url) => {
-      if (plain) return label;
-      const rawUrl = url.replace(/&amp;/g, "&");
-      const inv = extractInviteToken(rawUrl) || (isShortInviteUrl(rawUrl) ? rawUrl : "");
-      return stash(`<a href="${url}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${fmtInline(label)}</a>`);
-    });
+  const codeHtml = code => `<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`;
+  const stashCodes = t => t.replace(/`([^`\n]+)`/g, (_, c) => stash(codeHtml(c)));
+  const src = String(s).replace(/\0/g, "");
+  let held = "", last = 0, sep = src.indexOf("](");
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "`") {
+      const eol = src.indexOf("\n", i), lim = eol < 0 ? src.length : eol, bt = src.indexOf("`", i + 1);
+      if (bt > i + 1 && bt < lim) {
+        held += src.slice(last, i) + stash(codeHtml(src.slice(i + 1, bt)));
+        last = bt + 1; i = bt;
+      }
+      continue;
+    }
+    if (c !== "[" || sep < 0) continue;
+    if (i >= sep && (sep = src.indexOf("](", i)) < 0) continue;
+    const m = scanMdLink(src, i, "file");
+    if (!m || !m.label) continue;
+    if (/^file:\/\/./i.test(m.url)) {
+      held += src.slice(last, i) + stash(fileLinkCode(m.label.replace(/^`|`$/g, ""), m.url));
+      last = m.end; i = m.end - 1;
+      continue;
+    }
+    if (/^https?:\/\/\S/i.test(m.url) && !/[\s<>"'\0]/.test(m.url)) {
+      if (plain) {
+        held += src.slice(last, i) + stashCodes(m.label);
+      } else {
+        const inv = extractInviteToken(m.url) || (isShortInviteUrl(m.url) ? m.url : "");
+        const inner = fmtInline(dropIdNote(esc(stashCodes(m.label))));
+        held += src.slice(last, i) + stash(`<a href="${esc(m.url)}"${inv ? ` data-dotz-invite="${esc(inv)}"` : ""} target="_blank" rel="noopener noreferrer">${inner}</a>`);
+      }
+      last = m.end; i = m.end - 1;
+    }
+  }
+  held += src.slice(last);
+  let out = dropIdNote(esc(held));
   if (!plain) {
     out = out
       .replace(/(^|[^"'>=\w])(https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s<\0\uAC00-\uD7A3\u3130-\u318F\u4E00-\u9FFF])+)/g, (m, lead, raw) => {

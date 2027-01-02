@@ -168,3 +168,56 @@ test("stripMarkers removes resolves, confidence tags, case-insensitive for-lines
 	expect(res.c).not.toContain("drop");
 	expect(res.d).toBe("확인");
 });
+
+test("nested brackets and backticks in file:// and https:// links render cleanly across inline, notices, lanes, conversations, and source specs", async () => {
+	const repro = "[`[이해중심]의미를 살려 함께 만드는 졸업 노래_샘플_r2.hwpx`](file:///tmp/sample/workspace/curriculum_design/build/가창_수업의실제_r2/%5B%EC%9D%B4%ED%95%B4%EC%A4%91%EC%8B%AC%5D%EC%9D%98%EB%AF%B8%EB%A5%BC%20%EC%82%B4%EB%A0%A4%20%ED%95%A8%EA%BB%98%20%EB%A7%8C%EB%93%9C%EB%8A%94%20%EC%A1%B8%EC%97%85%20%EB%85%B8%EB%9E%98_%EC%83%98%ED%94%8C_r2.hwpx)";
+	const res = await ev<{
+		html: string;
+		plainNestedFile: string;
+		webBacktick: string;
+		webNested: string;
+		xss: string;
+		ntCodeHtml: string;
+		ntPlainText: string;
+		ntPartsTitle: string;
+		laneText: string;
+		lanePlainNested: string;
+		convText: string;
+		srcItems: unknown;
+	}>(view, `(() => {
+		const repro = ${JSON.stringify(repro)};
+		const plainNestedFile = inline("[[이해중심]졸업노래.hwpx](file:///tmp/%5B%EC%9D%B4%ED%95%B4%EC%A4%91%EC%8B%AC%5D.hwpx#L5)");
+		const webBacktick = inline("[\`[이해중심] 문서\`](https://example.com/a_(b))");
+		const webNested = inline("[[이해중심] 가이드](https://example.com/guide)");
+		const xss = inline("[[x]](javascript:alert(1))");
+		const ntCodeHtml = inline(ntCode("완료: " + repro));
+		const ntPlainText = ntPlain("완료: " + repro);
+		const ntPartsTitle = ntParts({ title: "완료: " + repro, text: "[done] 완료: " + repro }).title;
+		const laneText = plainKo("완료: " + repro);
+		const lanePlainNested = plainKo("완료: [[이해중심]졸업노래.hwpx](file:///tmp/a.hwpx)");
+		const convText = previewLines("완료: " + repro, 1)[0] || "";
+		const spec = deriveSpec("출처:\\n- [[이해중심] 참고자료](https://example.com/a_(b))");
+		const srcItems = spec && Object.values(spec.elements).find(e => e.type === "Sources")?.props?.items;
+		return { html: inline(repro), plainNestedFile, webBacktick, webNested, xss, ntCodeHtml, ntPlainText, ntPartsTitle, laneText, lanePlainNested, convText, srcItems };
+	})()`);
+	expect(res.html).not.toContain("file://");
+	expect(res.html).not.toContain("%5B");
+	expect(res.html).toContain('data-path="/tmp/sample/workspace/curriculum_design/build/가창_수업의실제_r2/[이해중심]의미를 살려 함께 만드는 졸업 노래_샘플_r2.hwpx"');
+	expect(res.html).toContain(">[이해중심]의미를 살려 함께 만드는 졸업 노래_샘플_r2.hwpx</code>");
+	expect(res.plainNestedFile).not.toContain("file://");
+	expect(res.plainNestedFile).toContain(">[이해중심]졸업노래.hwpx:5</code>");
+	expect(res.webBacktick).toContain('href="https://example.com/a_(b)"');
+	expect(res.webBacktick).toContain("<code>[이해중심] 문서</code>");
+	expect(res.webNested).toContain('href="https://example.com/guide"');
+	expect(res.webNested).toContain(">[이해중심] 가이드</a>");
+	expect(res.xss).not.toContain("<a ");
+	expect(res.ntCodeHtml).not.toContain("file://");
+	expect(res.ntCodeHtml).toContain('data-path="/tmp/sample/workspace/curriculum_design/build/가창_수업의실제_r2/[이해중심]의미를 살려 함께 만드는 졸업 노래_샘플_r2.hwpx"');
+	expect(res.ntPlainText).toBe("완료: [이해중심]의미를 살려 함께 만드는 졸업 노래_샘플_r2.hwpx");
+	expect(res.ntPartsTitle).not.toContain("file://");
+	expect(res.laneText).not.toContain("file://");
+	expect(res.lanePlainNested).not.toContain("file://");
+	expect(res.lanePlainNested).toContain("이해중심");
+	expect(res.convText).toBe("완료: [이해중심]의미를 살려 함께 만드는 졸업 노래샘플r2.hwpx");
+	expect(res.srcItems).toEqual([{ href: "https://example.com/a_(b)", title: "[이해중심] 참고자료" }]);
+});

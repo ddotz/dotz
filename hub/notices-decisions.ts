@@ -6,7 +6,7 @@ import { askDefaults, askedDraft, asksSendWithoutDraft, DRAFT_OPTIONS, lastQuest
 import { unreadQuestions } from "./ask-normalize.ts";
 import { eventTarget, historyEvents, type HubEvent } from "./events.ts";
 import { shortTitle } from "./notice-title.ts";
-import { replaceFileLinks } from "./spec-inline.ts";
+import { replaceFileLinks, stripMdLinks } from "./spec-inline.ts";
 import { parseTone, stripHandoff } from "./tone.ts";
 import type { CardEdit, CardKind, DecisionOpt, Notice } from "./notices-types.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
@@ -25,7 +25,7 @@ const hashOf = (s: string) => {
 const firstLine = (text: string) => {
 	const l = text
 		.split("\n")
-		.map(s => replaceFileLinks(s).replace(/^\s*\[[^\]\n]{1,10}\][ \t]*/, "").replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/[*_`#>]/g, "").trim())
+		.map(s => stripMdLinks(replaceFileLinks(s).replace(/^\s*\[[^\]\n]{1,10}\][ \t]*/, "")).replace(/[*_`#>]/g, "").trim())
 		.find(Boolean) ?? "";
 	return shortTitle(l);
 };

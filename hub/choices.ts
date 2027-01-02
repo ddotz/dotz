@@ -177,7 +177,7 @@ export const DECISION_HEAD = /^\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:
 export const FILLER_QUESTIONS = { ko: "어떻게 할까요?", en: "How should I proceed?" };
 export const D_CLOSE = /번호(?:로|를).*(?:답|알려)/;
 // A head written twice ("결정: [ask] 결정: <question>", outbox 2026-11-09) is one head: the marker and the second label after the first go.
-const DOUBLED_HEAD = /^(\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:\s*#?\d{1,2})?\s*[:：]\s*)(?:\[[^\]\n]{1,10}\][ \t]*|(?:결정|decision(?: needed)?)\s*[:：][ \t]*)+/i;
+const DOUBLED_HEAD = /^(\s*(?:\*\*)?\s*(?:결정|decision(?: needed)?)(?:\s*#?\d{1,2})?\s*[:：]\s*)(?:\[[^\[\]`\n]{1,10}\](?!\()[ \t]*|(?:결정|decision(?: needed)?)\s*[:：][ \t]*)+/i;
 const oneHead = (line: string): string => line.replace(DOUBLED_HEAD, "$1");
 const FILE_LINE = /^\s*\[file\]\s+\S/;
 const SPACE_LINE = /^\s*\[space:[a-z0-9][a-z0-9-]{0,39}\]\s*$/;

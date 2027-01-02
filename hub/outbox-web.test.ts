@@ -181,3 +181,77 @@ test("P2-12: outboxHas checks /api/queue when mode === queue so a lost-response 
 	expect(posts.length).toBe(1);
 	expect(queued.map(i => i.cid)).toEqual(["cid-q-1"]);
 }, 40_000);
+
+test("sendChat shows optimistic .um.opt-send immediately, replaces it smoothly on cid SSE, and removes it on 400 error", async () => {
+	await ready();
+	await waitFor(`ts("main").hLoaded && CV.full`);
+	const raw = (await view.evaluate(`(async () => {
+		let release;
+		const origFetch = window.fetch;
+		window.fetch = (url, init) => {
+			if (String(url).includes("/api/message")) return new Promise(resolve => { release = () => resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })); });
+			return origFetch(url, init);
+		};
+		try {
+			ta.value = "바로 보이는 메시지";
+			const sending = sendChat();
+			const opt = tl.querySelector(".um.opt-send");
+			const cid = opt ? opt.dataset.cid : "";
+			const beforeSse = tl.querySelectorAll(".um.opt-send").length;
+			const beforeQd = tl.querySelectorAll(".qd").length;
+			release();
+			await sending;
+			ingestMsg({ ts: new Date().toISOString(), kind: "message", source: "web", channel: "web", author: "local", mid: "m-opt-1", cid, text: "바로 보이는 메시지" });
+			return JSON.stringify({
+				beforeSse,
+				beforeQd,
+				afterSseOpt: tl.querySelectorAll(".um.opt-send").length,
+				afterSseUm: [...tl.querySelectorAll(".um .ub")].filter(n => n.textContent === "바로 보이는 메시지").length,
+				cid,
+			});
+		} finally {
+			window.fetch = origFetch;
+		}
+	})()`)) as string;
+	const res = JSON.parse(raw) as { beforeSse: number; beforeQd: number; afterSseOpt: number; afterSseUm: number; cid: string };
+	expect(res.cid).toBeTruthy();
+	expect(res.beforeSse).toBe(1);
+	expect(res.beforeQd).toBe(0);
+	expect(res.afterSseOpt).toBe(0);
+	expect(res.afterSseUm).toBe(1);
+
+	mode = "refuse";
+	await send("실패할 메시지");
+	await waitFor(`document.querySelectorAll(".snack").length === 1`);
+	expect(await ev<number>(view, `tl.querySelectorAll(".um.opt-send").length`)).toBe(0);
+	expect((await look()).box).toBe("실패할 메시지");
+}, 40_000);
+
+test("scheduleState(150) refreshes state promptly and coalesces bursts", async () => {
+	await ready();
+	const res = await ev<{ delays: number[]; calls: number }>(view, `(() => {
+		const delays = [];
+		const q = [];
+		let calls = 0;
+		const origST = window.setTimeout;
+		const origCT = window.clearTimeout;
+		const origRefresh = refreshState;
+		window.setTimeout = (fn, ms) => { delays.push(ms); q.push(fn); return q.length; };
+		window.clearTimeout = () => {};
+		refreshState = () => { calls++; return Promise.resolve(); };
+		try {
+			scheduleState(800);
+			scheduleState(150);
+			scheduleState(150);
+			scheduleState(800);
+			q.at(-1)();
+			return { delays, calls };
+		} finally {
+			window.setTimeout = origST;
+			window.clearTimeout = origCT;
+			refreshState = origRefresh;
+		}
+	})()`);
+	expect(res.delays).toEqual([800, 150]);
+	expect(res.calls).toBe(1);
+}, 40_000);

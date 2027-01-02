@@ -252,6 +252,7 @@ details.work.live .wdot { display: block; }
 .runline.only-subs .rs-subs { margin-left: 0; }
 /* A message waiting for the turn to end: the owner's bubble, dimmed, with its two ways out in a small line under it (14-slash-commands.js qdBubble). */
 .um.qd > .ub { opacity: .6; }
+.um.opt-send > .ub { opacity: .82; }
 .qd-ln { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 var(--sp-1); color: var(--fg-2); font-size: 12px; line-height: 16px; }
 .qd-ln .btn { flex: none; }
 .qd-ln > span:first-child { margin-right: var(--sp-2); }   /* the text buttons carry this much side padding: both dots sit evenly between their neighbours */

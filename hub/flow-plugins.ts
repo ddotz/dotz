@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
 import { cleanupPath, isSafeRelativeEntryPath, isWithinRoot, parseImportBody, resolveCanonical, slugifyImportName, stageImportPayload } from "./import-stage.ts";
 import { json } from "./routes-util.ts";
+import { stripMdLinks } from "./spec-inline.ts";
 
 type FlowPluginKind = "image" | "video";
 type FlowPluginRuntime = "bun" | "sh" | "exec";
@@ -212,7 +213,7 @@ function readReadmeSummary(dir: string): string | undefined {
 			for (const line of lines) {
 				const trimmed = line.trim();
 				if (!trimmed || /^[#!<>=*-]{1,}/.test(trimmed)) continue;
-				const plain = trimmed.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[`*_]/g, "").trim();
+				const plain = stripMdLinks(trimmed, false).replace(/[`*_]/g, "").trim();
 				if (plain) return plain.slice(0, 600);
 			}
 		} catch (err) {

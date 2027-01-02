@@ -8,6 +8,7 @@ import { askedDraft } from "./ask-options.ts";
 import { D_CLOSE, DECISION_HEAD, D_OPT, DETAIL_DESC, DETAIL_MARK, FILLER_QUESTIONS, optionFields, parseDecisions, stripRecommendMark } from "./choices.ts";
 import { parseDraftApproval, parseQuotedDraft } from "./draft-approval.ts";
 import { isForLine, orchestratorOnlyAsk } from "./forline.ts";
+import { stripMdLinks } from "./spec-inline.ts";
 import { parseTone, splitTone } from "./tone.ts";
 
 const FENCE = /^\s*```/;
@@ -487,12 +488,10 @@ export function genericTitle(text: string): string | undefined {
 
 /** The longest a card title may be before a session's report goes back: MODE asks for at most 40, this leaves room for a long subject. */
 export const MAX_CARD_TITLE_CHARS = 60;
-const MD_LINK = /\[([^\]]+)\]\([^)]+\)/g;
-/** The first card title in `text` longer than MAX_CARD_TITLE_CHARS: the owner reads the title as the whole question on his phone. */
 export function longTitle(text: string): string | undefined {
 	const p = parseTone(text);
 	if (parseDraftApproval(p.text)) return undefined;
-	return parseDecisions(p.text).blocks.map(b => b.title.replace(/\*\*/g, "").replace(MD_LINK, "$1").trim()).find(t => [...t].length > MAX_CARD_TITLE_CHARS);
+	return parseDecisions(p.text).blocks.map(b => stripMdLinks(b.title.replace(/\*\*/g, ""), false).replace(/`/g, "").trim()).find(t => [...t].length > MAX_CARD_TITLE_CHARS);
 }
 
 /** The number of cards in `text` when there are two or more and none has a line of its own (under its `결정:` head, or after its options apart from

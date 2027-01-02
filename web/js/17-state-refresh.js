@@ -129,8 +129,14 @@ function refreshState() {
   stateInflight = run;
   return run;
 }
-let stateTimer;
-const scheduleState = () => { clearTimeout(stateTimer); stateTimer = setTimeout(refreshState, 800); };
+let stateTimer, stateDue = 0;
+const scheduleState = (ms = 800) => {
+  const due = Date.now() + ms;
+  if (stateTimer && stateDue <= due) return;
+  clearTimeout(stateTimer);
+  stateDue = due;
+  stateTimer = setTimeout(() => { stateTimer = 0; stateDue = 0; refreshState(); }, ms);
+};
 // Collapsed tool row label: the intent the model gave (`i`), else the first line of the command/path. Code stays in the body.
 function toolLabel(a) {
   if (a.intent) return firstLine(a.intent);

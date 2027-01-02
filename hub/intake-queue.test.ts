@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BURST_WAIT_MS, DATA_DIR, DEFAULTS, paths } from "./config.ts";
-import { bursts, createOwnerAmbientStager, dropPending, flushQueue, inboxText } from "./intake.ts";
+import { bursts, createOwnerAmbientStager, dropPending, flushQueue, inboxText, intake } from "./intake.ts";
+import { awaiting } from "./outbound.ts";
 import { createSpace } from "./spaces.ts";
 import { onEmit, type HubEvent } from "./events.ts";
 import { lanes, type Lane } from "./lanestate.ts";
@@ -216,4 +217,73 @@ test("createOwnerAmbientStager arms and flushes on gateway-wrapped prompts witho
 	stager.onTurnStart("main", wrapped2);
 	const ended2 = stager.onTurnEnd("main", inbox2, { deferredTargets: [], rewritePending: false });
 	expect(ended2.map(e => e.key)).toEqual(["owner:m-turn2"]);
+});
+
+test("choice picks and decision replies flush immediately with any pending burst without waiting coalesce or burst delay", () => {
+	const T = "t-pick-now";
+	process.env.DOTZ_NO_ORCHESTRATOR = "1";
+	const before = events.length;
+	try {
+		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: "먼저 보낸 말", mid: "m-pre" }, T, "m-pre");
+		expect(bursts.has(T)).toBe(true);
+		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: "1) 진행해 주세요", mid: "m-pick", decision: "n1", picks: [{ q: "진행할까요?", n: 1, label: "진행해 주세요" }] }, T, "m-pick");
+		expect(bursts.has(T)).toBe(false);
+		const refs = events.slice(before).filter(e => e.kind === "delivery").map(e => (e as { ref?: string }).ref);
+		expect(refs).toEqual(["m-pre", "m-pick"]);
+	} finally {
+		awaiting.delete(T);
+		dropPending(T);
+		delete process.env.DOTZ_NO_ORCHESTRATOR;
+	}
+});
+
+test("steer mode flushes immediately instead of waiting BURST_WAIT_MS behind an awaiting message", () => {
+	const T = "t-steer-now";
+	process.env.DOTZ_NO_ORCHESTRATOR = "1";
+	const before = events.length;
+	try {
+		awaiting.set(T, [{ ref: "m-prev", by: "m-prev" }]);
+		intake({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: "잠깐 방향 바꿔줘", mid: "m-steer", mode: "steer" }, T, "m-steer");
+		expect(bursts.has(T)).toBe(false);
+		const refs = events.slice(before).filter(e => e.kind === "delivery").map(e => (e as { ref?: string }).ref);
+		expect(refs).toEqual(["m-steer"]);
+	} finally {
+		awaiting.delete(T);
+		dropPending(T);
+		delete process.env.DOTZ_NO_ORCHESTRATOR;
+	}
+});
+
+test("inboxText skips proactive-context on button pick turns", () => {
+	const spaceId = `pick-skip-${Date.now()}`;
+	const spaceDir = join(DATA_DIR, "spaces", spaceId);
+	try {
+		createSpace(DATA_DIR, {
+			id: spaceId,
+			title: "발리 신혼여행 비밀 비교",
+			description: "발리 리조트 비밀 예산",
+			archetype: "compare",
+			html: "<div>secret</div>",
+		});
+		const pickPrompt = inboxText({
+			kind: "message",
+			channel: "web",
+			author: "owner",
+			text: "1) 발리 신혼여행 비밀 비교 진행해 주세요",
+			decision: "n-bali",
+			picks: [{ q: "발리 신혼여행 비밀 비교", n: 1, label: "발리 신혼여행 비밀 비교 진행해 주세요" }],
+		});
+		expect(pickPrompt).not.toContain("<proactive-context>");
+		expect(pickPrompt).not.toContain(spaceId);
+	} finally {
+		rmSync(spaceDir, { recursive: true, force: true });
+		const idxFile = join(DATA_DIR, "spaces", "index.json");
+		try {
+			const parsed = JSON.parse(readFileSync(idxFile, "utf8")) as { spaces?: Array<{ id?: string }> };
+			if (Array.isArray(parsed.spaces)) {
+				parsed.spaces = parsed.spaces.filter(s => s.id !== spaceId);
+				writeFileSync(idxFile, JSON.stringify(parsed, null, 2));
+			}
+		} catch {}
+	}
 });

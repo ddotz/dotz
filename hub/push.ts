@@ -21,7 +21,7 @@ import { msg } from "./i18n.ts";
 import { DECISION_HEAD, decisionText } from "./choices.ts";
 import { doctorPreview } from "./doctor-text.ts";
 import { dropIdNote, noticeKo, plainTable } from "./notice.ts";
-import { replaceFileLinks } from "./spec-inline.ts";
+import { replaceFileLinks, stripMdLinks } from "./spec-inline.ts";
 import { type Found, knownComputers } from "./peers.ts";
 import { isLater, parkedTone, parseTone, previewSource, statedTone, stripMarkers } from "./tone.ts";
 import { webText } from "./web-i18n.ts";
@@ -92,7 +92,7 @@ let subject = () => "mailto:dotz@example.com";
 
 const plain = (raw: string, max = 180) => {
 	const t = dropForLine(raw);
-	const s = dropIdNote(plainTable(noticeKo(stripMarkers(previewSource(replaceFileLinks(t.split("\n").some(l => DECISION_HEAD.test(l)) ? decisionText(t, 0) || t : t))), { lane: laneNameKo }).replace(/```[\s\S]*?```/g, " ")).replace(/^\s*-#\s+/gm, "").replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/[*`#>|]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")).replace(/\s+/g, " ").trim();
+	const s = dropIdNote(stripMdLinks(plainTable(noticeKo(stripMarkers(previewSource(replaceFileLinks(t.split("\n").some(l => DECISION_HEAD.test(l)) ? decisionText(t, 0) || t : t))), { lane: laneNameKo }).replace(/```[\s\S]*?```/g, " ")).replace(/^\s*-#\s+/gm, "")).replace(/[*`#>|]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")).replace(/\s+/g, " ").trim();
 	return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
 

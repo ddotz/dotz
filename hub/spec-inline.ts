@@ -8,7 +8,75 @@ export type Inline = { t: "text" | "b" | "i" | "s" | "code" | "link"; text: stri
 export const STRIKE =
 	"(?<![^\\s(\\[{<\"'*\u201c\u2018\u300c\u300e\uff08\u3010])~~(?=\\S)(?<s>(?:(?!~~).)+?)(?<=\\S)~~(?![^\\s.,;:!?)\\]}>\"'*\u201d\u2019\u300d\u300f\uff09\u3011\u2026])";
 
-const FILE_LINK = "\\[(?<flabel>`?[^\\]\\n]+?`?)\\]\\((?<fhref>file://(?:[^\\r\\n()<>]|\\([^\\r\\n()<>]*\\))+)\\)";
+export interface ScannedMdLink {
+	label: string;
+	url: string;
+	end: number;
+}
+
+export function scanMdLink(s: string, at: number, allowSpace: boolean | "file" = true): ScannedMdLink | null {
+	if (s[at] !== "[") return null;
+	const eol = s.indexOf("\n", at);
+	const limit = eol < 0 ? s.length : eol;
+	let j = at + 1;
+	let depth = 1;
+	while (j < limit) {
+		const ch = s[j]!;
+		if (ch === "\r") return null;
+		if (ch === "`") {
+			const bt = s.indexOf("`", j + 1);
+			if (bt > j && bt < limit) {
+				j = bt + 1;
+				continue;
+			}
+		} else if (ch === "[") {
+			if (++depth > 32) return null;
+		} else if (ch === "]") {
+			if (--depth === 0) break;
+		}
+		j++;
+	}
+	if (depth !== 0 || j + 1 >= limit || s[j + 1] !== "(") return null;
+	const uStart = j + 2;
+	const isFile = /^file:\/\//i.test(s.slice(uStart, uStart + 7));
+	const spOk = allowSpace === "file" ? isFile : allowSpace;
+	let k = uStart;
+	let pDepth = 1;
+	while (k < limit) {
+		const ch = s[k]!;
+		if (ch === "\r" || ch === "<" || ch === ">") return null;
+		if (!spOk && (ch === " " || ch === "\t")) return null;
+		if (ch === "(") {
+			if (++pDepth > 32) return null;
+		} else if (ch === ")") {
+			if (--pDepth === 0) break;
+		}
+		k++;
+	}
+	if (pDepth !== 0) return null;
+	return { label: s.slice(at + 1, j), url: s.slice(uStart, k), end: k + 1 };
+}
+
+export function stripMdLinks(s: string, images = true): string {
+	if (!s.includes("](")) return s;
+	let out = "";
+	let last = 0;
+	let nextSep = s.indexOf("](");
+	for (let i = 0; i < s.length && nextSep >= 0; i++) {
+		if (i >= nextSep) {
+			nextSep = s.indexOf("](", i);
+			if (nextSep < 0) break;
+		}
+		const isImg = images && s[i] === "!" && s[i + 1] === "[";
+		if (!isImg && s[i] !== "[") continue;
+		const m = scanMdLink(s, isImg ? i + 1 : i, true);
+		if (!m) continue;
+		out += s.slice(last, i) + m.label;
+		last = m.end;
+		i = m.end - 1;
+	}
+	return last ? out + s.slice(last) : s;
+}
 
 function fileLinkLabel(label: string, href: string): string {
 	const clean = label.replace(/^`|`$/g, "");
@@ -18,17 +86,37 @@ function fileLinkLabel(label: string, href: string): string {
 	return clean.endsWith(`:${line}`) || clean.endsWith(`#L${line}`) ? clean : `${clean}:${line}`;
 }
 
-const FILE_LINK_RE = new RegExp("(`[^`\\n]+`)|" + FILE_LINK, "gi");
-export const replaceFileLinks = (s: string, fmt: (label: string) => string = l => l): string =>
-	s.includes("file://")
-		? s.replace(FILE_LINK_RE, (m, code: string | undefined, flabel: string | undefined, fhref: string | undefined) => (code !== undefined ? m : fmt(fileLinkLabel(flabel!, fhref!))))
-		: s;
+export function replaceFileLinks(s: string, fmt: (label: string) => string = l => l): string {
+	if (!s.includes("file://") || !s.includes("](")) return s;
+	let out = "";
+	let last = 0;
+	let nextSep = s.indexOf("](");
+	for (let i = 0; i < s.length && nextSep >= 0; i++) {
+		if (i >= nextSep) {
+			nextSep = s.indexOf("](", i);
+			if (nextSep < 0) break;
+		}
+		const ch = s[i]!;
+		if (ch === "`") {
+			const eol = s.indexOf("\n", i);
+			const lim = eol < 0 ? s.length : eol;
+			const bt = s.indexOf("`", i + 1);
+			if (bt > i + 1 && bt < lim) i = bt;
+			continue;
+		}
+		if (ch !== "[") continue;
+		const m = scanMdLink(s, i, "file");
+		if (!m || !m.label || !/^file:\/\/./i.test(m.url)) continue;
+		out += s.slice(last, i) + fmt(fileLinkLabel(m.label, m.url));
+		last = m.end;
+		i = m.end - 1;
+	}
+	return last ? out + s.slice(last) : s;
+}
 
-const INLINE = new RegExp(
+const INLINE_MARK = new RegExp(
 	[
 		"`(?<code>[^`\\n]+)`",
-		FILE_LINK,
-		"\\[(?<label>[^\\]\\n]+)\\]\\((?<href>https?://(?:[^\\s()<>]|\\([^\\s()<>]*\\))+)\\)",
 		"\\*\\*(?=\\S)(?<b>.+?)(?<=\\S)\\*\\*",
 		STRIKE,
 		"\\*(?=[^\\s*])(?<i>.+?)(?<=[^\\s*])\\*",
@@ -57,7 +145,26 @@ function trimUrl(url: string): string {
 	return s;
 }
 
-/** The string as tokens, in order, adjacent text joined. A link needs a parseable http(s) url; a bare url loses the punctuation that closes a sentence. */
+function nextMdLink(s: string, from: number, before: number): { index: number; end: number; token: Inline } | null {
+	let nextSep = s.indexOf("](", from);
+	for (let i = from; i < before && nextSep >= 0; i++) {
+		if (i >= nextSep) {
+			nextSep = s.indexOf("](", i);
+			if (nextSep < 0) break;
+		}
+		if (s[i] !== "[") continue;
+		const m = scanMdLink(s, i, "file");
+		if (!m || !m.label) continue;
+		if (/^file:\/\/./i.test(m.url)) {
+			return { index: i, end: m.end, token: { t: "code", text: fileLinkLabel(m.label, m.url) } };
+		}
+		if (/^https?:\/\/\S+$/i.test(m.url) && URL.canParse(m.url)) {
+			return { index: i, end: m.end, token: { t: "link", text: m.label.replace(/^`([^`]+)`$/, "$1"), href: m.url } };
+		}
+	}
+	return null;
+}
+
 export function inlineTokens(s: string): Inline[] {
 	const out: Inline[] = [];
 	const push = (t: Inline) => {
@@ -65,14 +172,24 @@ export function inlineTokens(s: string): Inline[] {
 		if (t.t === "text" && last?.t === "text") last.text += t.text;
 		else if (t.text) out.push(t);
 	};
+	const re = new RegExp(INLINE_MARK.source, INLINE_MARK.flags);
 	let at = 0;
-	for (const m of s.matchAll(INLINE)) {
+	while (at < s.length) {
+		re.lastIndex = at;
+		const m = re.exec(s);
+		const markAt = m ? m.index : s.length;
+		const link = nextMdLink(s, at, markAt);
+		if (link) {
+			push({ t: "text", text: s.slice(at, link.index) });
+			push(link.token);
+			at = link.end;
+			continue;
+		}
+		if (!m) break;
 		const g = m.groups!;
 		let token: Inline | undefined;
 		let raw = m[0];
 		if (g.code !== undefined) token = { t: "code", text: g.code };
-		else if (g.fhref !== undefined) token = { t: "code", text: fileLinkLabel(g.flabel!, g.fhref) };
-		else if (g.href !== undefined && URL.canParse(g.href)) token = { t: "link", text: g.label!, href: g.href };
 		else if (g.b !== undefined) token = { t: "b", text: g.b };
 		else if (g.s !== undefined) token = { t: "s", text: g.s };
 		else if (g.i !== undefined) token = { t: "i", text: g.i };
@@ -83,7 +200,11 @@ export function inlineTokens(s: string): Inline[] {
 				token = { t: "link", text: href, href };
 			}
 		}
-		if (!token) continue;
+		if (!token) {
+			push({ t: "text", text: s.slice(at, m.index + 1) });
+			at = m.index + 1;
+			continue;
+		}
 		push({ t: "text", text: s.slice(at, m.index) });
 		push(token);
 		at = m.index + raw.length;

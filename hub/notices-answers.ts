@@ -130,7 +130,7 @@ async function deliverDecision(item: Notice, label: string, payload: Parameters<
  * An orderly stop (지금 재시작, the restart gate of an update, SIGTERM: hub/shutdown.ts) sends every held answer at once before it saves anything, and a
  * restart that waits for an idle gateway waits for it. A crash (kill -9, power loss) inside the window loses the answer unsent; the card was never
  * settled on disk, so it waits on the owner again. */
-export const ANSWER_HOLD_MS = 5000;
+export const ANSWER_HOLD_MS = 2500;
 const ANSWER_GONE = "답이 이미 전해져서 되돌릴 수 없어요";
 type HoldGiven = Omit<HeldAnswer & { state: "held" }, "left"> | Omit<HeldAnswer & { state: "failed" }, "left">;
 function holdOn(d: Decision, h: HoldGiven): void {

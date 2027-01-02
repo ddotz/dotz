@@ -41,7 +41,7 @@ export interface RecentMailRecord {
 	readonly subjectTokens: ReadonlySet<string>;
 }
 
-const TRIVIAL_REPLY = /^(?:응|어|네|예|ㅇㅇ|ㄱㄱ|고마워|고마워요|감사|감사해|감사해요|감사합니다|알겠어|알겠어요|오케이|확인|확인했어|좋아|좋아요|됐어|됐어요|수고|수고했어|ok|okay|yes|no|yep|nope|thx|thanks|thank you|ty|k|kk|y|n|\d{1,2}\)?)\s*[.!?~]*$/i;
+const TRIVIAL_REPLY = /^(?:응|어|네|예|ㅇㅇ|ㄱㄱ|고마워|고마워요|감사|감사해|감사해요|감사합니다|알겠어|알겠어요|오케이|확인|확인했어|좋아|좋아요|됐어|됐어요|수고|수고했어|ok|okay|yes|no|yep|nope|thx|thanks|thank you|ty|k|kk|y|n|\d{1,2}(?:\)(?:\s+[^\n]{1,40})?)?)\s*[.!?~]*$/i;
 const COMMAND = /^\s*[/!]\S/;
 const STOPWORDS = new Set([
 	"그리고", "그래서", "그런데", "하지만", "그냥", "지금", "오늘", "내일", "어제", "이번", "저번", "여기", "거기", "저기",

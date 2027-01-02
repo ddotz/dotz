@@ -22,6 +22,7 @@ function ingestMsg(e) {
   if (s.msgs.length > 400) s.mk.delete(msgKey(s.msgs.shift()));
   if (isRestart(e)) paintRestartBanner();
   convNote(e, t, was);
+  if (e.cid && t !== target && typeof optSendDrop === "function") optSendDrop(e.cid);
   if (t === target && s.hLoaded && CV.full) { chatPush({ m: e }); if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e)); }   // CV.full: drawn (until then the draw takes it from msgs)
   if (t === target) paintDecision();
   if (isLaneT(t) && isLaneReport(e) && LP[t.slice(5)]) laneRefresh(LP[t.slice(5)]);
@@ -83,7 +84,7 @@ async function targetRead(t, s) {
       // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
       const top = s.msgs.at(-1)?.ts;
       if (full && top && got[0].ts > top) s.gaps.add(top);
-      for (const e of r.events || []) { const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
+      for (const e of r.events || []) { if (e.cid && typeof optSendDrop === "function") optSendDrop(e.cid); const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
     isRowT(t) || isMailT(t) ? null : api(`/api/activity?source=${enc(sourceOf(t))}&limit=300`).then(r => { settle("acts", r.items || []); s.ahist = !!r.history; s.amore = !!r.more; for (const a of r.items || []) { const k = actKey(a); if (!s.ak.has(k) && !(a.type === "text" && isLaterText(a.text))) { s.ak.add(k); s.acts.push(a); } } s.acts.sort(byTs); }, () => {}),
   ]);
   s.hLoaded = s.aLoaded = true;
@@ -293,6 +294,7 @@ function renderAll0(keepScroll) {
   if (lit) { const n = [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === lit); if (n) ntFlash(n); }
   if (!keepScroll) { chatOpen(); if (LOG_VIEW) scrollTerm(true); } else cvKeep();
   markLive();
+  if (typeof optSendPaint === "function") optSendPaint(tl, target);
   paintQueue(tl, target);
   cvDrawn(chatSig(s));   // a divider belongs to one opening: the next one draws anew
 }
@@ -306,7 +308,8 @@ function chatReuse(s) {
   return true;
 }
 function onActivity(a) {
-  if (a.type === "turn_start" || a.type === "turn_end" || a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
+  if (a.type === "turn_start" || a.type === "turn_end") scheduleState(150);
+  else if (a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
   ingestAct(a); todoActivity(a);
   if (a.type === "turn_end" && isLaneT(targetOfSource(a.source))) noteDone(targetOfSource(a.source), a.ts, true);
 }

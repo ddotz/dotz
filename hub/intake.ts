@@ -226,7 +226,7 @@ function inboxBody(e: Record<string, any>): string {
 	}
 	if (e.plugin_note) lines.push(e.plugin_note);
 	const home = e.parent?.startsWith("ch:") ? e.parent : e.channel;
-	if (!isPeerMessage(e as HubEvent)) {
+	if (!isPeerMessage(e as HubEvent) && !parts.every(isButtonPick)) {
 		const ownerText = parts.map(p => String(p.text ?? "")).join(" ").trim();
 		const { stamp, booting } = sessionStampInfo(e.channel);
 		const proactive = buildProactiveContext({
@@ -466,8 +466,13 @@ export function intake(event: Record<string, any>, target: string, replyTo?: str
 	b.events.push(event);
 	b.replyTo = ref ?? b.replyTo;
 	if (ref) lastOwner.set(target, ref);
-	const quiet = quietMs(target, b.events.length, lastAsked.get(target));
+	const prev = lastAsked.get(target);
 	lastAsked.set(target, Date.now());
+	if (isButtonPick(event) || event.mode === "steer") {
+		flush(target);
+		return;
+	}
+	const quiet = quietMs(target, b.events.length, prev);
 	b.timer = setTimeout(() => flush(target), Math.max(0, Math.min(quiet, b.first + COALESCE_MAX_MS - Date.now())));
 }
 

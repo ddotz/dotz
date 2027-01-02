@@ -213,12 +213,54 @@ function unquoteChoices(src) {
 }
 const SRC_HEAD = /^\s*(?:#{1,6}\s+)?(?:\*\*)?(출처|참고(?: 자료| 링크)?|근거|Sources?|References?)(?:\*\*)?\s*:?\s*(?:\*\*)?\s*$/i;
 const SRC_BULLET = /^\s*(?:[-*•]|\d+[.)])\s/;
-const SRC_ITEM = /^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(\S(?:(?!:\/\/).)*?)(?::|\s-)\s+<?(https?:\/\/[^\s<>]+)>?|<?(https?:\/\/[^\s<>]+)>?)\s*$/;
+const SRC_ITEM = /^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:(\S(?:(?!:\/\/).)*?)(?::|\s-)\s+<?(https?:\/\/[^\s<>]+)>?|<?(https?:\/\/[^\s<>]+)>?)\s*$/;
+function sourceMdItem(rest) {
+  if (!rest.startsWith("[") || !rest.endsWith(")"))
+    return null;
+  let j = 1, depth = 1;
+  while (j < rest.length) {
+    const ch = rest[j];
+    if (ch === "`") {
+      const bt = rest.indexOf("`", j + 1);
+      if (bt > j) {
+        j = bt + 1;
+        continue;
+      }
+    } else if (ch === "[") {
+      if (++depth > 32)
+        return null;
+    } else if (ch === "]") {
+      if (--depth === 0)
+        break;
+    }
+    j++;
+  }
+  if (depth !== 0 || rest[j + 1] !== "(")
+    return null;
+  const href = rest.slice(j + 2, -1);
+  if (!/^https?:\/\/\S+$/i.test(href) || /[<>]/.test(href) || !URL.canParse(href))
+    return null;
+  let pDepth = 0;
+  for (const ch of href) {
+    if (ch === "(")
+      pDepth++;
+    else if (ch === ")" && --pDepth < 0)
+      return null;
+  }
+  if (pDepth !== 0)
+    return null;
+  const title = rest.slice(1, j).replace(/\*\*|`/g, "");
+  return title ? { href, title } : { href };
+}
 function sourceItem(line) {
-  const m = line.match(SRC_ITEM), href = m && (m[2] || m[4] || m[5]);
+  const rest = line.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "");
+  const md = sourceMdItem(rest);
+  if (md)
+    return md;
+  const m = line.match(SRC_ITEM), href = m && (m[2] || m[3]);
   if (!m || !href || !URL.canParse(href))
     return null;
-  const title = (m[1] || m[3] || "").replace(/\*\*|`/g, "");
+  const title = (m[1] || "").replace(/\*\*|`/g, "");
   return title ? { href, title } : { href };
 }
 function sourceRuns(src, last) {

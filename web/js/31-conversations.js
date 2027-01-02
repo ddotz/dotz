@@ -19,7 +19,7 @@ function previewLines(raw, max) {
   for (const line of text.split("\n")) {
     if (/^\s*```/.test(line)) { fence = !fence; continue; }
     if (fence) continue;
-    const plain = line.replace(/^\s*-#\s+/, "").replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_~`]+/g, "").replace(/\s+/g, " ").trim();
+    const plain = stripMdLinks(line.replace(/^\s*-#\s+/, "").replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")).replace(/[*_~`]+/g, "").replace(/\s+/g, " ").trim();
     if (plain && out.push(plain) >= max) break;
   }
   return out;

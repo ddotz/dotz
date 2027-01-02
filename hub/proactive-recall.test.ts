@@ -43,9 +43,10 @@ describe("buildProactiveContext", () => {
 	test("skips empty, command, and trivial one-word replies", () => {
 		writeRecipe("deploy-site", "사이트 배포", "클라우드플레어 배포할 때", "1. bun run build");
 		writeFileSync(join(dir, "ledger.json"), JSON.stringify([{ id: "l1", what: "세금 신고", due: "2026-12-15", state: "open", source: { kind: "conversation" }, created: "2026-12-10T00:00:00Z" }]));
-		for (const trivial of ["", "  ", "응", "고마워", "고마워요!", "ok", "OK.", "확인", "/status", "!help", "1)"]) {
+		for (const trivial of ["", "  ", "응", "고마워", "고마워요!", "ok", "OK.", "확인", "/status", "!help", "1)", "1) 진행해 주세요", "2) 이번엔 둬요"]) {
 			expect(buildProactiveContext({ text: trivial, dataDir: dir, now: NOW })).toBe("");
 		}
+		expect(buildProactiveContext({ text: "12 시 정적 사이트 배포 진행해줘", dataDir: dir, now: NOW })).toContain("<proactive-context>");
 	});
 
 	test("matches recipes by when/title keywords and surfaces path and trigger hint", () => {

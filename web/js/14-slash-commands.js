@@ -381,6 +381,7 @@ async function sendChat(how) {
   }
   const mode = how || (isWorking(t) ? "steer" : undefined), reply = rpTake();
   if (isSettingsT(t) && !TURN.has(t)) turnStart(t, Date.now() - 5000);
+  let sentCid = "";
   try {
     const ctx = activeCtxInfo();
     const activeCtx = ctx && ctxPillDismissed !== ctx.key ? ctx : null;
@@ -389,21 +390,25 @@ async function sendChat(how) {
       : activeCtx.kind === "space" ? { activeSpace: { id: activeCtx.id, title: activeCtx.title, ...(activeCtx.subContext ? { subContext: activeCtx.subContext } : {}) } }
       : { visualContext: { kind: activeCtx.kind, path: activeCtx.path, title: activeCtx.title, ...(activeCtx.slide ? { slide: activeCtx.slide } : {}), ...(activeCtx.section ? { section: activeCtx.section } : {}) } };
     if (!sendCid || sendCid.text !== sendText) sendCid = { text: sendText, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10) };
+    const cid = sentCid = sendCid.id;
     const { decision, ...quote } = reply || {};
-    const body = { text: sendText, cid: sendCid.id, ...ctxFields, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
+    const body = { text: sendText, cid, ...ctxFields, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
     const owner = pqAct("/api/message", body);
+    if (mode !== "queue" && sendText) optSendShow(t, cid, sendText);
     if (owner && owner.pc && files.length) body.files = (await pqUpload(owner.pc, sentAtt)).map((f, i) => ({ ...f, label: sentAtt[i].no }));
     const r = await sendMsgOut(t, sendText, body, owner && owner.pc);
     sendCid = null;
     if (body.computer) cpcPick("");   // the pick was for this one message
-    // A peer's conversation is not on this computer's event stream: its history is read again now, so the sent bubble shows at once.
-    if (owner && owner.pc) loadTarget(t, true);
+    if (r === null || (r && r.queued)) optSendDrop(cid);
+    if (owner && owner.pc) loadTarget(t, true).finally(() => optSendDrop(cid));
+    else if (r && !r.queued) scheduleState(150);
     scrollChat(true); scrollTerm(true);
     if (r && r.queued) { putQueue(QUEUE.filter(i => i.id !== r.queued.id).concat(r.queued)); renderQueue(); toast(TX("chat.send.queued")); }
     // Steering is the default for a message sent mid-turn, so it gets no toast (owner 2026-10-20); interrupting still does.
   else if (mode === "interrupt" && r !== null) toast(TX("chat.send.interrupted"));
   }
   catch (e) {
+    if (sentCid) optSendDrop(sentCid);
     // a failed send goes back to the conversation it came from, even when the owner has moved to another one meanwhile
     if (t !== target) { ts(t).draft = text; ts(t).att = sentAtt.concat(ts(t).att || []); ts(t).pick = sentPicks.concat(ts(t).pick || []); lsSet(DRAFT_KEY(t), text); atkStore(t, ts(t).att); toast(TX("chat.send.kept", { message: e.message }), true); return; }
     toast(e.message, true); ta.value = text; MENTIONS = sentMentions.concat(MENTIONS); autosize(); putAtt(sentAtt.concat(ATT)); renderAtt(); pkRestore(sentPicks); rpRestore(reply);
@@ -502,14 +507,49 @@ async function loadQueue() {
 function renderQueue() { if (paintQueue(tl, target)) scrollChat(false); paneStrips(); }
 // A queued message is a dimmed bubble of the owner's at the end of the conversation, with its two ways out under it; it goes when the server delivers it, and
 // the delivered message is then the ordinary bubble. The last child of a timeline that is not one of these is tlTail.
+const OPT_SEND = new Map();
+function optSendBubble(o) {
+  return el("div", { class: "um opt-send", "data-cid": o.cid }, el("div", { class: "ub", text: o.text }), el("div", { class: "mt", text: o.hm }));
+}
+function optSendInsert(list, node) {
+  const firstQd = list.querySelector(":scope > .qd");
+  if (firstQd) list.insertBefore(node, firstQd);
+  else list.append(node);
+}
+function optSendShow(t, cid, text) {
+  const item = { t, cid, text, hm: kstHM(new Date().toISOString()) };
+  if (OPT_SEND.size >= 20) OPT_SEND.delete(OPT_SEND.keys().next().value);
+  OPT_SEND.set(cid, item);
+  if (t !== target || current !== "chat" || !ts(t).hLoaded || !CV.full) return;
+  csEmptyDrop();
+  const prev = [...tl.querySelectorAll(":scope > .opt-send")].find(n => n.dataset.cid === cid);
+  if (prev) prev.remove();
+  optSendInsert(tl, optSendBubble(item));
+  scrollChat(true);
+}
+function optSendDrop(cid) {
+  if (!cid) return false;
+  const had = OPT_SEND.delete(cid);
+  let removed = false;
+  for (const n of [...tl.querySelectorAll(":scope > .opt-send")]) {
+    if (n.dataset.cid === cid) { n.remove(); removed = true; }
+  }
+  return had || removed;
+}
+function optSendPaint(list, t) {
+  for (const n of [...list.querySelectorAll(":scope > .opt-send")]) n.remove();
+  for (const item of OPT_SEND.values()) {
+    if (item.t === t) optSendInsert(list, optSendBubble(item));
+  }
+}
 const QD = new WeakMap();
-const tlTail = () => { let n = tl.lastElementChild; while (n && n.classList.contains("qd")) n = n.previousElementSibling; return n; };
+const tlTail = () => { let n = tl.lastElementChild; while (n && (n.classList.contains("qd") || n.classList.contains("opt-send"))) n = n.previousElementSibling; return n; };
 function qdBubble(i) {
   if (i.local) return outboxBubble(i);
   const sep = () => el("span", { class: "qd-sep", "aria-hidden": "true", text: "·" });
   return el("div", { class: "um qd" }, el("div", { class: "ub", text: i.text }),
     el("div", { class: "qd-ln" }, el("span", { text: TX("chat.queue.label") }), sep(),
-      el("button", { class: "btn text inrow", type: "button", onclick: ev => { const b = ev.currentTarget; busy(b, async () => { await api(`/api/queue/${enc(i.id)}/send`, "POST", {}); QUEUE = QUEUE.filter(x => x.id !== i.id); await motionGone(b.closest(".qd")); renderQueue(); scheduleState(); }); } }, TX("chat.queue.now")), sep(),
+      el("button", { class: "btn text inrow", type: "button", onclick: ev => { const b = ev.currentTarget; busy(b, async () => { await api(`/api/queue/${enc(i.id)}/send`, "POST", {}); QUEUE = QUEUE.filter(x => x.id !== i.id); await motionGone(b.closest(".qd")); renderQueue(); scheduleState(150); }); } }, TX("chat.queue.now")), sep(),
       el("button", { class: "btn text inrow", type: "button", onclick: ev => { const b = ev.currentTarget; busy(b, () => takeBack(i, b.closest(".qd"))); } }, TX("common.cancel"))));
 }
 // The queued messages of conversation t at the end of list: the open timeline, or an inactive pane's. A message drawn after them moves them to the end again.

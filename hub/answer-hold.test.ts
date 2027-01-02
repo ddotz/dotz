@@ -30,6 +30,10 @@ beforeEach(() => {
 });
 afterEach(() => advance(ANSWER_HOLD_MS * 3));
 
+test("ANSWER_HOLD_MS keeps undo window short at 2500ms", () => {
+	expect(ANSWER_HOLD_MS).toBe(2500);
+});
+
 test("a restart that waits for an idle gateway counts a held answer as work in progress until it has gone out", async () => {
 	const [a] = cards();
 	await answerDecision(a!.id, { n: 1, hold: true }, ok);
