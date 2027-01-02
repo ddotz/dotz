@@ -5,7 +5,24 @@
 function monBack() { return (typeof cnBack === "function" && cnBack()) || asBack() || rqBack() || (typeof kkBack === "function" && kkBack()) || cmBack() || mxsBack(); }
 // 모니터링 opening, or a conversation opening inside it (13-data.js chatEnter): the list is drawn and its reads refreshed when stale.
 // A conversation reads the app list kept fresh already; the read it sends asks again, so it asks only before the first one.
-function monEnter() { renderMonitoring(); if (NM.other && typeof rvmAsk === "function") rvmAsk(relayCur(), true); if (!monitorsFresh()) loadMonitors(); if (!noticesFresh()) loadNotices(); if (current === "monitoring" || !INTG.loaded) loadIntegrations(); }
+function monChunkReady() {
+  if (globalThis.__mxPend && APP_CHUNKS_READY.has("mail-views")) {
+    const pend = globalThis.__mxPend; delete globalThis.__mxPend;
+    mxRouteSet(pend);
+  }
+  monDirty(true);
+  if (current === "monitoring") renderMonitoring();
+  else if (current === "chat" && typeof monCtx !== "undefined" && monCtx) { asSync(); asBarSync(); renderAll(true); }
+}
+function monEnsureChunks() {
+  if (typeof APP_CHUNKS_READY === "undefined" || typeof loadChunk !== "function") return;
+  if (!APP_CHUNKS_READY.has("monitoring")) loadChunk("monitoring").then(monChunkReady, e => console.warn(e));
+  else if (globalThis.__mxPend && APP_CHUNKS_READY.has("mail-views")) { const pend = globalThis.__mxPend; delete globalThis.__mxPend; mxRouteSet(pend); }
+}
+function monEnter() {
+  monEnsureChunks();
+  renderMonitoring(); if (NM.other && typeof rvmAsk === "function") rvmAsk(relayCur(), true); if (!monitorsFresh()) loadMonitors(); if (!noticesFresh()) loadNotices(); if (current === "monitoring" || !INTG.loaded) loadIntegrations();
+}
 // The routes behind 모니터링 (32-history-nav.js routeChain): an open item sits on the list, a mailbox settings screen on its box (30-mailboxes-set.js mxChain).
 function monChain(hash) { return !MON.list ? ["home", "monitoring", ...mxChain(hash)] : ["home", hash]; }
 screenHooks("monitoring", { back: monBack, enter: monEnter, chain: monChain, conv: monConvOf, aim: monRoute, hash: monHash });
@@ -44,7 +61,7 @@ function monHashOf(r) {
   return `monitoring/${enc(r.sel)}${x && (x.acct !== "all" || x.box !== "all" || x.scr) ? `/${enc(x.acct)}/${enc(enc(x.box))}${x.scr ? `/${x.scr}` : ""}` : ""}`;
 }
 // go("monitoring", key) opens that item; without one the list shows (the aim hook: read before current changes).
-function monRoute(tgt) { pqOpen(); monApply(monParse(tgt)); }
+function monRoute(tgt) { monEnsureChunks(); pqOpen(); monApply(monParse(tgt)); }
 function monHash() { return monHashOf({ list: MON.list, sel: MON.sel, mx: MON.sel === MX.key || (MX.it && MX.it.key === MON.sel) ? MX : null }); }
 
 /* ---------- monitoring: what other files change on the screen ---------- */

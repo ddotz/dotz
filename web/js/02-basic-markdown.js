@@ -199,28 +199,36 @@ function spMentionNodes(parts) {
   }
   return out;
 }
+let spMnRaf = 0, spMnGen = 0;
 function spMentionRefresh() {
   const c = spMentionCompiled(false);
   if (!c) return;
-  const byTitle = c.byTitle, re = c.textRe;
-  for (const root of document.querySelectorAll(".timeline .ub, .timeline .bm .md")) {
-    if (!root.textContent || !root.textContent.includes("#")) continue;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      if (!n.nodeValue || !n.nodeValue.includes("#")) continue;
-      const p = n.parentElement;
-      if (p && p.closest("a, code, pre, button, .cb, .sp-chat-card, .inv-pill, .ans-chart")) continue;
-      nodes.push(n);
+  if (spMnRaf) { cancelAnimationFrame(spMnRaf); spMnRaf = 0; }
+  const gen = ++spMnGen, byTitle = c.byTitle, re = c.textRe, sig = c.sig, nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const roots = [...document.querySelectorAll(".timeline .ub, .timeline .bm .md")].filter(r => r.dataset.spRefreshed !== sig);
+  if (!roots.length) return;
+  let idx = 0;
+  const run = () => {
+    if (gen !== spMnGen) return;
+    const deadline = nowMs() + 4;
+    while (idx < roots.length) {
+      const root = roots[idx++];
+      if (!root.isConnected || root.dataset.spRefreshed === sig) continue;
+      root.dataset.spRefreshed = sig;
+      if (!root.textContent || !root.textContent.includes("#")) continue;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.nodeValue || !n.nodeValue.includes("#")) continue;
+        const p = n.parentElement;
+        if (p && p.closest("a, code, pre, button, .cb, .sp-chat-card, .inv-pill, .ans-chart")) continue;
+        nodes.push(n);
+      }
+      for (const n of nodes) { const segs = spMentionSplit(n.nodeValue, re, byTitle); if (segs) { const frag = document.createDocumentFragment(); frag.append(...segs); n.replaceWith(frag); } }
+      if (idx < roots.length && nowMs() >= deadline) { spMnRaf = requestAnimationFrame(run); return; }
     }
-    for (const n of nodes) {
-      const segs = spMentionSplit(n.nodeValue, re, byTitle);
-      if (!segs) continue;
-      const frag = document.createDocumentFragment();
-      frag.append(...segs);
-      n.replaceWith(frag);
-    }
-  }
+    spMnRaf = 0;
+  };
+  run();
 }
 function inline(s, plainLinks) {
   const plain = plainLinks === true;

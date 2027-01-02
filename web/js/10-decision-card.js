@@ -212,18 +212,18 @@ function multiNodes(dc, picks, st) {
 // app's 첨부 파일 폴더, x = take one off. The live list (DRF.st) replaces the one written in the message. o.t = the draft's conversation
 // (a peer's draft is changed on its own computer), o.edit false = read only, o.warn = a box the warning is drawn into instead of under the files.
 const DR_IMG = /\.(png|jpe?g|gif|webp|avif|heic)$/i;
-const DRF = { st: {}, pc: {}, menu: {}, lib: {}, busy: {}, wait: {}, again: {}, hash: {}, gen: {} };
+const drMap = (max = 500) => { const m = new Map(); return new Proxy(Object.create(null), { get: (_, k) => (typeof k === "string" ? m.get(k) : undefined), set: (_, k, v) => { if (typeof k === "string") { if (m.has(k)) m.delete(k); m.set(k, v); while (m.size > max) m.delete(m.keys().next().value); } return true; }, deleteProperty: (_, k) => { if (typeof k === "string") m.delete(k); return true; }, has: (_, k) => typeof k === "string" && m.has(k), ownKeys: () => [...m.keys()], getOwnPropertyDescriptor: (_, k) => (typeof k === "string" && m.has(k) ? { enumerable: true, configurable: true, value: m.get(k) } : undefined) }); };
+const DRF = { st: drMap(), pc: drMap(), menu: drMap(), lib: drMap(), busy: drMap(), wait: drMap(), again: drMap(), hash: drMap(), gen: drMap() };
 const drfUploading = d => [d.ref, d.mail && d.mail.ref].some(r => r && DRF.busy[r]);
 function drForget(ref) { drfStale(ref); delete DRF.lib[ref]; delete DRR.st[ref]; }
+function drPurge(d) { for (const r of [typeof d === "string" ? d : d && d.ref, d && d.mail && (d.mail.ref || d.mail.id)]) if (r) { for (const k of ["st", "pc", "menu", "lib", "busy", "wait", "again", "hash", "gen"]) delete DRF[k][r]; for (const k of ["st", "pc", "busy", "add", "edit"]) delete DRR[k][r]; } }
 function drSeen(ref, hash) { if (!ref || !hash || DRF.hash[ref] === hash) return; drForget(ref); DRF.hash[ref] = hash; }
-function drfFrom(ref, t) { DRF.pc[ref] = t ? pqPc(t) : null; }   // the computer a draft's files are read from: none is this one
-const DRF_WIRE_MAX = 10 * 1024 * 1024;
-const drfPath = (ref, tail) => `/api/drafts/${enc(ref)}/${tail}`;
-const drfNone = { files: [], canAttach: false, library: false, editable: false, failed: true };
+function drfFrom(ref, t) { DRF.pc[ref] = t ? pqPc(t) : null; }
+const DRF_WIRE_MAX = 10 * 1024 * 1024, drfPath = (ref, tail) => `/api/drafts/${enc(ref)}/${tail}`, drfNone = { files: [], canAttach: false, library: false, editable: false, failed: true };
 function drfStale(ref) { DRF.gen[ref] = (DRF.gen[ref] || 0) + 1; delete DRF.st[ref]; delete DRF.wait[ref]; }
 function drfLoad(ref) {
   if (DRF.wait[ref]) return DRF.wait[ref];
-  const gen = DRF.gen[ref] || 0, keep = v => { if ((DRF.gen[ref] || 0) === gen) { DRF.st[ref] = v; capObj(DRF.st); capObj(DRF.pc); capObj(DRF.hash); capObj(DRF.gen); } };
+  const gen = DRF.gen[ref] || 0, keep = v => { if ((DRF.gen[ref] || 0) === gen) DRF.st[ref] = v; };
   const p = api(drfPath(ref, "files")).then(r => keep(r && Array.isArray(r.files) ? r : drfNone), () => keep(drfNone)).finally(() => { if (DRF.wait[ref] === p) delete DRF.wait[ref]; });
   return (DRF.wait[ref] = p);
 }
@@ -318,12 +318,12 @@ function draftFilesNode(d, o = {}) {
 // and the hub rewrites the approval notice, so the card in every view shows the same list. o.t = the draft's conversation.
 // o.stage (the 고치기 panel, 10-reply-actions.js rqFixNodes) = { to, cc, mode }, only what he changed: a change marks it (o.onstage is told) and 반영 writes it in one
 // request (raRowsApply). A new choice of 답장 | 전체 답장 drops the lists he typed, for the hub fills them again from the original mail, and the rows say so until then.
-const DRR = { st: {}, pc: {}, busy: {}, add: {}, edit: {} };
-function drRowIdle(ref) { DRR.add[ref] = ""; DRR.edit[ref] = ""; DRF.menu[ref] = ""; }   // no recipient editor and no file menu open on this draft
+const DRR = { st: drMap(), pc: drMap(), busy: drMap(), add: drMap(), edit: drMap() };
+function drRowIdle(ref) { DRR.add[ref] = ""; DRR.edit[ref] = ""; DRF.menu[ref] = ""; }
 const DRR_NONE = { to: [], cc: [], mode: "reply", editable: false, reply: false, failed: true };
 const drrPath = ref => `/api/drafts/${enc(ref)}/recipients`;
 const drrSplit = s => String(s || "").split(/\s*,\s*/).map(a => a.trim()).filter(Boolean);
-async function drrLoad(ref) { try { const r = await api(drrPath(ref)); DRR.st[ref] = r && Array.isArray(r.to) ? r : DRR_NONE; } catch { DRR.st[ref] = DRR_NONE; } capObj(DRR.st); capObj(DRR.pc); }
+async function drrLoad(ref) { try { const r = await api(drrPath(ref)); DRR.st[ref] = r && Array.isArray(r.to) ? r : DRR_NONE; } catch { DRR.st[ref] = DRR_NONE; } }
 async function drrWrite(ref, body) {
   const r = await api(drrPath(ref), "POST", body, CARD_WAIT_MS).catch(async e => { if (e && e.status === 409) await drrLoad(ref); throw e; });
   DRR.st[ref] = { to: r.to || [], cc: r.cc || [], mode: r.mode || "reply", editable: !!r.editable, reply: !!r.reply, ...(r.account !== undefined ? { account: r.account } : body.account !== undefined ? { account: body.account } : {}), ...(r.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(r.accounts) ? { accounts: r.accounts } : {}) };
@@ -630,7 +630,7 @@ function dcLeave(box, dc) {
     delete box.dataset.hold;   // the hold stops following the dock; motionGone keeps the same box from here, with the messages shown above it
     const tr = $("#timeline").getBoundingClientRect(), shown = [...$("#tl").children].filter(n => { const r = n.getBoundingClientRect(); return r.height && r.bottom > tr.top && r.top < tr.bottom; }).slice(-12);
     if (!(await motionGone(box, { keep: true, with: shown }))) { delete box.dataset.out; return; }
-    dcLast = null; dcHold(box, false); delete DC.st[dc.key]; delete DC.picks[dc.key]; delete box.dataset.sig; delete box.dataset.key; delete box.dataset.st; delete box.dataset.out; clear(box);
+    dcLast = null; dcHold(box, false); if (dc.draft) drPurge(dc.draft); delete DC.st[dc.key]; delete DC.picks[dc.key]; delete box.dataset.sig; delete box.dataset.key; delete box.dataset.st; delete box.dataset.out; clear(box);
     paintDecision();
   })();
 }

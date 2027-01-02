@@ -35,13 +35,15 @@ function ntClean(n) {
     const m = NM.items.find(x => monNames(x).includes(n.title));
     n.title = m ? monTitle(m) : monClean(n.title) || TX("mon.kind.schedule");
   }
-  if (ntQuotes(n)) capAdd(NT_QUOTED, n.title);
+  if (ntQuotes(n)) NT_QUOTED.add(n.title);
   return ntHoldView(n);
 }
-let ntLoads = 0, ntWant = null, ntOther = false;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
-// The chosen relayed computer's notices in the place of this computer's (44-relay-notices.js rvnShow), whose own stream changes nothing here meanwhile; null: this computer's, read again.
+function ntPruneRefs(n) { if (!n) return; if (n.title && !NT.items.some(x => x.title === n.title && ntQuotes(x))) NT_QUOTED.delete(n.title); if (n.id != null) NT_SEEN_SENT.delete(`${n.id}|${n.at}`); if (n.decision && n.decision.draft && typeof drPurge === "function") drPurge(n.decision.draft); }
+function ntSyncSets() { const ts = new Set(), ss = new Set(); for (const x of NT.items) { if (ntQuotes(x)) ts.add(x.title); if (x.id != null) ss.add(`${x.id}|${x.at}`); } for (const t of NT_QUOTED) if (!ts.has(t)) NT_QUOTED.delete(t); for (const k of NT_SEEN_SENT) if (!ss.has(k)) NT_SEEN_SENT.delete(k); }
+let ntLoads = 0, ntWant = null, ntOther = false;
 function ntUse(items, more = 0, loaded = true) {
   if (!items && !ntOther) return;
+  NT_QUOTED.clear(); NT_SEEN_SENT.clear();
   ntOther = !!items; Object.assign(NT, { items: (items || []).map(ntClean), more, loaded: !!items && loaded, failed: false }); NT.unread = NT.items.filter(n => !n.read && !n.dismissed).length + more;
   if (!items) return void loadNotices();
   ntPaint(); homeSoon(); ntSheetPaint(); if (current === "home") hubSync();
@@ -55,7 +57,7 @@ async function loadNotices() {
     const m = NT.mut;
     const r = await api("/api/notices?limit=300");
     if (ntOther) return; if (NT.mut !== m) return loadNotices();
-    NT.items = (Array.isArray(r.items) ? r.items : []).map(ntClean);
+    NT.items = (Array.isArray(r.items) ? r.items : []).map(ntClean); ntSyncSets();
     NT.unread = r.unread | 0; NT.loaded = true; NT.failed = false; NT.at = Date.now();
     if (Array.isArray(r.gone)) NT.gone = new Set(r.gone);
   } catch { if (!ntOther) NT.failed = !NT.loaded; } finally { ntLoads--; }
@@ -98,7 +100,7 @@ function noticeLive(e) {
     ntClean(e.item);
     raCardNotice(e.item);
     const i = NT.items.findIndex(x => x.id === e.item.id), wasOpen = i >= 0 && ntOpenDec(NT.items[i]);
-    if (e.item.dismissed) { if (i >= 0) NT.items.splice(i, 1); }
+    if (e.item.dismissed) { if (i >= 0) NT.items.splice(i, 1); ntPruneRefs(e.item); }
     else if (i < 0) NT.items.push(e.item); else NT.items[i] = e.item;
     if (ntOpenDec(e.item) && !wasOpen) dcForget(e.item.decision.to, e.item.id);
     if (i < 0 && ntOpenDec(e.item) && NT.loaded && dkFollowOn(e.item)) { /* opened as the next card */ }
@@ -224,7 +226,7 @@ const NT_SEEN_SENT = new Set();
 function ntSeen(n, t) {
   const k = `${n.id}|${n.at}`;
   if (NT_SEEN_SENT.has(k)) return;
-  capAdd(NT_SEEN_SENT, k);
+  NT_SEEN_SENT.add(k);
   n.read = true; ntReadDown(1); ntPaint(); homeSoon();
   ntCall("seen", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
 }
@@ -234,10 +236,7 @@ const ntReadUndo = k => { NT.unread += k; };
 const ntUnreadSet = unread => { if (typeof unread === "number") NT.unread = unread; };
 // The home snapshot's notices (13-snapshot.js), until the list itself arrives.
 const ntSeed = (items, unread) => { NT.items = items; NT.unread = unread; };
-function ntRemove(id, unread) {
-  NT.items = NT.items.filter(x => String(x.id) !== String(id));
-  ntUnreadSet(unread);
-}
+function ntRemove(id, unread) { const old = NT.items.find(x => String(x.id) === String(id)); NT.items = NT.items.filter(x => String(x.id) !== String(id)); ntUnreadSet(unread); if (old) ntPruneRefs(old); }
 // Dismissed here: its alert message stays out (gone) and a list already on its way is read again (mut).
 function ntDismissed(n, unread) {
   ntRemove(n.id, unread);

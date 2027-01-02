@@ -394,23 +394,26 @@ function loadChunk(name) {
   const meta = typeof APP_CHUNK_META !== "undefined" ? APP_CHUNK_META[name] : null;
   if (!meta) { APP_CHUNKS_READY.add(name); return Promise.resolve(); }
   const q = typeof WEB_BUILD !== "undefined" && WEB_BUILD ? `?v=${enc(WEB_BUILD)}` : "";
-  const wait = [];
-  if (meta.css && !document.querySelector(`link[data-chunk="${name}"]`)) {
-    wait.push(new Promise(res => {
-      const l = document.createElement("link");
-      l.rel = "stylesheet"; l.href = `/app-chunk/${name}.css${q}`; l.dataset.chunk = name;
-      l.onload = l.onerror = () => res();
-      document.head.append(l);
+  const pre = Array.isArray(meta.deps) && meta.deps.length ? Promise.all(meta.deps.map(loadChunk)) : Promise.resolve();
+  const p = pre.then(() => {
+    const wait = [];
+    if (meta.css && !document.querySelector(`link[data-chunk="${name}"]`)) {
+      wait.push(new Promise(res => {
+        const l = document.createElement("link");
+        l.rel = "stylesheet"; l.href = `/app-chunk/${name}.css${q}`; l.dataset.chunk = name;
+        l.onload = l.onerror = () => res();
+        document.head.append(l);
+      }));
+    }
+    wait.push(new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = `/app-chunk/${name}.js${q}`; s.dataset.chunk = name;
+      s.onload = () => res();
+      s.onerror = () => { s.remove(); rej(new Error(`chunk load failed: ${name}`)); };
+      document.head.append(s);
     }));
-  }
-  wait.push(new Promise((res, rej) => {
-    const s = document.createElement("script");
-    s.src = `/app-chunk/${name}.js${q}`; s.dataset.chunk = name;
-    s.onload = () => res();
-    s.onerror = () => { s.remove(); rej(new Error(`chunk load failed: ${name}`)); };
-    document.head.append(s);
-  }));
-  const p = Promise.all(wait).then(() => { APP_CHUNKS_READY.add(name); return true; }, err => { APP_CHUNKS_LOADED.delete(name); throw err; });
+    return Promise.all(wait);
+  }).then(() => { APP_CHUNKS_READY.add(name); if (typeof globalThis.__lazyClear === "function") globalThis.__lazyClear(name); return true; }, err => { APP_CHUNKS_LOADED.delete(name); throw err; });
   APP_CHUNKS_LOADED.set(name, p);
   return p;
 }
@@ -520,4 +523,3 @@ function takePendingInvite() {
 capturePendingInvite();
 const capAdd = (set, key, max = 500) => { set.add(key); while (set.size > max) set.delete(set.values().next().value); };
 const capSet = (map, key, val, max = 500) => { if (map.has(key)) map.delete(key); map.set(key, val); while (map.size > max) map.delete(map.keys().next().value); };
-const capObj = (obj, max = 500) => { const ks = Object.keys(obj); for (let i = 0; i < ks.length - max; i++) delete obj[ks[i]]; };

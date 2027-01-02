@@ -15,34 +15,42 @@ const committed = () => publishedWeb(join(WEB_DIR, ".."));
 export const committedText = (rel: string): string | undefined => committed()?.files.get(rel);
 committed();   // read at start: the web app this process serves is the one it started with (hub/web-committed.ts)
 type Kind = "js" | "css";
-export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: readonly string[] }>> = {
+export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: readonly string[]; deps?: readonly string[] }>> = {
 	harness: { js: ["27-harness.js", "28-harness-project.js", "29-harness-features.js"], css: [] },
 	chart: { js: ["02-chart.js"], css: [] },
-	relay: { js: ["44-relay-commands.js", "44-relay-live.js", "44-relay-monitors.js", "44-relay-notices.js", "44-relay-settings.js", "44-relay-views.js"], css: ["11-relay-views.css"] },
-	kakao: { js: ["30-kakao-render.js", "30-kakao.js", "30-kakao-views.js"], css: [] },
-	"mailboxes-set": { js: ["30-mailboxes-set.js"], css: [] },
-	"mail-sent": { js: ["30-mail-sent.js"], css: [] },
+	relay: { js: ["44-relay-commands.js", "44-relay-live.js", "44-relay-monitors.js", "44-relay-notices.js", "44-relay-settings.js", "44-relay-views.js"], css: ["11-relay-views.css"], deps: ["monitoring"] },
+	kakao: { js: ["30-kakao-render.js", "30-kakao.js", "30-kakao-views.js"], css: [], deps: ["monitoring"] },
+	"mailboxes-set": { js: ["30-mailboxes-set.js"], css: [], deps: ["mail-views"] },
+	"mail-sent": { js: ["30-mail-sent.js"], css: [], deps: ["mail-views"] },
 	devices: { js: ["25-settings-devices.js"], css: [] },
-	discord: { js: ["25-settings-discord.js"], css: [] },
-	webaccess: { js: ["25-settings-web-access.js"], css: [] },
-	skills: { js: ["25-settings-skills.js"], css: [] },
-	plugins: { js: ["25-settings-plugins.js"], css: [] },
+	discord: { js: ["25-settings-discord.js"], css: [], deps: ["settings-pages"] },
+	webaccess: { js: ["25-settings-web-access.js"], css: [], deps: ["settings-pages"] },
+	skills: { js: ["25-settings-skills.js"], css: [], deps: ["settings-pages"] },
+	plugins: { js: ["25-settings-plugins.js"], css: [], deps: ["settings-pages"] },
 	"project-structure": { js: ["19-project-structure.js"], css: [] },
 	"new-project": { js: ["31-new-project.js"], css: [] },
-	spaces: { js: ["30-spaces.js", "30-spaces-side.js", "30-spaces-share.js"], css: ["27-spaces.css"] },
+	spaces: { js: ["30-spaces.js", "30-spaces-side.js", "30-spaces-share.js"], css: ["27-spaces.css"], deps: ["canvas"] },
 	network: { js: ["30-network.js", "30-network-views.js"], css: ["28-network.css"] },
-	visual: { js: ["30-lightbox-pro.js", "30-report-viewer.js", "30-deck-viewer.js"], css: ["27-visual.css"] },
-	"flow-director": { js: ["30-flow-director-obj.js", "30-flow-director.js"], css: ["20-flow-director.css"] },
+	visual: { js: ["30-lightbox-pro.js", "30-report-viewer.js", "30-deck-viewer.js"], css: ["27-visual.css"], deps: ["canvas"] },
+	"flow-director": { js: ["30-flow-director-obj.js", "30-flow-director.js"], css: ["20-flow-director.css"], deps: ["canvas"] },
 	orders: { js: ["30-order-card.js"], css: ["27-order-card.css"] },
-	models: { js: ["22-settings.js"], css: [] },
+	models: { js: ["22-settings.js"], css: [], deps: ["settings-pages"] },
 	accounts: { js: ["25-settings-accounts.js"], css: [] },
 	intro: { js: ["42-intro.js"], css: [] },
+	monitoring: { js: ["30-monitoring-comments.js", "30-monitoring-comments-dm.js", "30-monitoring-feed.js", "30-monitoring-list.js", "30-connections-v2.js", "30-apps.js", "30-monitor-chat.js", "32-app-settings.js"], css: [], deps: ["mail-views"] },
+	"mail-views": { js: ["30-mail-box.js", "30-mailboxes.js", "30-mail-thread.js", "30-monitoring-mail.js"], css: [] },
+	"shell-remote": { js: ["36-shell.js", "37-remote-desktop.js"], css: [] },
+	panes: { js: ["43-panes-drag.js", "43-panes-keys.js", "43-panes-layouts.js", "43-panes-mirror.js", "43-panes-motion.js", "43-panes-view.js", "43-panes.js"], css: [] },
+	triage: { js: ["30-triage.js"], css: [] },
+	canvas: { js: ["30-canvas.js"], css: [] },
+	"chat-review": { js: ["31-chat-review.js"], css: [] },
+	"settings-pages": { js: ["22-settings-v2.js", "22-settings-pages.js", "25-settings-messengers.js", "25-settings-onboarding.js", "26-settings-runtime.js", "37-api-budget.js"], css: [] },
 };
 const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
 	js: new Set(Object.values(APP_CHUNKS).flatMap(c => c.js)),
 	css: new Set(Object.values(APP_CHUNKS).flatMap(c => c.css)),
 };
-const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = {
+const CHUNK_I18N_PREFIX: Readonly<Record<string, string | readonly string[]>> = {
 	network: "network.",
 	spaces: "spaces.",
 	harness: "system.",
@@ -63,8 +71,18 @@ const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = {
 	models: "settings.fb.",
 	accounts: "connect.acc.",
 	intro: "misc.intro.",
+	monitoring: ["mon.", "apps.", "appset.", "connect.", "conv."],
+	"mail-views": ["mail.", "mon."],
+	"shell-remote": ["misc.sh.", "misc.dsk.", "settings."],
+	panes: ["chat.", "base.", "misc."],
+	triage: ["reply.", "decision.", "mon.", "mail."],
+	canvas: ["visual.", "chat.", "misc."],
+	"chat-review": ["reply.", "decision.", "chat.", "mail.", "home."],
+	"settings-pages": ["settings.", "connect.", "custom.", "base.", "misc."],
 };
-const LAZY_PREFIX_RE = new RegExp(`(?:${Object.values(CHUNK_I18N_PREFIX).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[A-Za-z0-9_.-]*`, "g");
+const chunkPrefixes = (v: string | readonly string[]): readonly string[] => (typeof v === "string" ? [v] : v);
+const ALL_LAZY_PREFIXES = [...new Set(Object.values(CHUNK_I18N_PREFIX).flatMap(chunkPrefixes))].sort((a, b) => b.length - a.length);
+const LAZY_PREFIX_RE = new RegExp(`(?:${ALL_LAZY_PREFIXES.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[A-Za-z0-9_.-]*`, "g");
 const SIMPLE_I18N_KEY_RE = /^[A-Za-z0-9_.-]+$/;
 let lazyI18nHit: { key: string; byChunk: Record<string, Set<string>>; allLazy: Set<string> } | undefined;
 function scanI18nHits(text: string, cands: ReadonlySet<string>, fallback: readonly string[]): Set<string> {
@@ -99,8 +117,8 @@ function lazyI18nMap(catalog: Catalog, jsFilesKey?: string): { byChunk: Record<s
 	const keysByChunk: Record<string, string[]> = {};
 	for (const [chunk] of prefixes) keysByChunk[chunk] = [];
 	for (const k of Object.keys(catalog)) {
-		for (const [chunk, prefix] of prefixes) {
-			if (!k.startsWith(prefix)) continue;
+		for (const [chunk, rawPrefix] of prefixes) {
+			if (!chunkPrefixes(rawPrefix).some(p => k.startsWith(p))) continue;
 			keysByChunk[chunk]!.push(k);
 			if (SIMPLE_I18N_KEY_RE.test(k)) cands.add(k);
 			else fallback.push(k);
@@ -139,7 +157,7 @@ export function coreI18nView(view: View): View {
 	const { allLazy } = lazyI18nMap(view.catalog);
 	return { lang: view.lang, catalog: Object.fromEntries(Object.entries(view.catalog).filter(([k]) => !allLazy.has(k))) };
 }
-const CHUNK_META_JSON = JSON.stringify(Object.fromEntries(Object.entries(APP_CHUNKS).map(([k, c]) => [k, { css: c.css.length > 0 }])));
+const CHUNK_META_JSON = JSON.stringify(Object.fromEntries(Object.entries(APP_CHUNKS).map(([k, c]) => [k, c.deps?.length ? { css: c.css.length > 0, deps: c.deps } : { css: c.css.length > 0 }])));
 const jsMinifier = new Bun.Transpiler({ loader: "js", minifyWhitespace: true });
 const minifyJs = (src: string, keepStrict: boolean): string => `${keepStrict ? '"use strict";\n' : ""}${jsMinifier.transformSync(src)}`;
 const minifyCss = (src: string): string => {

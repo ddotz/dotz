@@ -14,16 +14,16 @@ const SCREENS = {
   chat: { tab: "chat", nav: 2, title: TX("common.chat"), ic: "chat", html: true, relay: true },
   activity: { tab: "chat", title: TX("common.chat"), ic: "activity", html: true, palette: false, term: true },
   harness: { tab: "settings", sub: true, up: "settings", title: TX("common.system"), ic: "harness", html: true, chunk: "harness" },
-  settings: { tab: "settings", nav: 5, title: TX("common.settings"), ic: "settings", html: true, relay: true },
+  settings: { tab: "settings", nav: 5, title: TX("common.settings"), ic: "settings", html: true, relay: true, chunk: "settings-pages" },
   models: { tab: "settings", sub: true, title: TX("common.model"), ic: "model", html: true, chunk: "models" },
   accounts: { tab: "settings", sub: true, title: TX("common.accounts"), ic: "key", html: true, keyed: true },
-  usage: { tab: "settings", sub: true, title: TX("common.usage"), ic: "usage", html: true },
+  usage: { tab: "settings", sub: true, title: TX("common.usage"), ic: "usage", html: true, chunk: "settings-pages" },
   context: { tab: "settings", sub: true, title: TX("common.context"), ic: "context", html: true },
   discord: { tab: "settings", sub: true, title: TX("base.title.discord"), ic: "discord", html: true, under: "messengers", chunk: "discord" },
-  jandi: { tab: "settings", sub: true, title: TX("base.title.jandi"), ic: "chat", html: true, under: "messengers" },
-  slack: { tab: "settings", sub: true, title: TX("base.title.slack"), ic: "chat", html: true, under: "messengers" },
-  telegram: { tab: "settings", sub: true, title: TX("base.title.telegram"), ic: "chat", html: true, under: "messengers" },
-  messengers: { tab: "settings", sub: true, title: TX("base.title.messengers"), ic: "chat", html: true },
+  jandi: { tab: "settings", sub: true, title: TX("base.title.jandi"), ic: "chat", html: true, under: "messengers", chunk: "settings-pages" },
+  slack: { tab: "settings", sub: true, title: TX("base.title.slack"), ic: "chat", html: true, under: "messengers", chunk: "settings-pages" },
+  telegram: { tab: "settings", sub: true, title: TX("base.title.telegram"), ic: "chat", html: true, under: "messengers", chunk: "settings-pages" },
+  messengers: { tab: "settings", sub: true, title: TX("base.title.messengers"), ic: "chat", html: true, chunk: "settings-pages" },
   devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true, chunk: "devices" },
   webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true, chunk: "webaccess" },
   skills: { tab: "settings", sub: true, title: TX("settings.page.skills"), ic: "spark", html: true, chunk: "skills", keyed: true },
@@ -33,15 +33,15 @@ const SCREENS = {
   spaces: { tab: "spaces", nav: 3, title: TX("common.spaces"), ic: "spaces", html: true, chunk: "spaces" },
   space: { tab: "spaces", up: "spaces", title: TX("common.space"), ic: "spaces", html: true, palette: false, keyed: true, chunk: "spaces" },
   network: { tab: "spaces", up: "spaces", title: TX("common.network"), ic: "network", html: true, keyed: true, chunk: "network" },
-  monitoring: { tab: "monitoring", nav: 4, title: TX("common.connections"), ic: "apps", html: true, relay: true },
+  monitoring: { tab: "monitoring", nav: 4, title: TX("common.connections"), ic: "apps", html: true, relay: true, chunk: "monitoring" },
   notices: { up: "home", title: TX("common.alerts"), ic: "bell", html: true, relay: true },
   cardform: { tab: "home", up: "home", title: TX("base.title.cardform"), palette: false, keyed: true },
-  notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell", relay: true },
-  display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings", relay: true },
-  update: { tab: "settings", sub: true, title: TX("settings.page.update"), ic: "download", relay: true },
-  runtime: { tab: "settings", sub: true, title: TX("settings.page.runtime"), ic: "term" },
-  schedules: { tab: "settings", sub: true, title: TX("settings.page.schedules"), ic: "list" },
-  custom: { tab: "settings", sub: true, title: TX("settings.page.custom"), ic: "pencil" },
+  notifications: { tab: "settings", sub: true, title: TX("settings.page.notifications"), ic: "bell", relay: true, chunk: "settings-pages" },
+  display: { tab: "settings", sub: true, title: TX("settings.page.display"), ic: "settings", relay: true, chunk: "settings-pages" },
+  update: { tab: "settings", sub: true, title: TX("settings.page.update"), ic: "download", relay: true, chunk: "settings-pages" },
+  runtime: { tab: "settings", sub: true, title: TX("settings.page.runtime"), ic: "term", chunk: "settings-pages" },
+  schedules: { tab: "settings", sub: true, title: TX("settings.page.schedules"), ic: "list", chunk: "settings-pages" },
+  custom: { tab: "settings", sub: true, title: TX("settings.page.custom"), ic: "pencil", chunk: "settings-pages" },
 };
 // The lists the rest of the app reads, all made from the table (web/custom.js and the tests read them by these names).
 const views = Object.keys(SCREENS);
@@ -71,4 +71,8 @@ function screenHooks(id, hooks) {
     if (k in own) throw new Error(`screenHooks: ${id}.${k} is registered twice`);
     own[k] = f;
   }
+}
+if (typeof document !== "undefined" && $("#views")) {
+  for (const [id, s] of Object.entries(SCREENS)) if (!s.html && !$(`#v-${id}`))
+    $("#views").append(s.sub ? el("section", { class: "view", id: `v-${id}`, hidden: "" }, el("div", { id, class: "st-page" })) : el("section", { class: "view cu-page", id: `v-${id}`, hidden: true }));
 }

@@ -12,7 +12,7 @@ const SET_PAGE = {
 };
 // A screen without a section in web/index.html gets its empty one here, since go() needs one for every view: a settings page holds its
 // box, and 카드 추가·수정 (web/custom.js cardForm) is filled by the custom layer (the demo's own index.html has no custom layer).
-for (const [id, s] of Object.entries(SCREENS)) if (!s.html)
+for (const [id, s] of Object.entries(SCREENS)) if (!s.html && !$(`#v-${id}`))
   $("#views").append(Object.hasOwn(SET_PAGE, id) ? el("section", { class: "view", id: `v-${id}`, hidden: "" }, el("div", { id, class: "st-page" })) : el("section", { class: "view cu-page", id: `v-${id}`, hidden: true }));
 const inSettings = () => current === "settings" || Object.hasOwn(SET_PAGE, current);
 // Opening 설정 draws the list and refreshes what its rows summarise; each page draws its box, 업데이트 and 실행 하네스 asking again first.

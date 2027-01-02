@@ -2,6 +2,7 @@
   "00-i18n.js": "core",
   "01-core.js": "core",
   "01-forbidden-pair.js": "core",
+  "01-lazy-stubs.js": "core",
   "01-message-spec.js": "core",
   "01-motion-gauge.js": "core",
   "01-motion.js": "core",
