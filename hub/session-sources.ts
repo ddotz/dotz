@@ -155,7 +155,7 @@ function isOmoClaudeShadow(file: string): boolean {
 	}
 }
 
-const AGY_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})\b/;
+const AGY_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})(?=$|[\s"\\])/i;
 
 function peekAgyTranscript(file: string): { parent?: string; orchestrator?: boolean; ephemeral?: "doctor-fix" | "reflect" } {
 	const head = readHeadChunk(file, 16384);

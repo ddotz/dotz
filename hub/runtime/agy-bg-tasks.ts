@@ -9,8 +9,10 @@ const CPU_GROWTH_S = 2;
 const MAX_DECLARED_TIMEOUT_MS = 3_600_000;
 const SAFE_TASK_SEG_RE = /^[A-Za-z0-9_.-]+$/;
 
-export type BgTaskMeta = { command?: string; timeoutMs?: number };
+export type BgTaskKind = "command" | "workflow" | "schedule";
+export type BgTaskMeta = { command?: string; timeoutMs?: number; kind?: BgTaskKind; description?: string; worker?: true };
 export type StalledBgTask = { id: string; silentMs: number; command?: string };
+const isGuardedBgTask = (info: BgTaskMeta | undefined): boolean => info?.kind !== "workflow" && info?.kind !== "schedule";
 
 type TrackedBgTask = {
 	id: string;
@@ -70,7 +72,8 @@ export function createBgTaskGuard(deps: BgTaskGuardDeps) {
 	const sampleCpu = deps.sampleCpu ?? sampleProcessTreeCpu;
 
 	function sync(activeIds: Iterable<string>, meta: ReadonlyMap<string, BgTaskMeta>): void {
-		const active = new Set(activeIds);
+		const active = new Set<string>();
+		for (const id of activeIds) if (isGuardedBgTask(meta.get(id))) active.add(id);
 		for (const id of [...tracked.keys()]) if (!active.has(id)) tracked.delete(id);
 		if (tracked.size === 0 && active.size === 0) {
 			lastTickAt = undefined;

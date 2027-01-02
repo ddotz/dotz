@@ -185,9 +185,9 @@ function applyAgy(s: Seen, line: string, file: string): void {
 		const transcript = uri ? decodeURIComponent(uri) : agyTranscriptOf(file, convId);
 		start({ name: convId, at, what, ...(transcript ? { transcript } : {}) });
 	} else if (e.type === "SYSTEM_MESSAGE") {
-		const sender = /\bsender=([0-9a-f-]{36})\b/i.exec(content)?.[1] ?? /\bsender=([^\s\n]+)/.exec(content)?.[1];
+		const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
 		if (sender && s.open.has(sender)) s.open.delete(sender);
-		else if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) s.open.clear();
+		else if (sender === "system" && SUBAGENTS_STOPPED_RE.test(content)) s.open.clear();
 	}
 }
 

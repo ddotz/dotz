@@ -2,7 +2,7 @@ import { classifyProviderError } from "../providers.ts";
 import { isSilent, laterParts, stripLater } from "../tone.ts";
 import type { BgTaskMeta } from "./agy-bg-tasks.ts";
 import { clipResult, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
-import { subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
+import { subagentToolConvId, type ParentScanResult, type TrackedSubagent } from "./agy-subagents.ts";
 import type { AgentEvent } from "./types.ts";
 
 type Json = Record<string, unknown>;
@@ -68,10 +68,61 @@ export class AgyUpdates {
 	hasBgTasks(): boolean {
 		return this.bgTasks.size > 0;
 	}
+	hasCommandBgTasks(): boolean {
+		for (const id of this.bgTasks.keys()) {
+			const kind = this.bgTaskMeta.get(id)?.kind;
+			if (kind !== "workflow" && kind !== "schedule") return true;
+		}
+		return false;
+	}
+	hasWorkflowBgTasks(): boolean {
+		for (const id of this.bgTasks.keys()) {
+			if (this.bgTaskMeta.get(id)?.kind === "workflow") return true;
+		}
+		return false;
+	}
 	clearBgTasks(): void {
 		this.bgTasks.clear();
 		this.bgTaskMeta.clear();
 		this.killedBgTasks.clear();
+	}
+	settleBgTaskWorkers(): string[] {
+		const ended: string[] = [];
+		for (const tid of this.bgTasks.keys()) if (this.bgTaskMeta.get(tid)?.worker) ended.push(tid);
+		this.clearBgTasks();
+		return ended;
+	}
+	stallBgTasks(ids: readonly string[]): string[] {
+		const ended: string[] = [];
+		for (const id of ids) {
+			if (this.bgTaskMeta.get(id)?.worker) ended.push(id);
+			this.bgTasks.delete(id);
+			this.bgTaskMeta.delete(id);
+			this.killedBgTasks.add(id);
+		}
+		return ended;
+	}
+	reconcileBgTasks(scanned: ParentScanResult | undefined, turnStartBytes: number, bgTasksDone?: ReadonlyMap<string, number>, stoppedAt?: number): string[] {
+		if (scanned) {
+			for (const [tid, atBytes] of scanned.bgTasks) {
+				if (this.daemonTasks.has(tid) || this.killedBgTasks.has(tid) || atBytes <= turnStartBytes) continue;
+				const doneAt = bgTasksDone?.get(tid);
+				if ((doneAt !== undefined && doneAt > atBytes) || (stoppedAt !== undefined && stoppedAt > atBytes)) continue;
+				const kind = scanned.bgTaskKinds.get(tid);
+				if (!this.bgTasks.has(tid)) this.bgTasks.set(tid, atBytes);
+				if (kind && !this.bgTaskMeta.get(tid)?.kind) this.bgTaskMeta.set(tid, { ...this.bgTaskMeta.get(tid), kind });
+			}
+		}
+		const ended: string[] = [];
+		for (const [tid, startedAt] of [...this.bgTasks]) {
+			const doneAt = bgTasksDone?.get(tid);
+			if ((doneAt !== undefined && doneAt > startedAt) || (stoppedAt !== undefined && stoppedAt > startedAt)) {
+				if (this.bgTaskMeta.get(tid)?.worker) ended.push(tid);
+				this.bgTasks.delete(tid);
+				this.bgTaskMeta.delete(tid);
+			}
+		}
+		return ended;
 	}
 
 	startSilentTurn(): void {
@@ -208,8 +259,8 @@ export class AgyUpdates {
 				const id = row.call_id ?? "";
 				const args = asJson(u.rawInput) ?? {};
 				this.tools.set(id, row.tool ?? "");
-				if (row.tool === "schedule" || row.tool === "run_workflow") this.asyncWaitTools++;
-				if (row.tool === "manage_subagents" || row.tool === "manage_task" || row.tool === "run_command") this.toolArgs.set(id, args);
+				if (row.tool === "schedule" && args.IsDaemon !== true) this.asyncWaitTools++;
+				if (row.tool === "manage_subagents" || row.tool === "manage_task" || row.tool === "run_command" || row.tool === "run_workflow" || row.tool === "schedule") this.toolArgs.set(id, args);
 				if (!this.silent) out.push({ type: "activity", row });
 				if (row.tool === "invoke_subagent" && id) {
 					const agent = typeof args.TypeName === "string" && args.TypeName ? args.TypeName : "subagent";
@@ -291,14 +342,38 @@ export class AgyUpdates {
 							const command = typeof args?.CommandLine === "string" && args.CommandLine.trim() ? args.CommandLine.trim().slice(0, 120) : undefined;
 							const rawTimeout = Number(args?.NotificationTimeoutSeconds);
 							const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout * 1000 : undefined;
-							this.bgTaskMeta.set(tid, { ...(command ? { command } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
+							this.bgTaskMeta.set(tid, { kind: "command", ...(command ? { command } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
+						}
+					}
+				} else if (tool === "run_workflow" && u.status === "completed") {
+					const tid = BG_TASK_RE.exec(full)?.[1];
+					if (tid) {
+						this.killedBgTasks.delete(tid);
+						this.bgTasks.set(tid, -1);
+						const description = typeof args?.Description === "string" && args.Description.trim() ? args.Description.trim().slice(0, 120) : undefined;
+						this.bgTaskMeta.set(tid, { kind: "workflow", ...(description ? { description } : {}), worker: true });
+						out.push({ type: "workers_spawned", workers: [{ id: tid, ...(description ? { description } : {}) }] });
+					}
+				} else if (tool === "schedule" && u.status === "completed") {
+					const tid = BG_TASK_RE.exec(full)?.[1];
+					if (tid) {
+						if (args?.IsDaemon === true) this.daemonTasks.add(tid);
+						else {
+							this.killedBgTasks.delete(tid);
+							this.bgTasks.set(tid, -1);
+							const description = typeof args?.Prompt === "string" && args.Prompt.trim() ? args.Prompt.trim().slice(0, 120) : undefined;
+							const rawTimeout = Number(args?.DurationSeconds);
+							const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout * 1000 : undefined;
+							this.bgTaskMeta.set(tid, { kind: "schedule", ...(description ? { description } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
 						}
 					}
 				} else if (tool === "manage_task" && u.status === "completed") {
 					if (String(args?.Action ?? "") === "kill" && typeof args?.TaskId === "string" && args.TaskId) {
+						const wasWorker = this.bgTaskMeta.get(args.TaskId)?.worker === true;
 						this.bgTasks.delete(args.TaskId);
 						this.bgTaskMeta.delete(args.TaskId);
 						this.killedBgTasks.add(args.TaskId);
+						if (wasWorker) out.push({ type: "workers_done", ids: [args.TaskId] });
 					}
 				} else if (tool === "manage_subagents" && u.status === "completed") {
 					const action = String(args?.Action ?? "");

@@ -156,7 +156,7 @@ function makeQueue(key: string, o: Orchestrator, dir: string, bg: () => ReturnTy
 		hasJoinNote: text => text.split("\n").some(line => isNote(line, "joinLead")),
 		// The session's workers as bgwork lists them (read only at delivery and turn end): another conversation's running worker must
 		// not answer through this conversation's turn, and one that finished elsewhere gets its own request asked again.
-		work: () => (bg()?.list() ?? []).map(w => ({ id: w.id, description: w.description, status: w.status, ...(w.target ? { target: w.target } : {}), ...(w.reply_to ? { replyTo: w.reply_to } : {}), startedAt: w.started_at, ...(w.ended_at !== undefined ? { endedAt: w.ended_at } : {}) })),
+		work: () => (bg()?.list() ?? []).map(w => ({ id: w.id, description: w.description, status: w.status, ...(w.target ? { target: w.target } : {}), ...(w.reply_to ? { replyTo: w.reply_to } : {}), startedAt: w.started_at, ...(w.ended_at !== undefined ? { endedAt: w.ended_at } : {}) })), awaiting: () => o.liveWorkers() > 0 && !(bg()?.list() ?? []).some(w => w.status === "running" || w.status === "stalled"),
 		foreignNote: (w, target) => msg().otherWorker(w.id, convLabel(target), w.replyTo, workerWords(o)),
 		hasForeignNote: text => text.split("\n").some(line => isNote(line, "otherConvLead")),
 		readElsewhereNote: (w, readIn) => msg().workReadElsewhere(w.id, convLabel(w.target ?? readIn), convLabel(readIn), workerWords(o)),

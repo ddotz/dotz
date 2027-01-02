@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { isNote } from "../i18n.ts";
+import type { BgTaskKind } from "./agy-bg-tasks.ts";
 import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readDeltaLines, readTailLines, readTailText, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagent-tail.ts";
 import { headTail, touchedPath, withTouchedFiles } from "./handover-files.ts";
 
@@ -206,6 +207,7 @@ export type ParentScanResult = {
 	aborted: Set<string>;
 	stoppedAt?: number;
 	bgTasks: Map<string, number>;
+	bgTaskKinds: Map<string, BgTaskKind>;
 	bgTasksDone: Map<string, number>;
 };
 
@@ -216,7 +218,7 @@ export function scanParentTranscript(file: string, prevStamp?: string, state?: P
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") {
-			return { stamp: "", size: 0, created: [], createdAt: new Map(), replied: new Set(), repliedAt: new Map(), aborted: new Set(), bgTasks: new Map(), bgTasksDone: new Map() };
+			return { stamp: "", size: 0, created: [], createdAt: new Map(), replied: new Set(), repliedAt: new Map(), aborted: new Set(), bgTasks: new Map(), bgTaskKinds: new Map(), bgTasksDone: new Map() };
 		}
 		throw e;
 	}
@@ -230,22 +232,29 @@ export function scanParentTranscript(file: string, prevStamp?: string, state?: P
 	const repliedAt = new Map<string, number>();
 	const aborted = new Set<string>();
 	const bgTasks = new Map<string, number>();
+	const bgTaskKinds = new Map<string, BgTaskKind>();
 	const bgTasksDone = new Map<string, number>();
 	let stoppedAt: number | undefined;
-	if (!delta) return { stamp, size: st.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
+	if (!delta) return { stamp, size: st.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTaskKinds, bgTasksDone };
 	if (state) {
 		state.file = file;
 		state.offset = delta.nextOffset;
 		if (delta.reset) {
 			state.seen = new Set();
 			state.live = new Set();
+			state.pendingBgTools = [];
+			state.lastCallNames = new Set();
 		} else {
 			state.seen ??= new Set();
 			state.live ??= new Set();
+			state.pendingBgTools ??= [];
+			state.lastCallNames ??= new Set();
 		}
 	}
 	const seen = state?.seen ?? new Set<string>();
 	const live = state?.live ?? new Set<string>();
+	const pendingBgTools = state?.pendingBgTools ?? [];
+	const lastCallNames = state?.lastCallNames ?? new Set<string>();
 	for (const { raw, endBytes } of delta.lines) {
 		let step: Json;
 		try {
@@ -255,43 +264,72 @@ export function scanParentTranscript(file: string, prevStamp?: string, state?: P
 			throw e;
 		}
 		const content = String(step.content ?? "");
-		if (step.type === "GENERIC" && CREATED_SUBAGENT_RE.test(content)) {
-			const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
-			const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(content)?.[1];
-			if (convId) {
-				createdAt.set(convId, endBytes);
-				if (!seen.has(convId)) {
-					seen.add(convId);
-					created.push({ convId, ...(uri ? { transcript: decodeURIComponent(uri) } : {}) });
-					live.add(convId);
+		if (step.type === "USER_INPUT") {
+			pendingBgTools.length = 0;
+			lastCallNames.clear();
+		} else if (step.type === "PLANNER_RESPONSE") {
+			const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
+			pendingBgTools.length = 0;
+			lastCallNames.clear();
+			for (const c of calls) {
+				const name = String(c.name ?? "");
+				if (name) {
+					pendingBgTools.push(name);
+					lastCallNames.add(name);
 				}
 			}
-		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
-			const tid = TASK_ID_RE.exec(content)?.[1];
-			if (tid) bgTasks.set(tid, endBytes);
+		} else if (step.type === "GENERIC") {
+			const callName = pendingBgTools.shift();
+			if (CREATED_SUBAGENT_RE.test(content)) {
+				const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
+				const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(content)?.[1];
+				if (convId) {
+					createdAt.set(convId, endBytes);
+					if (!seen.has(convId)) {
+						seen.add(convId);
+						created.push({ convId, ...(uri ? { transcript: decodeURIComponent(uri) } : {}) });
+						live.add(convId);
+					}
+				}
+			} else if (String(step.status ?? "").toUpperCase() === "RUNNING") {
+				const tid = TASK_ID_RE.exec(content)?.[1];
+				if (tid) {
+					bgTasks.set(tid, endBytes);
+					const kind: BgTaskKind =
+						callName === "run_workflow"
+							? "workflow"
+							: callName === "schedule" || /^Task Description:\s*Timer:/m.test(content)
+								? "schedule"
+								: callName === "run_command"
+									? "command"
+									: lastCallNames.has("run_workflow") && !lastCallNames.has("run_command")
+										? "workflow"
+										: lastCallNames.has("schedule") && !lastCallNames.has("run_command")
+											? "schedule"
+											: "command";
+					bgTaskKinds.set(tid, kind);
+				}
+			}
 		} else if (step.type === "SYSTEM_MESSAGE") {
-			const sender = /\bsender=([0-9a-f-]{36})\b/.exec(content)?.[1];
-			if (sender) {
-				replied.add(sender);
-				repliedAt.set(sender, endBytes);
-				live.delete(sender);
-				aborted.delete(sender);
-			} else if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) {
+			const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
+			if (sender === "system" && SUBAGENTS_STOPPED_RE.test(content)) {
 				stoppedAt = endBytes;
 				for (const cid of live) aborted.add(cid);
 				live.clear();
 				bgTasks.clear();
-			} else {
-				const taskSender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
-				if (taskSender && taskSender !== "system") {
-					bgTasks.delete(taskSender);
-					bgTasksDone.set(taskSender, endBytes);
-				}
+			} else if (sender && /^[0-9a-f-]{36}$/i.test(sender)) {
+				replied.add(sender);
+				repliedAt.set(sender, endBytes);
+				live.delete(sender);
+				aborted.delete(sender);
+			} else if (sender && sender !== "system") {
+				bgTasks.delete(sender);
+				bgTasksDone.set(sender, endBytes);
 			}
 		}
 	}
 	const nextStamp = delta.hasMore ? `${st.mtimeMs}:${delta.nextOffset}` : stamp;
-	return { stamp: nextStamp, size: delta.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
+	return { stamp: nextStamp, size: delta.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTaskKinds, bgTasksDone };
 }
 
 export type ParentSubState = {
@@ -300,6 +338,8 @@ export type ParentSubState = {
 	file?: string;
 	seen?: Set<string>;
 	live?: Set<string>;
+	pendingBgTools?: string[];
+	lastCallNames?: Set<string>;
 	unclaimedCreated?: Map<string, { convId: string; transcript?: string }>;
 	replied: Set<string>;
 	repliedAt?: Map<string, number>;

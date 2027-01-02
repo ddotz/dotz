@@ -18,7 +18,7 @@ import { streamDelta } from "./stream-delta.ts";
 import type { orchStuck } from "./stuck.ts";
 import { LATER_LINE, stripLater } from "./tone.ts";
 
-const WORKER_TOOLS = new Set(["task", "agent", "invoke_subagent", "dotz_worker", "mcp__dotz__dotz_worker"]);
+const WORKER_TOOLS = new Set(["task", "agent", "invoke_subagent", "run_workflow", "dotz_worker", "mcp__dotz__dotz_worker"]);
 const INTERNAL_USER_FRAME_RE = /^<(?:system-reminder|dotz-worker-report|omo-)/i;
 const QUIET_INBOX_RE = /^\[dotz inbox\]\s+(?:watch\b|1회\s*감시|one-shot\s+watch|조용한\s*점검|quiet\s+check)/i;
 const INBOX_TARGET_RE = /^\[dotz inbox\]\s+(\S+)/;

@@ -763,3 +763,37 @@ test("h) stuck abort during slow snapshot with queued follow-up never fires noAn
 		});
 	}
 });
+
+test("i) run_workflow is recognized as WAIT_TOOL and ASYNC_WAIT_TOOL so orchStuck exempts active workflow turns while still aborting hung open tools", async () => {
+	let working = true;
+	let busy = true;
+	let aborts = 0;
+	const os = stuck.orchStuck({
+		key: "workflow-wait",
+		pid: () => undefined,
+		sessionFile: () => undefined,
+		working: () => working,
+		busy: () => busy,
+		asyncWait: () => false,
+		abort: () => aborts++,
+		restart: () => {},
+		alert: () => {},
+	});
+	os.event({ type: "turn_start" });
+	os.begin();
+	os.event({ type: "activity", row: { type: "tool_call", tool: "run_workflow", call_id: "wf-1", text: "run_workflow" } });
+	await quiet(STUCK_MS * 2);
+	expect(aborts).toBe(0);
+
+	os.event({ type: "activity", row: { type: "tool_result", tool: "run_workflow", call_id: "wf-1", text: "Tool is running as a background task with task id: s/task-82" } });
+	await quiet(STUCK_MS * 2);
+	expect(aborts).toBe(0);
+
+	os.event({ type: "activity", row: { type: "tool_call", tool: "run_command", call_id: "cmd-hung", text: "run_command" } });
+	await quiet(STUCK_MS);
+	expect(aborts).toBe(1);
+
+	working = false;
+	busy = false;
+	os.reset();
+});

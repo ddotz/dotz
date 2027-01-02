@@ -161,7 +161,7 @@ export function laneStuck(lane: Lane): ReturnType<typeof createStuckWatch> {
 			key: `lane:${lane.name}`,
 			pid: () => lane.proc?.pid,
 			sessionFile: () => lane.sessionFile,
-			exempt: () => lane.status !== "working" || !lane.proc || (laneLive(lane) > 0 && (w!.waiting() || Boolean(lane.proc.awaitingAsync?.()))) || w!.inOwnTimeout() || lane.ctx.compaction.state === "queued" || lane.ctx.compaction.state === "compacting" || Boolean(lane.pendingAsk),
+			exempt: () => lane.status !== "working" || !lane.proc || (laneLive(lane) > 0 && (w!.waiting() || (!w!.hasOpenTool() && Boolean(lane.proc.awaitingAsync?.())))) || w!.inOwnTimeout() || lane.ctx.compaction.state === "queued" || lane.ctx.compaction.state === "compacting" || Boolean(lane.pendingAsk),
 			abort: () => lane.proc?.abort(lane.runtime === "omp" || lane.runtime === "agy"),
 			restart: why => recover(lane, `${why} (턴이 끝나지 않았어요)`, true, true),
 			stuck: minutes => hooks.notice(lane, `작업이 ${minutes}분 동안 멈춰 있어서 끊고 다시 이어가요.`),

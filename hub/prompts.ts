@@ -80,7 +80,7 @@ function closeDropped(deps: PromptDeps, d: Prompt): void {
 	deps.handBack(d.from, `The request you handed over was closed without an answer: the reminders brought none. Hand it over again if it still matters.\n\n${d.text.slice(0, REPORT_NOTE_CHARS)}`, d.replyTo);
 }
 /** A bare [later] is refused once, as a bare [ask] is (askRefused), when it waits on nothing: no worker of its conversation runs and none started or was messaged since the turn began (`from`). */
-const waitsOnNothing = (p: Prompt, seen: { work: readonly WorkRow[]; spawned: readonly number[]; from: number }): boolean => !p.told?.length && !seen.spawned.some(at => at >= seen.from) && !seen.work.some(w => w.startedAt >= seen.from || ((w.status === "running" || w.status === "stalled") && (!w.target || sameConv(w.target, p.target!))));
+const waitsOnNothing = (p: Prompt, seen: { work: readonly WorkRow[]; spawned: readonly number[]; from: number; awaiting?: boolean }): boolean => !seen.awaiting && !p.told?.length && !seen.spawned.some(at => at >= seen.from) && !seen.work.some(w => w.startedAt >= seen.from || ((w.status === "running" || w.status === "stalled") && (!w.target || sameConv(w.target, p.target!))));
 const LATER_REFUSED = "[gateway check] Your last answer was a bare [later], but no background worker of this conversation is running and this turn started none, so nothing would ever answer this request. Do the work now and answer it, or start the worker and then end with [later]; if it cannot be done, say why.";
 
 export function createPrompts(deps: PromptDeps) {
@@ -625,7 +625,7 @@ export function createPrompts(deps: PromptDeps) {
 		}
 		const { later, text: said } = turnEnd(deps, text);
 		const t = rewriteText(p, said, later);
-		if (later && !t && p.target && !p.deferred && !p.fallback && !p.laterRefused && deps.work && !deps.regenerated?.(p.text) && waitsOnNothing(p, { work: deps.work(), spawned: [...links.values()].map(l => l.at), from: turnFrom(p) })) {
+		if (later && !t && p.target && !p.deferred && !p.fallback && !p.laterRefused && deps.work && !deps.regenerated?.(p.text) && waitsOnNothing(p, { work: deps.work(), spawned: [...links.values()].map(l => l.at), from: turnFrom(p), awaiting: deps.awaiting?.() })) {
 			deps.log(`a bare [later] for ${p.target} waits on no worker; its request is asked once more to be finished or answered`);
 			p.done = true;
 			p.doneAt = Date.now();

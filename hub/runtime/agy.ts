@@ -107,7 +107,7 @@ class AgyProcess implements AgentProcess {
 	});
 	private readonly asyncYield = createAsyncYield({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
-		canYield: () => this.canPreWakeYield() && !this.updates.hasBgTasks() && this.hasRunningSubagents() && !this.steerFlush.hasPending(),
+		canYield: () => this.canPreWakeYield() && !this.updates.hasCommandBgTasks() && (this.hasRunningSubagents() || this.updates.hasWorkflowBgTasks()) && !this.steerFlush.hasPending(),
 		syncSubagents: () => this.pollSubagents(),
 		onYield: () => this.yieldTurn(),
 	});
@@ -265,7 +265,7 @@ class AgyProcess implements AgentProcess {
 				this.push(...wakeOut);
 			}
 			const rawTool = kind === "tool_call" ? String(u.name ?? u.kind ?? "") : "";
-			if (rawTool === "run_command" && u.toolCallId) this.runCallBytes.set(String(u.toolCallId), this.currentTranscriptSize());
+			if ((rawTool === "run_command" || rawTool === "run_workflow" || rawTool === "schedule") && u.toolCallId) this.runCallBytes.set(String(u.toolCallId), this.currentTranscriptSize());
 			const sendRecipient = rawTool === "send_message" ? String(u.rawInput?.Recipient ?? "").trim() : "";
 			const prevSendSid = sendRecipient ? this.updates.subByConv.get(sendRecipient) : undefined;
 			const prevSendSub = prevSendSid ? this.updates.subagents.get(prevSendSid) : undefined;
@@ -439,8 +439,8 @@ class AgyProcess implements AgentProcess {
 			ended.push(s.id);
 			this.push({ type: "subagent", update: { id: s.id, status: outcome, ...(s.convId ? { name: s.convId } : {}) } });
 		}
+		ended.push(...this.updates.settleBgTaskWorkers());
 		if (ended.length) this.push({ type: "workers_done", ids: ended });
-		this.updates.clearBgTasks();
 		this.bgTaskGuard.clear();
 		this.steeredBgTasks.clear();
 		this.runCallBytes.clear();
@@ -688,17 +688,14 @@ class AgyProcess implements AgentProcess {
 		if (this.done) return;
 		const fresh = stalled.filter(t => this.updates.bgTasks.has(t.id));
 		if (!fresh.length) return;
-		for (const t of fresh) {
-			this.updates.bgTasks.delete(t.id);
-			this.updates.bgTaskMeta.delete(t.id);
-			this.updates.killedBgTasks.add(t.id);
-		}
+		const stalledWorkers = this.updates.stallBgTasks(fresh.map(t => t.id));
+		if (stalledWorkers.length) this.push({ type: "workers_done", ids: stalledWorkers });
 		const ids = fresh.map(t => t.id).join(", ");
 		const mins = Math.max(1, Math.round(Math.max(...fresh.map(t => t.silentMs)) / 60_000));
 		log(`agy stalled background task(s) ${ids} (no output for ${mins}m)`);
 		this.push({ type: "activity", row: { type: "status", text: `멈춘 백그라운드 작업 감지 (${ids}, ${mins}분 무출력)` } });
-		if (this.hasRunningSubagents()) {
-			if (this.canPreWakeYield() && !this.updates.hasBgTasks()) this.asyncYield.noteActivity(true);
+		if (this.hasRunningSubagents() || this.updates.hasWorkflowBgTasks()) {
+			if (this.canPreWakeYield() && !this.updates.hasCommandBgTasks()) this.asyncYield.noteActivity(true);
 		} else if (this.updates.busy && !this.updates.silent && !this.updates.hasOpenTools() && !this.updates.hasBgTasks()) {
 			if (this.updates.hasPendingText()) {
 				this.finalGuard.noteActivity(true);
@@ -726,23 +723,7 @@ class AgyProcess implements AgentProcess {
 			id => this.updates.isToolOpen(id),
 			this.parentSub,
 		);
-		if (scanned) {
-			for (const [tid, atBytes] of scanned.bgTasks) {
-				if (this.updates.daemonTasks.has(tid) || this.updates.killedBgTasks.has(tid)) continue;
-				if (atBytes <= this.turnStartBytes) continue;
-				const doneAt = this.parentSub.bgTasksDone?.get(tid);
-				if (doneAt !== undefined && doneAt > atBytes) continue;
-				if (this.parentSub.stoppedAt !== undefined && this.parentSub.stoppedAt > atBytes) continue;
-				if (!this.updates.bgTasks.has(tid)) this.updates.bgTasks.set(tid, atBytes);
-			}
-		}
-		for (const [tid, startedAt] of [...this.updates.bgTasks]) {
-			const doneAt = this.parentSub.bgTasksDone?.get(tid);
-			if ((doneAt !== undefined && doneAt > startedAt) || (this.parentSub.stoppedAt !== undefined && this.parentSub.stoppedAt > startedAt)) {
-				this.updates.bgTasks.delete(tid);
-				this.updates.bgTaskMeta.delete(tid);
-			}
-		}
+		ended.push(...this.updates.reconcileBgTasks(scanned, this.turnStartBytes, this.parentSub.bgTasksDone, this.parentSub.stoppedAt));
 		this.bgTaskGuard.sync(this.updates.bgTasks.keys(), this.updates.bgTaskMeta);
 		if (this.updates.hasBgTasks()) void this.bgTaskGuard.check();
 		for (const update of updates) this.push({ type: "subagent", update });

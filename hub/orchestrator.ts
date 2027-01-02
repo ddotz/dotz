@@ -59,7 +59,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	const compactAt = () => compactAtFor(orch.activeModel || selectorOf(chosen()), rotateTokensFor(s.adapter?.id ?? runtimeFor("orchestrator").id));
 	const orchestratorPid = (): number | undefined => s.proc?.pid;
 	const feed = createOmpFeed({ source: opts.source, process: () => s.proc, omp: () => s.adapter?.id === "omp" || s.adapter?.id === "agy", free: () => !s.rotating && !s.restarting && !compacting() });
-	const { count: workerCount, tasks: taskCount, live: liveWorkers, list: ompWorkers, tell } = feed;
+	const { tasks: taskCount, live: liveWorkers, list: ompWorkers, tell } = feed;
 	const hold = createWorkerHold({ process: () => s.proc, live: liveWorkers, log: line => log(`${who} ${line}`), wakeGraceMs: () => (s.adapter?.caps.contextLimit === "rotate" || s.adapter?.id === "agy" ? 15_000 : 0), ready: () => !hasYieldedPrompts(s.proc) });
 	const restartSafe = (why: string): void => hold.run(why, () => restart(why));
 	function restartWhenFree(why: string): boolean {
@@ -67,7 +67,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		hold.run(why, () => (orch.status === "working" ? (s.pendingRestart = why) : (restart(why), (went = true))));
 		return went;
 	}
-	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => workerCount() > 0, asyncWait: () => s.adapter?.id === "agy", abort: () => ((s.turnFailed = true), s.proc?.abort(true)), restart: why => restart(why, true), alert: text => s.onAlert(text) });
+	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => liveWorkers() > 0 || Boolean(s.proc?.awaitingAsync?.()), asyncWait: () => s.adapter?.id === "agy", abort: () => ((s.turnFailed = true), s.proc?.abort(true)), restart: why => restart(why, true), alert: text => s.onAlert(text) });
 	let savedCache: { mtimeMs: number; size: number; value: Saved } | undefined;
 	const saved = (): Saved => {
 		if (!existsSync(opts.stateFile)) {

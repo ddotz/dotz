@@ -116,6 +116,27 @@ test("parallel worker [later] is logged as normal wait while another worker runs
 	expect(idleLogs.filter(l => l.includes("a run without a prompt said [later]"))).toHaveLength(1);
 });
 
+test("bare [later] is accepted when awaiting reports active async work and refused once when nothing awaits", () => {
+	let awaiting = true;
+	const logs: string[] = [];
+	const { q, s, start } = mk({ log: m => void logs.push(m), awaiting: () => awaiting });
+	start("run background shell", { target: "ch:bg", replyTo: "m-bg-1" });
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+	expect(logs.some(l => l.includes("waits on no worker"))).toBe(false);
+	expect(s.delivered).toHaveLength(1);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m-bg-1"]);
+
+	awaiting = false;
+	start("do nothing", { target: "ch:empty", replyTo: "m-empty-1" });
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+	expect(logs.some(l => l.includes("waits on no worker"))).toBe(true);
+	expect(s.delivered).toHaveLength(3);
+});
+
 test("a worker answer matched to an id-less schedule request does not log sent to no message, while a real orphan answer still does", async () => {
 	const logs: string[] = [];
 	const { q, s, start } = mk({ log: m => void logs.push(m) });

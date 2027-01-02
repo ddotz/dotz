@@ -99,6 +99,10 @@ test("laneStuck exempts an agy lane whose proc.awaitingAsync() is true even when
 	await flush();
 	expect(agent.aborts).toBe(0);
 	expect(lane.status).toBe("working");
+	await agent.push({ type: "activity", row: { type: "tool_call", tool: "run_command", call_id: "cmd-hung", text: "run_command" } });
+	await advance(STUCK_MS + 2 * 60_000);
+	await flush();
+	expect(agent.aborts).toBe(1);
 	l.stopLane("run-async-exempt");
 	await flush();
 });

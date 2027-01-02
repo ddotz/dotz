@@ -210,7 +210,8 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 		}
 		if (type === "SYSTEM_MESSAGE") {
 			lastPlannerErr = undefined;
-			const name = /\bsender=system\b/.test(content) ? "agy:system" : /\bsender=[0-9a-f]{8}-[0-9a-f-]{27}\b/.test(content) ? "agy:subagent-msg" : "agy:system-message";
+			const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
+			const name = sender === "system" ? "agy:system" : sender && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(sender) ? "agy:subagent-msg" : "agy:system-message";
 			const subagentErrorId = name === "agy:system" ? /The subagent .+ with id "([0-9a-f]{8}-[0-9a-f-]{27})" encountered an error/.exec(content)?.[1] : undefined;
 			onEvent({ kind: "custom", ts, name, injected: true, ...(subagentErrorId ? { subagentErrorId } : {}) });
 			return;

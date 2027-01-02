@@ -2,11 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createPrompts, type WorkRow } from "../prompts.ts";
 import { emitEventActivity, endSubagents, subagentsOf } from "../activity.ts";
 import { DEFAULTS } from "../config.ts";
 import { workerHeaderLabel, workersOf } from "../lanevis.ts";
 import { agy } from "./agy.ts";
-import { AGY_BG_TASK_STALL_MS, bgTaskLogFile, createBgTaskGuard } from "./agy-bg-tasks.ts";
+import { AGY_BG_TASK_STALL_MS, bgTaskLogFile, createBgTaskGuard, type BgTaskMeta } from "./agy-bg-tasks.ts";
 import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, latestSubagentContextTokens, pollSubagentTranscript, scanParentTranscript, syncAndPollSubagents, TASK_ID_RE, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { advance } from "./test-clock.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
@@ -34,9 +35,21 @@ function handle(m) {
 		return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, load: {} } } } });
 	}
 	if (m.method === "session/resume" || m.method === "session/new") {
-		return send({ id: m.id, result: { ...(m.method === "session/new" ? { sessionId: process.env.FAKE_SID || "s-guard" } : {}), models: { currentModelId: "gemini-4-neon-low", availableModels: [{ modelId: "gemini-4-neon-low" }] } } });
+		return send({ id: m.id, result: { ...(m.method === "session/new" ? { sessionId: process.env.FAKE_SID || "s-guard" } : {}), models: { currentModelId: "gemini-4-neon-low", availableModels: [{ modelId: "gemini-4-neon-low" }, { modelId: "gemini-4-neon-high" }] } } });
 	}
-	if (m.method === "session/set_model") return send({ id: m.id, result: {} });
+	if (m.method === "session/set_model") {
+		send({ id: m.id, result: {} });
+		if (openPrompt !== undefined && m.params?.modelId === "gemini-4-neon-high") {
+			const sid = process.env.FAKE_SID || "s-guard";
+			const tid = sid + "/task-82";
+			appendTx({ type: "SYSTEM_MESSAGE", status: "DONE", content: "<SYSTEM_MESSAGE>\\n[Message] timestamp=2027-01-02T16:00:00Z sender=" + tid + " priority=MESSAGE_PRIORITY_LOW content=workflow done\\n</SYSTEM_MESSAGE>" });
+			chunk("agent_message_chunk", "Phase 1 워크플로우 결과를 정리했어요.");
+			const prev = openPrompt;
+			openPrompt = undefined;
+			send({ id: prev, result: { stopReason: "end_turn" } });
+		}
+		return;
+	}
 	if (m.method === "session/cancel") {
 		if (hanging !== undefined) {
 			const id = hanging;
@@ -104,6 +117,40 @@ function handle(m) {
 		chunk("agent_message_chunk", "[later]");
 		update({ sessionUpdate: "usage_update", used: 1500, size: 1048576 });
 		openPrompt = m.id;
+		return;
+	}
+	if (text === "run-workflow-later") {
+		const sid = process.env.FAKE_SID || "s-guard";
+		const tid = sid + "/task-82";
+		update({ sessionUpdate: "tool_call", toolCallId: "wf-82", name: "run_workflow", rawInput: { Description: "Phase 1 parallel audit", ScriptPath: "/tmp/wf.py", Cwd: "/tmp" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "wf-82", status: "completed", rawOutput: "Tool is running as a background task with task id: " + tid });
+		appendTx({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_workflow", args: { Description: '"Phase 1 parallel audit"' } }] });
+		appendTx({ type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: " + tid + "\\nTask Description: Phase 1 parallel audit" });
+		appendTx({ type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" });
+		chunk("agent_message_chunk", "[later]");
+		update({ sessionUpdate: "usage_update", used: 1600, size: 1048576 });
+		openPrompt = m.id;
+		return;
+	}
+	if (text === "bg-cmd-done-clean") {
+		const sid = process.env.FAKE_SID || "s-guard";
+		const tid = sid + "/task-70";
+		update({ sessionUpdate: "tool_call", toolCallId: "rc-70", name: "run_command", rawInput: { CommandLine: "cargo test" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "rc-70", status: "completed", rawOutput: "Tool is running as a background task with task id: " + tid });
+		appendTx({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: '"cargo test"' } }] });
+		appendTx({ type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: " + tid });
+		appendTx({ type: "SYSTEM_MESSAGE", status: "DONE", content: "<SYSTEM_MESSAGE>\\n[Message] timestamp=2027-01-02T15:31:36Z sender=" + tid + " priority=MESSAGE_PRIORITY_LOW content=ok\\n</SYSTEM_MESSAGE>" });
+		hanging = m.id;
+		return;
+	}
+	if (text === "schedule-bg-wait") {
+		const sid = process.env.FAKE_SID || "s-guard";
+		const tid = sid + "/task-199";
+		update({ sessionUpdate: "tool_call", toolCallId: "sch-199", name: "schedule", rawInput: { DurationSeconds: 600, Prompt: "Check status" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sch-199", status: "completed", rawOutput: "Tool is running as a background task with task id: " + tid });
+		appendTx({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 600, Prompt: '"Check status"' } }] });
+		appendTx({ type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: " + tid + "\\nTask Description: Timer: 600s, Prompt: Check status" });
+		hanging = m.id;
 		return;
 	}
 	chunk("agent_message_chunk", "echo: " + text);
@@ -438,4 +485,192 @@ test("createBgTaskGuard compensates for a 61-minute laptop sleep gap without fal
 	t += 2 * 60_000;
 	await guard.check();
 	expect(stalled).toEqual([["s/task-sleep"]]);
+});
+
+test("scanParentTranscript parses sender=<uuid>/task-N into bgTasksDone instead of subagent replied and tracks bgTaskKinds", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-task-sender-"));
+	const parentFile = join(dir, "parent.jsonl");
+	const parentUuid = "d5f8f4d8-434f-46d0-9c76-e91b9f46d6af";
+	const subUuid = "11111111-2222-3333-4444-555555555555";
+	const cmdTask = `${parentUuid}/task-70`;
+	const wfTask = `${parentUuid}/task-82`;
+	const schedTask = `${parentUuid}/task-199`;
+	writeFileSync(
+		parentFile,
+		[
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: '"cargo test"' } }] }),
+			JSON.stringify({ type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: ${cmdTask}` }),
+			JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2027-01-02T15:31:36Z sender=${cmdTask} priority=MESSAGE_PRIORITY_LOW content=done\n</SYSTEM_MESSAGE>` }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_workflow", args: { Description: '"Phase 1"' } }] }),
+			JSON.stringify({ type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: ${wfTask}\nTask Description: Phase 1` }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 600, Prompt: '"recheck"' } }] }),
+			JSON.stringify({ type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: ${schedTask}\nTask Description: Timer: 600s, Prompt: recheck` }),
+			JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2027-01-02T15:32:00Z sender=${subUuid} priority=MESSAGE_PRIORITY_HIGH content=sub done\n</SYSTEM_MESSAGE>` }),
+		].join("\n") + "\n",
+	);
+	const state: ParentSubState = { replied: new Set(), aborted: new Set() };
+	const scanned = scanParentTranscript(parentFile, undefined, state)!;
+	expect(scanned.replied.has(parentUuid)).toBe(false);
+	expect(scanned.replied.has(subUuid)).toBe(true);
+	expect(scanned.bgTasks.has(cmdTask)).toBe(false);
+	expect(scanned.bgTasksDone.has(cmdTask)).toBe(true);
+	expect(scanned.bgTasks.has(wfTask)).toBe(true);
+	expect(scanned.bgTasks.has(schedTask)).toBe(true);
+	expect(scanned.bgTaskKinds.get(cmdTask)).toBe("command");
+	expect(scanned.bgTaskKinds.get(wfTask)).toBe("workflow");
+	expect(scanned.bgTaskKinds.get(schedTask)).toBe("schedule");
+
+	const incFile = join(dir, "incremental.jsonl");
+	const incState: ParentSubState = { replied: new Set(), aborted: new Set() };
+	const incWfTask = `${parentUuid}/task-83`;
+	writeFileSync(incFile, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_workflow", args: { Description: '"Phase 2"' } }] })}\n`);
+	const s1 = scanParentTranscript(incFile, undefined, incState)!;
+	expect(s1.bgTasks.size).toBe(0);
+	writeFileSync(
+		incFile,
+		`${readFileSync(incFile, "utf8")}${JSON.stringify({ type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: ${incWfTask}\nTask Description: Phase 2` })}\n`,
+	);
+	const s2 = scanParentTranscript(incFile, s1.stamp, incState)!;
+	expect(s2.bgTasks.has(incWfTask)).toBe(true);
+	expect(s2.bgTaskKinds.get(incWfTask)).toBe("workflow");
+});
+
+test("createBgTaskGuard exempts workflow and schedule tasks while still flagging stalled command tasks", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-bg-kind-"));
+	const tx = join(dir, ".system_generated", "logs", "transcript.jsonl");
+	const tasksDir = join(dir, ".system_generated", "tasks");
+	mkdirSync(dirname(tx), { recursive: true });
+	mkdirSync(tasksDir, { recursive: true });
+	writeFileSync(tx, "");
+	writeFileSync(join(tasksDir, "task-cmd.log"), "frozen\n");
+	writeFileSync(join(tasksDir, "task-wf.log"), "running workflow\n");
+	writeFileSync(join(tasksDir, "task-sch.log"), "timer\n");
+
+	let t = 1_000_000;
+	const stalled: string[][] = [];
+	const guard = createBgTaskGuard({
+		transcriptFile: () => tx,
+		pid: () => undefined,
+		now: () => t,
+		stallMs: () => 5 * 60_000,
+		onStalled: list => stalled.push(list.map(x => x.id)),
+	});
+	guard.sync(
+		new Set(["s/task-cmd", "s/task-wf", "s/task-sch"]),
+		new Map<string, BgTaskMeta>([
+			["s/task-cmd", { command: "python3 hang.py", kind: "command" }],
+			["s/task-wf", { description: "Phase 1", kind: "workflow" }],
+			["s/task-sch", { description: "Timer", kind: "schedule" }],
+		]),
+	);
+	for (let i = 0; i < 20; i++) {
+		t += 60_000;
+		await guard.check();
+	}
+	expect(stalled).toEqual([["s/task-cmd"]]);
+});
+
+test("run_workflow bg task emits workers_spawned, survives 5m bgTaskGuard, accepts bare [later], and settles on completion", async () => {
+	const sid = "d5f8f4d8-434f-46d0-9c76-e91b9f46d601";
+	const tx = mkTranscript(sid);
+	const run = startScripted({ resume: tx }, { FAKE_TX: tx, FAKE_SID: sid, DOTZ_AGY_YIELD_MS: "20", DOTZ_AGY_BG_TASK_STALL_MS: "100" });
+
+	const posted: { target: string; text: string; replyTo?: string }[] = [];
+	const delivered: string[] = [];
+	const logs: string[] = [];
+	const rows: WorkRow[] = [];
+	let working = false;
+	const q = createPrompts({
+		deliver: text => {
+			delivered.push(text);
+			run.proc.send(text, "followUp");
+		},
+		steer: text => (run.proc.send(text, "steer"), true),
+		working: () => working,
+		note: (_t, _r, text) => text,
+		isNote: () => false,
+		post: async (target, text, replyTo) => (posted.push({ target, text, replyTo }), { delivered: true }),
+		clearProgress: () => {},
+		persist: () => {},
+		log: line => logs.push(line),
+		work: () => rows,
+	});
+	let seen = 0;
+	const pump = () => {
+		while (seen < run.events.length) {
+			const ev = run.events[seen++]!;
+			if (ev.type === "turn_start") working = true;
+			else if (ev.type === "user") q.onPrompt(ev.text);
+			else if (ev.type === "workers_spawned") q.workersSpawned(ev.workers);
+			else if (ev.type === "workers_done") q.workersDone(ev.ids);
+			else if (ev.type === "assistant" && (ev.stop === "stop" || ev.stop === "length") && ev.text) q.onAnswer(ev.text);
+			else if (ev.type === "turn_end") {
+				working = false;
+				q.settleTurn();
+			}
+		}
+	};
+
+	q.deliver("run-workflow-later", { target: "ch:wf", replyTo: "m-wf", owner: true });
+	const u1 = await run.until(e => e.type === "usage");
+	await advance(25);
+	await run.until(e => e.type === "turn_end", u1);
+	pump();
+
+	expect(run.events.some(e => e.type === "workers_spawned" && e.workers.some(w => w.id === `${sid}/task-82`))).toBe(true);
+	expect(logs.some(l => l.includes("waits on no worker"))).toBe(false);
+	expect(delivered).toHaveLength(1);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m-wf"]);
+	expect(run.proc.awaitingAsync?.()).toBe(true);
+
+	await advance(5_000);
+	expect(run.proc.awaitingAsync?.()).toBe(true);
+	expect(run.events.some(e => e.type === "activity" && e.row.type === "status" && e.row.text.includes("task-82"))).toBe(false);
+	expect(received(run.log).some(m => m.method === "session/cancel")).toBe(false);
+
+	run.proc.setModel?.("google/gemini-4-neon:high");
+	await run.until(e => e.type === "assistant" && e.text.includes("Phase 1 워크플로우 결과를 정리했어요."), seen);
+	await run.until(e => e.type === "turn_end", seen);
+	pump();
+	await Promise.resolve();
+
+	expect(run.events.some(e => e.type === "workers_done" && e.ids.includes(`${sid}/task-82`))).toBe(true);
+	expect(run.proc.awaitingAsync?.()).toBe(false);
+	expect(posted).toEqual([{ target: "ch:wf", text: "Phase 1 워크플로우 결과를 정리했어요.", replyTo: "m-wf" }]);
+});
+
+test("completed run_command bg task and running schedule bg task are never falsely flagged stalled by bgTaskGuard", async () => {
+	const sid1 = "d5f8f4d8-434f-46d0-9c76-e91b9f46d602";
+	const tx1 = mkTranscript(sid1);
+	const run1 = startScripted({ resume: tx1 }, { FAKE_TX: tx1, FAKE_SID: sid1, DOTZ_AGY_BG_TASK_STALL_MS: "100" });
+	run1.proc.send("bg-cmd-done-clean", "prompt");
+	await run1.until(e => e.type === "activity" && e.row.type === "tool_result" && e.row.tool === "run_command");
+	await advance(3_100);
+	expect(run1.proc.awaitingAsync?.()).toBe(false);
+	expect(run1.events.some(e => e.type === "activity" && e.row.type === "status" && e.row.text.includes("task-70"))).toBe(false);
+
+	const sid2 = "d5f8f4d8-434f-46d0-9c76-e91b9f46d603";
+	const tx2 = mkTranscript(sid2);
+	const run2 = startScripted({ resume: tx2 }, { FAKE_TX: tx2, FAKE_SID: sid2, DOTZ_AGY_BG_TASK_STALL_MS: "100" });
+	run2.proc.send("schedule-bg-wait", "prompt");
+	await run2.until(e => e.type === "activity" && e.row.type === "tool_result" && e.row.tool === "schedule");
+	expect(run2.proc.awaitingAsync?.()).toBe(true);
+	await advance(3_100);
+	expect(run2.proc.awaitingAsync?.()).toBe(true);
+	expect(run2.events.some(e => e.type === "activity" && e.row.type === "status" && e.row.text.includes("task-199"))).toBe(false);
+});
+
+test("daemon schedule cron is treated as daemonTasks and never leaves awaitingAsync stuck open", async () => {
+	const { AgyUpdates } = await import("./agy-updates.ts");
+	const u = new AgyUpdates();
+	u.update({ sessionUpdate: "tool_call", toolCallId: "sch-d", name: "schedule", rawInput: { CronExpression: "*/5 * * * *", Prompt: "tick", IsDaemon: true } });
+	expect(u.hasAsyncWaitTool()).toBe(false);
+	u.update({
+		sessionUpdate: "tool_call_update",
+		toolCallId: "sch-d",
+		status: "completed",
+		content: [{ type: "content", content: { type: "text", text: "Tool is running as a background task with task id: conv/task-daemon" } }],
+	});
+	expect(u.daemonTasks.has("conv/task-daemon")).toBe(true);
+	expect(u.hasBgTasks()).toBe(false);
 });

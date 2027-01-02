@@ -73,6 +73,7 @@ export type PromptDeps = {
 	hasJoinNote?: (text: string) => boolean;
 	/** This session's background workers; read only at delivery and at turn end (bgwork.ts caches the store). */
 	work?: () => WorkRow[];
+	awaiting?: () => boolean;
 	/** The note that keeps another conversation's running worker answer out of this prompt's conversation. */
 	foreignNote?: (worker: WorkRow, target: string) => string;
 	/** Does this text already carry that note (a restart replay stored it with the prompt)? */

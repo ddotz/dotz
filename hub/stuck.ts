@@ -360,9 +360,9 @@ export type StuckWatchOpts = {
 	capped: (minutes: number) => void;
 };
 
-const WAIT_TOOL = /^(?:wait|task|invoke_subagent|schedule)$/;
-const ASYNC_WAIT_TOOL = /^(?:invoke_subagent|schedule)$/;
-const WAIT_CELL = /\btool\.(?:wait|task|invoke_subagent|schedule)\b/;
+const WAIT_TOOL = /^(?:wait|task|invoke_subagent|run_workflow|schedule)$/;
+const ASYNC_WAIT_TOOL = /^(?:invoke_subagent|run_workflow|schedule)$/;
+const WAIT_CELL = /\btool\.(?:wait|task|invoke_subagent|run_workflow|schedule)\b/;
 /** The longest own `timeout` of a tool call that still counts as a wait (a cell polling a build quietly with timeout 1900 s is not stuck). */
 const OWN_TIMEOUT_MAX_S = 2400;
 
