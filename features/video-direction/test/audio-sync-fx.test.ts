@@ -6,7 +6,7 @@ import { parseMixCuesJson, runAudioMix, SFX_PRESETS, synthesizeSfxWav } from "..
 import { dispatchVideoCli } from "../lib/cli.ts";
 import { FX_PRESETS, FX_TRANSITIONS, runFxConcat, runFxFinish } from "../lib/fx.ts";
 import { runVideoQc } from "../lib/qc.ts";
-import { analyzePcmFeatures, downsampleEnergyCurve, parseSubtitles, runAudioSync } from "../lib/sync.ts";
+import { analyzePcmFeatures, downsampleEnergyCurve, parseSubtitles, runAudioSync, smoothEnergyCurve } from "../lib/sync.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..");
 const createdTmp: string[] = [];
@@ -98,16 +98,30 @@ test("sync 순수 DSP(BPM·비트·발화/무음·다운샘플) 및 자막 파�
 	expect(beatRes.full.onsetsSec.length).toBeGreaterThanOrEqual(8);
 	expect(beatRes.full.beatsSec.length).toBeGreaterThanOrEqual(8);
 	expect(beatRes.full.energyCurve.length).toBe(180);
+	expect(beatRes.full.energyCurveSmooth.length).toBe(180);
+	expect(beatRes.compact.energyCurveSmooth.length).toBe(beatRes.compact.energyCurve.length);
+	expect(beatRes.full.suggestedShotBoundsSec.length).toBeGreaterThanOrEqual(1);
+	for (let i = 0; i < beatRes.full.suggestedShotBoundsSec.length; i++) {
+		const prev = i === 0 ? 0 : beatRes.full.suggestedShotBoundsSec[i - 1]!;
+		const gap = beatRes.full.suggestedShotBoundsSec[i]! - prev;
+		expect(gap).toBeGreaterThanOrEqual(1.9);
+		expect(gap).toBeLessThanOrEqual(4.6);
+	}
+	expect(smoothEnergyCurve([0, 0.9, 0, 0.6, 0.3], 3)).toEqual([0.45, 0.3, 0.5, 0.3, 0.45]);
 
-	const speechRms = new Array<number>(500).fill(0.002);
-	const speechFlux = new Array<number>(500).fill(0.001);
-	for (let i = 40; i < 160; i++) {
+	const speechRms = new Array<number>(900).fill(0.002);
+	const speechFlux = new Array<number>(900).fill(0.001);
+	for (let i = 40; i < 240; i++) {
 		speechRms[i] = 0.35 + ((i * 7) % 13) * 0.01;
 		speechFlux[i] = 0.12;
 	}
-	for (let i = 280; i < 420; i++) {
+	for (let i = 320; i < 580; i++) {
 		speechRms[i] = 0.38 + ((i * 5) % 11) * 0.01;
 		speechFlux[i] = 0.11;
+	}
+	for (let i = 660; i < 860; i++) {
+		speechRms[i] = 0.36 + ((i * 3) % 9) * 0.01;
+		speechFlux[i] = 0.12;
 	}
 	const speechRes = analyzePcmFeatures(speechRms, speechFlux, {
 		inputPath: "/virtual/speech.wav",
@@ -116,8 +130,11 @@ test("sync 순수 DSP(BPM·비트·발화/무음·다운샘플) 및 자막 파�
 	});
 	expect(speechRes.full.bpm).toBeNull();
 	expect(speechRes.full.beatsSec).toEqual([]);
-	expect(speechRes.full.speechSegments.length).toBe(2);
+	expect(speechRes.full.speechSegments.length).toBe(3);
 	expect(speechRes.full.silenceSegments.length).toBeGreaterThanOrEqual(2);
+	expect(speechRes.full.suggestedShotBoundsSec.length).toBeGreaterThanOrEqual(2);
+	expect(speechRes.full.energyCurveSmooth.length).toBe(270);
+	expect(speechRes.compact.energyCurveSmooth.length).toBe(180);
 
 	const longCurve = Array.from({ length: 900 }, (_, i) => Number(((i % 30) / 30).toFixed(3)));
 	const down = downsampleEnergyCurve(longCurve, 30, 30);
@@ -175,7 +192,11 @@ test("실제 ffmpeg E2E: sync + mix(voice+bgm+cues+room_tone) + fx concat(혼합
 	expect(syncRes.speechSegments.length).toBeGreaterThanOrEqual(2);
 	expect(syncRes.subtitleCues?.length).toBe(2);
 	expect(syncRes.suggestedCues.length).toBeGreaterThanOrEqual(2);
+	expect(syncRes.energyCurveSmooth.length).toBe(syncRes.energyCurve.length);
+	expect(Array.isArray(syncRes.suggestedShotBoundsSec)).toBe(true);
 	expect(existsSync(syncJsonPath)).toBe(true);
+	const savedSync = JSON.parse(readFileSync(syncJsonPath, "utf8")) as { energyCurve: number[]; energyCurveSmooth: number[] };
+	expect(savedSync.energyCurveSmooth.length).toBe(savedSync.energyCurve.length);
 
 	const cuesPath = join(dir, "cues.json");
 	writeFileSync(

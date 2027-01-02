@@ -3,6 +3,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { getBible } from "./bible.ts";
 import { getPlatformSpec, isPlatform, type PlatformId, type SafeMargins } from "./catalog.ts";
 import {
+	buildSurgicalTargets,
 	evaluateQcChecks,
 	parseSilenceDetect,
 	type BlackInterval,
@@ -11,11 +12,21 @@ import {
 	type QcCheck,
 	type QcStatus,
 	type SilenceInterval,
+	type SurgicalTarget,
 	type VideoProbeMeta,
 } from "./qc-checks.ts";
 import { buildExtraPath, readStreamBounded } from "./store.ts";
 
-export type { BlackInterval, FreezeInterval, LoudnormMetrics, QcCheck, QcStatus, SilenceInterval, VideoProbeMeta };
+export type {
+	BlackInterval,
+	FreezeInterval,
+	LoudnormMetrics,
+	QcCheck,
+	QcStatus,
+	SilenceInterval,
+	SurgicalTarget,
+	VideoProbeMeta,
+};
 export { parseSilenceDetect };
 
 export type QcCommandResult = { exitCode: number; stdout: string; stderr: string; timedOut?: boolean };
@@ -28,6 +39,7 @@ export type RunVideoQcOptions = {
 	outDir?: string;
 	silentOk?: boolean;
 	skipStrip?: boolean;
+	stripFps?: number;
 	runner?: QcRunner;
 	whichFn?: (bin: string) => string | null;
 };
@@ -38,6 +50,8 @@ export type QcArtifacts = {
 	startFrame?: string;
 	midFrame?: string;
 	endFrame?: string;
+	stripFps?: number;
+	stripTileCount?: number;
 };
 
 export type VideoQcReport = {
@@ -53,6 +67,8 @@ export type VideoQcReport = {
 	loudness?: LoudnormMetrics;
 	checks: QcCheck[];
 	fixHints: string[];
+	surgicalTargets: SurgicalTarget[];
+	flywheelNote?: string;
 	artifacts?: QcArtifacts;
 	error?: string;
 	summaryLines: string[];
@@ -60,6 +76,8 @@ export type VideoQcReport = {
 
 const ANALYSIS_SCALE = "scale='if(gte(iw,ih),min(480,iw),-2)':'if(gte(iw,ih),-2,min(480,ih))':flags=fast_bilinear";
 const SHEET_MAX_FRAMES = 24;
+const STRIP_MAX_TILES = 36;
+const FLYWHEEL_NOTE = "Flywheel 원칙: 동일 결함이 2회 이상 반복되면 개별 샷 수정 대신 시리즈 바이블·레퍼런스·프롬프트 규칙을 먼저 수리하세요.";
 const SHEET_TILE_LONG = 224;
 const SHOT_LONG = 720;
 const JPEG_QUALITY = "5";
@@ -314,19 +332,37 @@ function buildSafeZoneFilter(margins: SafeMargins): string {
 	].join(",");
 }
 
-function buildContactSheetFilter(meta: VideoProbeMeta, safeBox: string): string {
+function buildContactSheetFilter(
+	meta: VideoProbeMeta,
+	safeBox: string,
+	stripFps?: number,
+): { filter: string; tileCount: number; effectiveFps: number } {
 	const actualDur = Math.max(0.001, meta.durationSec);
 	const isSubSecond = actualDur < 1;
-	const sampleFpsStr = actualDur > SHEET_MAX_FRAMES ? Math.max(1e-6, SHEET_MAX_FRAMES / actualDur).toFixed(6) : "1";
-	const frameCount = isSubSecond ? 1 : Math.max(1, Math.min(SHEET_MAX_FRAMES, Math.ceil(actualDur * Number(sampleFpsStr))));
+	let sampleFpsStr: string;
+	let frameCount: number;
+	let effectiveFps: number;
+
+	if (stripFps !== undefined) {
+		const desired = isSubSecond ? 1 : Math.max(1, Math.ceil(actualDur * stripFps));
+		frameCount = Math.min(STRIP_MAX_TILES, desired);
+		effectiveFps = desired > STRIP_MAX_TILES ? Number((STRIP_MAX_TILES / actualDur).toFixed(6)) : stripFps;
+		sampleFpsStr = String(effectiveFps);
+	} else {
+		sampleFpsStr = actualDur > SHEET_MAX_FRAMES ? Math.max(1e-6, SHEET_MAX_FRAMES / actualDur).toFixed(6) : "1";
+		effectiveFps = Number(sampleFpsStr);
+		frameCount = isSubSecond ? 1 : Math.max(1, Math.min(SHEET_MAX_FRAMES, Math.ceil(actualDur * effectiveFps)));
+	}
+
 	const cols = frameCount >= 20 ? 6 : Math.min(6, Math.max(1, Math.ceil(Math.sqrt(frameCount))));
 	const rows = Math.max(1, Math.ceil(frameCount / cols));
-	return [
+	const filter = [
 		isSubSecond ? "select='eq(n,0)'" : `fps=${sampleFpsStr}`,
 		`scale='if(gte(iw,ih),${SHEET_TILE_LONG},-2)':'if(gte(iw,ih),-2,${SHEET_TILE_LONG})'`,
 		...(safeBox ? [safeBox] : []),
 		`tile=${cols}x${rows}:padding=4:color=black`,
 	].join(",");
+	return { filter, tileCount: frameCount, effectiveFps };
 }
 
 async function generateShotArtifacts(
@@ -387,6 +423,8 @@ function errorReport(videoPath: string, error: string, fixHints: string[] = []):
 		silenceIntervals: [],
 		checks: [],
 		fixHints,
+		surgicalTargets: [],
+		flywheelNote: FLYWHEEL_NOTE,
 		error,
 		summaryLines: [`QC 실패: ${error}`, ...fixHints.map(h => `조치: ${h}`)],
 	};
@@ -396,6 +434,10 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const absVideo = resolve(videoPath);
 	const extraPath = buildExtraPath();
 	const whichFn = opts.whichFn ?? (bin => Bun.which(bin, { PATH: extraPath }));
+
+	if (opts.stripFps !== undefined && (!Number.isFinite(opts.stripFps) || opts.stripFps <= 0 || opts.stripFps > 10)) {
+		return errorReport(absVideo, `유효하지 않은 --strip-fps 값이에요: ${opts.stripFps} (0 < N <= 10 필요)`);
+	}
 
 	if (!opts.runner) {
 		const hasFfprobe = Boolean(whichFn("ffprobe"));
@@ -434,6 +476,7 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 
 	const audioFilter = "silencedetect=noise=-42dB:d=1.2,loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json";
 	const analysisTimeoutMs = Math.max(120_000, Math.min(600_000, Math.ceil(meta.durationSec * 1500)));
+	const sheetSpec = !opts.skipStrip ? buildContactSheetFilter(meta, safeBox, opts.stripFps) : null;
 	const analysisCmd = opts.skipStrip
 		? [
 			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-threads", "4", "-i", absVideo,
@@ -445,7 +488,7 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		: [
 			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-y", "-threads", "4", "-i", absVideo,
 			"-filter_complex",
-			`[0:V:0]${ANALYSIS_SCALE},split=2[va][vs];[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0[vnull];[vs]${buildContactSheetFilter(meta, safeBox)}[sheet]`,
+			`[0:V:0]${ANALYSIS_SCALE},split=2[va][vs];[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0[vnull];[vs]${sheetSpec!.filter}[sheet]`,
 			"-map", "[vnull]", ...(meta.hasAudio ? ["-map", "0:a:0", "-af", audioFilter] : ["-an"]),
 			"-f", "null", "-",
 			"-map", "[sheet]", "-frames:v", "1", "-q:v", JPEG_QUALITY, contactSheet,
@@ -461,11 +504,15 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const silenceIntervals = meta.hasAudio ? parseSilenceDetect(analysisRes.stderr, meta.durationSec) : [];
 	const loudness = meta.hasAudio ? parseLoudnormJson(analysisRes.stderr) : null;
 	const checks = evaluateQcChecks(absVideo, meta, platform, blackIntervals, freezeIntervals, silenceIntervals, loudness, Boolean(opts.silentOk));
+	const surgicalTargets = buildSurgicalTargets(meta, checks, blackIntervals, freezeIntervals, silenceIntervals, loudness);
 
 	let artifacts: QcArtifacts | undefined;
 	if (!opts.skipStrip) {
 		const generated = await generateShotArtifacts(absVideo, meta, safeBox, outDir, contactSheet, runner);
-		artifacts = generated.artifacts;
+		artifacts = {
+			...generated.artifacts,
+			...(sheetSpec ? { stripFps: sheetSpec.effectiveFps, stripTileCount: sheetSpec.tileCount } : {}),
+		};
 		if (generated.failedNames.length > 0) {
 			checks.push({
 				id: "visual_artifacts",
@@ -478,11 +525,19 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 
 	const status = overallStatus(checks);
 	const fixHints = [...new Set(checks.map(c => c.fixHint).filter((v): v is string => Boolean(v)))];
+	const flywheelNote = status === "fail" ? FLYWHEEL_NOTE : undefined;
 	const summaryLines: string[] = [
 		`QC 판정: ${status.toUpperCase()} | ${basename(absVideo)}${platform ? ` (${platform})` : ""} | ${meta.width}x${meta.height} ${meta.fps}fps ${meta.durationSec}s ${meta.pixFmt}`,
 		...checks.map(c => `  [${c.status.toUpperCase()}] ${c.id}: ${c.summary}`),
 		...(artifacts?.contactSheet ? [`[file] ${artifacts.contactSheet}`] : []),
+		...(surgicalTargets.length > 0
+			? [
+				`국소 재렌더 대상 (${surgicalTargets.length}건):`,
+				...surgicalTargets.map(t => `  - [${t.severity.toUpperCase()}] ${t.startSec}s~${t.endSec}s (${t.checkId}): ${t.action}`),
+			]
+			: []),
 		...(fixHints.length > 0 ? ["수정 힌트:", ...fixHints.map(h => `  - ${h}`)] : []),
+		...(flywheelNote ? [flywheelNote] : []),
 	];
 
 	return {
@@ -498,6 +553,8 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		...(loudness ? { loudness } : {}),
 		checks,
 		fixHints,
+		surgicalTargets,
+		...(flywheelNote ? { flywheelNote } : {}),
 		...(artifacts ? { artifacts } : {}),
 		summaryLines,
 	};

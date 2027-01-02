@@ -373,4 +373,81 @@ test("강화 QC 신규 체크 3종(av_sync_drift · audio_dynamics · motion_pac
 	spawnCount = 0;
 	await runVideoQc(staticVid, { platform: "youtube", skipStrip: false, runner: countingRunner });
 	expect(spawnCount).toBe(3);
+
+	spawnCount = 0;
+	const stripReport = await runVideoQc(staticVid, { platform: "youtube", stripFps: 1, runner: countingRunner });
+	expect(spawnCount).toBe(3);
+	expect(stripReport.artifacts?.contactSheet && isJpegFile(stripReport.artifacts.contactSheet)).toBe(true);
+	expect(stripReport.artifacts?.stripFps).toBe(1);
+	expect(stripReport.artifacts?.stripTileCount).toBe(3);
+	expect(stripReport.surgicalTargets.some(t => t.checkId === "motion_pacing")).toBe(true);
+	expect(stripReport.surgicalTargets.some(t => t.checkId === "black_frames" && t.severity === "fail")).toBe(true);
+	expect(stripReport.flywheelNote).toContain("Flywheel");
+});
+
+test("qc --strip-fps 36타일 상한 가드, surgicalTargets 국소 지목 및 flywheelNote 포함·생략 계약을 검증해요", async () => {
+	const dir = makeTempDir();
+	const goodVideo = join(dir, "clean.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=2.0",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest",
+		goodVideo,
+	]);
+
+	const passReport = await runVideoQc(goodVideo, { platform: "youtube", stripFps: 1 });
+	expect(passReport.ok).toBe(true);
+	expect(passReport.surgicalTargets).toEqual([]);
+	expect(passReport.flywheelNote).toBeUndefined();
+
+	const failVideo = join(dir, "fail-black-clip.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "color=c=black:s=1280x720:r=30:d=0.6",
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1.6",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.2",
+		"-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=-40dB[a]",
+		"-map", "[v]", "-map", "[a]",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		failVideo,
+	]);
+
+	const failReport = await runVideoQc(failVideo, { platform: "youtube", skipStrip: true });
+	expect(failReport.ok).toBe(false);
+	expect(failReport.surgicalTargets.some(t => t.checkId === "black_frames" && t.severity === "fail" && t.startSec <= 0.1)).toBe(true);
+	expect(failReport.surgicalTargets.some(t => t.checkId === "audio_loudness" && t.severity === "fail")).toBe(true);
+	expect(failReport.flywheelNote).toContain("Flywheel");
+
+	let capturedFilterComplex = "";
+	const longMockRunner: QcRunner = (cmd) => {
+		if (cmd[0] === "ffprobe") {
+			return {
+				exitCode: 0,
+				stdout: JSON.stringify({
+					format: { duration: "120.0" },
+					streams: [
+						{ codec_type: "video", codec_name: "h264", pix_fmt: "yuv420p", width: 1920, height: 1080, avg_frame_rate: "30/1", duration: "120.0" },
+					],
+				}),
+				stderr: "",
+			};
+		}
+		const fcIdx = cmd.indexOf("-filter_complex");
+		if (fcIdx >= 0) capturedFilterComplex = cmd[fcIdx + 1] ?? "";
+		return { exitCode: 0, stdout: "", stderr: "" };
+	};
+	const longReport = await runVideoQc(join(dir, "virtual-120s.mp4"), {
+		platform: "youtube",
+		silentOk: true,
+		stripFps: 1,
+		outDir: join(dir, "long-qc"),
+		runner: longMockRunner,
+	});
+	expect(longReport.artifacts?.stripTileCount).toBe(36);
+	expect(capturedFilterComplex).toContain("tile=6x6");
+	expect(capturedFilterComplex).toContain("fps=0.3");
+
+	const invalidStrip = await runVideoQc(goodVideo, { stripFps: 0 });
+	expect(invalidStrip.ok).toBe(false);
+	expect(invalidStrip.error).toContain("--strip-fps");
 });

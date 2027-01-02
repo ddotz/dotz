@@ -58,6 +58,8 @@ test("분리된 code-stacks 6종 및 레퍼런스가 모두 존재(<20KB)하고 
 		"blender.md",
 	];
 	const refs = [
+		join("references", "architecture-and-methods.md"),
+		join("references", "craft-motion-audio-fx.md"),
 		join("references", "formats-and-characters.md"),
 		join("references", "pipelines.md"),
 		...codeStackFiles.map(name => join("references", "code-stacks", name)),

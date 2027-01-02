@@ -30,6 +30,7 @@ import {
 	type LookbookRunner,
 } from "./lookbook.ts";
 import { runVideoQc, type QcRunner } from "./qc.ts";
+import { buildPilotGate, deriveShotPlanTiming, lintShotPlan, loadShotPlan, loadSyncMap } from "./shot-plan.ts";
 import { runAudioSync } from "./sync.ts";
 
 export type VideoCliDeps = {
@@ -59,6 +60,7 @@ const BOOL_OPTIONS = new Set([
 	"unlock",
 	"silent-ok",
 	"no-strip",
+	"beat-snap",
 ]);
 
 export function parseVideoArgs(argv: readonly string[]): { pos: string[]; flags: FlagMap } {
@@ -321,6 +323,7 @@ async function handleQc(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJso
 		outDir: getStr(flags, "out-dir"),
 		silentOk: getBool(flags, "silent-ok"),
 		skipStrip: getBool(flags, "no-strip"),
+		stripFps: parseOptionalNumber(flags, "strip-fps"),
 		runner: deps.qcRunner,
 		whichFn: deps.envProbeOpts?.whichFn,
 	});
@@ -527,10 +530,72 @@ function handleBible(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJson: 
 	return fail("bible 하위 명령은 create | get | list | update | lock | delete | brief 중 하나여야 해요", asJson);
 }
 
+function handlePlan(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJson: boolean): VideoCliOutcome {
+	const sub = pos[1];
+	const planPath = pos[2] ?? getStr(flags, "plan");
+	if (sub === "lint") {
+		if (!planPath) return fail("plan lint requires <plan.json>", asJson);
+		const plan = loadShotPlan(planPath);
+		const bibleSlug = getStr(flags, "bible");
+		let bible = null;
+		if (bibleSlug) {
+			bible = getBible(deps.dataDir, bibleSlug);
+			if (!bible) return fail(`바이블을 찾을 수 없어요: ${bibleSlug}`, asJson);
+		}
+		const syncPath = getStr(flags, "sync");
+		const syncMap = syncPath ? loadSyncMap(syncPath) : null;
+		const report = lintShotPlan(plan, { planPath, bible, syncMap });
+		const { summaryLines, ...jsonReport } = report;
+		return {
+			code: report.ok ? 0 : 1,
+			asJson,
+			json: jsonReport as unknown as Record<string, unknown>,
+			lines: summaryLines,
+		};
+	}
+	if (sub === "derive-timing") {
+		if (!planPath) return fail("plan derive-timing requires <plan.json>", asJson);
+		const syncPath = getStr(flags, "sync");
+		if (!syncPath) return fail("plan derive-timing requires --sync <sync-map.json>", asJson);
+		const plan = loadShotPlan(planPath);
+		const syncMap = loadSyncMap(syncPath);
+		const result = deriveShotPlanTiming(plan, syncMap, {
+			fps: parseOptionalNumber(flags, "fps"),
+			beatSnap: getBool(flags, "beat-snap"),
+			jcutSec: parseOptionalNumber(flags, "jcut"),
+			syncPath,
+			outPath: getStr(flags, "out"),
+		});
+		const { summaryLines, ...jsonResult } = result;
+		return {
+			code: 0,
+			asJson,
+			json: jsonResult as unknown as Record<string, unknown>,
+			lines: summaryLines,
+		};
+	}
+	if (sub === "pilot") {
+		if (!planPath) return fail("plan pilot requires <plan.json>", asJson);
+		const plan = loadShotPlan(planPath);
+		const result = buildPilotGate(plan, { shotId: getStr(flags, "shot") });
+		const { summaryLines, ...jsonResult } = result;
+		return {
+			code: 0,
+			asJson,
+			json: jsonResult as unknown as Record<string, unknown>,
+			lines: summaryLines,
+		};
+	}
+	return fail("plan 하위 명령은 lint | derive-timing | pilot 중 하나여야 해요", asJson);
+}
+
 const USAGE = [
 	"usage: bun features/video-direction/bin/video.ts <command> [options]",
 	"  env [--json]",
-	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--out-dir <dir>] [--silent-ok] [--no-strip] [--json]",
+	"  plan lint <plan.json> [--bible <slug>] [--sync <sync-map.json>] [--json]",
+	"  plan derive-timing <plan.json> --sync <sync-map.json> [--out <timed-plan.json>] [--fps 30] [--beat-snap] [--jcut 0.25] [--json]",
+	"  plan pilot <plan.json> [--shot <id>] [--json]",
+	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
 	"  catalog [--json]",
 	"  sync <inputAudioOrVideo> [--fps 30] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",
 	"  sfx list [--json]",
@@ -561,6 +626,7 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 	}
 	try {
 		if (cmd === "env") return handleEnv(deps, asJson);
+		if (cmd === "plan") return handlePlan(pos, flags, deps, asJson);
 		if (cmd === "qc") return await handleQc(pos, flags, deps, asJson);
 		if (cmd === "catalog") return handleCatalog(asJson);
 		if (cmd === "sync") return await handleSync(pos, flags, asJson);

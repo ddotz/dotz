@@ -1,29 +1,27 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { buildExtraPath, writeAtomic } from "./store.ts";
+import {
+	buildSuggestedCues,
+	computeSuggestedShotBounds,
+	downsampleEnergyCurve,
+	parseSubtitles,
+	round3,
+	smoothEnergyCurve,
+	timeToFrame,
+	type SubtitleCue,
+	type SuggestedSfxCue,
+	type TimeSegment,
+} from "./sync-helpers.ts";
 
-export type TimeSegment = {
-	startSec: number;
-	endSec: number;
-	startFrame: number;
-	endFrame: number;
-};
-
-export type SubtitleCue = {
-	index: number;
-	startSec: number;
-	endSec: number;
-	startFrame: number;
-	endFrame: number;
-	text: string;
-};
-
-export type SuggestedSfxCue = {
-	frame: number;
-	timeSec: number;
-	preset: string;
-	reason: string;
-	gainDb: number;
+export {
+	computeSuggestedShotBounds,
+	downsampleEnergyCurve,
+	parseSubtitles,
+	smoothEnergyCurve,
+	type SubtitleCue,
+	type SuggestedSfxCue,
+	type TimeSegment,
 };
 
 export type SyncAnalysisResult = {
@@ -39,7 +37,9 @@ export type SyncAnalysisResult = {
 	speechSegments: TimeSegment[];
 	silenceSegments: TimeSegment[];
 	energyCurve: number[];
+	energyCurveSmooth: number[];
 	energyCurveHz: number;
+	suggestedShotBoundsSec: number[];
 	subtitleCues?: SubtitleCue[];
 	suggestedCues: SuggestedSfxCue[];
 	outPath?: string;
@@ -59,91 +59,6 @@ const SAMPLE_RATE = 16_000;
 const HOP_SAMPLES = 160;
 const HOP_RATE = SAMPLE_RATE / HOP_SAMPLES;
 const DEFAULT_MAX_DURATION_SEC = 1200;
-const STDOUT_CURVE_MAX = 180;
-
-function round3(n: number): number {
-	return Math.round(n * 1000) / 1000;
-}
-
-function timeToFrame(sec: number, fps: number): number {
-	return Math.max(0, Math.round(sec * fps));
-}
-
-function parseTimestamp(raw: string): number {
-	const cleaned = raw.trim().replace(",", ".");
-	const parts = cleaned.split(":").map(Number);
-	if (parts.some(p => !Number.isFinite(p))) return Number.NaN;
-	if (parts.length === 3) return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
-	if (parts.length === 2) return parts[0]! * 60 + parts[1]!;
-	if (parts.length === 1) return parts[0]!;
-	return Number.NaN;
-}
-
-export function parseSubtitles(rawText: string, ext: string, fps: number): SubtitleCue[] {
-	const lower = ext.toLowerCase();
-	if (lower === ".json") {
-		const parsed = JSON.parse(rawText) as unknown;
-		const list = Array.isArray(parsed)
-			? parsed
-			: parsed && typeof parsed === "object"
-				? ((parsed as Record<string, unknown>).cues ?? (parsed as Record<string, unknown>).segments)
-				: null;
-		if (!Array.isArray(list)) {
-			throw new Error("자막 JSON은 배열이거나 { cues | segments } 형태여야 해요");
-		}
-		const cues: SubtitleCue[] = [];
-		for (let i = 0; i < list.length; i++) {
-			const item = list[i] as Record<string, unknown>;
-			const start = Number(item.startSec ?? item.start ?? 0);
-			const end = Number(item.endSec ?? item.end ?? start);
-			const text = String(item.text ?? "").trim();
-			if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || !text) continue;
-			cues.push({
-				index: cues.length + 1,
-				startSec: round3(start),
-				endSec: round3(end),
-				startFrame: timeToFrame(start, fps),
-				endFrame: timeToFrame(end, fps),
-				text,
-			});
-		}
-		return cues;
-	}
-
-	const normalized = rawText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
-	const blocks = normalized.split(/\n{2,}/);
-	const cues: SubtitleCue[] = [];
-	const rangeRe = /(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})/;
-
-	for (const block of blocks) {
-		const lines = block
-			.split("\n")
-			.map(l => l.trim())
-			.filter(Boolean);
-		if (lines.length === 0) continue;
-		const tsIdx = lines.findIndex(l => rangeRe.test(l));
-		if (tsIdx < 0) continue;
-		const match = rangeRe.exec(lines[tsIdx]!);
-		if (!match) continue;
-		const start = parseTimestamp(match[1]!);
-		const end = parseTimestamp(match[2]!);
-		const text = lines
-			.slice(tsIdx + 1)
-			.join(" ")
-			.replace(/<[^>]+>/g, "")
-			.trim();
-		if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || !text) continue;
-		cues.push({
-			index: cues.length + 1,
-			startSec: round3(start),
-			endSec: round3(end),
-			startFrame: timeToFrame(start, fps),
-			endFrame: timeToFrame(end, fps),
-			text,
-		});
-	}
-	return cues;
-}
 
 function percentile(sorted: readonly number[], p: number): number {
 	if (sorted.length === 0) return 0;
@@ -414,124 +329,6 @@ function buildFrameEnergyCurve(hopRms: readonly number[], durationSec: number, f
 	return out;
 }
 
-export function downsampleEnergyCurve(curve: readonly number[], durationSec: number, fps: number, maxSamples = STDOUT_CURVE_MAX): {
-	curve: number[];
-	hz: number;
-} {
-	if (curve.length <= maxSamples) {
-		return { curve: [...curve], hz: round3(fps) };
-	}
-	const out: number[] = new Array(maxSamples);
-	const step = curve.length / maxSamples;
-	for (let i = 0; i < maxSamples; i++) {
-		const lo = Math.floor(i * step);
-		const hi = Math.min(curve.length, Math.max(lo + 1, Math.floor((i + 1) * step)));
-		let peak = 0;
-		for (let j = lo; j < hi; j++) {
-			if (curve[j]! > peak) peak = curve[j]!;
-		}
-		out[i] = round3(peak);
-	}
-	const hz = durationSec > 0 ? round3(maxSamples / durationSec) : round3(fps);
-	return { curve: out, hz };
-}
-
-function classifySubtitleCue(text: string): { preset: string; reason: string; gainDb: number } | null {
-	if (/충격|폭락|폭등|경고|주의|금지|폭발|위험|결국|드디어/.test(text)) {
-		return { preset: "impact", reason: `강조 키워드("${text.slice(0, 18)}")`, gainDb: -8 };
-	}
-	if (/[!?]|핵심|정답|비밀|포인트|꿀팁|중요/.test(text)) {
-		return { preset: "ding_bright", reason: `핵심/감탄 자막("${text.slice(0, 18)}")`, gainDb: -10 };
-	}
-	if (/\d+\s*(%|원|달러|억|만|배|초|위|개|명)/.test(text)) {
-		return { preset: "pop", reason: `수치 강조("${text.slice(0, 18)}")`, gainDb: -10 };
-	}
-	if (/하지만|반면|그런데|결론|요약|다음|첫째|둘째|셋째|1\.|2\.|3\./.test(text)) {
-		return { preset: "whoosh", reason: `장면/논점 전환("${text.slice(0, 18)}")`, gainDb: -11 };
-	}
-	return null;
-}
-
-function buildSuggestedCues(
-	onsetsSec: readonly number[],
-	strengths: readonly number[],
-	speechSegments: readonly TimeSegment[],
-	subtitleCues: readonly SubtitleCue[] | undefined,
-	fps: number,
-): SuggestedSfxCue[] {
-	const raw: (SuggestedSfxCue & { priority: number })[] = [];
-
-	if (subtitleCues) {
-		for (let i = 0; i < subtitleCues.length; i++) {
-			const cue = subtitleCues[i]!;
-			const hit = classifySubtitleCue(cue.text);
-			if (hit) {
-				raw.push({
-					timeSec: cue.startSec,
-					frame: cue.startFrame,
-					preset: hit.preset,
-					reason: hit.reason,
-					gainDb: hit.gainDb,
-					priority: 3,
-				});
-			} else if (i === 0 || cue.startSec - subtitleCues[i - 1]!.endSec >= 0.8) {
-				raw.push({
-					timeSec: cue.startSec,
-					frame: cue.startFrame,
-					preset: "click_soft",
-					reason: `자막 구간 진입(#${cue.index})`,
-					gainDb: -14,
-					priority: 1,
-				});
-			}
-		}
-	}
-
-	for (let i = 0; i < speechSegments.length; i++) {
-		const seg = speechSegments[i]!;
-		const prevEnd = i > 0 ? speechSegments[i - 1]!.endSec : -2;
-		if (seg.startSec - prevEnd >= 0.65) {
-			raw.push({
-				timeSec: seg.startSec,
-				frame: seg.startFrame,
-				preset: i === 0 ? "pop" : "swish",
-				reason: i === 0 ? "오프닝 발화 진입" : "무음 후 발화 재개",
-				gainDb: -12,
-				priority: 2,
-			});
-		}
-	}
-
-	for (let i = 0; i < onsetsSec.length; i++) {
-		const strength = strengths[i] ?? 0;
-		if (strength < 0.62) continue;
-		const t = onsetsSec[i]!;
-		raw.push({
-			timeSec: t,
-			frame: timeToFrame(t, fps),
-			preset: strength >= 0.85 ? "impact" : "whoosh",
-			reason: strength >= 0.85 ? `강한 온셋 피크(${strength.toFixed(2)})` : `리듬 전환 온셋(${strength.toFixed(2)})`,
-			gainDb: strength >= 0.85 ? -9 : -12,
-			priority: strength >= 0.85 ? 2.5 : 1.5,
-		});
-	}
-
-	raw.sort((a, b) => (a.timeSec !== b.timeSec ? a.timeSec - b.timeSec : b.priority - a.priority));
-
-	const selected: (SuggestedSfxCue & { priority: number })[] = [];
-	const minSpacingSec = 0.85;
-	for (const item of raw) {
-		const prev = selected[selected.length - 1];
-		if (!prev || item.timeSec - prev.timeSec >= minSpacingSec) {
-			selected.push(item);
-		} else if (item.priority > prev.priority) {
-			selected[selected.length - 1] = item;
-		}
-	}
-
-	return selected.map(({ priority: _p, ...cue }) => cue);
-}
-
 export function analyzePcmFeatures(
 	hopRms: readonly number[],
 	hopFlux: readonly number[],
@@ -549,7 +346,16 @@ export function analyzePcmFeatures(
 	const { bpm, beatsSec, beatFrames } = estimateBpmAndBeats(novelty, onsetsSec, durationSec, opts.fps);
 	const { speechSegments, silenceSegments } = segmentSpeechAndSilence(hopRms, durationSec, opts.fps);
 	const fullCurve = buildFrameEnergyCurve(hopRms, durationSec, opts.fps);
+	const fullCurveSmooth = smoothEnergyCurve(fullCurve, 3);
 	const down = downsampleEnergyCurve(fullCurve, durationSec, opts.fps);
+	const downSmooth = downsampleEnergyCurve(fullCurveSmooth, durationSec, opts.fps);
+	const suggestedShotBoundsSec = computeSuggestedShotBounds(
+		durationSec,
+		speechSegments,
+		silenceSegments,
+		onsetsSec,
+		strengths,
+	);
 	const suggestedCues = buildSuggestedCues(onsetsSec, strengths, speechSegments, opts.subtitleCues, opts.fps);
 
 	const base = {
@@ -564,6 +370,7 @@ export function analyzePcmFeatures(
 		beatFrames,
 		speechSegments,
 		silenceSegments,
+		suggestedShotBoundsSec,
 		...(opts.subtitleCues ? { subtitleCues: opts.subtitleCues } : {}),
 		suggestedCues,
 		...(opts.truncated ? { truncated: true } : {}),
@@ -571,8 +378,8 @@ export function analyzePcmFeatures(
 	};
 
 	return {
-		full: { ...base, energyCurve: fullCurve, energyCurveHz: round3(opts.fps) },
-		compact: { ...base, energyCurve: down.curve, energyCurveHz: down.hz },
+		full: { ...base, energyCurve: fullCurve, energyCurveSmooth: fullCurveSmooth, energyCurveHz: round3(opts.fps) },
+		compact: { ...base, energyCurve: down.curve, energyCurveSmooth: downSmooth.curve, energyCurveHz: down.hz },
 	};
 }
 

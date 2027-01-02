@@ -21,37 +21,40 @@
   - 애니·일러스트: `anime_feature`(24fps), `pixar_3d`(24fps), `webtoon_motion`(24fps), `clay_stopmotion`(15fps)
 - **ReelForge (`reelforge`)**: 브리프·대본 → `edge-tts`·자막·HTML 모션그래픽 + 1fps Strip QC(13종 금지 심사). `scene_specs.json`에 `duration` 수동 입력 금지(오디오 자동 산출), 이미지는 `reelforge.ts images`로 공급. 미설치 시 `bun {repo}/features/reelforge/bin/onboard.ts`.
 
-## 3. 실전 레시피 4종
+## 3. 실전 레시피 4종 (Shot IR · Pilot Gate · 국소 재렌더 통합)
 
-### A — Flow → Remotion (하이브리드: 마스코트·뮤비·가사/도표·자막)
-1. `video.ts bible create`+`lock` (`--motion-preset`·`--audio-preset`·`--fx-preset` 포함). 마스코트는 `flow.ts generate --kind image --transparent` 3~5장, 배경은 영문 프롬프트에 자막·도표 여백 명시(화면 텍스트 금지).
-2. TTS/음원 확정 후 `video.ts sync <audio> --fps 30 --subtitles <srt|vtt|json> --out sync-map.json --json`으로 비트·온셋·발화 구간·진폭 커브 추출 및 `durationInFrames` 산출.
-3. Remotion `<Sequence>`+`useCurrentFrame()`에 `sync-map.json`을 주입해 마스코트 호흡·립싱크·가사·도표·자막(`keep-all`, 대비 `>= 4.5:1`) 합성.
-4. `video.ts mix`(보이스+BGM 덕킹+SFX 큐+`room_tone`) → `npx remotion render` → `video.ts fx finish --preset <fx>` → `video.ts qc <out.mp4> --platform <p> --bible <slug> --json` → `qc-contact-sheet.jpg` 육안 점검.
+모든 레시피는 풀 렌더 전에 **Shot IR 정적 린트(`plan lint`) → Audio-First 자동 타이밍(`plan derive-timing`) → 1샷 파일럿 선검증(`plan pilot`) → 풀 렌더 → 1fps 스트립 QC(`qc --strip-fps 1`) & `surgicalTargets` 국소 재렌더** 루프를 따라요. 상세 아키텍처는 `references/architecture-and-methods.md` 참조.
+
+### A — Flow → Remotion (하이브리드 3-Plane: 마스코트·뮤비·가사/도표·자막)
+1. `video.ts bible create`+`lock` (`--motion-preset`·`--audio-preset`·`--fx-preset` 포함). 샷 플랜(`plan.json`) 작성 시 AI 배경은 `ai-plate`/`hybrid-3plane`(텍스트·차트 금지)으로 분리하고 `video.ts plan lint plan.json --bible <slug> --json` 통과.
+2. TTS/음원 확정 후 `video.ts sync <audio> --fps 30 --subtitles <srt|vtt|json> --out sync-map.json --json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --jcut 0.25 --out timed-plan.json --json`으로 정수 프레임 경계 자동 산출.
+3. `video.ts plan pilot timed-plan.json --json`으로 대표 1샷을 먼저 렌더·검수(마스코트 `--transparent` 3~5장 + `energyCurveSmooth` 립싱크 + 자막 `keep-all`, 대비 `>= 4.5:1`)한 뒤 본편 `<Sequence>` 전체 렌더.
+4. `video.ts mix`(보이스+BGM 덕킹+SFX 큐+`room_tone`) → `npx remotion render` → `video.ts fx finish --preset <fx>` → `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → `qc-contact-sheet.jpg` 육안 점검 및 실패 시 `surgicalTargets` 구간·레이어만 국소 교체.
 
 ### B — Flow → ReelForge (HTML 모션 + AI 삽화 + Strip QC)
-1. `reelforge.ts init <projectDir> --format 9:16` → 바이블 팔레트·비율·프리셋 반영(D1~D5 동결) → `reelforge.ts lint <projectDir>`.
-2. `assets/images/runner/prompts.jsonl` 작성 → `reelforge.ts images <projectDir>`(내부 `flow.ts` 호출, 유효 PNG만 저장).
-3. `reelforge.ts run <projectDir> --profile real` → `reelforge.ts strip-qc <projectDir>`(13종 금지 심사).
-4. 필요 시 `video.ts sync`+`mix`(BGM 덕킹·SFX 보강) 및 `video.ts fx finish --preset <fx>` 적용 → 최종 `video.ts qc`.
+1. `reelforge.ts init <projectDir> --format 9:16` → 바이블 팔레트·비율·프리셋 반영(D1~D5 동결) → `reelforge.ts lint <projectDir>` + `video.ts plan lint plan.json --bible <slug> --json` 교차 검증.
+2. `assets/images/runner/prompts.jsonl` 작성 → `reelforge.ts images <projectDir>`(내부 `flow.ts` 호출, 8바이트 PNG 시그니처 검증 통과분만 저장).
+3. 자유 씬 2+ 시 `video.ts plan pilot` 기준 1씬 파일럿 통과 후 `reelforge.ts run <projectDir> --profile real` → `reelforge.ts strip-qc <projectDir>`(13종 금지 심사).
+4. 필요 시 `video.ts sync`+`mix`(BGM 덕킹·SFX 보강) 및 `video.ts fx finish --preset <fx>` 적용 → 최종 `video.ts qc --strip-fps 1` (`surgicalTargets` 국소 수정, 2연속 동일 실패 시 Flywheel 규칙으로 바이블·레퍼런스 수리).
 
 ### C — Flow 순수 멀티씬 (`world` + `character` + `story`)
 1. `flow.ts world create` + `character create` + `character generate-sheet` (`portrait`/`turnaround`) → 오너 확인 후 `character lock` → 바이블 `--flow-world`/`--flow-character`/`--flow-style` 및 품질 프리셋 연결.
-2. `flow.ts story plan` → `story audit` → `story keyframes` → 오너 승인(`story approve`) → `story render` → `story voiceover`(선택) → `story qc`(드리프트 씬만 `--scene N --force`).
-3. 씬 합본은 `story assemble --bgm <path> --subtitle-style <style>` 또는 고급 후반 시 `video.ts sync` + `sfx`/`mix` + `fx concat --jcut 0.3` + `fx finish --preset <fx>` 실행.
-4. 합본 MP4에 `video.ts qc` + `qc-contact-sheet.jpg` 확인.
+2. `plan.json`에 연속 AI 샷별 `continuityAnchor`(`prev-last-frame`/`turnaround-sheet`/`first-last-frame`) 명시 후 `video.ts plan lint` → `plan pilot` 1씬 선검증 → `flow.ts story plan`/`audit`/`keyframes`/`approve`/`render`.
+3. 씬 합본은 `story assemble --bgm <path> --subtitle-style <style>` 또는 고급 후반 시 `video.ts sync` + `plan derive-timing` + `sfx`/`mix` + `fx concat --jcut 0.3` + `fx finish --preset <fx>` 실행.
+4. 합본 MP4에 `video.ts qc --strip-fps 1` + `qc-contact-sheet.jpg` 확인; 실패 구간은 `surgicalTargets` 기준 해당 씬만 `story render --scene N --force`로 국소 교체.
 
 ### D — 코드 단독 스택 5종 (`references/code-stacks/*.md`)
-1. 바이블 해상도·FPS·팔레트·세이프존·모션 프리셋을 `theme.ts`/`config.py` 상수화하고, 오디오가 있으면 `video.ts sync <audio> --fps 30 --out sync-map.json` 선행(Audio-First).
-2. 결정적 렌더(`t = frame / fps`, 고정 seed, `sync-map.json` 비트/온셋·진폭 바인딩; `requestAnimationFrame`·실시간 `Math.random()` 금지) → `frames/f_%04d.png`.
-3. 풀 렌더 전 시작·중간·끝 3프레임 PNG를 `read_file`로 구도·한글 폰트·세이프존 사전 점검.
-4. 4레이어 오디오 믹스(`video.ts mix --out master.m4a ...`) → 인코딩 → 후반 피니싱(`fx finish`) & QC:
+1. 바이블 해상도·FPS·팔레트·세이프존·모션 프리셋을 `theme.ts`/`config.py` 상수화하고, `plan.json`을 `video.ts plan lint`로 검증. 오디오가 있으면 `video.ts sync <audio> --fps 30 --out sync-map.json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --out timed-plan.json` 선행(Audio-First).
+2. `video.ts plan pilot timed-plan.json --json`으로 파일럿 1샷 + 시작·중간·끝 3프레임 PNG를 `read_file`로 구도·한글 폰트·세이프존 사전 점검.
+3. 결정적 렌더(`t = frame / fps`, 고정 seed, `sync-map.json`의 `beatsSec`/`onsetsSec`/`energyCurveSmooth` 바인딩; `requestAnimationFrame`·실시간 `Math.random()` 금지) → `frames/f_%04d.png`.
+4. 4레이어 오디오 믹스(`video.ts mix --out master.m4a ...`) → 인코딩 → 후반 피니싱(`fx finish`) & 1fps 스트립 QC:
    ```bash
    ffmpeg -y -framerate 30 -i frames/f_%04d.png -i master.m4a \
      -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a copy -shortest raw.mp4
    bun {repo}/features/video-direction/bin/video.ts fx finish raw.mp4 --out out.mp4 --preset clean_motion --crf 18 --json
-   bun {repo}/features/video-direction/bin/video.ts qc out.mp4 --platform <p> --bible <slug> --json
+   bun {repo}/features/video-direction/bin/video.ts qc out.mp4 --platform <p> --bible <slug> --strip-fps 1 --json
    ```
+   결함 발생 시 `surgicalTargets`에 지목된 `startSec~endSec` 샷·오디오 레이어만 국소 재렌더하고, 2회 연속 동일 실패 시 `flywheelNote`에 따라 바이블·템플릿을 먼저 수정해요.
 
 ## 4. `video.ts qc` 판정 (`fail` / `warn`) & 수정
 
@@ -68,3 +71,4 @@
 | `platform_unset` | — (`--bible` 미존재·불일치는 즉시 오류) | `--platform`/`--bible` 모두 미지정 | `--platform youtube\|shorts\|reels\|square` 또는 `--bible <slug>` 지정 |
 | `visual_artifacts` | — | 컨택트 시트·키프레임 일부 생성 실패 | `ffmpeg` 디코딩·폴더 권한 확인 후 재검수 |
 | 세이프존 침범(육안) | `<stem>.qc/qc-contact-sheet.jpg` 빨강/주황 영역에 자막·얼굴 겹침 | — | 연두 안전선 안으로 이동 후 재렌더·재검수 |
+| `surgicalTargets` / `flywheelNote` | `fail`/`warn` 구간의 `{ startSec, endSec, checkId, severity, action }` 자동 출력 | 실패 시 `flywheelNote` 1줄 동반(통과 시 생략) | 전체 재렌더 대신 지목된 구간·레이어만 국소 교체; 2연속 동일 실패 시 바이블·레퍼런스 규칙 수정 |

@@ -4,6 +4,13 @@ import { shellQuote } from "./store.ts";
 
 export type QcStatus = "pass" | "warn" | "fail";
 export type QcCheck = { id: string; status: QcStatus; summary: string; detail?: string; fixHint?: string };
+export type SurgicalTarget = {
+	startSec: number;
+	endSec: number;
+	checkId: string;
+	severity: "fail" | "warn";
+	action: string;
+};
 export type BlackInterval = { start: number; end: number; duration: number };
 export type FreezeInterval = { start: number; end: number; duration: number };
 export type SilenceInterval = { start: number; end: number; duration: number };
@@ -392,4 +399,121 @@ export function evaluateQcChecks(
 	checks.push(evaluateMotionPacing(meta, freezeIntervals));
 
 	return checks;
+}
+
+export function buildSurgicalTargets(
+	meta: VideoProbeMeta,
+	checks: readonly QcCheck[],
+	blackIntervals: readonly BlackInterval[],
+	freezeIntervals: readonly FreezeInterval[],
+	silenceIntervals: readonly SilenceInterval[],
+	loudness: LoudnormMetrics | null,
+): SurgicalTarget[] {
+	const byId = new Map(checks.map(c => [c.id, c]));
+	const targets: SurgicalTarget[] = [];
+	const freezeKeys = new Set<string>();
+
+	const blackCheck = byId.get("black_frames");
+	if (blackCheck && blackCheck.status !== "pass") {
+		const sev = blackCheck.status;
+		for (const b of blackIntervals) {
+			targets.push({
+				startSec: b.start,
+				endSec: b.end,
+				checkId: "black_frames",
+				severity: sev,
+				action: b.start <= 0.5
+					? "시작 블랙 구간만 트림하거나 오프닝 샷을 국소 재렌더하세요"
+					: "블랙 프레임 발생 샷만 국소 재렌더하거나 컷 편집으로 교체하세요",
+			});
+		}
+	}
+
+	const freezeCheck = byId.get("freeze_frames");
+	if (freezeCheck && freezeCheck.status !== "pass") {
+		const sev = freezeCheck.status;
+		for (const f of freezeIntervals) {
+			if (f.duration < 1.5) continue;
+			freezeKeys.add(`${f.start}:${f.end}`);
+			targets.push({
+				startSec: f.start,
+				endSec: f.end,
+				checkId: "freeze_frames",
+				severity: sev,
+				action: "정지 화면 구간 샷만 국소 교체하거나 카메라 이동·모션 이벤트를 보강하세요",
+			});
+		}
+	}
+
+	const pacingCheck = byId.get("motion_pacing");
+	if (pacingCheck && pacingCheck.status !== "pass") {
+		const sev = pacingCheck.status;
+		for (const f of freezeIntervals) {
+			if (!((f.start < 1.5 && f.duration >= 1.0) || f.duration >= 2.0)) continue;
+			if (freezeKeys.has(`${f.start}:${f.end}`)) continue;
+			targets.push({
+				startSec: f.start,
+				endSec: f.end,
+				checkId: "motion_pacing",
+				severity: sev,
+				action: "정적 컷 구간에 슬로우 줌·패럴랙스·패턴 인터럽트를 추가하세요",
+			});
+		}
+	}
+
+	const dynCheck = byId.get("audio_dynamics");
+	if (dynCheck && dynCheck.status !== "pass") {
+		const sev = dynCheck.status;
+		const longSilences = silenceIntervals.filter(s => s.duration >= 1.2);
+		if (longSilences.length > 0) {
+			for (const s of longSilences) {
+				targets.push({
+					startSec: s.start,
+					endSec: s.end,
+					checkId: "audio_dynamics",
+					severity: sev,
+					action: "무음 공백 구간에 room_tone·BGM을 채우거나 컷을 트림하세요",
+				});
+			}
+		} else {
+			targets.push({
+				startSec: 0,
+				endSec: meta.durationSec,
+				checkId: "audio_dynamics",
+				severity: sev,
+				action: "비디오는 유지하고 오디오만 4-Bus 컴프레서·덕킹(-14 LUFS)으로 재믹스하세요",
+			});
+		}
+	}
+
+	const loudCheck = byId.get("audio_loudness");
+	if (loudCheck && loudCheck.status !== "pass") {
+		const sev = loudCheck.status;
+		const isClipping = loudness?.inputTp !== null && loudness?.inputTp !== undefined && loudness.inputTp > 0;
+		targets.push({
+			startSec: 0,
+			endSec: meta.durationSec,
+			checkId: "audio_loudness",
+			severity: sev,
+			action: isClipping
+				? "오디오 클리핑 제거를 위해 비디오는 유지하고 오디오만 -14 LUFS / TP -1.5 dBTP로 재마스터하세요"
+				: "비디오는 유지하고 오디오 트랙만 -14 LUFS 기준으로 재마스터하세요",
+		});
+	}
+
+	const syncCheck = byId.get("av_sync_drift");
+	if (syncCheck && syncCheck.status !== "pass") {
+		const sev = syncCheck.status;
+		const vDur = meta.videoDurationSec ?? meta.durationSec;
+		const aDur = meta.audioDurationSec ?? meta.durationSec;
+		targets.push({
+			startSec: Number(Math.min(vDur, aDur).toFixed(3)),
+			endSec: Number(Math.max(vDur, aDur).toFixed(3)),
+			checkId: "av_sync_drift",
+			severity: sev,
+			action: "A/V 드리프트 끝점 구간만 트림하거나 video.ts mix --duration으로 재정렬하세요",
+		});
+	}
+
+	return targets.sort((a, b) => (a.startSec !== b.startSec ? a.startSec - b.startSec : a.endSec - b.endSec));
 }
