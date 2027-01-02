@@ -76,8 +76,8 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 		s.pendingModel = false;
 		s.pendingRestart = "";
 		orch.ctx = newCtx();
-		s.turnsSinceStart = 0;
 		const resume = prior && existsSync(prior) && !rotate;
+		s.turnsSinceStart = resume ? 0 : 1;
 		s.spawnedAt = opts.key === "main" ? undefined : { at: Date.now(), how: resume ? "resumed" : "fresh" };
 		if (resume) s.lastTurnEnd = lastAnswerAt(prior) ?? s.lastTurnEnd;
 		s.currentModel = model;
@@ -169,7 +169,8 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 			const lead = rotate ? handover(priorRuntime && priorRuntime !== runtime.id ? (adapters[priorRuntime] ?? runtime) : runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
 			const openCount = rotate ? loadLedger(ledgerIn(dirname(opts.stateFile))).length : 0;
-			if (defer && !(rotate && openCount > 0)) s.pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
+			const hasHeldOwner = s.held.some(h => h.header);
+			if (defer && (hasHeldOwner || !(rotate && openCount > 0))) s.pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
 			else {
 				s.proc.send(recall, "prompt");
 				if (later) s.proc.send(later, "steer");

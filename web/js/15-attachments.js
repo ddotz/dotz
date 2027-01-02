@@ -330,6 +330,60 @@ const fileOpen = (f, name = f.name, inChat = true) => VID_RE.test(name) ? { oncl
   : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) }
   : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) }
   : { href: fileUrl(f.path, false, f.pc) };
+const FILE_HEAD_MAX = 200, FILE_HEAD_FAIL_MS = 15000;
+const FILE_HEAD_CACHE = new Map(), FILE_HEAD_INFLIGHT = new Map();
+function fileHeadGet(url) {
+  const hit = FILE_HEAD_CACHE.get(url);
+  if (!hit) return null;
+  if (!hit.ok && Date.now() - hit.at > FILE_HEAD_FAIL_MS) {
+    FILE_HEAD_CACHE.delete(url);
+    return null;
+  }
+  FILE_HEAD_CACHE.delete(url);
+  FILE_HEAD_CACHE.set(url, hit);
+  return hit;
+}
+function fileHeadPut(url, r) {
+  const info = {
+    ok: r.ok,
+    len: r.ok ? Number(r.headers.get("content-length") || 0) : 0,
+    note: r.ok ? "" : refusedNote(r),
+    at: Date.now(),
+  };
+  FILE_HEAD_CACHE.delete(url);
+  FILE_HEAD_CACHE.set(url, info);
+  if (FILE_HEAD_CACHE.size > FILE_HEAD_MAX) FILE_HEAD_CACHE.delete(FILE_HEAD_CACHE.keys().next().value);
+  return info;
+}
+function fileHead(url) {
+  const hit = fileHeadGet(url);
+  if (hit) return Promise.resolve(hit);
+  const inflight = FILE_HEAD_INFLIGHT.get(url);
+  if (inflight) return inflight;
+  const p = fetch(url, { method: "HEAD" }).then(r => fileHeadPut(url, r)).finally(() => {
+    if (FILE_HEAD_INFLIGHT.get(url) === p) FILE_HEAD_INFLIGHT.delete(url);
+  });
+  FILE_HEAD_INFLIGHT.set(url, p);
+  return p;
+}
+let vThumbObs = null;
+function vThumbWatch(vEl) {
+  if (typeof IntersectionObserver !== "function") return;
+  if (!vThumbObs) {
+    vThumbObs = new IntersectionObserver(entries => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const v = en.target;
+        vThumbObs.unobserve(v);
+        if (v.preload === "none") {
+          v.preload = "metadata";
+          if (v.readyState === 0 && v.paused && typeof v.load === "function") v.load();
+        }
+      }
+    }, { rootMargin: "120px 0px" });
+  }
+  vThumbObs.observe(vEl);
+}
 function fileItem(f, n = 0, sibs = null, opts = null) {
   const name = f.name || f.path;
   const img = IMG_RE.test(name), vid = !img && VID_RE.test(name), deck = !img && !vid && PPTX_RE.test(name);
@@ -344,10 +398,8 @@ function fileItem(f, n = 0, sibs = null, opts = null) {
     main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, resolveSibs()) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
     fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
   } else if (vid) {
-    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
-    vEl.addEventListener("loadedmetadata", () => {
-      try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
-    }, { once: true });
+    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "none", muted: true, src: fileUrl(f.path, false, f.pc) });
+    vThumbWatch(vEl);
     main = el("div", { class: "vwrap" }, vEl);
     const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, resolveSibs()); } }, icon("open"));
     fbox = el("div", { class: "fbox has-vid" }, main, el("div", { class: "vacts" }, editBtn, expBtn, dlLink));
@@ -382,13 +434,13 @@ function fileItem(f, n = 0, sibs = null, opts = null) {
     if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why));
     notifyDrop();
   };
-  const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
-  if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
-  if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(refusedNote(r)); }, () => off(TX("chat.att.cant_check")));
+  const head = fileHead(fileUrl(f.path, false, f.pc));
+  if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : r.note), () => off(TX("chat.att.cant_check")));
+  if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(r.note); }, () => off(TX("chat.att.cant_check")));
   head.then(r => {
-    if (!r.ok) return off(refusedNote(r));
-    const len = Number(r.headers.get("content-length") || 0), m = !img && !vid && main.querySelector(".fi-m");
-    if (m && len) m.textContent = fileMeta(f.name, len);
+    if (!r.ok) return off(r.note);
+    const m = !img && !vid && main.querySelector(".fi-m");
+    if (m && r.len) m.textContent = fileMeta(f.name, r.len);
   }, () => off(TX("chat.att.cant_check")));
   return item;
 }
@@ -615,8 +667,9 @@ function lightboxAt(items, start) {
   document.body.append(d); d.showModal(); dialogHist(d);
 }
 async function openPath(p, pc) {
-  const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
-  if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
+  const url = fileUrl(p, false, pc);
+  const r = fileHeadGet(url) || await fetch(url, { method: "HEAD" }).then(res => fileHeadPut(url, res)).catch(() => null);
+  if (!r || !r.ok) { toast(r ? r.note : TX("chat.att.cant_check"), true); return; }
   const name = p.split("/").pop();
   if (IMG_RE.test(p) || VID_RE.test(p)) lightbox(p, name, pc);
   else if (PPTX_RE.test(name)) openDeckViewer(p, name, pc);

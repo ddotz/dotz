@@ -100,7 +100,8 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					s.unstartedRestarts = 0;
 					recovery.clearTransientTimer();
 					break;
-				case "turn_end":
+				case "turn_end": {
+					const wasBootstrap = s.inBootstrap;
 					if (s.bootstrapPrefix) s.bootstrapPrefix = s.bootstrapLater = "";
 					s.inBootstrap = false;
 					s.pendingUserText = undefined;
@@ -134,10 +135,11 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 						}
 					}
 					if (orch.status === "idle") {
-						s.onTurnEnd(s.turnFailed);
+						if (!wasBootstrap) s.onTurnEnd(s.turnFailed);
 						setTimeout(() => orch.status === "idle" && s.onIdle(), 0);
 					}
 					break;
+				}
 				case "workers_spawned":
 					s.turn.workerSpawned = true;
 					s.onWorkersSpawned(ev.workers);

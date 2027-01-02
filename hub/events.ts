@@ -46,6 +46,12 @@ export function maskedForDisk(event: HubEvent): HubEvent {
 }
 
 const recent: HubEvent[] = [];
+const eventMs = new WeakMap<HubEvent, number>();
+const tsOf = (e: HubEvent): number => {
+	let ms = eventMs.get(e);
+	if (ms === undefined) eventMs.set(e, (ms = typeof e.ts === "string" ? Date.parse(e.ts) : Number.NaN));
+	return ms;
+};
 type Sub = { signal?: AbortSignal; live?: string; seen: number };
 const subscribers = new Map<ReadableStreamDefaultController<string>, Sub>();
 
@@ -91,7 +97,9 @@ for (const file of [paths.inbox, paths.outbox]) {
 	if (!existsSync(file)) continue;
 	for (const line of readTailLines(file, 150)) {
 		try {
-			recent.push(JSON.parse(line));
+			const parsedEv = JSON.parse(line) as HubEvent;
+			tsOf(parsedEv);
+			recent.push(parsedEv);
 		} catch {
 			continue;
 		}
@@ -127,6 +135,7 @@ export function emit(box: "inbox" | "outbox", event: HubEvent): void {
 	}
 	appendFileSync(box === "inbox" ? paths.inbox : paths.outbox, `${box === "inbox" ? sealLine(paths.inbox, maskedForDisk(event)) : JSON.stringify(maskedForDisk(event))}\n`);
 	if (typeof event.text === "string" && event.text.includes("[file]")) snapshotSent(event.text);
+	tsOf(event);
 	recent.push(event);
 	if (recent.length > 300) recent.shift();
 	broadcast(withWorklogKind(event));
@@ -330,18 +339,27 @@ export function recentEvents(limit = 150): HubEvent[] {
 }
 
 export function askedText(ts: string): string | undefined {
-	const find = (list: readonly HubEvent[]) => list.findLast(e => e.ts === ts && (e.kind === "out" || e.kind === "lane_report") && typeof e.text === "string");
-	return (find(recent) ?? find(tailEventsView(paths.outbox)))?.text;
+	const match = (e: HubEvent) => e.ts === ts && (e.kind === "out" || e.kind === "lane_report") && typeof e.text === "string";
+	const hit = recent.findLast(match);
+	if (hit) return hit.text;
+	const { list, lo, partial } = tailSlice(paths.outbox);
+	if (partial && match(partial)) return partial.text;
+	for (let i = list.length - 1; i >= lo; i--) if (match(list[i]!)) return list[i]!.text;
+	return undefined;
 }
 
 export function workAnswer(w: { target?: string; reply_to?: string; ended_at?: number }): { at: string; conv: string; exact: boolean } | undefined {
 	const since = new Date(w.ended_at ?? 0).toISOString(), home = eventTarget({ ts: since, kind: "out", source: "", text: "", ...(w.target ? { target: w.target } : {}) });
 	let first: HubEvent | undefined;
-	for (const e of (recent[0]?.ts ?? "") > since ? tailEventsView(paths.outbox) : recent) {
-		if (e.ts < since || e.kind !== "out" || e.source !== "orchestrator" || e.system || e.update_key || e.direct_lane) continue;
+	const check = (e: HubEvent): { at: string; conv: string; exact: boolean } | undefined => {
+		if (e.ts < since || e.kind !== "out" || e.source !== "orchestrator" || e.system || e.update_key || e.direct_lane) return undefined;
 		if (w.reply_to && e.reply_to === w.reply_to) return { at: e.ts, conv: eventTarget(e) ?? "main", exact: true };
 		if (!first && (e.target === w.target || eventTarget(e) === home)) first = e;
-	}
+		return undefined;
+	};
+	const { list, lo, partial } = (recent[0]?.ts ?? "") > since ? tailSlice(paths.outbox) : { list: recent, lo: 0, partial: undefined };
+	for (let i = lo; i < list.length; i++) { const hit = check(list[i]!); if (hit) return hit; }
+	if (partial) { const hit = check(partial); if (hit) return hit; }
 	return first && { at: first.ts, conv: eventTarget(first) ?? "main", exact: !w.reply_to };
 }
 
@@ -376,22 +394,46 @@ export function eventTarget(e: HubEvent): string | undefined {
 const HISTORY_TAIL = 4 * 1024 * 1024;
 const TAIL_COMPACT_AT = 512;
 const CONV_COMPACT_AT = 64;
-type Line = { start: number; event: HubEvent; conv?: string; files?: string[] };
-type ConvBucket = { list: HubEvent[]; head: number };
-type Tail = { ino: number; size: number; mtime: number; lines: Line[]; linesHead: number; byConv: Map<string, ConvBucket>; sentCounts: Map<string, number>; eventsCache?: HubEvent[]; answeredCache?: string[] };
+type OwnerMsgEntry = { target: string; replyTo?: string; at: number };
+type OwnerConvEntry = { id: string; at: number };
+type OrchOutEntry = { at: number; replyTo?: unknown };
+type Bucket<T> = { list: T[]; head: number };
+type Line = { start: number; event: HubEvent; at: number; conv?: string; files?: string[]; answeredKeys?: string[]; deliveryAnswered?: string; msgIds?: string[]; ownerConv?: { conv: string; entry: OwnerConvEntry }; ownerMsg?: OwnerMsgEntry; orchOut?: { target: string; entry: OrchOutEntry } };
+type Tail = { ino: number; size: number; mtime: number; lines: Line[]; events: HubEvent[]; linesHead: number; byConv: Map<string, Bucket<HubEvent>>; sentCounts: Map<string, number>; answeredCounts: Map<string, number>; deliveryAnsweredCounts: Map<string, number>; byId: Map<string, HubEvent[]>; ownerByConv: Map<string, Bucket<OwnerConvEntry>>; ownerMsgs: Bucket<OwnerMsgEntry>; orchOutByTarget: Map<string, Bucket<OrchOutEntry>> };
 const tails = new Map<string, Tail>();
-const parsed = (text: string): HubEvent | undefined => {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
+const parsed = (text: string): HubEvent | undefined => { try { return JSON.parse(text); } catch { return undefined; } };
+const bumpCount = (map: Map<string, number>, key: string, delta: 1 | -1): void => {
+	const next = (map.get(key) ?? 0) + delta;
+	if (next > 0) map.set(key, next);
+	else map.delete(key);
 };
-function collectAnswered(e: HubEvent, out: string[]): void {
-	if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) {
-		out.push(e.ref);
-		return;
+function pushBucket<T>(map: Map<string, Bucket<T>>, key: string, entry: T): void {
+	const bucket = map.get(key);
+	if (bucket) bucket.list.push(entry);
+	else map.set(key, { list: [entry], head: 0 });
+}
+function removeBucketEntry<T>(bucket: Bucket<T>, entry: T): boolean {
+	const { list, head } = bucket;
+	const idx = list[head] === entry ? head : list.indexOf(entry, head);
+	if (idx === head) {
+		bucket.head++;
+		if (bucket.head >= list.length) return true;
+		if (bucket.head >= CONV_COMPACT_AT && bucket.head * 2 >= list.length) {
+			bucket.list = list.slice(bucket.head);
+			bucket.head = 0;
+		}
+	} else if (idx > head) {
+		list.splice(idx, 1);
+		if (bucket.head >= list.length) return true;
 	}
+	return false;
+}
+function removeFromMapBucket<T>(map: Map<string, Bucket<T>>, key: string, entry: T): void {
+	const bucket = map.get(key);
+	if (bucket && removeBucketEntry(bucket, entry)) map.delete(key);
+}
+function collectAnswered(e: HubEvent, out: string[]): void {
+	if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) return void out.push(e.ref);
 	if (e.kind !== "out" || e.source !== "orchestrator") return;
 	if (typeof e.reply_to === "string" && e.reply_to) out.push(e.reply_to);
 	if (typeof e.handed_id === "string" && e.handed_id) out.push(`handed:${e.handed_id}`);
@@ -402,109 +444,117 @@ function insertSorted(list: HubEvent[], event: HubEvent, lo = 0): void {
 	list.splice(at, 0, event);
 }
 function indexLine(tail: Tail, line: Line): void {
-	if (typeof line.event.text === "string" && line.event.text.includes("[file]")) {
-		const pathsFound = fileLinePaths(line.event.text);
+	const e = line.event;
+	if (typeof e.text === "string" && e.text.includes("[file]")) {
+		const pathsFound = fileLinePaths(e.text);
 		if (pathsFound.length) {
 			line.files = pathsFound;
-			for (const p of pathsFound) tail.sentCounts.set(p, (tail.sentCounts.get(p) ?? 0) + 1);
+			for (const p of pathsFound) bumpCount(tail.sentCounts, p, 1);
 		}
 	}
-	if (tail.answeredCache) collectAnswered(line.event, tail.answeredCache);
-	const conv = typeof line.event.ts === "string" ? eventTarget(line.event) : undefined;
+	const ans: string[] = [];
+	collectAnswered(e, ans);
+	if (ans.length) { line.answeredKeys = ans; for (const k of ans) bumpCount(tail.answeredCounts, k, 1); }
+	if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) {
+		line.deliveryAnswered = e.ref;
+		bumpCount(tail.deliveryAnsweredCounts, e.ref, 1);
+	}
+	const conv = typeof e.ts === "string" ? eventTarget(e) : undefined;
+	if (e.kind === "message" || e.kind === "lane_message") {
+		const ids: string[] = [];
+		if (typeof e.mid === "string" && e.mid) ids.push(e.mid);
+		if (typeof e.message_id === "string" && e.message_id && e.message_id !== e.mid) ids.push(e.message_id);
+		if (ids.length) {
+			line.msgIds = ids;
+			for (const id of ids) { const arr = tail.byId.get(id); if (arr) arr.push(e); else tail.byId.set(id, [e]); }
+		}
+		if ((typeof e.mid === "string" || typeof e.message_id === "string") && ownerWrote(e)) {
+			const c = conv ?? "main", entry: OwnerConvEntry = { id: String(e.mid ?? e.message_id), at: line.at };
+			line.ownerConv = { conv: c, entry };
+			pushBucket(tail.ownerByConv, c, entry);
+		}
+		if (e.kind === "message" && typeof e.channel === "string" && !Number.isNaN(line.at) && !/^\s*[/!]/.test(String(e.text ?? ""))) {
+			const replyTo = e.message_id ?? e.mid;
+			const entry: OwnerMsgEntry = { target: e.channel, replyTo: typeof replyTo === "string" ? replyTo : undefined, at: line.at };
+			line.ownerMsg = entry;
+			tail.ownerMsgs.list.push(entry);
+		}
+	} else if (e.kind === "out" && e.source === "orchestrator" && typeof e.target === "string" && !e.update_key && !e.direct_lane) {
+		const entry: OrchOutEntry = { at: line.at, replyTo: e.reply_to };
+		line.orchOut = { target: e.target, entry };
+		pushBucket(tail.orchOutByTarget, e.target, entry);
+	}
 	if (conv === undefined) return;
 	line.conv = conv;
 	const bucket = tail.byConv.get(conv);
-	if (bucket) insertSorted(bucket.list, line.event, bucket.head);
-	else tail.byConv.set(conv, { list: [line.event], head: 0 });
+	if (bucket) insertSorted(bucket.list, e, bucket.head);
+	else tail.byConv.set(conv, { list: [e], head: 0 });
 }
 function unindexLine(tail: Tail, line: Line): void {
-	if (line.files) {
-		for (const p of line.files) {
-			const next = (tail.sentCounts.get(p) ?? 0) - 1;
-			if (next > 0) tail.sentCounts.set(p, next);
-			else tail.sentCounts.delete(p);
+	if (line.files) for (const p of line.files) bumpCount(tail.sentCounts, p, -1);
+	if (line.answeredKeys) for (const k of line.answeredKeys) bumpCount(tail.answeredCounts, k, -1);
+	if (line.deliveryAnswered) bumpCount(tail.deliveryAnsweredCounts, line.deliveryAnswered, -1);
+	if (line.msgIds) {
+		for (const id of line.msgIds) {
+			const arr = tail.byId.get(id);
+			if (!arr) continue;
+			const idx = arr[0] === line.event ? 0 : arr.indexOf(line.event);
+			if (idx >= 0) arr.splice(idx, 1);
+			if (!arr.length) tail.byId.delete(id);
 		}
 	}
-	if (line.conv === undefined) return;
-	const bucket = tail.byConv.get(line.conv)!;
-	const { list, head } = bucket;
-	const idx = list[head] === line.event ? head : list.indexOf(line.event, head);
-	if (idx === head) {
-		bucket.head++;
-		if (bucket.head >= list.length) {
-			tail.byConv.delete(line.conv);
-		} else if (bucket.head >= CONV_COMPACT_AT && bucket.head * 2 >= list.length) {
-			bucket.list = list.slice(bucket.head);
-			bucket.head = 0;
-		}
-	} else if (idx > head) {
-		list.splice(idx, 1);
-		if (bucket.head >= list.length) tail.byConv.delete(line.conv);
-	}
+	if (line.ownerConv) removeFromMapBucket(tail.ownerByConv, line.ownerConv.conv, line.ownerConv.entry);
+	if (line.ownerMsg && removeBucketEntry(tail.ownerMsgs, line.ownerMsg)) tail.ownerMsgs = { list: [], head: 0 };
+	if (line.orchOut) removeFromMapBucket(tail.orchOutByTarget, line.orchOut.target, line.orchOut.entry);
+	if (line.conv !== undefined) removeFromMapBucket(tail.byConv, line.conv, line.event);
 }
 function syncTail(file: string): { tail?: Tail; partial?: HubEvent } {
-	if (!existsSync(file)) {
-		tails.delete(file);
-		return {};
-	}
+	if (!existsSync(file)) { tails.delete(file); return {}; }
 	const { size, ino, mtimeMs } = statSync(file);
 	const windowStart = Math.max(0, size - HISTORY_TAIL);
 	const kept = (start: number) => windowStart === 0 || start > windowStart;
 	let tail = tails.get(file);
 	const rewritten = tail && (tail.ino !== ino || size < tail.size || (size === tail.size && mtimeMs !== tail.mtime));
-	if (!tail || rewritten || tail.size < windowStart) tail = { ino, size: windowStart, mtime: mtimeMs, lines: [], linesHead: 0, byConv: new Map(), sentCounts: new Map() };
+	if (!tail || rewritten || tail.size < windowStart)
+		tail = { ino, size: windowStart, mtime: mtimeMs, lines: [], events: [], linesHead: 0, byConv: new Map(), sentCounts: new Map(), answeredCounts: new Map(), deliveryAnsweredCounts: new Map(), byId: new Map(), ownerByConv: new Map(), ownerMsgs: { list: [], head: 0 }, orchOutByTarget: new Map() };
 	tail.mtime = mtimeMs;
 	tails.set(file, tail);
 	let partial: HubEvent | undefined;
-	let mutated = false;
 	if (size > tail.size) {
-		const from = tail.size;
-		const buf = Buffer.alloc(size - from);
-		const fd = openSync(file, "r");
-		try {
-			readSync(fd, buf, 0, buf.length, from);
-		} finally {
-			closeSync(fd);
-		}
+		const from = tail.size, buf = Buffer.alloc(size - from), fd = openSync(file, "r");
+		try { readSync(fd, buf, 0, buf.length, from); } finally { closeSync(fd); }
 		let at = 0;
 		for (let nl = buf.indexOf(10); nl !== -1; at = nl + 1, nl = buf.indexOf(10, at)) {
 			if (!kept(from + at)) continue;
 			const event = parsed(buf.toString("utf8", at, nl));
 			if (!event) continue;
-			const line: Line = { start: from + at, event };
+			const line: Line = { start: from + at, event, at: typeof event.ts === "string" ? Date.parse(event.ts) : Number.NaN };
+			eventMs.set(event, line.at);
 			tail.lines.push(line);
+			tail.events.push(event);
 			indexLine(tail, line);
-			mutated = true;
 		}
 		tail.size = from + at;
 		if (at < buf.length && kept(from + at)) partial = parsed(buf.toString("utf8", at));
 	}
-	let evicted = false;
-	while (tail.linesHead < tail.lines.length && !kept(tail.lines[tail.linesHead]!.start)) {
-		unindexLine(tail, tail.lines[tail.linesHead++]!);
-		mutated = true;
-		evicted = true;
-	}
-	if (evicted) tail.answeredCache = undefined;
+	while (tail.linesHead < tail.lines.length && !kept(tail.lines[tail.linesHead]!.start)) unindexLine(tail, tail.lines[tail.linesHead++]!);
 	if (tail.linesHead >= TAIL_COMPACT_AT && tail.linesHead * 2 >= tail.lines.length) {
 		tail.lines = tail.lines.slice(tail.linesHead);
+		tail.events = tail.events.slice(tail.linesHead);
 		tail.linesHead = 0;
 	}
-	if (mutated) tail.eventsCache = undefined;
 	return { tail, partial };
 }
-function tailEventsView(file: string): readonly HubEvent[] {
+function tailSlice(file: string): { list: readonly HubEvent[]; lo: number; partial?: HubEvent } {
 	const { tail, partial } = syncTail(file);
-	if (!tail) return [];
-	if (!tail.eventsCache) {
-		const out: HubEvent[] = [];
-		for (let i = tail.linesHead; i < tail.lines.length; i++) out.push(tail.lines[i]!.event);
-		tail.eventsCache = out;
-	}
-	return partial ? [...tail.eventsCache, partial] : tail.eventsCache;
+	if (!tail) return { list: [], lo: 0 };
+	return { list: tail.events, lo: tail.linesHead, partial };
 }
 export function tailEvents(file: string): HubEvent[] {
-	return [...tailEventsView(file)];
+	const { list, lo, partial } = tailSlice(file);
+	const out = list.slice(lo);
+	if (partial) out.push(partial);
+	return out;
 }
 
 // Ids of the owner messages the outbox log shows as answered, from its tail: the `answered` delivery state of a message (what
@@ -513,14 +563,12 @@ export function tailEvents(file: string): HubEvent[] {
 export function answeredIds(): string[] {
 	const { tail, partial } = syncTail(paths.outbox);
 	if (!tail) return [];
-	if (!tail.answeredCache) {
-		const out: string[] = [];
-		for (let i = tail.linesHead; i < tail.lines.length; i++) collectAnswered(tail.lines[i]!.event, out);
-		tail.answeredCache = out;
+	const out = [...tail.answeredCounts.keys()];
+	if (partial) {
+		const extra: string[] = [];
+		collectAnswered(partial, extra);
+		for (const k of extra) if (!tail.answeredCounts.has(k)) out.push(k);
 	}
-	if (!partial) return [...tail.answeredCache];
-	const out = [...tail.answeredCache];
-	collectAnswered(partial, out);
 	return out;
 }
 
@@ -528,7 +576,11 @@ export function answeredIds(): string[] {
 // names it, so a late answer can quote it (hub/outbound.ts). `conv`: the conversation it was written in.
 export function ownerMessage(id: string): { text: string; ts: string; author?: string; conv: string; notOwner?: true } | undefined {
 	const is = (e: HubEvent) => (e.kind === "message" || e.kind === "lane_message") && (e.mid === id || e.message_id === id);
-	const e = recent.findLast(is) ?? tailEventsView(paths.inbox).findLast(is);
+	let e = recent.findLast(is);
+	if (!e) {
+		const { tail, partial } = syncTail(paths.inbox);
+		e = partial && is(partial) ? partial : tail?.byId.get(id)?.at(-1);
+	}
 	return e ? { text: String(e.text ?? ""), ts: e.ts, ...(typeof e.author === "string" ? { author: e.author } : {}), conv: eventTarget(e) ?? "main", ...(ownerWrote(e) ? {} : { notOwner: true as const }) } : undefined;
 }
 /** Did the owner himself write in conversation `conv`, after his message `id` of `ts`, a message that was answered already (its "answered" delivery; the live ring and the
@@ -536,25 +588,61 @@ export function ownerMessage(id: string): { text: string; ts: string; author?: s
  * waiting, or read by the running turn, does not count: it is not answered before this answer is. */
 export function ownerAnsweredSince(conv: string, id: string, ts: string): boolean {
 	const at = Date.parse(ts);
-	const mine = (e: HubEvent) => (e.kind === "message" || e.kind === "lane_message") && (typeof e.mid === "string" || typeof e.message_id === "string") && ownerWrote(e) && (eventTarget(e) ?? "main") === conv && (e.mid ?? e.message_id) !== id && Date.parse(e.ts) >= at;
-	const ids = new Set<string>();
-	for (const e of recent) if (mine(e)) ids.add(String(e.mid ?? e.message_id));
-	for (const e of tailEventsView(paths.inbox)) if (mine(e)) ids.add(String(e.mid ?? e.message_id));
-	const answered = (e: HubEvent) => e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && ids.has(e.ref);
-	return ids.size > 0 && (recent.some(answered) || tailEventsView(paths.outbox).some(answered));
+	const { tail: inTail, partial: inPartial } = syncTail(paths.inbox);
+	const { tail: outTail, partial: outPartial } = syncTail(paths.outbox);
+	const outPartialRef = outPartial && outPartial.kind === "delivery" && outPartial.state === "answered" && typeof outPartial.ref === "string" ? outPartial.ref : undefined;
+	let recentDelivered: Set<string> | undefined;
+	const isDelivered = (mid: string): boolean => {
+		if (outTail?.deliveryAnsweredCounts.has(mid) || outPartialRef === mid) return true;
+		if (!recentDelivered) {
+			recentDelivered = new Set();
+			for (const e of recent) if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string") recentDelivered.add(e.ref);
+		}
+		return recentDelivered.has(mid);
+	};
+	const bucket = inTail?.ownerByConv.get(conv);
+	if (bucket) {
+		for (let i = bucket.list.length - 1; i >= bucket.head; i--) {
+			const x = bucket.list[i]!;
+			if (x.at >= at && x.id !== id && isDelivered(x.id)) return true;
+		}
+	}
+	if (inPartial && (inPartial.kind === "message" || inPartial.kind === "lane_message") && (typeof inPartial.mid === "string" || typeof inPartial.message_id === "string") && ownerWrote(inPartial) && (eventTarget(inPartial) ?? "main") === conv) {
+		const mid = String(inPartial.mid ?? inPartial.message_id);
+		if (mid !== id && tsOf(inPartial) >= at && isDelivered(mid)) return true;
+	}
+	for (let i = recent.length - 1; i >= 0; i--) {
+		const e = recent[i]!;
+		if ((e.kind !== "message" && e.kind !== "lane_message") || (typeof e.mid !== "string" && typeof e.message_id !== "string") || !ownerWrote(e)) continue;
+		const mid = String(e.mid ?? e.message_id);
+		if (mid !== id && (eventTarget(e) ?? "main") === conv && tsOf(e) >= at && isDelivered(mid)) return true;
+	}
+	return false;
 }
 
 export function answeredSince(target: string, at: number, replyTo?: string): boolean {
-	return tailEventsView(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && !e.direct_lane && (!e.reply_to || (replyTo !== undefined && e.reply_to === replyTo)) && Date.parse(String(e.ts)) > at);
+	const { tail, partial } = syncTail(paths.outbox);
+	const bucket = tail?.orchOutByTarget.get(target);
+	if (bucket) {
+		for (let i = bucket.list.length - 1; i >= bucket.head; i--) {
+			const x = bucket.list[i]!;
+			if (x.at > at && (!x.replyTo || (replyTo !== undefined && x.replyTo === replyTo))) return true;
+		}
+	}
+	return Boolean(partial && partial.kind === "out" && partial.source === "orchestrator" && partial.target === target && !partial.update_key && !partial.direct_lane && (!partial.reply_to || (replyTo !== undefined && partial.reply_to === replyTo)) && tsOf(partial) > at);
 }
 
 export function recentOwnerMessages(): { target: string; replyTo?: string; at: number }[] {
-	return tailEventsView(paths.inbox).flatMap(e => {
-		const at = Date.parse(String(e.ts));
-		if (e.kind !== "message" || typeof e.channel !== "string" || Number.isNaN(at) || /^\s*[/!]/.test(String(e.text ?? ""))) return [];
-		const replyTo = e.message_id ?? e.mid;
-		return [{ target: e.channel, replyTo: typeof replyTo === "string" ? replyTo : undefined, at }];
-	});
+	const { tail, partial } = syncTail(paths.inbox);
+	const out = tail ? tail.ownerMsgs.list.slice(tail.ownerMsgs.head) : [];
+	if (partial && partial.kind === "message" && typeof partial.channel === "string" && !/^\s*[/!]/.test(String(partial.text ?? ""))) {
+		const at = tsOf(partial);
+		if (!Number.isNaN(at)) {
+			const replyTo = partial.message_id ?? partial.mid;
+			out.push({ target: partial.channel, replyTo: typeof replyTo === "string" ? replyTo : undefined, at });
+		}
+	}
+	return out;
 }
 
 export function sentFiles(): ReadonlySet<string> {
@@ -628,11 +716,14 @@ export function historyPage(target: string, limit: number, where: { around: stri
 // (a row stored before the producer named it, a session that has ended). Read from the parsed log tails, only when the page did not find the message where the row said.
 export function locateMessage(at: string): string[] {
 	const found = new Set<string>();
-	for (const list of [tailEventsView(paths.inbox), tailEventsView(paths.outbox)]) {
-		for (const e of list) {
-			const t = e.ts === at && e.kind !== "delivery" ? eventTarget(e) : undefined;
-			if (t) found.add(t);
-		}
+	const scan = (e: HubEvent) => {
+		const t = e.ts === at && e.kind !== "delivery" ? eventTarget(e) : undefined;
+		if (t) found.add(t);
+	};
+	for (const file of [paths.inbox, paths.outbox]) {
+		const { list, lo, partial } = tailSlice(file);
+		for (let i = lo; i < list.length; i++) scan(list[i]!);
+		if (partial) scan(partial);
 	}
 	return [...found].filter(t => conversationEvents(t).some(e => e.ts === at));
 }

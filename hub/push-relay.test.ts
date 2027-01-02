@@ -494,3 +494,32 @@ test("every push carries the unread count the bell shows", async () => {
 	expect(d.phoneApp.got()[0]).toMatchObject({ unread: 2 });
 	expect(d.laptop.got()[0]).toMatchObject({ unread: 2 });
 });
+
+test("withdraw dispatches local device push and peer withdraw relay concurrently", async () => {
+	const { phoneApp } = await devices();
+	const m = notice("ask");
+	await send("alpha", m);
+	let peerStartedDuringLocal = false;
+	let localInFlight = false;
+	const localGate = Promise.withResolvers<void>();
+	const baseFetch = globalThis.fetch;
+	globalThis.fetch = (async (input: unknown, init?: { body?: Uint8Array | string; method?: string }) => {
+		const url = new URL(String(input instanceof Request ? input.url : input));
+		if (url.pathname === "/api/push/relay") {
+			const body = JSON.parse(String(init?.body ?? "{}"));
+			if (Array.isArray(body.withdraw) && localInFlight) {
+				peerStartedDuringLocal = true;
+				localGate.resolve();
+			}
+			return baseFetch(input as RequestInfo, init as RequestInit);
+		}
+		if (String(input) === phoneApp.endpoint) {
+			localInFlight = true;
+			await Promise.race([localGate.promise, Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve())]);
+			localInFlight = false;
+		}
+		return baseFetch(input as RequestInfo, init as RequestInit);
+	}) as unknown as typeof fetch;
+	await inst.alpha.withdraw([m.tag]);
+	expect(peerStartedDuringLocal).toBe(true);
+});

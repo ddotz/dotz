@@ -290,8 +290,8 @@ function noteShown(endpoint: string, tag: string | undefined): void {
 /** Closes `tags` on every device they were shown on; `relay`: the other computers close their relayed copies too. Returns the endpoints told now. */
 export async function withdraw(tags: readonly string[], relay = true): Promise<number> {
 	const now = new Map<string, Set<string>>();
-	for (const tag of new Set(tags)) {
-		// A settled matter may notify again when something new comes for it.
+	const uniqueTags = [...new Set(tags)];
+	for (const tag of uniqueTags) {
 		recentTags.delete(tag);
 		alertsSent.delete(tag);
 		const eps = shown.get(tag);
@@ -303,15 +303,13 @@ export async function withdraw(tags: readonly string[], relay = true): Promise<n
 			into.get(ep)!.add(tag);
 		}
 	}
-	await Promise.all([...now].map(([ep, set]) => {
+	const local = Promise.allSettled([...now].map(([ep, set]) => {
 		const sub = findSub(ep);
 		return sub ? deliver(sub, { kind: "withdraw", title: "", body: "", url: "/", withdraw: [...set] }) : undefined;
 	}));
-	if (now.size || owed.size) log(`push: took back ${[...new Set(tags)].join(", ")} (${now.size} device(s) now${owed.size ? `, ${owed.size} at their next notification` : ""})`);
-	if (relay) {
-		const { me, peers } = await ownAndPeers();
-		if (me) await Promise.all(peers.map(p => peerJson(p.url, "/api/push/relay", { from: me.url, withdraw: [...new Set(tags)] })));
-	}
+	const remote = relay ? ownAndPeers().then(({ me, peers }) => (me ? Promise.allSettled(peers.map(p => peerJson(p.url, "/api/push/relay", { from: me.url, withdraw: uniqueTags }))) : undefined)) : Promise.resolve();
+	await Promise.allSettled([local, remote]);
+	if (now.size || owed.size) log(`push: took back ${uniqueTags.join(", ")} (${now.size} device(s) now${owed.size ? `, ${owed.size} at their next notification` : ""})`);
 	return now.size;
 }
 /** A relayed computer's chat is on screen: the notifications of its replies (tagged `<conv>:<line id>`, hub/jandi-peers.ts peerReplyPush) are read, on every device. */
@@ -472,7 +470,7 @@ async function cover(list: Stored[], m: PushMessage, done: Set<string>, failed: 
 			return false;
 		}));
 	}
-	return (await Promise.all(sends)).filter(Boolean).length;
+	return (await Promise.allSettled(sends)).filter(r => r.status === "fulfilled" && r.value).length;
 }
 
 // undefined: the peer did not take the relay (down, refused, an error); otherwise the devices it covered.
@@ -492,11 +490,9 @@ async function fanOut(m: PushMessage): Promise<void> {
 	const done = new Set<string>(Object.keys(devices).filter(isOff));
 	for (const s of subs) if (s.did && isOff(s.did)) done.add(epKey(s.endpoint));
 	const failed = new Set<string>();
-	let reached = await cover(subs.filter(s => s.app === true), m, done, failed);
-	let list: Awaited<ReturnType<typeof relayPeers>> = [];
-	try {
-		list = await relayPeers();
-	} catch {}
+	const [appReached, peerList] = await Promise.allSettled([cover(subs.filter(s => s.app === true), m, done, failed), relayPeers()]);
+	let reached = appReached.status === "fulfilled" ? appReached.value : 0;
+	const list = peerList.status === "fulfilled" ? peerList.value : [];
 	const me = list.find(f => f.self);
 	const up = me ? list.filter(f => !f.self).sort((x, y) => (x.url < y.url ? -1 : 1)) : [];
 	// Peers one after the other: each is told what is already covered, so a device with an app on two computers hears it once.

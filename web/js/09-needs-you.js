@@ -474,15 +474,23 @@ if ("IntersectionObserver" in window && $("#tl-top"))
   new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) loadOlderMsgs(true); }, { root: timeline, threshold: 0 }).observe($("#tl-top"));
 // Messages read top-down: `top` = a message that just arrived while the owner sits at the bottom. When it is taller than the visible area
 // its TOP goes to the top of the view (leaving the bottom, so the "new message" jump button shows); a short one keeps sticking to the bottom.
+let chatScrollRaf = 0, chatScrollForce = false, chatScrollTop = null;
 function scrollChat(force, top) {
   if (!force && !chatStick) return;
-  if (force) chatUnpin();   // an explicit jump to the bottom ends the opening's anchor (31-conversations.js)
-  requestAnimationFrame(() => {
-    if (CV.pin && CV.pin !== "bottom") return;   // a place chosen after this call (the divider, a jump target) wins; the owner letting go clears the pin first
-    if (!force && !chatStick) return;   // an earlier message of this frame already put the view at its top
-    if (!force && top && top.isConnected && top.offsetHeight > timeline.clientHeight - 24) {
+  if (force) chatUnpin();
+  chatScrollForce = chatScrollForce || !!force;
+  if (top) chatScrollTop = top;
+  if (chatScrollRaf) return;
+  chatScrollRaf = requestAnimationFrame(() => {
+    const f = chatScrollForce, t = chatScrollTop;
+    chatScrollRaf = 0;
+    chatScrollForce = false;
+    chatScrollTop = null;
+    if (CV.pin && CV.pin !== "bottom") return;
+    if (!f && !chatStick) return;
+    if (!f && t && t.isConnected && t.offsetHeight > timeline.clientHeight - 24) {
       chatUnpin();
-      timeline.scrollTop += top.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
+      timeline.scrollTop += t.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
       chatStick = timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40;
       $("#chat-jump").hidden = chatStick;
     } else { timeline.scrollTop = timeline.scrollHeight; chatStick = true; $("#chat-jump").hidden = true; }

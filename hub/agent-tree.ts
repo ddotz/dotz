@@ -20,7 +20,7 @@ import { msg } from "./i18n.ts";
 import { cpuSeconds, IDLE_BOUND_MS, MAX_KEPT, pickKept, withCpu, type Kid } from "./kept-procs.ts";
 import { trackTimer } from "./shutdown.ts";
 
-export type Row = { pid: number; ppid: number; rss: number; start: string; cpu?: number };
+export type Row = { pid: number; ppid: number; rss: number; start: string; cpu?: number; comm?: string };
 type Ref = { pid: number; start: string };
 type Agent = { start?: string; kids: Kid[]; owner?: string; parked?: boolean };
 type Kept = { at: number; what: string; kids: Kid[] };
@@ -43,7 +43,7 @@ let gateway: Ref | undefined;
 let saved = "";
 
 const ps = async (): Promise<string> => {
-	const p = Bun.spawn(["ps", "-axo", "pid=,ppid=,rss=,time=,lstart="], { stdout: "pipe", stderr: "ignore", timeout: 10_000, killSignal: "SIGKILL" });
+	const p = Bun.spawn(["ps", "-axww", "-o", "pid=,ppid=,rss=,time=,lstart=,comm="], { stdout: "pipe", stderr: "ignore", timeout: 10_000, killSignal: "SIGKILL" });
 	const text = await new Response(p.stdout).text();
 	await p.exited;
 	return text;
@@ -80,11 +80,18 @@ export async function processTable(maxAgeMs = TABLE_TTL_MS): Promise<string> {
 }
 
 /** A line of the listing: the CPU time column is optional (a listing without it still parses). */
+const LSTART_COMM_RE = /^([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(\S.*?))?\s*$/;
+
 export function parseRows(text: string): Row[] {
 	const rows: Row[] = [];
 	for (const line of text.split("\n")) {
 		const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(?:(\d[\d:.]*)\s+)?(\S.*?)\s*$/.exec(line);
-		if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]), start: m[5]!.replace(/\s+/g, " "), cpu: m[4] ? cpuSeconds(m[4]) : undefined });
+		if (!m) continue;
+		const rest = m[5]!;
+		const lc = LSTART_COMM_RE.exec(rest);
+		const start = (lc ? lc[1]! : rest).replace(/\s+/g, " ");
+		const comm = lc?.[2]?.trim() || undefined;
+		rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]), start, cpu: m[4] ? cpuSeconds(m[4]) : undefined, ...(comm ? { comm } : {}) });
 	}
 	return rows;
 }
@@ -117,17 +124,23 @@ export function descendantsOf<T extends { pid: number; ppid: number }>(rows: rea
 	return descendantsFrom(childrenMap(rows), roots);
 }
 
-export function treeRss(ps: string, roots: readonly number[]): number[] {
+export function treeRss(ps: string, roots: readonly number[], opts?: { exclude?: (comm: string) => boolean }): number[] {
 	const kids = new Map<number, number[]>();
 	const rss = new Map<number, number>();
+	const comms = new Map<number, string>();
 	for (const line of ps.split("\n")) {
-		const [pid, ppid, kb] = line.trim().split(/\s+/).map(Number);
+		const m = /^\s*(\d+)\s+(\d+)\s+(\d+)(?:\s+(?:\d[\d:.]*\s+)?(.*?))?\s*$/.exec(line);
+		if (!m) continue;
+		const pid = Number(m[1]), ppid = Number(m[2]), kb = Number(m[3]);
 		if (!pid || !Number.isFinite(kb)) continue;
-		rss.set(pid, kb! * 1024);
-		const list = kids.get(ppid!);
+		rss.set(pid, kb * 1024);
+		const lc = m[4] ? LSTART_COMM_RE.exec(m[4]) : null;
+		if (lc?.[2]) comms.set(pid, lc[2].trim());
+		const list = kids.get(ppid);
 		if (list) list.push(pid);
-		else kids.set(ppid!, [pid]);
+		else kids.set(ppid, [pid]);
 	}
+	const exclude = opts?.exclude;
 	return roots.map(root => {
 		let sum = 0;
 		const todo = [root];
@@ -136,6 +149,7 @@ export function treeRss(ps: string, roots: readonly number[]): number[] {
 			const p = todo.pop()!;
 			if (seen.has(p)) continue;
 			seen.add(p);
+			if (p !== root && exclude && exclude(comms.get(p) ?? "")) continue;
 			sum += rss.get(p) ?? 0;
 			todo.push(...(kids.get(p) ?? []));
 		}

@@ -551,6 +551,18 @@ test("agy conv-session rotates stale parked session with handover, rotates idle 
 		expect(p3.sent.length).toBeGreaterThanOrEqual(2);
 		expect(p3.sent[0]!.mode).toBe("prompt");
 		expect(p3.sent[1]!.mode).toBe("steer");
+
+		await p3.push({ type: "session", ref: freshRef }, { type: "turn_start" }, { type: "usage", tokens: 250_000, window: 1_000_000 });
+		p3.slowKill = true;
+		c.deliver("디자인 컨셉 바꾸자", true);
+		await p3.push({ type: "turn_end" });
+		p3.die(0);
+		await flush();
+		const p4 = started.at(-1)!;
+		expect(p4).not.toBe(p3);
+		expect(p4.sent).toHaveLength(1);
+		expect(p4.sent[0]!.text).toContain("[handover]");
+		expect(p4.sent[0]!.text).toContain("디자인 컨셉 바꾸자");
 	} finally {
 		delete adapters.agyLife;
 		cfg.orchestrator = { ...cfg.orchestrator, runtime: "lifecycle" };

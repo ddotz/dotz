@@ -287,4 +287,84 @@ process.stdout.write(JSON.stringify({ ok: true, outputPath: ${JSON.stringify(out
 		expect(output).not.toBe(input);
 		expect(output).toContain("tone-enhancer-");
 	});
+
+	test("skips non-Flow local videos for Flow+dotz-image plugins while still processing Flow videos and local images", async () => {
+		const dataDir = makeTempDir("dotz-media-scope-");
+		const scratchDir = makeTempDir("dotz-media-scratch-");
+		const localVideo = join(scratchDir, "render-clip.mp4");
+		const localImage = join(scratchDir, "gen-frame.png");
+		const flowVideoDir = join(dataDir, "flow", "projects", "p1");
+		mkdirSync(flowVideoDir, { recursive: true });
+		const flowVideo = join(flowVideoDir, "clip.mp4");
+		writeFileSync(localVideo, "LOCAL_RENDER_MP4", "utf8");
+		writeFileSync(localImage, "LOCAL_IMAGE_PNG", "utf8");
+		writeFileSync(flowVideo, "FLOW_VIDEO_MP4", "utf8");
+
+		installPlugin(dataDir, {
+			id: "flow-watermark-cleaner",
+			usedIn: ["Google Flow 이미지·영상", "dotz 이미지 생성"],
+			kinds: ["image", "video"],
+			config: { tag: "clean" },
+			script: STAMP_PLUGIN_SCRIPT,
+		});
+
+		const localVideoInput = `[file] ${localVideo}`;
+		expect(await postprocessMediaLines(localVideoInput, dataDir)).toBe(localVideoInput);
+
+		const localImageOut = await postprocessMediaLines(`[file] ${localImage}`, dataDir);
+		expect(localImageOut).toContain("flow-watermark-cleaner-");
+
+		const flowVideoOut = await postprocessMediaLines(`[file] ${flowVideo}`, dataDir);
+		expect(flowVideoOut).toContain("flow-watermark-cleaner-");
+	});
+
+	test("reuses cached postprocessed output without re-running the plugin and processes multiple files concurrently", async () => {
+		const dataDir = makeTempDir("dotz-media-cache-");
+		const srcDir = makeTempDir("dotz-media-src-");
+		const countFile = join(srcDir, "runs.log");
+		const f1 = join(srcDir, "a.png");
+		const f2 = join(srcDir, "b.png");
+		writeFileSync(f1, "IMG_A", "utf8");
+		writeFileSync(f2, "IMG_B", "utf8");
+
+		const activeDir = join(srcDir, "active");
+		mkdirSync(activeDir, { recursive: true });
+		const concurrentFlag = join(srcDir, "saw-concurrent");
+
+		installPlugin(dataDir, {
+			id: "counting-filter",
+			usedIn: ["dotz 이미지 생성"],
+			kinds: ["image"],
+			script: `
+import { appendFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+const payload = JSON.parse(await new Response(Bun.stdin).text());
+const marker = join(${JSON.stringify(activeDir)}, basename(payload.sourcePath) + "." + process.pid);
+writeFileSync(marker, "1");
+appendFileSync(${JSON.stringify(countFile)}, payload.sourcePath + "\\n");
+const deadline = Date.now() + 1500;
+while (Date.now() < deadline) {
+	if (readdirSync(${JSON.stringify(activeDir)}).length >= 2) {
+		writeFileSync(${JSON.stringify(concurrentFlag)}, "yes");
+		break;
+	}
+	await Bun.sleep(0);
+}
+const src = readFileSync(payload.sourcePath, "utf8");
+writeFileSync(payload.outputPath, src + ":cached", "utf8");
+rmSync(marker, { force: true });
+process.stdout.write(JSON.stringify({ ok: true, outputPath: payload.outputPath }) + "\\n");
+`,
+		});
+
+		const input = `[file] ${f1}\n[file] ${f2}`;
+		const first = await postprocessMediaLines(input, dataDir);
+		expect(first).not.toBe(input);
+		expect(existsSync(concurrentFlag)).toBe(true);
+		expect(readFileSync(countFile, "utf8").trim().split("\n")).toHaveLength(2);
+
+		const second = await postprocessMediaLines(input, dataDir);
+		expect(second).toBe(first);
+		expect(readFileSync(countFile, "utf8").trim().split("\n")).toHaveLength(2);
+	});
 });

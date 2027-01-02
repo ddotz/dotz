@@ -19,11 +19,27 @@ function ingestMsg(e) {
   if (s.mk.has(k)) return;
   s.mk.add(k); s.msgs.push(e);
   const was = isFixedT(t) ? keyedReplace(s, e) : null;
-  if (s.msgs.length > 400) s.mk.delete(msgKey(s.msgs.shift()));
+  const dropped = s.msgs.length > 400 ? s.msgs.shift() : null;
+  if (dropped) s.mk.delete(msgKey(dropped));
   if (isRestart(e)) paintRestartBanner();
   convNote(e, t, was);
   if (e.cid && t !== target && typeof optSendDrop === "function") optSendDrop(e.cid);
-  if (t === target && s.hLoaded && CV.full) { chatPush({ m: e }); if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e)); }   // CV.full: drawn (until then the draw takes it from msgs)
+  if (t === target && s.hLoaded && CV.full) {
+    chatPush({ m: e });
+    if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e));
+    if (TL_RENDER.ready && TL_RENDER.target === t) {
+      if (was || (TL_RENDER.lastTs && e.ts < TL_RENDER.lastTs)) tlResetState();
+      else {
+        if (dropped && TL_RENDER.msgObjs[0] === dropped) {
+          TL_RENDER.msgObjs.shift();
+          TL_RENDER.msgSigs.shift();
+        }
+        TL_RENDER.msgObjs.push(e);
+        TL_RENDER.msgSigs.push(tlMsgSig(e));
+        if (!TL_RENDER.lastTs || e.ts > TL_RENDER.lastTs) TL_RENDER.lastTs = e.ts;
+      }
+    }
+  }
   if (t === target) paintDecision();
   if (isLaneT(t) && isLaneReport(e) && LP[t.slice(5)]) laneRefresh(LP[t.slice(5)]);
   if (chatAnswer(t, e) && !quietReply(s, e)) noteDone(t, e.ts, true);
@@ -53,8 +69,24 @@ function ingestAct(a) {
     const s = ts(t), k = actKey(a);
     if (s.ak.has(k)) continue;
     s.ak.add(k); s.acts.push(a);
-    if (s.acts.length > s.cap) s.ak.delete(actKey(s.acts.shift()));
-    if (t === target && s.aLoaded && CV.full) { if (!isProjT(t)) chatPush({ a }); if (LOG_VIEW) termPush(a); }
+    const dropped = s.acts.length > s.cap ? s.acts.shift() : null;
+    if (dropped) s.ak.delete(actKey(dropped));
+    if (t === target && s.aLoaded && CV.full) {
+      if (!isProjT(t)) chatPush({ a });
+      if (LOG_VIEW) termPush(a);
+      if (TL_RENDER.ready && TL_RENDER.target === t) {
+        if (TL_RENDER.lastTs && a.ts < TL_RENDER.lastTs) tlResetState();
+        else {
+          if (dropped && TL_RENDER.actObjs[0] === dropped) {
+            TL_RENDER.actObjs.shift();
+            TL_RENDER.actSigs.shift();
+          }
+          TL_RENDER.actObjs.push(a);
+          TL_RENDER.actSigs.push(tlActSig(a));
+          if (!TL_RENDER.lastTs || a.ts > TL_RENDER.lastTs) TL_RENDER.lastTs = a.ts;
+        }
+      }
+    }
   }
 }
 // What the store already holds for a conversation: it is drawn at once and refreshed behind it, so coming back to one never blanks it.
@@ -172,6 +204,10 @@ async function loadOlderMsgs(auto = false) {
         else timeline.scrollTop = prevTop + (timeline.scrollHeight - prevH);
         cvRange("", s.msgs[0] ? s.msgs[0].ts : "");
         cvDrawn(chatSig(s));
+        if (TL_RENDER.ready && TL_RENDER.target === t && !TL_RENDER.from) {
+          TL_RENDER.msgObjs = add.concat(TL_RENDER.msgObjs);
+          TL_RENDER.msgSigs = add.map(tlMsgSig).concat(TL_RENDER.msgSigs);
+        } else tlResetState();
       } else {
         renderAll(true);
         if (pinned) chatPlace();
@@ -259,24 +295,142 @@ function chatShow(at) {
   ts(target).whole = true;
   renderAll(true);
 }
+const TL_RENDER = {
+  target: "",
+  from: "",
+  div: "",
+  botName: "",
+  gone: -1,
+  gaps: "",
+  ahist: false,
+  amore: false,
+  herr: false,
+  logView: false,
+  ready: false,
+  lastTs: "",
+  msgObjs: [],
+  msgSigs: [],
+  actObjs: [],
+  actSigs: [],
+};
+const tlGapsSig = s => (s.gaps && s.gaps.size ? [...s.gaps].sort().join(",") : "");
+const tlMsgSig = m => `${msgKey(m)}|${String(m.text ?? "").length}|${Array.isArray(m.files) ? m.files.length : 0}`;
+const tlActSig = a => `${actKey(a)}|${String(a.text ?? "").length}|${a.is_error ? 1 : 0}`;
+function tlResetState() {
+  TL_RENDER.target = "";
+  TL_RENDER.ready = false;
+  TL_RENDER.lastTs = "";
+  TL_RENDER.msgObjs = [];
+  TL_RENDER.msgSigs = [];
+  TL_RENDER.actObjs = [];
+  TL_RENDER.actSigs = [];
+}
+function tlRecordState(s, from, curM, curA) {
+  TL_RENDER.target = target;
+  TL_RENDER.from = from;
+  TL_RENDER.div = CV.div || "";
+  TL_RENDER.botName = botName;
+  TL_RENDER.gone = NT.gone.size;
+  TL_RENDER.gaps = tlGapsSig(s);
+  TL_RENDER.ahist = !!s.ahist;
+  TL_RENDER.amore = !!s.amore;
+  TL_RENDER.herr = !!s.herr;
+  TL_RENDER.logView = !!LOG_VIEW;
+  TL_RENDER.ready = true;
+  TL_RENDER.msgObjs = curM.slice();
+  TL_RENDER.msgSigs = curM.map(tlMsgSig);
+  TL_RENDER.actObjs = curA.slice();
+  TL_RENDER.actSigs = curA.map(tlActSig);
+  const mLast = curM.length ? curM[curM.length - 1].ts : "";
+  const aLast = curA.length ? curA[curA.length - 1].ts : "";
+  TL_RENDER.lastTs = mLast >= aLast ? mLast : aLast;
+}
+function tlPrefixMatch(prevObjs, prevSigs, cur, sigOf) {
+  if (cur.length < prevObjs.length) return false;
+  for (let k = 0; k < prevObjs.length; k++) {
+    if (cur[k] !== prevObjs[k] || sigOf(cur[k]) !== prevSigs[k]) return false;
+  }
+  return true;
+}
+function tlCanInc(s, from) {
+  if (!TL_RENDER.ready || TL_RENDER.target !== target || isRelayT(target) || CS.empty) return false;
+  const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
+  const tailOnly = tl.querySelectorAll(":scope > .opt-send, :scope > .qd").length;
+  if (tl.children.length - fixed - tailOnly <= 0) return false;
+  if (TL_RENDER.div !== (CV.div || "")) return false;
+  if (TL_RENDER.botName !== botName || TL_RENDER.gone !== NT.gone.size) return false;
+  if (TL_RENDER.gaps !== tlGapsSig(s)) return false;
+  if (TL_RENDER.ahist !== !!s.ahist || TL_RENDER.herr !== !!s.herr || TL_RENDER.logView !== !!LOG_VIEW) return false;
+  if (LOG_VIEW && TL_RENDER.amore !== !!s.amore) return false;
+  if (TL_RENDER.from && (!from || from < TL_RENDER.from)) return false;
+  return true;
+}
 function renderAll0(keepScroll) {
-  if (current !== "chat") return;   // nothing is shown: entering the chat draws it (go, convSync)
+  if (current !== "chat") return;
   const s = ts(target);
   if (!keepScroll && chatReuse(s)) return;
-  if (CV.full) { cvStash({ top: timeline.scrollTop, stick: chatStick }); }   // a redraw keeps the owner's place (chatOpen)
-  const lit = tl.querySelector(".nt-hl")?.closest("[data-ts]")?.dataset.ts;   // the glow of a jump (ntFlash) sits on a row this draw replaces: it moves to the new row
+  const ready = ((s.hLoaded && s.aLoaded) || hasCached(s)) && chatReady();
+  const A = s.acts, M = s.msgs, first = A.length ? A[0].ts : null, from = ready ? chatFrom(s) : "";
+  if (ready && tlCanInc(s, from)) {
+    const useFrom = TL_RENDER.from;
+    const rawA = useFrom ? A.findIndex(a => a.ts >= useFrom) : 0;
+    const rawM = useFrom ? M.findIndex(m => m.ts >= useFrom) : 0;
+    const curA = A.slice(rawA < 0 ? A.length : rawA);
+    const curM = M.slice(rawM < 0 ? M.length : rawM);
+    if (tlPrefixMatch(TL_RENDER.msgObjs, TL_RENDER.msgSigs, curM, tlMsgSig) && tlPrefixMatch(TL_RENDER.actObjs, TL_RENDER.actSigs, curA, tlActSig)) {
+      const addM = curM.slice(TL_RENDER.msgObjs.length);
+      const addA = curA.slice(TL_RENDER.actObjs.length);
+      const tailOrdered = (!addM.length || !TL_RENDER.lastTs || addM[0].ts >= TL_RENDER.lastTs) && (!addA.length || !TL_RENDER.lastTs || addA[0].ts >= TL_RENDER.lastTs);
+      if (tailOrdered) {
+        const wasStick = chatStick;
+        if (addM.length || addA.length) {
+          let i = TL_RENDER.actObjs.length, j = TL_RENDER.msgObjs.length;
+          while (i < curA.length || j < curM.length) {
+            if (j < curM.length && (i >= curA.length || (curM[j].kind === "out" && curM[j].system ? curM[j].ts < curA[i].ts : curM[j].ts <= curA[i].ts))) {
+              const m = curM[j++];
+              chatPush({ m }, true);
+              if (s.gaps.has(m.ts) && curM[j]?.ts !== m.ts) { tl.append(chatGapNode(m.ts)); csGroupDrop(); csBreak(); }
+              if (LOG_VIEW && ownerish(m) && first && m.ts >= first) termPush(ownerAct(m), true);
+            } else {
+              const a = curA[i++];
+              if (!isProjT(target) && !isFixedT(target)) chatPush({ a }, true);
+              if (LOG_VIEW) termPush(a, true);
+            }
+          }
+          tlRecordState(s, useFrom, curM, curA);
+        }
+        paintOlderTop();
+        cvRange(useFrom, useFrom || (M[0] ? M[0].ts : ""));
+        if (!keepScroll) {
+          if (!CV.placed) { chatOpen(); if (LOG_VIEW) scrollTerm(true); }
+          else if (CV.pin) chatPlace();
+          else if ((addM.length || addA.length) && wasStick) { scrollChat(true); if (LOG_VIEW) scrollTerm(true); }
+        } else if (!CV.full) cvKeep();
+        markLive();
+        if (typeof optSendPaint === "function") optSendPaint(tl, target);
+        paintQueue(tl, target);
+        cvDrawn(chatSig(s));
+        return;
+      }
+    }
+  }
+  if (CV.full) { cvStash({ top: timeline.scrollTop, stick: chatStick }); }
+  const lit = tl.querySelector(".nt-hl")?.closest("[data-ts]")?.dataset.ts;
+  tlResetState();
   resetChat(); resetTerm();
-  if (!((s.hLoaded && s.aLoaded) || hasCached(s)) || !chatReady()) {
+  if (!ready) {
     csEmptySet(tl.appendChild(el("div", { class: "a-div", text: TX("common.loading") })));
     termNote(TX("common.loading"));
     return;
   }
-  const A = s.acts, M = s.msgs, first = A.length ? A[0].ts : null, from = chatFrom(s);
   cvRange(from, from || (M[0] ? M[0].ts : ""));
   if (s.amore && A.length) term.append(el("button", { class: "btn text tmore", type: "button", onclick: () => loadOlder() }, TX("chat.older.more")));
   if (s.ahist && A.length && !from) { tl.append(el("div", { class: "a-div", text: TX("chat.history.divider") })); term.append(el("div", { class: "tdv", text: TX("chat.history.divider") })); }
-  let i = from ? A.findIndex(a => a.ts >= from) : 0, j = from ? M.findIndex(m => m.ts >= from) : 0;
-  if (i < 0) i = A.length;
+  const rawA = from ? A.findIndex(a => a.ts >= from) : 0;
+  const rawM = from ? M.findIndex(m => m.ts >= from) : 0;
+  const startA = rawA < 0 ? A.length : rawA;
+  const startM = rawM < 0 ? M.length : rawM;
+  let i = startA, j = startM;
   while (i < A.length || j < M.length) {
     if (j < M.length && (i >= A.length || (M[j].kind === "out" && M[j].system ? M[j].ts < A[i].ts : M[j].ts <= A[i].ts))) {
       const m = M[j++];
@@ -285,18 +439,20 @@ function renderAll0(keepScroll) {
       if (LOG_VIEW && ownerish(m) && first && m.ts >= first) termPush(ownerAct(m), true);
     } else { const a = A[i++]; if (!isProjT(target) && !isFixedT(target)) chatPush({ a }, true); if (LOG_VIEW) termPush(a, true); }
   }
-  if (isRelayT(target)) relayTail(s);   // a send still waiting for its line and the last error, before the "no conversation yet" line is considered
+  if (isRelayT(target)) relayTail(s);
   if (tl.children.length <= 1) {
     csEmptySet(tl.appendChild(s.herr ? emptyNode(TX("chat.empty.load_failed"), () => loadTarget(target).catch(() => { /* the card says it failed again */ })) : el("div", {}, emptyNode(TX("chat.empty.none")), acctConnectRow())));
-    if (!P && !s.herr) loadProviderData().then(() => current === "chat" && CS.empty && renderAll(true), () => {});   // the account line needs the list: draw again once it has come
-  }   // only the top sentinel is there
+    if (!P && !s.herr) loadProviderData().then(() => current === "chat" && CS.empty && renderAll(true), () => {});
+  } else if (!isRelayT(target)) {
+    tlRecordState(s, from, M.slice(startM), A.slice(startA));
+  }
   if (LOG_VIEW && !term.children.length) termNote(TX("chat.empty.no_activity"));
   if (lit) { const n = [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === lit); if (n) ntFlash(n); }
   if (!keepScroll) { chatOpen(); if (LOG_VIEW) scrollTerm(true); } else cvKeep();
   markLive();
   if (typeof optSendPaint === "function") optSendPaint(tl, target);
   paintQueue(tl, target);
-  cvDrawn(chatSig(s));   // a divider belongs to one opening: the next one draws anew
+  cvDrawn(chatSig(s));
 }
 // Coming back to the conversation still in the timeline, with nothing new while it was away: the drawn rows stay (their images too) and only the place is set.
 // Live changes skipped while hidden reach the store first, so its counts and newest times tell. An opening with a read divider or a pending draw redraws.

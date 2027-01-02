@@ -12,11 +12,14 @@ type AutoPostprocessPlugin = {
 	entryPath: string;
 	installDir: string;
 	runtime?: PluginRuntime;
+	localVideoAllowed: boolean;
 	config: Record<string, unknown>;
 };
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const GENERAL_USED_IN_RE = /dotz\s*이미지|이미지\s*생성|image[-_\s]?generator|전체|\ball\b/i;
+const LOCAL_VIDEO_USED_IN_RE = /전체|\ball\b|영상\s*생성|video[-_\s]?generator/i;
+const MEDIA_CONCURRENCY = 4;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".mkv"]);
 const PLUGIN_TIMEOUT_MS = 45_000;
@@ -70,9 +73,9 @@ function resolvePluginEntry(installDir: string, entry: string): { canonicalDir: 
 	return { canonicalDir, entryPath: canonicalEntry };
 }
 
-function matchesGeneralUsedIn(raw: unknown): boolean {
+function matchesUsedIn(raw: unknown, re: RegExp): boolean {
 	const items = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
-	return items.some(item => typeof item === "string" && GENERAL_USED_IN_RE.test(item));
+	return items.some(item => typeof item === "string" && re.test(item));
 }
 
 function loadAutoMediaPlugins(dataDir: string): AutoPostprocessPlugin[] {
@@ -97,7 +100,7 @@ function loadAutoMediaPlugins(dataDir: string): AutoPostprocessPlugin[] {
 		if (category !== "postprocess") continue;
 		const trigger = typeof raw.trigger === "string" ? raw.trigger.trim() : raw.autoDeliver === true ? "auto" : "manual";
 		if (trigger !== "auto") continue;
-		if (!matchesGeneralUsedIn(raw.usedIn)) continue;
+		if (!matchesUsedIn(raw.usedIn, GENERAL_USED_IN_RE)) continue;
 		const kinds = Array.isArray(raw.kinds)
 			? raw.kinds.filter((k): k is MediaKind => k === "image" || k === "video")
 			: [];
@@ -116,6 +119,7 @@ function loadAutoMediaPlugins(dataDir: string): AutoPostprocessPlugin[] {
 			entryPath: resolvedEntry.entryPath,
 			installDir: resolvedEntry.canonicalDir,
 			...(runtime ? { runtime } : {}),
+			localVideoAllowed: matchesUsedIn(raw.usedIn, LOCAL_VIDEO_USED_IN_RE),
 			config: isPlainObject(raw.config) ? raw.config : {},
 		});
 	}
@@ -300,6 +304,18 @@ async function runSinglePlugin(
 	return join(postprocessedDir, relative(canonicalRoot, canonicalOut));
 }
 
+function existingPostprocessed(outputPath: string, postprocessedDir: string): string | null {
+	const canonicalRoot = resolveCanonical(postprocessedDir);
+	const canonicalOut = resolveCanonical(outputPath);
+	if (!canonicalRoot || !canonicalOut || !isInsideDir(canonicalOut, canonicalRoot)) return null;
+	try {
+		const outSt = statSync(canonicalOut);
+		return outSt.isFile() && outSt.size > 0 ? join(postprocessedDir, relative(canonicalRoot, canonicalOut)) : null;
+	} catch {
+		return null;
+	}
+}
+
 async function processMediaFile(
 	rawPath: string,
 	dataDir: string,
@@ -325,7 +341,7 @@ async function processMediaFile(
 
 	const projectsDir = join(dataDir, "flow", "projects");
 	const inFlowProjects = isInsideAnyRoot(resolved, canonical, projectsDir);
-	const matchingPlugins = plugins.filter(p => p.kinds.includes(kind));
+	const matchingPlugins = plugins.filter(p => p.kinds.includes(kind) && (kind !== "video" || inFlowProjects || p.localVideoAllowed));
 	if (matchingPlugins.length === 0) return null;
 
 	let currentPath = resolved;
@@ -339,6 +355,12 @@ async function processMediaFile(
 			.digest("hex")
 			.slice(0, 8);
 		const outputPath = join(postprocessedDir, `${plugin.id}-${shortHash}-${safeBase}`);
+		const cached = existingPostprocessed(outputPath, postprocessedDir);
+		if (cached) {
+			currentPath = cached;
+			changed = true;
+			continue;
+		}
 		const produced = await runSinglePlugin(plugin, currentPath, outputPath, kind, postprocessedDir, timeoutMs);
 		if (produced) {
 			currentPath = produced;
@@ -354,10 +376,11 @@ export async function postprocessMediaLines(text: string, dataDir = DATA_DIR, op
 	if (plugins.length === 0) return text;
 
 	const lines = text.split("\n");
-	const cache = new Map<string, string | null>();
 	const timeoutMs = opts?.timeoutMs ?? PLUGIN_TIMEOUT_MS;
+	const matches: { idx: number; m: RegExpExecArray; rawPath: string }[] = [];
+	const uniquePaths: string[] = [];
+	const seen = new Set<string>();
 	let fence = false;
-	let modified = false;
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
@@ -369,15 +392,31 @@ export async function postprocessMediaLines(text: string, dataDir = DATA_DIR, op
 		const m = /^(\s*\[file\]\s+)(`?)(.+?)\2(\s*\r?)$/.exec(line);
 		if (!m) continue;
 		const rawPath = m[3]!.trim();
-		let nextPath: string | null;
-		if (cache.has(rawPath)) {
-			nextPath = cache.get(rawPath) ?? null;
-		} else {
-			nextPath = await processMediaFile(rawPath, dataDir, plugins, timeoutMs);
-			cache.set(rawPath, nextPath);
+		matches.push({ idx: i, m, rawPath });
+		if (!seen.has(rawPath)) {
+			seen.add(rawPath);
+			uniquePaths.push(rawPath);
 		}
+	}
+	if (matches.length === 0) return text;
+
+	const cache = new Map<string, string | null>();
+	let cursor = 0;
+	const workerCount = Math.min(MEDIA_CONCURRENCY, uniquePaths.length);
+	await Promise.all(
+		Array.from({ length: workerCount }, async () => {
+			while (cursor < uniquePaths.length) {
+				const rawPath = uniquePaths[cursor++]!;
+				cache.set(rawPath, await processMediaFile(rawPath, dataDir, plugins, timeoutMs));
+			}
+		}),
+	);
+
+	let modified = false;
+	for (const { idx, m, rawPath } of matches) {
+		const nextPath = cache.get(rawPath) ?? null;
 		if (nextPath) {
-			lines[i] = `${m[1]}${m[2]}${nextPath}${m[2]}${m[4]}`;
+			lines[idx] = `${m[1]}${m[2]}${nextPath}${m[2]}${m[4]}`;
 			modified = true;
 		}
 	}

@@ -4,7 +4,8 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tailEvents } from "./events.ts";
+import { paths } from "./config.ts";
+import { answeredIds, answeredSince, emit, ownerAnsweredSince, ownerMessage, recentOwnerMessages, tailEvents } from "./events.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "dotz-tail-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -61,4 +62,42 @@ test("a rewritten (trimmed) file, a half-written last line and the 4 MB window r
 	expect(first.length).toBeLessThan(2200);
 	expect(grown.map(e => e.text)).toEqual(tailEvents(fresh).map(e => e.text));
 	expect(grown.at(-1)?.text).toBe(`m2299${pad}`);
+});
+
+test("evicting lines past 4 MB updates answered and owner indexes incrementally without O(N) rescans", () => {
+	const pad = "y".repeat(2000);
+	const baseMs = Date.parse("2026-10-26T00:00:00.000Z");
+	const inLines: string[] = [];
+	const outLines: string[] = [];
+	for (let i = 0; i < 2200; i++) {
+		const ts = new Date(baseMs + i * 1000).toISOString();
+		const mid = `m-${i}`;
+		inLines.push(JSON.stringify({ ts, kind: "message", source: "web", channel: "web", author: "owner", text: `q${i} ${pad}`, mid }));
+		outLines.push(JSON.stringify({ ts, kind: "out", source: "orchestrator", target: "web", text: `a${i} ${pad}`, reply_to: mid }));
+		outLines.push(JSON.stringify({ ts, kind: "delivery", source: "gateway", target: "web", ref: mid, state: "answered", text: pad }));
+	}
+	writeFileSync(paths.inbox, `${inLines.join("\n")}\n`);
+	writeFileSync(paths.outbox, `${outLines.join("\n")}\n`);
+	expect(answeredIds().length).toBeGreaterThan(100);
+	expect(recentOwnerMessages().length).toBeGreaterThan(100);
+
+	const nextTs = new Date(baseMs + 2201 * 1000).toISOString();
+	emit("inbox", { ts: nextTs, kind: "message", source: "web", channel: "web", author: "owner", text: `q-new ${pad}`, mid: "m-new" });
+	emit("outbox", { ts: nextTs, kind: "out", source: "orchestrator", target: "web", text: `a-new ${pad}`, reply_to: "m-new" });
+	emit("outbox", { ts: nextTs, kind: "delivery", source: "gateway", target: "web", ref: "m-new", state: "answered", text: pad });
+
+	const parseSpy = spyOn(Date, "parse");
+	try {
+		expect(answeredIds()).toContain("m-new");
+		expect(answeredIds()).not.toContain("m-0");
+		expect(ownerMessage("m-new")?.text).toContain("q-new");
+		expect(ownerMessage("m-0")).toBeUndefined();
+		expect(ownerAnsweredSince("main", "m-2199", new Date(baseMs + 2199 * 1000).toISOString())).toBe(true);
+		expect(answeredSince("web", baseMs + 2200 * 1000, "m-new")).toBe(true);
+		const owners = recentOwnerMessages();
+		expect(owners.at(-1)?.replyTo).toBe("m-new");
+		expect(parseSpy.mock.calls.length).toBeLessThan(20);
+	} finally {
+		parseSpy.mockRestore();
+	}
 });

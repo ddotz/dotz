@@ -29,11 +29,16 @@ function guardVerdict(rssKb: number, limitKb: number, restarts: number[], gaveUp
 	return restarts.filter(t => now - t < WINDOW_MS).length >= MAX_RESTARTS ? "give-up" : "restart";
 }
 
-// RSS in KB of each pid that is still alive, from the shared process listing (hub/agent-tree.ts).
+const TRANSIENT_TOOL_RE = /^(?:python(?:\d+(?:\.\d+)*)?|ff(?:mpeg|probe|play)|blender|magick|convert|gs|playwright|chromium|chrome|google\s+chrome(?:\s+helper.*)?|soffice\.bin|libreoffice|cargo|rustc|swiftc|clang(?:\+\+)?|cc1(?:plus)?|ld|xcodebuild)$/i;
+const isTransientTool = (comm: string): boolean => {
+	const base = comm.trim().split("/").pop() ?? "";
+	return Boolean(base) && TRANSIENT_TOOL_RE.test(base);
+};
+
 export async function rssOf(pids: number[], table?: string): Promise<Map<number, number>> {
 	const out = new Map<number, number>();
 	if (!pids.length) return out;
-	const totals = treeRss(table ?? (await processTable()), pids);
+	const totals = treeRss(table ?? (await processTable()), pids, { exclude: isTransientTool });
 	for (let i = 0; i < pids.length; i++) {
 		const bytes = totals[i]!;
 		if (bytes > 0) out.set(pids[i]!, Math.round(bytes / 1024));
@@ -70,6 +75,7 @@ export function guardedAgents(): Agent[] {
 
 const restarts = new Map<string, number[]>();
 const gaveUp = new Set<string>();
+const heldPid = new Map<string, number>();
 let running = false;
 
 /** What the guard logs and tells the owner for a restart it asked for: a lane whose omp subagents are running holds the restart until they are done. */
@@ -99,6 +105,7 @@ export type CheckDeps = {
 export function resetMemoryGuardState(): void {
 	restarts.clear();
 	gaveUp.clear();
+	heldPid.clear();
 	running = false;
 }
 
@@ -119,8 +126,13 @@ export async function checkMemoryGuard(deps: CheckDeps = {}): Promise<void> {
 			const verdict = guardVerdict(kb, limitKb, times, gaveUp.has(a.key), ts);
 			if (verdict === "ok") {
 				gaveUp.delete(a.key);
+				heldPid.delete(a.key);
 				continue;
 			}
+			const held = a.held?.();
+			const isHeld = Boolean(held && held.length > 0);
+			if (isHeld && heldPid.get(a.key) === a.pid) continue;
+			if (!isHeld || heldPid.get(a.key) !== a.pid) heldPid.delete(a.key);
 			if (verdict === "gave-up") continue;
 			const what = `${a.key} uses ${gb(kb)} GB (limit ${limitGb} GB)`;
 			if (verdict === "give-up") {
@@ -128,12 +140,18 @@ export async function checkMemoryGuard(deps: CheckDeps = {}): Promise<void> {
 				log(`memory guard: ${what}; restarted ${MAX_RESTARTS} times within an hour, leaving it running`);
 				continue;
 			}
-			times.push(ts);
-			restarts.set(a.key, times);
-			const say = restartWording(a.held?.(), gb(kb), String(limitGb), a.busy);
+			if (isHeld) heldPid.set(a.key, a.pid);
+			else {
+				times.push(ts);
+				restarts.set(a.key, times);
+			}
+			const say = restartWording(held, gb(kb), String(limitGb), a.busy);
 			log(`memory guard: ${what}; ${say.log}`);
 			statusActivity(a.key, say.status);
-			await Promise.resolve(a.restart(msg().laneMemory(gb(kb), String(limitGb)))).catch(e => log(`memory guard: restarting ${a.key} failed: ${e}`));
+			await Promise.resolve(a.restart(msg().laneMemory(gb(kb), String(limitGb)))).catch(e => {
+				if (isHeld) heldPid.delete(a.key);
+				log(`memory guard: restarting ${a.key} failed: ${e}`);
+			});
 		}
 	} catch (e) {
 		log(`memory guard check failed: ${e}`);

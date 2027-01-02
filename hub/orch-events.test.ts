@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createOrchEvents } from "./orch-events.ts";
 import { createOrchState } from "./orch-state.ts";
-import { flush } from "./runtime/test-clock.ts";
+import { advance, flush } from "./runtime/test-clock.ts";
 import { FakeAgent } from "./test-helpers.ts";
 
 function makeOrchHarness() {
@@ -126,4 +126,31 @@ test("readEvents breaks immediately and ignores late events once s.proc is repla
 	expect(newLoopDone).toBe(true);
 	await newLoop;
 	expect(s.orch.status).toBe("idle");
+});
+
+test("turn_end after a bootstrap turn skips s.onTurnEnd so waiting owner requests are not falsely settled", async () => {
+	const { s, calls, readEvents } = makeOrchHarness();
+	let idles = 0;
+	s.onIdle = () => {
+		idles++;
+	};
+	const proc = new FakeAgent();
+	s.proc = proc;
+	const loop = readEvents(proc);
+	s.bootstrapPrefix = "BOOT_RECALL";
+	await proc.push(
+		{ type: "turn_start" },
+		{ type: "user", text: "BOOT_RECALL session handover" },
+		{ type: "assistant", text: "ok", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	await flush();
+	expect(s.inBootstrap).toBe(false);
+	expect(calls.onAnswer).toEqual([]);
+	expect(calls.onTurnEnd).toBe(0);
+	await advance(1);
+	expect(idles).toBe(1);
+	s.proc = undefined;
+	await proc.push({ type: "turn_start" });
+	await loop;
 });

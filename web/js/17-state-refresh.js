@@ -90,11 +90,12 @@ function stateRenderErr(e) {
   fetch("/api/input-diag", { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true, body: JSON.stringify({ app: typeof WEB_BUILD === "string" ? WEB_BUILD : "", entries: [entry] }) })
     .catch(err => console.warn("state-err report", err));
 }
-let stateEtag = "", stateInflight = null;
+let stateEtag = "", stateInflight = null, stateCtxTimer = 0;
 function stateSet(next) { S = next; stateEtag = ""; }
 function stateMerge(part) { if (S) Object.assign(S, part); }
 function refreshState() {
   if (stateInflight) return stateInflight;
+  if (stateTimer) { clearTimeout(stateTimer); stateTimer = 0; stateDue = 0; }
   const run = (async () => {
     let meta;
     try {
@@ -122,7 +123,11 @@ function refreshState() {
       if (pmShown()) pmPaint();
       if (current === "home") renderHome();
       if (current === "settings") renderSettings();
-      loadContext(true);
+      if (!C || current === "context" || !stateCtxTimer) {
+        clearTimeout(stateCtxTimer);
+        stateCtxTimer = setTimeout(() => { stateCtxTimer = 0; }, 3000);
+        loadContext(true);
+      }
       snapHomeSoon();
     } catch (e) { stateRenderErr(e); }
   })().finally(() => { if (stateInflight === run) stateInflight = null; });

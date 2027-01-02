@@ -156,6 +156,16 @@ type LinkState = {
 	isAnswered: (id?: string) => boolean;
 };
 
+export function hasWokenFor(target: string, s: LinkState): boolean {
+	for (const w of s.woke) {
+		if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) continue;
+		const l = s.links.get(w.id), open = l ? s.tiedOpen(l)[0] : undefined;
+		if (!l || l.delivered || l.cancelled || !sameConv(l.target, target) || open?.from || (!open && l.handedId && s.deferred.some(d => d.from && dispatchOf(d) === l.handedId))) continue;
+		return true;
+	}
+	return false;
+}
+
 export function findResultFor(target: string, s: LinkState): string | undefined {
 	for (const w of s.woke) {
 		if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) continue;

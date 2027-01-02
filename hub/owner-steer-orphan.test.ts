@@ -92,3 +92,32 @@ test("a message that is not the owner's, or a hand-back, still waits as its own 
 	expect(s.notes).toEqual([]);
 	expect(s.sent).toEqual(["note from a lane"]);
 });
+
+test("an owner message for the same conversation steers immediately into a worker-wake turn while other conversations still wait", async () => {
+	const { q, s } = setup();
+	q.deliver("작업해줘", web("m1"));
+	s.working = true;
+	q.onPrompt("작업해줘");
+	q.workersSpawned([{ id: "w1", description: "worker 1" }]);
+	q.onAnswer("[later]");
+	s.working = false;
+	q.settleTurn();
+
+	s.working = true;
+	q.workersDone(["w1"]);
+	expect(q.current()).toBeUndefined();
+	expect(q.deliver("다른 채널 메시지", { target: "ch:9", replyTo: "c1", owner: true })).toBe(false);
+	expect(q.deliver("방향 좀 바꾸자", web("m2"))).toBe(true);
+	expect(s.notes).toEqual(["[note m2] 방향 좀 바꾸자"]);
+	q.onPrompt(s.notes[0]!);
+	q.onAnswer("워커 결과와 방향 수정 모두 반영했어요");
+	await flush();
+	expect(q.isAnswered("m1")).toBe(true);
+	expect(q.isAnswered("m2")).toBe(true);
+	expect(s.settled).toContain("m2");
+	s.working = false;
+	q.settleTurn();
+	const beforeRedeliver = s.sent.length;
+	q.redeliverSteered();
+	expect(s.sent.length).toBe(beforeRedeliver);
+});

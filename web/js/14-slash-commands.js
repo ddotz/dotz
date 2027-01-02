@@ -537,10 +537,13 @@ function optSendDrop(cid) {
   return had || removed;
 }
 function optSendPaint(list, t) {
-  for (const n of [...list.querySelectorAll(":scope > .opt-send")]) n.remove();
-  for (const item of OPT_SEND.values()) {
-    if (item.t === t) optSendInsert(list, optSendBubble(item));
-  }
+  const mine = [...OPT_SEND.values()].filter(item => item.t === t);
+  const found = [...list.querySelectorAll(":scope > .opt-send")];
+  const firstQd = list.querySelector(":scope > .qd");
+  const expectedTail = firstQd ? firstQd.previousElementSibling : list.lastElementChild;
+  if (found.length === mine.length && found.every((n, k) => n.dataset.cid === mine[k].cid) && (!found.length || expectedTail === found[found.length - 1])) return;
+  for (const n of found) n.remove();
+  for (const item of mine) optSendInsert(list, optSendBubble(item));
 }
 const QD = new WeakMap();
 const tlTail = () => { let n = tl.lastElementChild; while (n && (n.classList.contains("qd") || n.classList.contains("opt-send"))) n = n.previousElementSibling; return n; };

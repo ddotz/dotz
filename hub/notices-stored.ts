@@ -1,9 +1,8 @@
 // What runs once on load: stored notices re-read with the current rules. A part of the notice store split out of hub/notices.ts, code unchanged.
-import { existsSync, readFileSync } from "node:fs";
 import { log, now, paths } from "./config.ts";
 import { refreshDraft } from "./draft-approval.ts";
 import { retireStoredAsks } from "./asks.ts";
-import type { HubEvent } from "./events.ts";
+import { tailEvents } from "./events.ts";
 import type { Notice } from "./notices-types.ts";
 import { stampApp } from "./notices-wiring.ts";
 import { noteLaunch, recordedTitle } from "./notices-lanes.ts";
@@ -54,15 +53,7 @@ export function tagStoredApps(): number {
 // can be found, without touching anything else.
 function retitleStored(): void {
 	if (!items.some(i => i.key?.startsWith("lane:") && i.title === "세션")) return;
-	if (existsSync(paths.outbox))
-		for (const line of readFileSync(paths.outbox, "utf8").split("\n"))
-			if (line.includes('"lane_start"') && line.includes('"title"'))
-				try {
-					const e = JSON.parse(line) as HubEvent;
-					if (e.kind === "lane_start") noteLaunch(e);
-				} catch {
-					continue;
-				}
+	for (const e of tailEvents(paths.outbox)) if (e.kind === "lane_start") noteLaunch(e);
 	let changed = 0;
 	for (const i of items) {
 		if (!i.key?.startsWith("lane:") || i.title !== "세션") continue;

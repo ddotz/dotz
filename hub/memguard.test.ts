@@ -65,6 +65,51 @@ test("rssOf sums descendant process tree RSS rather than only the root pid", asy
 	expect(rss.has(999)).toBe(false);
 });
 
+test("rssOf excludes transient external tool children like python and ffmpeg while keeping root and runtime children", async () => {
+	const ps = [
+		" 1000     1 1200000 01:00.00 Sat Jan  2 21:51:28 2027 agy",
+		" 1001  1000   30000 00:01.00 Sat Jan  2 21:51:30 2027 /usr/local/bin/bun",
+		" 1002  1000    2000 00:00.01 Sat Jan  2 22:29:05 2027 zsh",
+		" 1003  1002 1400000 01:10.00 Sat Jan  2 22:29:05 2027 /usr/local/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+		" 1004  1003  700000 00:12.00 Sat Jan  2 22:29:06 2027 ffmpeg",
+		" 1005  1002  900000 00:20.00 Sat Jan  2 22:29:07 2027 /Applications/Blender.app/Contents/MacOS/Blender",
+		" 2000     1  400000 00:15.00 Sat Jan  2 21:50:00 2027 /usr/local/bin/bun",
+		" 2001  2000  350000 00:10.00 Sat Jan  2 21:50:01 2027 /usr/local/bin/bun",
+	].join("\n");
+	const rss = await rssOf([1000, 2000], ps);
+	expect(rss.get(1000)).toBe(1232000);
+	expect(rss.get(2000)).toBe(750000);
+});
+
+test("checkMemoryGuard does not burn MAX_RESTARTS while the same pid already has a held restart pending", async () => {
+	resetMemoryGuardState();
+	let calls = 0;
+	const agent = {
+		key: "orchestrator",
+		pid: 888888,
+		busy: true,
+		held: () => ["Video Producer"],
+		restart: () => {
+			calls++;
+		},
+	};
+	const overKb = 4 * 1024 * 1024;
+	let nowMs = 1_700_000_000_000;
+	try {
+		for (let i = 0; i < MAX_RESTARTS + 2; i++) {
+			await checkMemoryGuard({
+				agents: () => [agent],
+				rss: async () => new Map([[agent.pid, overKb]]),
+				limitGb: () => 3,
+				now: () => (nowMs += 30_000),
+			});
+		}
+		expect(calls).toBe(1);
+	} finally {
+		resetMemoryGuardState();
+	}
+});
+
 test("guardedAgents includes running cross-workers and aborts them when memory guard triggers", async () => {
 	const origOmo = adapters.omo!;
 	const workDir = mkdtempSync(join(tmpdir(), "dotz-mg-cw-"));

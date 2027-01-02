@@ -43,7 +43,7 @@ import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn, waitsOnRunning } from "./handed.ts";
 import { createAskAgain, createDeferHelpers } from "./prompts-ask.ts";
-import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, matchesPrompt, findResultFor, pickNextResult, resolveSendReplyTo, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
+import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, matchesPrompt, hasWokenFor, findResultFor, pickNextResult, resolveSendReplyTo, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
 
 /**
@@ -160,9 +160,10 @@ export function createPrompts(deps: PromptDeps) {
 	 * prompt that has not started yet it gathers (hub/promptburst.ts).
 	 */
 	function deliver(text: string, reply?: Reply): boolean {
-		const running = Boolean(!reply?.from && !reply?.handback && !reply?.quiet && !reply?.bookkeeping && !reply?.run && current?.target && !current.from && reply && sameConv(current.target, reply.target) && ((!current.done && !current.deferred) || (reply.owner && !current.cancelled)));
-		// A turn that answers no request of ours (a woken run, a session report) does not take the owner's message: it waits as its own prompt and gets a turn of its own.
-		const steered = deps.working() && running;
+		const plain = Boolean(reply && !reply.from && !reply.handback && !reply.quiet && !reply.bookkeeping && !reply.run);
+		const running = Boolean(plain && current?.target && !current.from && sameConv(current.target, reply!.target) && ((!current.done && !current.deferred) || (reply!.owner && !current.cancelled)));
+		const wokenSameConv = Boolean(plain && reply!.owner && !current && !deps.keepalive?.() && hasWokenFor(reply!.target, { woke, links, deferred, tiedOpen, isAnswered }));
+		const steered = deps.working() && (running || wokenSameConv);
 		const gather = !steered && reply?.owner === true && burst.gathers(reply.target);
 		// A new owner turn for a conversation whose background worker is still running starts with a note naming that worker, so the
 		// orchestrator passes a follow-up to it (task_send) instead of spawning a second worker for the same job (owner 2026-10-30:
@@ -547,16 +548,18 @@ export function createPrompts(deps: PromptDeps) {
 		for (const d of deferred) if (d.target === to.target && d.replyTo !== undefined && d.replyTo === to.replyTo && dispatchOf(d) === (to.prompt ? dispatchOf(to.prompt) : result?.handedId)) d.done = true;
 		if (to.replyTo && !to.prompt?.from) burst.settle(to.target, to.replyTo);
 		save();
+		const via = deps.handBack ? to.prompt?.from : undefined;
+		if (!via && rewrite(to.prompt ?? { key: "", text: "", at: Date.now(), target: to.target, replyTo: to.replyTo, sent: [] }, t, to.replyTo, to.prompt?.refs)) return save();
+		const steeredIds = !via && !to.prompt?.from ? burst.cover(to.target) : [];
+		if (steeredIds.length) save();
 		const settle = () => {
 			markAnswered(to.prompt ? settledKey(to.prompt) : result ? linkKey(result) : to.replyTo);
-			burst.close(to.target, to.prompt?.refs ?? []);
+			burst.close(to.target, [...(to.prompt?.refs ?? []), ...steeredIds]);
 			for (const d of tied) {
 				markAnswered(settledKey(d));
 				burst.close(to.target, d.refs ?? []);
 			}
 		};
-		const via = deps.handBack ? to.prompt?.from : undefined;
-		if (!via && rewrite(to.prompt ?? { key: "", text: "", at: Date.now(), target: to.target, replyTo: to.replyTo, sent: [] }, t, to.replyTo, to.prompt?.refs)) return save();
 		deps.answering?.(t, to.replyTo);
 		if (via) return (deps.handBack!(via, t, to.replyTo), settle());
 		const run = to.prompt?.run;
