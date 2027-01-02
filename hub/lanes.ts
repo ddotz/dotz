@@ -1,6 +1,7 @@
 import { restartStaleLanes } from "./laneops.ts";
 import { lanes, hooks } from "./lanestate.ts";
 import { settleChain, settleRevert } from "./lanefailover.ts";
+import { trackTimer } from "./shutdown.ts";
 
 export { lanes, setOwnerNoteHandlers, ownerNotes, setReportHandler, setProgressHandler, setNoticeHandler, setIdleHandler, setVerifiedHandler, setOpenCardCheck, laneWorkerModel, isTempLane, laneRunning, laneLive, parseRelayMode } from "./lanestate.ts";
 export type { LaneStatus, Lane, OwnerNoteHandlers, RelayMode } from "./lanestate.ts";
@@ -15,7 +16,7 @@ export { liveLanes, laneModels, laneSummary, laneList, turnHeader } from "./lane
 
 const PROGRESS_EVERY_MS = Number(process.env.DOTZ_PROGRESS_MS ?? 5 * 60_000);
 
-setInterval(() => {
+const progressTimer = setInterval(() => {
 	restartStaleLanes();
 	for (const lane of lanes.values()) {
 		settleChain(lane);
@@ -27,4 +28,6 @@ setInterval(() => {
 		hooks.progress(lane, lane.lastText);
 	}
 }, 60_000);
+progressTimer.unref?.();
+trackTimer("lanes:progress", progressTimer);
 

@@ -58,7 +58,7 @@ import { deleteKey, importOmoKey, keysView, saveKey } from "./apikey-store.ts";
 import { updateRoute } from "./selfupdate.ts";
 import { updateNow } from "./update-now.ts";
 import { harnessUpdateRoute } from "./harness-update.ts";
-import { appAsset, committedText, indexPage, manifestI18n, setAppLang, setAppName, swScript, webBuild } from "./webapp.ts";
+import { appAsset, committedText, indexPage, manifestI18n, setAppLang, setAppName, swAsset, webBuild } from "./webapp.ts";
 import { forgetRoute, listPeers, ownLogin, peerFrameOrigins } from "./peers.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { actSurface, agentCall, ambientWrite, callerLogin, entryHost, ownTailnetName, refuse, tokenOk } from "./entry-check.ts";
@@ -87,8 +87,8 @@ import { routeSpaces, routeVisualPreview } from "./routes-spaces.ts";
 import { noteOrchestratorSpaceTouch } from "./ambient-intake.ts";
 import { deliverA2AProposalForSpace, routeNetworkOwner, routeNetworkPublic } from "./routes-network.ts";
 import { quickTunnelHost } from "./net-auto-tunnel.ts";
-import { listContacts } from "./net-contacts.ts";
-import { listThreads } from "./net-a2a.ts";
+import { countPendingInContacts } from "./net-contacts.ts";
+import { countOpenPendingThreads } from "./net-a2a.ts";
 import { trackTimer } from "./shutdown.ts";
 import { callModel, lookupModel } from "./outlang.ts";
 import { ledger } from "./ledger.ts";
@@ -295,9 +295,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 
 function networkPendingCount(dataDir = DATA_DIR): number {
 	if (!existsSync(join(dataDir, "network"))) return 0;
-	const pendingContacts = listContacts(dataDir).filter(c => c.status === "pending_in").length;
-	const pendingThreads = listThreads(dataDir).filter(t => t.pending?.status === "open").length;
-	return pendingContacts + pendingThreads;
+	return countPendingInContacts(dataDir) + countOpenPendingThreads(dataDir);
 }
 
 function stateResponse(req: Request, url: URL): Response {
@@ -443,7 +441,7 @@ function publicPreambleRoute(req: Request, url: URL, tailnet: boolean): Response
 	if (appFile && url.pathname === "/manifest.webmanifest") {
 		return new Response(req.method === "HEAD" ? null : manifestBody(appFile[0]), { headers: { "Content-Type": appFile[1], "Cache-Control": "no-cache" } });
 	}
-	if (appFile) return new Response(req.method === "HEAD" ? null : url.pathname === "/sw.js" ? swScript(committedText(appFile[0]) ?? readFileSync(join(import.meta.dir, "..", "web", appFile[0]), "utf8")) : committedText(appFile[0]) ?? Bun.file(join(import.meta.dir, "..", "web", appFile[0])), { headers: { "Content-Type": appFile[1], "Cache-Control": url.pathname === "/sw.js" || url.pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=86400" } });
+	if (appFile) return new Response(req.method === "HEAD" ? null : url.pathname === "/sw.js" ? swAsset(appFile[0]) : committedText(appFile[0]) ?? Bun.file(join(import.meta.dir, "..", "web", appFile[0])), { headers: { "Content-Type": appFile[1], "Cache-Control": url.pathname === "/sw.js" || url.pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=86400" } });
 	if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer-info") return json({ name: resolveName(cfg.web?.machine_name, machineHost()) });
 	if (req.method === "POST" && url.pathname === PAIR_PATH) return tailnet && webAccess.mode() === "tailscale" ? (ambientWrite(req, url.pathname) ?? handlePair(req, { ownLogin })) : refuse("pairing outside the tailnet", req);
 	return undefined;

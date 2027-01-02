@@ -9,6 +9,7 @@
 // Pure fs + data (no gateway config import) so the omp extension can load it too. Cached per folder by file mtimes.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { BoundedMap } from "./bounded.ts";
 
 export const TRIGGERS = ["메시지 도착", "정해진 시각", "변화 감지", "도구 실행 직전", "워커 생성 시", "턴 끝", "답장 전송 전", "항상(프롬프트)"] as const;
 const APPLIES = ["orchestrator", "lanes", "workers", "all"] as const;
@@ -123,7 +124,7 @@ function loadOne(dir: string, id: string, origin: FeatureDir["origin"]): Feature
 }
 
 type Entry = { sig: string; feature?: FeatureDir; reason?: string };
-const cache = new Map<string, Entry>();
+const cache = new BoundedMap<string, Entry>(512, { lru: true });
 const mt = (p: string) => {
 	try {
 		return statSync(p).mtimeMs;

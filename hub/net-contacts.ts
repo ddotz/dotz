@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "./atomic.ts";
@@ -514,6 +514,25 @@ export function saveNetSettings(dataDir: string, patch: NetSettings): NetSetting
 export function listContacts(dataDir: string): NetContact[] {
 	const list = loadJsonState<NetContact[]>(netFile(dataDir, "contacts.json"), []);
 	return Array.isArray(list) ? list : [];
+}
+
+const pendingContactMemo = new Map<string, { sig: string; count: number }>();
+export function countPendingInContacts(dataDir: string): number {
+	const file = netFile(dataDir, "contacts.json");
+	let sig = "";
+	try {
+		const st = statSync(file);
+		sig = `${st.size}:${st.mtimeMs}`;
+	} catch {
+		pendingContactMemo.delete(dataDir);
+		return 0;
+	}
+	const hit = pendingContactMemo.get(dataDir);
+	if (hit && hit.sig === sig) return hit.count;
+	const count = listContacts(dataDir).filter(c => c.status === "pending_in").length;
+	if (pendingContactMemo.size >= 64) pendingContactMemo.delete(pendingContactMemo.keys().next().value!);
+	pendingContactMemo.set(dataDir, { sig, count });
+	return count;
 }
 
 const saveContacts = (dataDir: string, items: NetContact[]): void => saveJsonState(netFile(dataDir, "contacts.json"), items);

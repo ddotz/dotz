@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "./atomic.ts";
 import { getContact, type NetContact } from "./net-contacts.ts";
@@ -169,6 +169,69 @@ export function listThreads(dataDir: string, contactId?: string): NetThread[] {
 		}
 	}
 	return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+type ThreadPendingCache = { dirMtime: number; files: Map<string, { sig: string; open: boolean }>; count: number };
+const pendingThreadMemo = new Map<string, ThreadPendingCache>();
+export function countOpenPendingThreads(dataDir: string): number {
+	const dir = threadsDir(dataDir);
+	let dirMtime: number;
+	try {
+		dirMtime = statSync(dir).mtimeMs;
+	} catch {
+		pendingThreadMemo.delete(dataDir);
+		return 0;
+	}
+	let entry = pendingThreadMemo.get(dataDir);
+	if (!entry) {
+		if (pendingThreadMemo.size >= 64) pendingThreadMemo.delete(pendingThreadMemo.keys().next().value!);
+		entry = { dirMtime: -1, files: new Map(), count: 0 };
+		pendingThreadMemo.set(dataDir, entry);
+	}
+	if (entry.dirMtime !== dirMtime) {
+		let names: string[];
+		try {
+			names = readdirSync(dir).filter(n => n.endsWith(".json"));
+		} catch {
+			pendingThreadMemo.delete(dataDir);
+			return 0;
+		}
+		const live = new Set(names);
+		for (const [k, v] of entry.files) {
+			if (!live.has(k)) {
+				if (v.open) entry.count--;
+				entry.files.delete(k);
+			}
+		}
+		for (const name of names) {
+			if (!entry.files.has(name)) entry.files.set(name, { sig: "", open: false });
+		}
+		entry.dirMtime = dirMtime;
+	}
+	for (const [name, prev] of entry.files) {
+		const full = join(dir, name);
+		let sig = "";
+		try {
+			const st = statSync(full);
+			sig = `${st.size}:${st.mtimeMs}`;
+		} catch {
+			if (prev.open) entry.count--;
+			entry.files.delete(name);
+			continue;
+		}
+		if (sig === prev.sig) continue;
+		let open = false;
+		try {
+			const parsed = JSON.parse(readFileSync(full, "utf8")) as NetThread;
+			open = Boolean(parsed && typeof parsed.id === "string" && parsed.pending?.status === "open");
+		} catch {
+			open = false;
+		}
+		if (open !== prev.open) entry.count += open ? 1 : -1;
+		prev.sig = sig;
+		prev.open = open;
+	}
+	return entry.count;
 }
 
 export function createThread(

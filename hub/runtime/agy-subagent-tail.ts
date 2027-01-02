@@ -46,16 +46,75 @@ export function statFileSize(file: string): number | undefined {
 	}
 }
 
-export function countSubagentTurns(file: string): number {
+type TurnCheckpoint = { ino: number; offset: number; turns: number; size?: number; mtimeMs?: number; totalTurns?: number };
+const TURN_CACHE_MAX = 64;
+const turnMemo = new Map<string, TurnCheckpoint>();
+
+function readTurnCheckpoint(file: string): TurnCheckpoint | undefined {
+	try {
+		const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<TurnCheckpoint>;
+		if (typeof raw.ino === "number" && typeof raw.offset === "number" && typeof raw.turns === "number" && raw.offset >= 0 && raw.turns >= 0) {
+			return { ino: raw.ino, offset: raw.offset, turns: raw.turns };
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+function writeTurnCheckpoint(file: string, cp: TurnCheckpoint): void {
+	try {
+		const dir = file.slice(0, file.lastIndexOf("/"));
+		if (dir) mkdirSync(dir, { recursive: true });
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, JSON.stringify({ ino: cp.ino, offset: cp.offset, turns: cp.turns }));
+		renameSync(tmp, file);
+	} catch {
+		return;
+	}
+}
+
+export function countSubagentTurns(file: string, checkpointFile?: string): number {
+	let st: ReturnType<typeof statSync>;
+	try {
+		st = statSync(file);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return 0;
+		throw e;
+	}
+	const memoKey = checkpointFile ? `${file}\0${checkpointFile}` : file;
+	let base = turnMemo.get(memoKey);
+	if (base && base.ino === st.ino && base.size === st.size && base.mtimeMs === st.mtimeMs && base.totalTurns !== undefined) {
+		turnMemo.delete(memoKey);
+		turnMemo.set(memoKey, base);
+		return base.totalTurns;
+	}
+	if ((!base || base.ino !== st.ino || st.size < base.offset) && checkpointFile) {
+		const disk = readTurnCheckpoint(checkpointFile);
+		if (disk && disk.ino === st.ino && st.size >= disk.offset) base = disk;
+	}
+	const canResume = Boolean(base && base.ino === st.ino && st.size >= base.offset);
+	const startOffset = canResume ? base!.offset : 0;
+	let turns = canResume ? base!.turns : 0;
+	let completeOffset = startOffset;
+	let completeTurns = turns;
+	if (st.size === startOffset) {
+		const entry: TurnCheckpoint = { ino: st.ino, offset: completeOffset, turns: completeTurns, size: st.size, mtimeMs: st.mtimeMs, totalTurns: turns };
+		turnMemo.delete(memoKey);
+		if (turnMemo.size >= TURN_CACHE_MAX) turnMemo.delete(turnMemo.keys().next().value!);
+		turnMemo.set(memoKey, entry);
+		return turns;
+	}
 	let fd: number | undefined;
 	try {
 		fd = openSync(file, "r");
-		const buf = Buffer.allocUnsafe(TURN_SCAN_CHUNK);
-		let turns = 0;
+		const buf = Buffer.allocUnsafe(Math.min(TURN_SCAN_CHUNK, Math.max(1, st.size - startOffset)));
+		let cursor = startOffset;
 		let lineHead = "";
 		let collecting = true;
 		for (;;) {
-			const got = readSync(fd, buf, 0, TURN_SCAN_CHUNK, null);
+			const got = readSync(fd, buf, 0, buf.length, cursor);
 			if (got <= 0) break;
 			let pos = 0;
 			while (pos < got) {
@@ -69,6 +128,8 @@ export function countSubagentTurns(file: string): number {
 						else if (CHECKPOINT_HEAD_RE.test(lineHead)) turns = 0;
 						lineHead = "";
 						pos = nl + 1;
+						completeOffset = cursor + pos;
+						completeTurns = turns;
 						continue;
 					}
 					if (lineHead.length >= LINE_HEAD_BYTES) {
@@ -82,14 +143,22 @@ export function countSubagentTurns(file: string): number {
 					const nl = buf.indexOf(10, pos);
 					if (nl < 0 || nl >= got) break;
 					pos = nl + 1;
+					completeOffset = cursor + pos;
+					completeTurns = turns;
 					collecting = true;
 				}
 			}
+			cursor += got;
 		}
 		if (collecting && lineHead) {
 			if (PLANNER_HEAD_RE.test(lineHead)) turns++;
 			else if (CHECKPOINT_HEAD_RE.test(lineHead)) turns = 0;
 		}
+		const entry: TurnCheckpoint = { ino: st.ino, offset: completeOffset, turns: completeTurns, size: st.size, mtimeMs: st.mtimeMs, totalTurns: turns };
+		turnMemo.delete(memoKey);
+		if (turnMemo.size >= TURN_CACHE_MAX) turnMemo.delete(turnMemo.keys().next().value!);
+		turnMemo.set(memoKey, entry);
+		if (checkpointFile && (!canResume || completeOffset > startOffset)) writeTurnCheckpoint(checkpointFile, entry);
 		return turns;
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
@@ -292,18 +361,19 @@ export function latestSubagentContextTokens(lines: readonly { raw: string }[]): 
 const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
 const SUBAGENT_CTX_WARN_DIR = "agy-subagent-ctx-warn";
 const SUBAGENT_TURN_WARN_DIR = "agy-subagent-turn-warn";
+const SUBAGENT_TURN_CP_DIR = "agy-subagent-turns";
 const SUBAGENT_CTX_TAIL_BYTES = 32_768;
 const SUBAGENT_EXPLORE_STAT_BYTES = 512 * 1024;
 const subagentCtxWarnDeny = (curK: number, capK: number) =>
 	`서브에이전트 컨텍스트가 ${curK}K로 상한(${capK}K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
 const subagentCtxHardDeny = (curK: number, capK: number) =>
-	`서브에이전트 컨텍스트가 ${curK}K로 강제 상한(${capK}K)에 도달했어요. 추가 실행·수정은 차단됩니다. 지금 상태·변경 파일·남은 일을 부모에게 보고하고 종료하세요.`;
+	`서브에이전트 컨텍스트가 ${curK}K로 강제 상한(${capK}K)에 도달했어요. 추가 실행·수정은 차단됩니다. 어떤 도구도 다시 호출하지 말고 지금 상태·변경 파일·남은 일만 텍스트로 부모에게 보고하고 즉시 종료하세요.`;
 const subagentTurnWarnDeny = (turns: number, cap: number) =>
 	`서브에이전트 턴 수가 ${turns}턴으로 경고 상한(${cap}턴)을 넘었어요. 새 탐색을 멈추고 남은 수정·검증을 마무리해 부모에게 보고한 뒤 새 워커로 분할하세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
 const subagentTurnHardDeny = (turns: number, cap: number) =>
-	`서브에이전트 턴 수가 ${turns}턴으로 강제 상한(${cap}턴)에 도달했어요. 추가 실행·수정·탐색은 차단됩니다. 지금 상태·변경 파일·남은 일을 부모에게 보고하고 종료하세요.`;
+	`서브에이전트 턴 수가 ${turns}턴으로 강제 상한(${cap}턴)에 도달했어요. 추가 실행·수정·탐색은 차단됩니다. 어떤 도구도 다시 호출하지 말고 지금 상태·변경 파일·남은 일만 텍스트로 부모에게 보고하고 즉시 종료하세요.`;
 const subagentExploreAfterWarnDeny = (kind: "ctx" | "turn") =>
-	`서브에이전트 ${kind === "ctx" ? "컨텍스트" : "턴"} 경고 이후 신규 탐색(read_file/search_web)은 차단됩니다. 지금까지의 수정·검증을 마무리해 부모에게 보고하고 종료하세요.`;
+	`서브에이전트 ${kind === "ctx" ? "컨텍스트" : "턴"} 경고 이후 신규 탐색(read_file/search_web)은 차단됩니다. 추가 탐색을 재시도하지 말고 지금까지의 수정·검증을 마무리해 부모에게 보고하고 종료하세요.`;
 
 export type SubagentCtxOpts = {
 	conversationId?: string;
@@ -429,9 +499,16 @@ export function subagentLimitReason(
 	const turnWarnLimit = opts?.turnWarnLimit ?? subagentTurnWarnLimit();
 	const turnHardLimit = Math.max(turnWarnLimit, opts?.turnHardLimit ?? subagentTurnHardLimit());
 	const ctxTokens = tail.lines.length ? latestSubagentContextTokens(tail.lines) : undefined;
-	if (ctxTokens !== undefined && ctxTokens >= ctxHardLimit) return subagentCtxHardDeny(Math.round(ctxTokens / 1000), Math.round(ctxHardLimit / 1000));
-	const turns = countSubagentTurns(transcript);
-	if (turns >= turnHardLimit) return subagentTurnHardDeny(turns, turnHardLimit);
+	if (ctxTokens !== undefined && ctxTokens >= ctxHardLimit) {
+		claimSubagentWarn(dataDir, SUBAGENT_CTX_WARN_DIR, conversationId, now);
+		return subagentCtxHardDeny(Math.round(ctxTokens / 1000), Math.round(ctxHardLimit / 1000));
+	}
+	const cpFile = join(dataDir, "state", SUBAGENT_TURN_CP_DIR, `${conversationId.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
+	const turns = countSubagentTurns(transcript, cpFile);
+	if (turns >= turnHardLimit) {
+		claimSubagentWarn(dataDir, SUBAGENT_TURN_WARN_DIR, conversationId, now);
+		return subagentTurnHardDeny(turns, turnHardLimit);
+	}
 	if (ctxTokens !== undefined && ctxTokens >= ctxWarnLimit && claimSubagentWarn(dataDir, SUBAGENT_CTX_WARN_DIR, conversationId, now)) {
 		return subagentCtxWarnDeny(Math.round(ctxTokens / 1000), Math.round(ctxWarnLimit / 1000));
 	}

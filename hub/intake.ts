@@ -1,5 +1,6 @@
 // Inbound path of the hub: inbox text, burst coalescing (intake/flush), web sends and the queued-message sweep. Split out of main.ts.
 import { BURST_GAP_MS, BURST_WAIT_MS, cfg, COALESCE_MAX_MS, DATA_DIR, DEFAULTS, log, now, TZ } from "./config.ts";
+import { BoundedMap } from "./bounded.ts";
 import { commandGate, limitsCard, parseCommand, refusedCard, runCommand } from "./control.ts";
 import { reasonOf } from "./reply-reasons.ts";
 import * as discord from "./discord.ts";
@@ -720,7 +721,7 @@ export async function sendWeb(s: WebSend): Promise<void> {
 // Web messages queued while their target works (see queue.ts) go out when that target is idle again: oldest first, as
 // one message delivered immediately without re-entering the coalesce timer (main: merged into one burst and flushed; lane: one prompt).
 export const QUEUE_SWEEP_MS = 5000;
-const queueFailed = new Map<string, string>();
+const queueFailed = new BoundedMap<string, string>(256, { lru: true });
 export function flushQueue(target: string): void {
 	const lane = target.startsWith("lane:") ? target.slice(5) : undefined;
 	const status = lane ? lanes.get(lane)?.status : orch.status;

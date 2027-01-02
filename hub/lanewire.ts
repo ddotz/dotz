@@ -1,5 +1,6 @@
 // Lane report, progress and notice handlers: how a session's text reaches the orchestrator, the web chat and Discord. Split out of main.ts.
 import { join } from "node:path";
+import { BoundedMap } from "./bounded.ts";
 import { log, now, paths } from "./config.ts";
 import * as discord from "./discord.ts";
 import { msg } from "./i18n.ts";
@@ -70,7 +71,7 @@ export const laneRelay = createLaneRelay({
 // (hub/routes-send.ts): main's answer goes back to the lane (hub/prompts.ts handBack). Relayed as a plain report, the answer went to
 // main's own channel and the lane heard nothing until the owner pushed (review-a G9). Not in the turn that answers main's own answer
 // (one round, as dotz_main refuses it); the same wait again is dropped, as the relay drops a repeat. Undefined: not such a wait.
-const handedWaits = new Map<string, string>();
+const handedWaits = new BoundedMap<string, string>(256, { lru: true });
 export function handWaitToMain(lane: Pick<Lane, "name" | "from">, text: string, answeringMain: boolean): "relayed" | "duplicate" | undefined {
 	if (answeringMain || (lane.from ?? MAIN) !== MAIN || parseTone(text).tone !== "wait" || !waitsOnMain(text)) return void handedWaits.delete(lane.name);
 	const key = text.replace(/\s+/g, " ").trim();
@@ -118,7 +119,7 @@ export function relayedResultsRead(e: HubEvent, taken: (key: string) => string[]
 	return ids;
 }
 
-const laneSaid = new Map<string, OwnerSaid>();
+const laneSaid = new BoundedMap<string, OwnerSaid>(256, { lru: true });
 let laneGlobalHooks = false;
 function settleLaneResolves(channel: string, raw: string, said?: OwnerSaid): void {
 	for (const words of resolvesOf(raw)) {

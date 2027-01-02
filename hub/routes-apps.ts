@@ -10,7 +10,7 @@ import { allWatches, approveWatch, removeWatch, runWatch } from "./watch.ts";
 import { featuresOf, ownedWatches, retryInternal, setFeature } from "./app-features.ts";
 import { fieldsOf, readSettings, SettingsError, writeSettings } from "./app-settings.ts";
 import { refreshReplyModelChoices } from "./reply-model-choices.ts";
-import { mailSuggests, mailTarget, mailTargets, type unrepliedMails } from "./mail.ts";
+import { mailRecords, mailTarget, type unrepliedMails } from "./mail.ts";
 import { hasZeleBin } from "./zele.ts";
 import { withBoxes } from "./routes-mailbox.ts";
 import { allNotices } from "./notices.ts";
@@ -27,7 +27,16 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 	const integrationView = () => {
 		const now = Date.now();
 		const notices = allNotices();
-		const convUnread = Object.fromEntries(mailTargets().map(t => [t, unreadOf(t)]));
+		const convUnread: Record<string, number> = {};
+		const suggests: Array<{ target: string; state?: string; at: string }> = [];
+		const recs = mailRecords();
+		for (let i = recs.length - 1; i >= 0; i--) {
+			const r = recs[i]!;
+			const target = mailTarget(r.key);
+			convUnread[target] = unreadOf(target);
+			if (r.suggest) suggests.push({ target, state: r.suggest.state ?? "draft", at: r.suggest.at ?? r.at });
+		}
+		suggests.reverse();
 		const ctx = integrationContext(DATA_DIR, (cfg as { zele?: { enabled?: boolean } }).zele?.enabled !== false && hasZeleBin() ? ["zele", ...commentFlags()] : commentFlags());
 		const watches = allWatches();
 		const own = ownedWatches(DATA_DIR, watches);
@@ -48,7 +57,7 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 			if (!issue) return item;
 			return { ...item, state: "disconnected", ...(issue.since ? { since: issue.since } : {}), hint: issue.hint };
 		};
-		const items = integrationItems({ ...ctx, own }, notices, convUnread, 100, undefined, mailSuggests(), now, draftNeeds(notices), { targets: unrepliedMailList().map(m => mailTarget(m.key)), apps: { kakao: kakaoUnreplied() } }, sentTodayByApp).map(i => withBoxes(withCommentConnection(withConnection({ ...i, own: own.get(i.key) ?? [] }, watches)), DATA_DIR));
+		const items = integrationItems({ ...ctx, own }, notices, convUnread, 100, undefined, suggests, now, draftNeeds(notices), { targets: unrepliedMailList().map(m => mailTarget(m.key)), apps: { kakao: kakaoUnreplied() } }, sentTodayByApp).map(i => withBoxes(withCommentConnection(withConnection({ ...i, own: own.get(i.key) ?? [] }, watches)), DATA_DIR));
 		return { items, available: integrationAvailable(items, ctx) };
 	};
 	if (req.method === "GET" && url.pathname === "/api/integrations") return json(integrationView());

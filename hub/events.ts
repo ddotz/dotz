@@ -375,8 +375,10 @@ export function eventTarget(e: HubEvent): string | undefined {
 // Each kept line remembers its byte offset, so the window moves exactly as a fresh read of the last HISTORY_TAIL bytes would.
 const HISTORY_TAIL = 4 * 1024 * 1024;
 const TAIL_COMPACT_AT = 512;
+const CONV_COMPACT_AT = 64;
 type Line = { start: number; event: HubEvent; conv?: string; files?: string[] };
-type Tail = { ino: number; size: number; mtime: number; lines: Line[]; linesHead: number; byConv: Map<string, HubEvent[]>; sentCounts: Map<string, number>; eventsCache?: HubEvent[] };
+type ConvBucket = { list: HubEvent[]; head: number };
+type Tail = { ino: number; size: number; mtime: number; lines: Line[]; linesHead: number; byConv: Map<string, ConvBucket>; sentCounts: Map<string, number>; eventsCache?: HubEvent[]; answeredCache?: string[] };
 const tails = new Map<string, Tail>();
 const parsed = (text: string): HubEvent | undefined => {
 	try {
@@ -385,9 +387,18 @@ const parsed = (text: string): HubEvent | undefined => {
 		return undefined;
 	}
 };
-function insertSorted(list: HubEvent[], event: HubEvent): void {
+function collectAnswered(e: HubEvent, out: string[]): void {
+	if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) {
+		out.push(e.ref);
+		return;
+	}
+	if (e.kind !== "out" || e.source !== "orchestrator") return;
+	if (typeof e.reply_to === "string" && e.reply_to) out.push(e.reply_to);
+	if (typeof e.handed_id === "string" && e.handed_id) out.push(`handed:${e.handed_id}`);
+}
+function insertSorted(list: HubEvent[], event: HubEvent, lo = 0): void {
 	let at = list.length;
-	while (at > 0 && list[at - 1]!.ts.localeCompare(event.ts) > 0) at--;
+	while (at > lo && list[at - 1]!.ts.localeCompare(event.ts) > 0) at--;
 	list.splice(at, 0, event);
 }
 function indexLine(tail: Tail, line: Line): void {
@@ -398,12 +409,13 @@ function indexLine(tail: Tail, line: Line): void {
 			for (const p of pathsFound) tail.sentCounts.set(p, (tail.sentCounts.get(p) ?? 0) + 1);
 		}
 	}
+	if (tail.answeredCache) collectAnswered(line.event, tail.answeredCache);
 	const conv = typeof line.event.ts === "string" ? eventTarget(line.event) : undefined;
 	if (conv === undefined) return;
 	line.conv = conv;
-	const list = tail.byConv.get(conv);
-	if (list) insertSorted(list, line.event);
-	else tail.byConv.set(conv, [line.event]);
+	const bucket = tail.byConv.get(conv);
+	if (bucket) insertSorted(bucket.list, line.event, bucket.head);
+	else tail.byConv.set(conv, { list: [line.event], head: 0 });
 }
 function unindexLine(tail: Tail, line: Line): void {
 	if (line.files) {
@@ -414,10 +426,21 @@ function unindexLine(tail: Tail, line: Line): void {
 		}
 	}
 	if (line.conv === undefined) return;
-	const list = tail.byConv.get(line.conv)!;
-	const idx = list.indexOf(line.event);
-	if (idx >= 0) list.splice(idx, 1);
-	if (!list.length) tail.byConv.delete(line.conv);
+	const bucket = tail.byConv.get(line.conv)!;
+	const { list, head } = bucket;
+	const idx = list[head] === line.event ? head : list.indexOf(line.event, head);
+	if (idx === head) {
+		bucket.head++;
+		if (bucket.head >= list.length) {
+			tail.byConv.delete(line.conv);
+		} else if (bucket.head >= CONV_COMPACT_AT && bucket.head * 2 >= list.length) {
+			bucket.list = list.slice(bucket.head);
+			bucket.head = 0;
+		}
+	} else if (idx > head) {
+		list.splice(idx, 1);
+		if (bucket.head >= list.length) tail.byConv.delete(line.conv);
+	}
 }
 function syncTail(file: string): { tail?: Tail; partial?: HubEvent } {
 	if (!existsSync(file)) {
@@ -456,10 +479,13 @@ function syncTail(file: string): { tail?: Tail; partial?: HubEvent } {
 		tail.size = from + at;
 		if (at < buf.length && kept(from + at)) partial = parsed(buf.toString("utf8", at));
 	}
+	let evicted = false;
 	while (tail.linesHead < tail.lines.length && !kept(tail.lines[tail.linesHead]!.start)) {
 		unindexLine(tail, tail.lines[tail.linesHead++]!);
 		mutated = true;
+		evicted = true;
 	}
+	if (evicted) tail.answeredCache = undefined;
 	if (tail.linesHead >= TAIL_COMPACT_AT && tail.linesHead * 2 >= tail.lines.length) {
 		tail.lines = tail.lines.slice(tail.linesHead);
 		tail.linesHead = 0;
@@ -485,14 +511,17 @@ export function tailEvents(file: string): HubEvent[] {
 // the owner sees, also for the other messages of a burst or ones a reply_to-less answer settled) and the reply_to of the
 // orchestrator's `out` events (a gateway notice replying to a message did not answer it).
 export function answeredIds(): string[] {
-	return tailEventsView(paths.outbox).flatMap(e => {
-		if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) return [e.ref];
-		if (e.kind !== "out" || e.source !== "orchestrator") return [];
-		const ids: string[] = [];
-		if (typeof e.reply_to === "string" && e.reply_to) ids.push(e.reply_to);
-		if (typeof e.handed_id === "string" && e.handed_id) ids.push(`handed:${e.handed_id}`);
-		return ids;
-	});
+	const { tail, partial } = syncTail(paths.outbox);
+	if (!tail) return [];
+	if (!tail.answeredCache) {
+		const out: string[] = [];
+		for (let i = tail.linesHead; i < tail.lines.length; i++) collectAnswered(tail.lines[i]!.event, out);
+		tail.answeredCache = out;
+	}
+	if (!partial) return [...tail.answeredCache];
+	const out = [...tail.answeredCache];
+	collectAnswered(partial, out);
+	return out;
 }
 
 // The owner message with this id (a web `mid` or a Discord message id): the live ring first, then the inbox tail. A reply_to
@@ -542,7 +571,8 @@ function conversationEvents(target: string, before?: string): HubEvent[] {
 	const conv = target === "web" ? "main" : FIXED_CONV.exec(target)?.[1] ?? target;
 	const side = (file: string): HubEvent[] => {
 		const { tail, partial } = syncTail(file);
-		let list = tail?.byConv.get(conv) ?? [];
+		const bucket = tail?.byConv.get(conv);
+		let list = bucket ? (bucket.head ? bucket.list.slice(bucket.head) : bucket.list) : [];
 		if (partial && typeof partial.ts === "string" && eventTarget(partial) === conv) insertSorted((list = [...list]), partial);
 		return before ? list.filter(e => e.ts < before) : list;
 	};
@@ -560,21 +590,24 @@ function conversationEvents(target: string, before?: string): HubEvent[] {
 export function historyEvents(target: string, limit: number, before?: string): HubEvent[] {
 	const conv = target === "web" ? "main" : FIXED_CONV.exec(target)?.[1] ?? target;
 	if (conv === "alert" || conv === "worklog") return conversationEvents(target, before).slice(-limit).map(e => withWorklogKind(shownEvent(e)));
-	const side = (file: string): HubEvent[] => {
+	const side = (file: string): { list: readonly HubEvent[]; lo: number } => {
 		const { tail, partial } = syncTail(file);
-		let list = tail?.byConv.get(conv) ?? [];
-		if (partial && typeof partial.ts === "string" && eventTarget(partial) === conv) insertSorted((list = [...list]), partial);
-		return list;
+		const bucket = tail?.byConv.get(conv);
+		const hasPartial = Boolean(partial && typeof partial.ts === "string" && eventTarget(partial) === conv);
+		if (!hasPartial) return bucket ? { list: bucket.list, lo: bucket.head } : { list: [], lo: 0 };
+		const copy = bucket ? bucket.list.slice(bucket.head) : [];
+		insertSorted(copy, partial!);
+		return { list: copy, lo: 0 };
 	};
 	const inbox = side(paths.inbox), outbox = side(paths.outbox);
-	let i = inbox.length - 1, j = outbox.length - 1;
+	let i = inbox.list.length - 1, j = outbox.list.length - 1;
 	if (before) {
-		while (i >= 0 && inbox[i]!.ts >= before) i--;
-		while (j >= 0 && outbox[j]!.ts >= before) j--;
+		while (i >= inbox.lo && inbox.list[i]!.ts >= before) i--;
+		while (j >= outbox.lo && outbox.list[j]!.ts >= before) j--;
 	}
 	const picked: HubEvent[] = [];
-	while (picked.length < limit && (i >= 0 || j >= 0)) {
-		picked.push(j < 0 || (i >= 0 && inbox[i]!.ts.localeCompare(outbox[j]!.ts) > 0) ? inbox[i--]! : outbox[j--]!);
+	while (picked.length < limit && (i >= inbox.lo || j >= outbox.lo)) {
+		picked.push(j < outbox.lo || (i >= inbox.lo && inbox.list[i]!.ts.localeCompare(outbox.list[j]!.ts) > 0) ? inbox.list[i--]! : outbox.list[j--]!);
 	}
 	picked.reverse();
 	return picked.map(e => withWorklogKind(shownEvent(e)));

@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { BoundedMap } from "../bounded.ts";
 import { claimHolder, claimSend, claimToken, keepClaimToken } from "../draft-claim.ts";
 import { claimLearned } from "../edit-learned.ts";
 import { withLock } from "../file-lock.ts";
@@ -347,7 +348,7 @@ const writeRowMemo = (paths: KakaoPaths, chatId: string, row: number | undefined
 	}
 };
 // Texts dotz typed into a room in this process (a kept window's input can still show the last one).
-const recentTyped = new Map<string, string[]>();
+const recentTyped = new BoundedMap<string, string[]>(256, { lru: true });
 const rememberTyped = (chatId: string, text: string) => {
 	const list = [...(recentTyped.get(chatId) ?? []).filter(t => t !== text), text].slice(-3);
 	recentTyped.set(chatId, list);

@@ -295,8 +295,6 @@ function settleNotMine(): string[] {
 	if (gone.length) markRecordsDirty();
 	return gone;
 }
-// The reply states of the mails (the 모니터링 app lines count them: hub/integrations.ts).
-export const mailSuggests = (): Array<{ target: string; state?: string; at: string }> => records.flatMap(r => r.suggest ? [{ target: mailTarget(r.key), state: r.suggest.state ?? "draft", at: r.suggest.at ?? r.at }] : []);
 export const mailTargets = (): string[] => { const out: string[] = []; for (let i = records.length - 1; i >= 0; i--) out.push(mailTarget(records[i]!.key)); return out; };
 
 export function recordMail(r: MailRecord): void {

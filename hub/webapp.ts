@@ -60,10 +60,28 @@ const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = {
 	"flow-director": "chat.fd.",
 	models: "settings.fb.",
 };
+const LAZY_PREFIX_RE = new RegExp(`(?:${Object.values(CHUNK_I18N_PREFIX).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[A-Za-z0-9_.-]*`, "g");
+const SIMPLE_I18N_KEY_RE = /^[A-Za-z0-9_.-]+$/;
 let lazyI18nHit: { key: string; byChunk: Record<string, Set<string>>; allLazy: Set<string> } | undefined;
-function lazyI18nMap(catalog: Catalog): { byChunk: Record<string, Set<string>>; allLazy: Set<string> } {
+function scanI18nHits(text: string, cands: ReadonlySet<string>, fallback: readonly string[]): Set<string> {
+	const hits = new Set<string>();
+	LAZY_PREFIX_RE.lastIndex = 0;
+	for (let m = LAZY_PREFIX_RE.exec(text); m; m = LAZY_PREFIX_RE.exec(text)) {
+		const tok = m[0];
+		if (cands.has(tok)) hits.add(tok);
+		let dot = tok.lastIndexOf(".");
+		while (dot > 0) {
+			const sub = tok.slice(0, dot);
+			if (cands.has(sub)) hits.add(sub);
+			dot = tok.lastIndexOf(".", dot - 1);
+		}
+	}
+	for (const k of fallback) if (text.includes(k)) hits.add(k);
+	return hits;
+}
+function lazyI18nMap(catalog: Catalog, jsFilesKey?: string): { byChunk: Record<string, Set<string>>; allLazy: Set<string> } {
 	const avail = moduleFiles("js");
-	const key = `${filesKey("js")}#${Object.keys(catalog).length}`;
+	const key = `${jsFilesKey ?? filesKey("js")}#${Object.keys(catalog).length}`;
 	if (lazyI18nHit && lazyI18nHit.key === key) return lazyI18nHit;
 	const availSet = new Set(avail);
 	const readWebText = (rel: string) => {
@@ -71,18 +89,42 @@ function lazyI18nMap(catalog: Catalog): { byChunk: Record<string, Set<string>>; 
 		if (hit !== undefined) return hit;
 		try { return readFileSync(join(WEB_DIR, rel), "utf8"); } catch (err) { void err; return ""; }
 	};
+	const prefixes = Object.entries(CHUNK_I18N_PREFIX);
+	const cands = new Set<string>();
+	const fallback: string[] = [];
+	const keysByChunk: Record<string, string[]> = {};
+	for (const [chunk] of prefixes) keysByChunk[chunk] = [];
+	for (const k of Object.keys(catalog)) {
+		for (const [chunk, prefix] of prefixes) {
+			if (!k.startsWith(prefix)) continue;
+			keysByChunk[chunk]!.push(k);
+			if (SIMPLE_I18N_KEY_RE.test(k)) cands.add(k);
+			else fallback.push(k);
+		}
+	}
 	const coreText = `${joined("js", coreFiles("js"))}\n${readWebText("index.html")}\n${readWebText("custom.js")}`;
-	const chunkTexts = Object.fromEntries(Object.keys(APP_CHUNKS).map(name => [name, joined("js", APP_CHUNKS[name]!.js.filter(f => availSet.has(f)))]));
+	const coreHits = scanI18nHits(coreText, cands, fallback);
+	const chunkHits = new Map<string, Set<string>>();
+	const chunkCount = new Map<string, number>();
+	for (const name of Object.keys(APP_CHUNKS)) {
+		const files = APP_CHUNKS[name]!.js.filter(f => availSet.has(f));
+		if (!files.length) continue;
+		const hits = scanI18nHits(joined("js", files), cands, fallback);
+		chunkHits.set(name, hits);
+		for (const k of hits) chunkCount.set(k, (chunkCount.get(k) ?? 0) + 1);
+	}
 	const byChunk: Record<string, Set<string>> = {};
 	const allLazy = new Set<string>();
-	for (const [chunk, prefix] of Object.entries(CHUNK_I18N_PREFIX)) {
-		const own = chunkTexts[chunk] ?? "";
-		if (!own) { byChunk[chunk] = new Set(); continue; }
-		const others = Object.entries(chunkTexts).filter(([n]) => n !== chunk).map(([, t]) => t).join("\n");
+	for (const [chunk] of prefixes) {
+		const ownHits = chunkHits.get(chunk);
 		const set = new Set<string>();
-		for (const k of Object.keys(catalog)) {
-			if (!k.startsWith(prefix)) continue;
-			if (!coreText.includes(k) && !others.includes(k) && own.includes(k)) { set.add(k); allLazy.add(k); }
+		if (ownHits && ownHits.size) {
+			for (const k of keysByChunk[chunk]!) {
+				if (!coreHits.has(k) && ownHits.has(k) && chunkCount.get(k) === 1) {
+					set.add(k);
+					allLazy.add(k);
+				}
+			}
 		}
 		byChunk[chunk] = set;
 	}
@@ -149,38 +191,80 @@ export function webSources(): { ko: Catalog; en: Catalog } {
 /** Manifest fields that follow the app language. */
 export const manifestI18n = (name: string): { lang: string; description: string } => ({ lang: i18nView().view.lang, description: webText("shell.manifest.description", { name }) });
 /** sw.js with its notification texts in the app language. */
-export const swScript = (js: string): string => fillScript(js, i18nView().view.catalog);
-const joined = (kind: Kind, list: readonly string[] = moduleFiles(kind)): string => list.map(f => committedText(`${kind}/${f}`) ?? readFileSync(join(WEB_DIR, kind, f), "utf8")).join("\n");
+let swMemo: { key: string; raw: string; out: string } | undefined;
+export const swScript = (js: string): string => {
+	const v = i18nView();
+	if (swMemo && swMemo.key === v.key && swMemo.raw === js) return swMemo.out;
+	const out = fillScript(js, v.view.catalog);
+	swMemo = { key: v.key, raw: js, out };
+	return out;
+};
+let swFileMemo: { file: string; sig: string; i18nKey: string; out: string } | undefined;
+/** Cached sw.js served by routes.ts, re-read only when the file stamp or i18n view changes. */
+export function swAsset(file: string): string {
+	const v = i18nView();
+	const snap = committed();
+	if (snap) {
+		if (swFileMemo && swFileMemo.file === file && swFileMemo.sig === snap.tree && swFileMemo.i18nKey === v.key) return swFileMemo.out;
+		const out = swScript(snap.files.get(file) ?? readFileSync(join(WEB_DIR, file), "utf8"));
+		swFileMemo = { file, sig: snap.tree, i18nKey: v.key, out };
+		return out;
+	}
+	const full = join(WEB_DIR, file);
+	const st = statSync(full);
+	const sig = `${st.size}:${st.mtimeMs}`;
+	if (swFileMemo && swFileMemo.file === file && swFileMemo.sig === sig && swFileMemo.i18nKey === v.key) return swFileMemo.out;
+	const out = swScript(readFileSync(full, "utf8"));
+	swFileMemo = { file, sig, i18nKey: v.key, out };
+	return out;
+}
+const readModule = (kind: Kind, f: string): string => committedText(`${kind}/${f}`) ?? readFileSync(join(WEB_DIR, kind, f), "utf8");
+const joined = (kind: Kind, list: readonly string[] = moduleFiles(kind)): string => list.map(f => readModule(kind, f)).join("\n");
 const coreFiles = (kind: Kind): string[] => moduleFiles(kind).filter(f => !LAZY_FILES[kind].has(f));
 
 // The web build id: a hash of every script and style file, so it changes with each web change and needs no hand-kept version.
 // The script carries it as WEB_BUILD and /api/state reports it; a page that runs an older one fetches the new shell (23-installable-app-web.js).
 let buildHit: { key: string; id: string; checkedAt: number } | undefined;
 const BUILD_CHECK_MS = 2_000;
+function computeWebBuild(key: string, v: { consts: string }, jsAll?: string): string {
+	const now = Date.now();
+	if (buildHit && buildHit.key === key) {
+		buildHit.checkedAt = now;
+		return buildHit.id;
+	}
+	buildHit = { key, id: createHash("sha1").update(jsAll ?? joined("js")).update(joined("css")).update(v.consts).digest("hex").slice(0, 12), checkedAt: now };
+	return buildHit.id;
+}
 export function webBuild(force = false): string {
 	const now = Date.now();
 	if (!force && buildHit && now - buildHit.checkedAt < BUILD_CHECK_MS) return buildHit.id;
 	const v = i18nView();
 	const key = `${filesKey("js")}#${filesKey("css")}#${v.key}`;
-	if (buildHit && buildHit.key === key) {
-		buildHit.checkedAt = now;
-		return buildHit.id;
-	}
-	buildHit = { key, id: createHash("sha1").update(joined("js")).update(joined("css")).update(v.consts).digest("hex").slice(0, 12), checkedAt: now };
-	return buildHit.id;
+	return computeWebBuild(key, v);
 }
 
 // The joined text, re-read only when a file changed (name list + sizes + mtimes), so an edit shows on the next load.
 export function bundle(kind: Kind): { text: string; etag: string } {
 	const v = i18nView();
-	const key = kind === "js" ? `${filesKey("js")}#${filesKey("css")}#${v.key}` : filesKey(kind);
+	const jsKey = kind === "js" ? filesKey("js") : "";
+	const key = kind === "js" ? `${jsKey}#${filesKey("css")}#${v.key}` : filesKey(kind);
 	const hit = cache[kind];
 	if (hit && hit.key === key) return hit;
-	const raw = joined(kind, coreFiles(kind));
-	const text =
-		kind === "js"
-			? `"use strict";\nconst WEB_BUILD = "${webBuild(true)}";\n${v.coreConsts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(raw.replace('"use strict";', ""), false)}`
-			: minifyCss(raw);
+	let text: string;
+	if (kind === "js") {
+		const allFiles = moduleFiles("js");
+		const coreParts: string[] = [];
+		const allParts: string[] = [];
+		for (const f of allFiles) {
+			const src = readModule("js", f);
+			allParts.push(src);
+			if (!LAZY_FILES.js.has(f)) coreParts.push(src);
+		}
+		const buildId = computeWebBuild(key, v, allParts.join("\n"));
+		text = `"use strict";\nconst WEB_BUILD = "${buildId}";\n${v.coreConsts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(coreParts.join("\n").replace('"use strict";', ""), false)}`;
+	} else {
+		text = minifyCss(joined(kind, coreFiles(kind)));
+	}
 	const next = { key, text, etag: `W/"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"` };
 	cache[kind] = next;
 	return next;

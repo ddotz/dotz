@@ -2,7 +2,7 @@
 // approval route left beside /api/reply/*:
 //   POST /api/approvals/failed           { op: "report", ref, conv, text }: a session's own CLI send of a draft failed; the card shows it and the owner hears it
 import { log } from "./config.ts";
-import { answerDecision, type DecisionSend, type Notice, allNotices, draftCardsOf } from "./notices.ts";
+import { answerDecision, type DecisionSend, type Notice, allNotices, draftCardsOf, unreadCount } from "./notices.ts";
 import type { Upload } from "./files.ts";
 import { refOfQuestion } from "./approval-send.ts";
 import { draftActionOf, questionRef } from "./draft-approval.ts";
@@ -105,29 +105,50 @@ export async function discordGatewayAnswer(target: string, conv: string, text: s
 }
 const DISCORD_CHANGED = "초안이 바뀌었어요. 보내지 않았어요. 웹앱 답장 대기에서 지금 초안을 확인하고 보내 주세요";
 
+type WebAnswerRes = { status: number; body: Record<string, unknown> };
+const webAnswerInFlight = new Map<string, Promise<WebAnswerRes>>();
+
 /**
  * A card's button on the web (POST /api/notices/<id>/answer). 보내기 on a draft the gateway can send is recorded with no model turn, the
  * card closes (its queue shows the next one at once) and the send is queued; 직접 수정 files ride to the bot, so such an answer keeps its path.
+ * Linearizable per card id: concurrent taps from multiple tabs or devices never execute the action or send twice.
  */
-export async function webAnswer(id: string, body: { n?: unknown; label?: unknown; note?: unknown; hash?: unknown; files?: Upload[]; handoff?: unknown }, login: string, deliver: DecisionSend, agent = false) {
-	const card = allNotices().find(n => n.id === id);
-	const d = card?.decision;
-	const opt = d?.state === "open" ? d.options.find(o => o.n === Number(body.n)) : undefined;
-	const ownersOnly = agent && !!card && ownerOnlyCard(card);
-	// The hub token is an agent's, never the owner's word: on a draft's card it may only ask for a change (고치기), on any path the answer takes.
-	if (ownersOnly && !(d!.draft?.ref && draftActionOf(opt?.label ?? "") === "edit")) return { status: 403, body: { code: "owner_only", error: reasonOf("owner_only").text } };
-	// The page names the label it showed for `n`: a card whose options changed since (a staged file moves 이대로 보내기 and 답글만) answers 409 instead of running another action. No label = as before.
-	if (typeof body.label === "string" && card?.decision?.state === "open" && opt?.label !== body.label) return { status: 409, body: { error: STALE_OPTIONS } };
-	// A draft the reply flow knows: its act writes the pick, settles or moves the card and queues the send. Files ride to the bot as before.
-	const pick: CardPick = { surface: "web", login, notice: id, ...(agent ? { agent } : {}), ...(typeof body.hash === "string" ? { hash: body.hash } : {}) };
-	const acted = card && opt && !body.files?.length ? await actOnCard(card.decision!.to, card.title, opt.label, typeof body.note === "string" ? body.note : undefined, pick) : undefined;
-	if (acted) {
-		if (!acted.body.ok) return { status: acted.status, body: { code: acted.body.code, error: acted.body.error, ...(acted.body.item ? { item: acted.body.item } : {}) } };
-		const held = sender.results().find(x => x.ref === refOfQuestion(card!.title) && x.state === "undo");
-		return { status: 200, body: { ok: true, ...(held ? { send: { state: held.state, until: held.until, left: Math.max(0, (held.until ?? 0) - Date.now()) } } : {}) } };
+export async function webAnswer(id: string, body: { n?: unknown; label?: unknown; note?: unknown; hash?: unknown; files?: Upload[]; handoff?: unknown }, login: string, deliver: DecisionSend, agent = false): Promise<WebAnswerRes> {
+	const existing = webAnswerInFlight.get(id);
+	if (existing) {
+		const first = await existing;
+		if (first.status === 200) {
+			const latest = allNotices().find(n => n.id === id);
+			return { status: 200, body: { ok: true, already: true, ...(latest ? { item: latest } : {}), unread: unreadCount() } };
+		}
+		return first;
 	}
-	if (ownersOnly) return { status: 403, body: { code: "owner_only", error: reasonOf("owner_only").text } };
-	return answerDecision(id, body, deliver);
+	const run = (async (): Promise<WebAnswerRes> => {
+		const card = allNotices().find(n => n.id === id);
+		const d = card?.decision;
+		const opt = d?.state === "open" ? d.options.find(o => o.n === Number(body.n)) : undefined;
+		const ownersOnly = agent && !!card && ownerOnlyCard(card);
+		// The hub token is an agent's, never the owner's word: on a draft's card it may only ask for a change (고치기), on any path the answer takes.
+		if (ownersOnly && !(d!.draft?.ref && draftActionOf(opt?.label ?? "") === "edit")) return { status: 403, body: { code: "owner_only", error: reasonOf("owner_only").text } };
+		// The page names the label it showed for `n`: a card whose options changed since (a staged file moves 이대로 보내기 and 답글만) answers 409 instead of running another action. No label = as before.
+		if (typeof body.label === "string" && card?.decision?.state === "open" && opt?.label !== body.label) return { status: 409, body: { error: STALE_OPTIONS } };
+		// A draft the reply flow knows: its act writes the pick, settles or moves the card and queues the send. Files ride to the bot as before.
+		const pick: CardPick = { surface: "web", login, notice: id, ...(agent ? { agent } : {}), ...(typeof body.hash === "string" ? { hash: body.hash } : {}) };
+		const acted = card && opt && !body.files?.length ? await actOnCard(card.decision!.to, card.title, opt.label, typeof body.note === "string" ? body.note : undefined, pick) : undefined;
+		if (acted) {
+			if (!acted.body.ok) return { status: acted.status, body: { code: acted.body.code, error: acted.body.error, ...(acted.body.item ? { item: acted.body.item } : {}) } };
+			const held = sender.results().find(x => x.ref === refOfQuestion(card!.title) && x.state === "undo");
+			return { status: 200, body: { ok: true, ...(held ? { send: { state: held.state, until: held.until, left: Math.max(0, (held.until ?? 0) - Date.now()) } } : {}) } };
+		}
+		if (ownersOnly) return { status: 403, body: { code: "owner_only", error: reasonOf("owner_only").text } };
+		return answerDecision(id, body, deliver);
+	})();
+	webAnswerInFlight.set(id, run);
+	try {
+		return await run;
+	} finally {
+		if (webAnswerInFlight.get(id) === run) webAnswerInFlight.delete(id);
+	}
 }
 
 /** POST /api/approvals/failed with `op: "report"` (hub/followup.ts reportSendFailed); undefined for any other path. */

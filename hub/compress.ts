@@ -6,7 +6,12 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const TEXTY = /^(text\/(html|css|javascript)|application\/(json|javascript|manifest\+json))/;
 const MIN_BYTES = 1024;
+const MAX_MEMO = 96;
 const memo = new Map<string, Uint8Array<ArrayBuffer>>();
+let memoHits = 0;
+let memoMisses = 0;
+
+export const compressStats = (): { size: number; hits: number; misses: number } => ({ size: memo.size, hits: memoHits, misses: memoMisses });
 
 // `key` names a body that stays the same while the key does (an asset's ETag): its gzip is computed once.
 export async function compressResponse(req: Request, res: Response, key?: string): Promise<Response> {
@@ -24,7 +29,16 @@ export async function compressResponse(req: Request, res: Response, key?: string
 	headers.delete("content-length");
 	const k = key && `${key}:${raw.length}:${br ? "br" : "gz"}`;
 	const cached = k ? memo.get(k) : undefined;
+	if (k && cached) {
+		memoHits++;
+		memo.delete(k);
+		memo.set(k, cached);
+	}
 	const z: Uint8Array<ArrayBuffer> = cached ?? new Uint8Array(br ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }) : gzipSync(raw, { level: key ? 9 : 6 }));
-	if (k && !cached) { if (memo.size > 16) memo.clear(); memo.set(k, z); }
+	if (k && !cached) {
+		memoMisses++;
+		if (memo.size >= MAX_MEMO) memo.delete(memo.keys().next().value!);
+		memo.set(k, z);
+	}
 	return new Response(req.method === "HEAD" ? null : z, { status: 200, headers });
 }

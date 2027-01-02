@@ -7,6 +7,7 @@ import { REPLAY_MAX_AGE_MS, type Reply, type RunLabel, type RunOutcome } from ".
 import { hardTask, listScheduleRuns, markScheduleRun, runNow, type Schedule, type ScheduleNaming, type ScheduleRun, scheduleKind, scheduleTarget } from "./schedule.ts";
 import { allWatches } from "./watch.ts";
 import { listSetups } from "./workchannels.ts";
+import { trackTimer } from "./shutdown.ts";
 
 export type DirectOut = (target: string, text: string, replyTo?: string, extra?: Record<string, unknown>) => Promise<unknown>;
 export type FireDeps = {
@@ -141,7 +142,9 @@ export function sweepRuns(limited: (target: string) => boolean, fallback: string
 
 /** Starts the sweep; `limited` says whether the session a target fires into is paused on a usage limit. */
 export function startRunWatch(limited: (target: string) => boolean, fallback: () => string): void {
-	setInterval(() => sweepRuns(limited, fallback()), RUN_SWEEP_MS);
+	const handle = setInterval(() => sweepRuns(limited, fallback()), RUN_SWEEP_MS);
+	handle.unref?.();
+	trackTimer("schedule:runs", handle);
 }
 
 /** The owner's button on a failed run's decision: "rerun" fires its schedule again now as a new run (no model turn for the answer), "stop" leaves it. */

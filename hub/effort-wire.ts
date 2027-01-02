@@ -12,6 +12,7 @@ import { bareId, useLearned, useRows, useWeights } from "./model-effort.ts";
 import { applyModelChange } from "./orchestrator.ts";
 import { availableModels, onModelsLoaded } from "./providers.ts";
 import { runtimeFor } from "./runtime/index.ts";
+import { trackTimer } from "./shutdown.ts";
 
 const TARGETS: readonly FallbackTarget[] = ["orchestrator", "lanes", "workers"];
 const FIRST_TICK_MS = 90_000;
@@ -87,6 +88,10 @@ export function startEffortLearning(o: { enabled: () => boolean; say: (model: st
 		}
 	};
 	onModelsLoaded("effort-learn", () => void run());
-	setTimeout(() => void run(), FIRST_TICK_MS);
-	setInterval(() => void run(), TICK_MS);
+	const first = setTimeout(() => void run(), FIRST_TICK_MS);
+	first.unref?.();
+	trackTimer("effort:first", first);
+	const tick = setInterval(() => void run(), TICK_MS);
+	tick.unref?.();
+	trackTimer("effort:tick", tick);
 }
