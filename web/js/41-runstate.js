@@ -36,7 +36,26 @@ function liveHintSet(t, kind) {
   const k = optRunKey(t), prev = LIVE_HINT.get(k); if (prev) clearTimeout(prev.timer);
   LIVE_HINT.set(k, { kind, at: Date.now(), timer: setTimeout(() => { LIVE_HINT.delete(k); if (typeof renderWorking === "function") renderWorking(); paintRunState(); }, 10000) });
 }
-const liveHintReconcile = fetchAt => { for (const [k, e] of LIVE_HINT) if (e.at <= fetchAt) { clearTimeout(e.timer); LIVE_HINT.delete(k); } };
+const liveHintReconcile = fetchAt => {
+  for (const [k, e] of LIVE_HINT) if (e.at <= fetchAt) { clearTimeout(e.timer); LIVE_HINT.delete(k); }
+  for (const [k, o] of OPT_RUN) {
+    const r = S && S.runs && S.runs[k];
+    if (o.at <= fetchAt && r && (r.kind === "working" || r.kind === "waiting" || r.kind === "limited" || r.kind === "error" || r.kind === "done")) {
+      clearTimeout(o.timer); OPT_RUN.delete(k);
+    }
+  }
+};
+function runDeltaReconcile(runsPatch) {
+  if (!runsPatch || typeof runsPatch !== "object") return;
+  for (const [k, r] of Object.entries(runsPatch)) {
+    const h = LIVE_HINT.get(k);
+    if (h) { clearTimeout(h.timer); LIVE_HINT.delete(k); }
+    const o = OPT_RUN.get(k);
+    if (o && (!r || r.kind === "working" || r.kind === "waiting" || r.kind === "limited" || r.kind === "error" || r.kind === "done")) {
+      clearTimeout(o.timer); OPT_RUN.delete(k);
+    }
+  }
+}
 function applyLiveRun(k, base) {
   const h = LIVE_HINT.get(k);
   if (h && Date.now() - h.at < 10000) {

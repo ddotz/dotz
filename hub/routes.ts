@@ -1,7 +1,6 @@
 // HTTP routing of the hub: the install files, the identity check and the first part of the route chain; the rest is routes-settings.ts and routes-lanes.ts.
 // Split out of main.ts; the restart hooks come from main as plumbing, so this module never imports it.
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { boundedMap } from "./bounded.ts";
 import { dropAnsweredMailDraft } from "./draft-drop.ts";
 import { approvalRoute, webAnswer } from "./approval-wire.ts";
@@ -16,7 +15,6 @@ import type { Server } from "bun";
 import { ADDRESS, cfg, DATA_DIR, HUB_TOKEN, log, NAME, now, PORT, setMachineName } from "./config.ts";
 import { runningModel } from "./runtime/index.ts";
 import { lang, msg } from "./i18n.ts";
-import { limitWaits } from "./limitwait.ts";
 import { buildWaitlist } from "./waitlist.ts";
 import { keyedSelector } from "./fallback.ts";
 import { changeTarget, ControlError, resolveModel, targetView, ForceRequired, VerifyRequired } from "./control.ts";
@@ -30,8 +28,7 @@ import { RECONNECT_ACTION } from "./watch-ask.ts";
 import { reconnectFromCard, reconnectWatch } from "./watch-reconnect.ts";
 import { isSettingsTarget } from "./app-settings.ts";
 import { markRead } from "./reads.ts";
-import { shownEvent } from "./owner-text.ts";
-import { activityItems, broadcast, historyEvents, historyPage, locateMessage, onBroadcast, ownerMessage, recentEvents, sentFiles, sseResponse } from "./events.ts";
+import { activityItems, broadcast, historyEvents, historyPage, locateMessage, ownerMessage, sentFiles, sseResponse } from "./events.ts";
 import { subagentLists } from "./activity.ts";
 import { cancelLaneWorker, type CancelResult, retryText, runningOmoWork, workConversation } from "./bgwork.ts";
 import { lastTurnActed, lastTurnEnd, lastTurnFailed, mailConversation, openTodos, runIntent, runState, stallStep, workConversationRuns, type RunState, type StallMemo } from "./runstate.ts";
@@ -50,7 +47,7 @@ import { deleteProject, planDelete, ProjectDeleteError } from "./projectdelete.t
 import { addSchedule, listSchedules } from "./schedule.ts";
 import { answerRunDecision } from "./schedule-fire.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
-import { laneTodo, openMonitor, readTodo } from "./todo.ts";
+import { laneTodo } from "./todo.ts";
 import { customRoute, ownFolders } from "./custom.ts";
 import { activateFleetLaunch, activeFleetLaunch, createFleetLaunch } from "./fleet-launch.ts";
 import { deliverToSession } from "./lanewire.ts";
@@ -78,7 +75,8 @@ import { queue, bgWork, workRows, out, fileRoots, deliverSpaceAlert, deliverConv
 import { convs, maxLiveView } from "./convsessions.ts";
 import { QUICK } from "./session-key.ts";
 import { sendWeb } from "./intake.ts";
-import { json, body, terminals, BodyError, createStateCache } from "./routes-util.ts";
+import { json, body, terminals, BodyError } from "./routes-util.ts";
+import { cachedLimitWaits, cachedNetworkPending, cachedOpenMonitor, cachedReadTodo, createStateProjection, hubScalarSig, hubWatchedPaths, routeStateSlices } from "./state-projection.ts";
 import { ptyRoute } from "./pty.ts";
 import { desk } from "./remote-desktop.ts";
 import { listedFileRoute } from "./listed-files.ts";
@@ -87,8 +85,6 @@ import { routeSpaces, routeVisualPreview } from "./routes-spaces.ts";
 import { noteOrchestratorSpaceTouch } from "./ambient-intake.ts";
 import { deliverA2AProposalForSpace, routeNetworkOwner, routeNetworkPublic } from "./routes-network.ts";
 import { quickTunnelHost } from "./net-auto-tunnel.ts";
-import { countPendingInContacts } from "./net-contacts.ts";
-import { countOpenPendingThreads } from "./net-a2a.ts";
 import { trackTimer } from "./shutdown.ts";
 import { callModel, lookupModel } from "./outlang.ts";
 import { ledger } from "./ledger.ts";
@@ -228,8 +224,8 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 		lastAnswer: orch.lastText, acted: lastTurnActed(mainItems),
 		compacting: compactingNow(orch.ctx),
 		queued: mainOrch.heldCount(),
-		watching: openMonitor(orch.sessionFile),
-		todos: openTodos(readTodo(orch.sessionFile)),
+		watching: cachedOpenMonitor(orch.sessionFile),
+		todos: openTodos(cachedReadTodo(orch.sessionFile)),
 		proseWait: false,
 		now: nowMs,
 	});
@@ -282,8 +278,8 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 			compacting: compactingNow(c.o.orch.ctx),
 			queued: c.o.heldCount(),
 			proseWait: false,
-			watching: openMonitor(c.o.orch.sessionFile),
-			todos: openTodos(readTodo(c.o.orch.sessionFile)),
+			watching: cachedOpenMonitor(c.o.orch.sessionFile),
+			todos: openTodos(cachedReadTodo(c.o.orch.sessionFile)),
 			now: nowMs,
 		});
 	}
@@ -293,23 +289,21 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 	return { main, ...lanesOut, ...mailRuns, ...convOut };
 }
 
-function networkPendingCount(dataDir = DATA_DIR): number {
-	if (!existsSync(join(dataDir, "network"))) return 0;
-	return countPendingInContacts(dataDir) + countOpenPendingThreads(dataDir);
-}
-
-const stateCache = createStateCache<{ baseJson: string; etag: string }>(200); onBroadcast(() => stateCache.invalidate());
-function stateResponse(req: Request, url: URL): Response {
-	const limit = Number(url.searchParams.get("limit") ?? 100);
-	const { baseJson, etag } = stateCache.get(String(limit), () => {
-		const convWorks = liveConvWorks(), mainWorks = bgWork.list(), summary = laneSummary();
-		const baseJson = JSON.stringify({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(summary, discord.channels), runs: stateRuns(convWorks, mainWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(limit).map(shownEvent), notices_unread: unreadCount(), networkPending: networkPendingCount(), work: mainWorks, convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks, summary, mainWorks), web_build: webBuild(), desk: desk.summary() });
-		return { baseJson, etag: `W/"${createHash("sha1").update(baseJson).digest("base64url").slice(0, 16)}"` };
-	}, process.env.NODE_ENV === "test" && process.env.DOTZ_TEST_STATE_CACHE !== "1");
-	const inm = req.headers.get("if-none-match");
-	if (inm && inm.split(",").some(raw => { const t = raw.trim(); return t === "*" || t === etag || t === etag.slice(2); })) return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
-	return new Response(`${baseJson.slice(0, -1)},"work_now":${Date.now()}}`, { status: 200, headers: { "Content-Type": "application/json", ETag: etag, "Cache-Control": "no-cache" } });
-}
+type StateSharedCtx = { convWorks: Map<string, ConvWork>; mainWorks: ReturnType<typeof bgWork.list>; summary: ReturnType<typeof laneSummary> };
+const hubState = createStateProjection({
+	dataDir: DATA_DIR, staticFields: () => ({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, web_build: webBuild() }),
+	sharedContext: (): StateSharedCtx => ({ convWorks: liveConvWorks(), mainWorks: bgWork.list(), summary: laneSummary() }),
+	slices: {
+		discord: () => discord.status, channels: () => discord.channels, terminals: () => Object.fromEntries(terminals),
+		orchestrator: () => ({ ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }),
+		lanes: ctx => withHomes((ctx as StateSharedCtx).summary, discord.channels), runs: ctx => stateRuns((ctx as StateSharedCtx).convWorks, (ctx as StateSharedCtx).mainWorks),
+		capacity: () => laneCapacity(), schedules: () => listSchedules(), auth: () => pendingAuth(), notices_unread: () => unreadCount(), networkPending: () => cachedNetworkPending(DATA_DIR),
+		work: ctx => (ctx as StateSharedCtx).mainWorks, convs: ctx => stateConvs((ctx as StateSharedCtx).convWorks), waitlist: ctx => stateWaitlist((ctx as StateSharedCtx).convWorks, (ctx as StateSharedCtx).summary, (ctx as StateSharedCtx).mainWorks), desk: () => desk.summary(),
+	},
+	scalarSig: () => hubScalarSig({ orch, lanes: lanes.values(), works: bgWork.list(), held: mainOrch.heldCount(), terminals: terminals.size, unread: unreadCount(), auth: pendingAuth().length, deferred: queue.deferredOpen().length, discordConnected: Boolean(discord.status.connected), discordWork: Object.keys(discord.channels.work ?? {}).length, desk: desk.summary(), webBuild: webBuild(), convs: convs.conversations().filter(c => convs.live(c)).map(c => ({ key: c.key, status: c.o.orch.status, works: c.bg.list().length, deferred: c.queue.deferredOpen().length, held: c.o.heldCount() })) }),
+	watchedPaths: () => hubWatchedPaths(DATA_DIR, orch.sessionFile, lanes.values(), convs.conversations().filter(c => convs.live(c)).map(c => c.o.orch.sessionFile)),
+});
+const stateResponse = (req: Request, url: URL): Response => hubState.handleRequest(req, url);
 
 export const spaceModelCall =
 	process.env.NODE_ENV === "test" || process.env.DOTZ_TEST_NO_DEPS === "1"
@@ -342,7 +336,7 @@ async function cancelWorkOfAnySession(id: string, source?: string): Promise<Canc
 	return stopped;
 }
 export const stateWaitlist = (convWorks?: Map<string, ConvWork>, summary = laneSummary(), mainWorks?: ReturnType<typeof bgWork.list>) => buildWaitlist({
-	deferred: limitWaits(join(DATA_DIR, "state.json")),
+	deferred: cachedLimitWaits(join(DATA_DIR, "state.json")),
 	lanes: summary,
 	work: [
 		...(mainWorks ? mainWorks.filter(w => w.status === "running" && w.queued) : bgWork.queuedWork()),
@@ -359,12 +353,7 @@ const machine = () => resolveName(cfg.web?.machine_name, machineHost());
 const fleetLaunch = createFleetLaunch({ name: machine, autoOn: () => cfg.fleet?.auto_place === true, fleet: () => fleet.fleet(), folders: () => ownFolders({ lanes: () => withHomes(laneSummary(), discord.channels), channels: () => discord.channels, machine }), deliver: deliverToSession });
 activateFleetLaunch(fleetLaunch);
 const mainWork = (t: string | undefined) => t === "web" || t === "terminal" || !t;
-const lastTurnStart = (items: ReturnType<typeof activityItems>): string | undefined => {
-	for (let i = items.length - 1; i >= 0; i--) if (items[i]!.type === "turn_start") return items[i]!.ts;
-	return undefined;
-};
-const runningChildren = (source: string) =>
-	(subagentLists()[source] || []).filter(s => s.status === "running").map(s => ({ name: s.id, description: s.description || s.agent }));
+const lastTurnStart = (items: ReturnType<typeof activityItems>): string | undefined => { for (let i = items.length - 1; i >= 0; i--) if (items[i]!.type === "turn_start") return items[i]!.ts; return undefined; };
 
 type RestartHooks = { /** This node's tailnet name (tests); default `tailscale status`. */ tailnetName?: () => Promise<string | undefined>; busyNow: () => string[]; restartGateway: (o?: { auto?: boolean; by?: RestartBy }) => string; restartGatewayNow: () => string; mailDeps?: () => MailDeps; /** One mail reconcile round of at most `limit` mails (hub/mail-reconcile.ts); absent = not wired in this process. */ mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }>; onNetworkRelayChanged?: () => void; onSpacesSync?: () => Promise<boolean | void> | void };
 // A card's answer to where its question came from (chat, session, project chat, mail or login request): the bot's turn.
@@ -492,7 +481,7 @@ async function projectsAndKeysRoute(req: Request, url: URL, parts: string[]): Pr
 		if (target !== "main" && target !== QUICK && !target.startsWith("lane:") && !isProjectTarget(target)) return json({ error: "target must be main, quick, lane:<name> or ch:<id>" }, 400);
 		const lane = target.startsWith("lane:") ? lanes.get(target.slice(5)) : undefined;
 		if (target.startsWith("lane:") && !lane) return json({ error: `no lane ${target.slice(5)}` }, 404);
-		return json(lane ? laneTodo(lane) : readTodo(target === QUICK ? convs.get(QUICK)?.o.orch.sessionFile : orch.sessionFile));
+		return json(lane ? laneTodo(lane) : cachedReadTodo(target === QUICK ? convs.get(QUICK)?.o.orch.sessionFile : orch.sessionFile));
 	}
 	if (parts[0] === "api" && parts[1] === "apikeys") {
 		try {
@@ -792,8 +781,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (subResponse) return subResponse;
 		return new Response("not found", { status: 404 });
 	};
-	// A body that is not JSON is refused here, whichever route read it (hub/routes-util.ts body).
-	const route = (req: Request, srv?: Server<unknown>): Promise<Response> => handle(req, srv).catch(error => { if (error instanceof BodyError) return json({ error: error.message }, 400); throw error; });
+	const route = (req: Request, srv?: Server<unknown>): Promise<Response> => handle(req, srv).then(res => { const s = req.method !== "GET" && req.method !== "HEAD" && res.status < 400 ? routeStateSlices(req.method, new URL(req.url).pathname) : null; if (s) hubState.markStateDirty(s); return res; }, error => { if (error instanceof BodyError) return json({ error: error.message }, 400); throw error; });
 	const peers = createPeerMonitor({ launch: fleetLaunch, name: () => resolveName(cfg.web?.machine_name, machineHost()), bot: () => NAME, local: route, localHeaders: { "x-dotz-token": HUB_TOKEN }, orchestrator: () => ({ status: orch.status, pauseKind: orch.pauseKind, ...(orch.pauseCause ? { pauseCause: orch.pauseCause } : {}), ...(orch.pauseProvider ? { pauseProvider: orch.pauseProvider } : {}) }), runs: () => stateRuns() });
 	activatePeerMonitor(peers);
 	return route;

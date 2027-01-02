@@ -52,6 +52,7 @@
     const reread = opened || ts(target).hLoaded;
     const recent = opened && typeof resyncRecent === "function" && resyncRecent(400);
     if (opened) {
+      stateResetVer();
       loadNotices(); loadUpdate(); laneTailsStale();
       if (typeof kkResync === "function") kkResync();
       if (RT && RT.restart_needed) loadRuntimes();
@@ -76,11 +77,16 @@
     lastId = m.lastEventId;
     let e;
     try { e = JSON.parse(m.data); } catch { return; }
-    if (e.kind === "activity") { onActivity(e); laneActivity(e); }
+    if (e.kind === "state_delta") { applyStateDelta(e); }
+    else if (e.kind === "activity") {
+      const quiet = hasStateVer() && e.type !== "turn_start" && e.type !== "turn_end" && e.type !== "status" && e.type !== "error";
+      if (quiet) stateSuppressSchedule(true);
+      try { onActivity(e); laneActivity(e); } finally { if (quiet) stateSuppressSchedule(false); }
+    }
     else if (e.kind === "subagents") setSubs(e.source, e.items);
     else if (e.kind === "queue") { putQueue(e.items || []); renderQueue(); }
-    else if (e.kind === "waitlist") { stateMerge({ waitlist: e.items || [] }); scheduleState(); }   // 할일 changed (hub/waitlist.ts)
-    else if (e.kind === "work") { workRowsLive(e); scheduleState(); }   // a background job changed (hub/workrows.ts): its rows, then the lists
+    else if (e.kind === "waitlist") { stateMerge({ waitlist: e.items || [] }); if (!hasStateVer()) scheduleState(); }
+    else if (e.kind === "work") { workRowsLive(e); if (!hasStateVer()) scheduleState(); }
     else if (e.kind === "notice" || e.kind === "notice_read" || e.kind === "notice_dismiss") noticeLive(e);
     else if (e.kind === "reply") raLive(e);   // the one reply flow: a draft or its send changed (10-reply-actions.js)
     else if (e.kind === "approvals") raSoon();
@@ -104,9 +110,9 @@
     else if (e.kind === "runtime_check") { if (rtLive) rtLive(); }
     else if (e.kind === "update_available") loadUpdate();   // the top update bar (24-settings-update.js) offers it
     // 구성 (lanes node, 프로젝트) is drawn from /api/harness, not the state: reload it too when a lane starts or ends.
-    else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness" && typeof loadHarness === "function") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
+    else if (e.kind === "lanes") { if (!hasStateVer()) { if (e.was_live && !e.live) refreshState(); else scheduleState(); } if (e.was_live !== e.live && current === "harness" && typeof loadHarness === "function") loadHarness(true); if (e.was_live !== e.live) convLoad(); }
     else {
-      ingestMsg(e); scheduleState(e.kind === "delivery" || e.kind === "message" || e.kind === "lane_message" ? 150 : 800);
+      ingestMsg(e); if (!hasStateVer()) scheduleState(e.kind === "delivery" || e.kind === "message" || e.kind === "lane_message" ? 150 : 800);
       if (e.kind === "out" && !e.update_key && current === "chat" && eventTarget(e) === target && typeof spProactiveSoon === "function") spProactiveSoon(target);
       // Live notices only (not the replay after a reconnect): alert / worklog posts, the gateway's own notes (sent to the web
       // when Discord is off) and lane reports float in the corner.

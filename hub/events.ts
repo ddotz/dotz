@@ -46,6 +46,8 @@ export function maskedForDisk(event: HubEvent): HubEvent {
 }
 
 const recent: HubEvent[] = [];
+let recentVer = 0;
+export const recentSeq = (): number => recentVer;
 const eventMs = new WeakMap<HubEvent, number>();
 const tsOf = (e: HubEvent): number => {
 	let ms = eventMs.get(e);
@@ -137,6 +139,7 @@ export function emit(box: "inbox" | "outbox", event: HubEvent): void {
 	if (typeof event.text === "string" && event.text.includes("[file]")) snapshotSent(event.text);
 	tsOf(event);
 	recent.push(event);
+	recentVer++;
 	if (recent.length > 300) recent.shift();
 	broadcast(withWorklogKind(event));
 	for (const fn of emitListeners) {
@@ -227,14 +230,37 @@ export function replayAfter(lastId: string | null | undefined): string[] | null 
 
 export const lastEventId = (): string => `${BOOT}-${seq}`;
 
+const STATE_ACTIVITY_TYPES = new Set(["turn_start", "turn_end", "status", "error"]);
+const NET_PENDING_EVENTS = new Set(["invite_received", "contact_approved", "contact_removed", "contact_activated", "thread_updated"]);
+export function stateBroadcastSlices(event: Record<string, unknown>): readonly string[] | null {
+	const kind = typeof event.kind === "string" ? event.kind : "";
+	if (kind === "activity") return typeof event.type === "string" && STATE_ACTIVITY_TYPES.has(event.type) ? ["orchestrator", "lanes", "runs", "convs"] : null;
+	if (kind === "status") return ["orchestrator", "runs"];
+	if (kind === "lanes") return ["lanes", "runs", "capacity", "waitlist"];
+	if (kind === "waitlist") return ["waitlist"];
+	if (kind === "work") return ["work", "runs", "convs", "waitlist"];
+	if (kind === "notice" || kind === "notice_read" || kind === "notice_dismiss") return ["notices_unread", "runs"];
+	if (kind === "subagents" || kind === "delivery") return ["runs"];
+	if (kind === "net_event") return typeof event.event === "string" && NET_PENDING_EVENTS.has(event.event) ? ["networkPending"] : null;
+	return null;
+}
 const broadcastTaps: ((event: Record<string, unknown>) => void)[] = [];
+const stateBroadcastTaps = new Set<(event: Record<string, unknown>, slices: readonly string[]) => void>();
 export const onBroadcast = (fn: (event: Record<string, unknown>) => void): void => void broadcastTaps.push(fn);
+export const onStateBroadcast = (fn: (event: Record<string, unknown>, slices: readonly string[]) => void): (() => void) => { stateBroadcastTaps.add(fn); return () => void stateBroadcastTaps.delete(fn); };
+export function broadcastEphemeral(event: unknown): void {
+	if (!subscribers.size) return;
+	const frame = `data: ${JSON.stringify(event)}\n\n`;
+	for (const sub of subscribers.keys()) push(sub, frame);
+}
 export function broadcast(event: unknown): void {
 	for (const tap of broadcastTaps) {
-		try {
-			tap(event as Record<string, unknown>);
-		} catch (e) {
-			console.error(`broadcast listener failed: ${(e as Error).message}`);
+		try { tap(event as Record<string, unknown>); } catch (e) { console.error(`broadcast listener failed: ${(e as Error).message}`); }
+	}
+	if (stateBroadcastTaps.size && event && typeof event === "object") {
+		const slices = stateBroadcastSlices(event as Record<string, unknown>);
+		if (slices) for (const tap of stateBroadcastTaps) {
+			try { tap(event as Record<string, unknown>, slices); } catch (e) { console.error(`state broadcast listener failed: ${(e as Error).message}`); }
 		}
 	}
 	const data = JSON.stringify(event);

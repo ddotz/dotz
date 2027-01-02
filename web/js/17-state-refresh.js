@@ -90,10 +90,73 @@ function stateRenderErr(e) {
   fetch("/api/input-diag", { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true, body: JSON.stringify({ app: typeof WEB_BUILD === "string" ? WEB_BUILD : "", entries: [entry] }) })
     .catch(err => console.warn("state-err report", err));
 }
-let stateEtag = "", stateInflight = null, stateAgain = false, ctxLastAt = 0, ctxModelSig = "", ctxRunSig = "", ctxDue = false;
+let stateEtag = "", stateVer = 0, stateSchedSuppress = 0, stateInflight = null, stateAgain = false, ctxLastAt = 0, ctxModelSig = "", ctxRunSig = "", ctxDue = false;
+const parseStateVer = etag => { const m = /^W\/"v(\d+)(?:[-."]|")/.exec(String(etag || "")); return m ? Number(m[1]) : 0; };
+const hasStateVer = () => stateVer > 0;
+function stateResetVer() { stateVer = 0; stateEtag = ""; }
+function stateSuppressSchedule(on) { stateSchedSuppress = Math.max(0, stateSchedSuppress + (on ? 1 : -1)); }
 const noteContextDue = () => { ctxDue = true; };
-function stateSet(next) { S = next; stateEtag = ""; }
+function stateSet(next) { S = next; stateEtag = ""; stateVer = 0; }
 function stateMerge(part) { if (S) Object.assign(S, part); }
+function applyStateDelta(e) {
+  if (!e || typeof e.ver !== "number" || e.ver <= 0) return false;
+  if (!S || !stateVer) { refreshState(); return false; }
+  if (e.ver <= stateVer) return true;
+  if (e.prev !== stateVer) { stateVer = 0; stateEtag = ""; refreshState(); return false; }
+  if (stateTimer) { clearTimeout(stateTimer); stateTimer = 0; stateDue = 0; }
+  const p = e.patch && typeof e.patch === "object" ? e.patch : null;
+  if (!p) { stateVer = e.ver; stateEtag = `W/"v${e.ver}"`; return true; }
+  const prevWorking = !!(S.orchestrator && S.orchestrator.status === "working");
+  const prevOrchModel = S.orchestrator && S.orchestrator.model, prevOrchRuntime = S.orchestrator && S.orchestrator.runtime, prevOrchCompact = S.orchestrator && S.orchestrator.compact;
+  const has = k => Object.prototype.hasOwnProperty.call(p, k);
+  if (has("orchestrator") && p.orchestrator && typeof p.orchestrator === "object") {
+    S.orchestrator = Object.assign({}, S.orchestrator || {}, p.orchestrator);
+    for (const k of Object.keys(p.orchestrator)) if (p.orchestrator[k] === null) delete S.orchestrator[k];
+  }
+  if (has("runs") && p.runs && typeof p.runs === "object") {
+    S.runs = Object.assign({}, S.runs || {});
+    for (const [k, v] of Object.entries(p.runs)) if (v === null) delete S.runs[k]; else S.runs[k] = v;
+  }
+  if (has("lanes_patch") && p.lanes_patch && typeof p.lanes_patch === "object" && Array.isArray(S.lanes)) {
+    for (const [name, fields] of Object.entries(p.lanes_patch)) {
+      const row = S.lanes.find(l => l.name === name);
+      if (row && fields && typeof fields === "object") {
+        Object.assign(row, fields);
+        for (const k of Object.keys(fields)) if (fields[k] === null) delete row[k];
+      }
+    }
+  }
+  for (const k of ["lanes", "capacity", "schedules", "auth", "notices_unread", "networkPending", "work", "convs", "waitlist", "desk", "terminals", "discord", "channels"]) {
+    if (has(k)) S[k] = p[k];
+  }
+  if (typeof e.work_now === "number") { S.work_now = e.work_now; S.work_skew = e.work_now - Date.now(); }
+  stateVer = e.ver;
+  stateEtag = `W/"v${e.ver}"`;
+  setConn(true);
+  try {
+    const runsChanged = has("runs"), orchChanged = has("orchestrator"), lanesChanged = has("lanes") || has("lanes_patch"), workChanged = has("work") || has("convs") || has("waitlist");
+    if (runsChanged && typeof runDeltaReconcile === "function") runDeltaReconcile(p.runs);
+    if (has("notices_unread")) ntSync(S);
+    if (lanesChanged && endedNow(target)) endedLeave();
+    if (orchChanged || lanesChanged) noteStatus();
+    if (has("auth")) paintAuth();
+    if (runsChanged || orchChanged || lanesChanged || has("notices_unread")) paintDecision();
+    if (orchChanged) { paintOrchError(); paintPause(); }
+    if (runsChanged || orchChanged || lanesChanged || workChanged) { paintRunState(); renderWorking(); }
+    if (lanesChanged || workChanged || has("capacity") || has("networkPending")) renderBars();
+    if (orchChanged || lanesChanged || workChanged) paintSysLines();
+    if (orchChanged || lanesChanged) updateComposerMeta();
+    if (has("desk")) dskPaint();
+    if ((lanesChanged || runsChanged || workChanged) && pmShown()) pmPaint();
+    if (current === "home" && (orchChanged || lanesChanged || runsChanged || workChanged || has("notices_unread") || has("networkPending") || has("auth") || has("desk"))) renderHome();
+    if (current === "settings" && (orchChanged || has("auth") || has("desk") || has("schedules"))) renderSettings();
+    const turnEnded = prevWorking && S.orchestrator?.status !== "working";
+    const modelChanged = orchChanged && (S.orchestrator?.model !== prevOrchModel || S.orchestrator?.runtime !== prevOrchRuntime || S.orchestrator?.compact !== prevOrchCompact);
+    if (turnEnded || modelChanged) { ctxDue = false; ctxLastAt = Date.now(); loadContext(true); }
+    if (current === "home" || lanesChanged || workChanged || orchChanged) snapHomeSoon();
+  } catch (err) { stateRenderErr(err); }
+  return true;
+}
 function refreshState(fromPoll = false, keepLater = false) {
   if (stateInflight) { stateAgain = true; return stateInflight; }
   if (stateTimer && !keepLater) { clearTimeout(stateTimer); stateTimer = 0; stateDue = 0; }
@@ -105,9 +168,9 @@ function refreshState(fromPoll = false, keepLater = false) {
       try { meta = await api("/api/state?limit=0", "GET", undefined, 0, false, { etag: stateEtag, withMeta: true }); } finally { clearTimeout(slow); }
     } catch (e) { netFailed = true; reachNote("state", e instanceof TypeError); setConn(false); return; }
     reachNote("state", false);
-    if (meta && meta.notModified) { if (meta.etag) stateEtag = meta.etag; if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt); setConn(true); return; }
+    if (meta && meta.notModified) { if (meta.etag) { stateEtag = meta.etag; const v = parseStateVer(meta.etag); if (v) stateVer = v; } if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt); setConn(true); return; }
     const next = meta && "data" in meta ? meta.data : meta;
-    if (meta && meta.etag) stateEtag = meta.etag;
+    if (meta && meta.etag) { stateEtag = meta.etag; stateVer = parseStateVer(meta.etag); } else stateVer = 0;
     const prevWorking = !!(S && S.orchestrator && S.orchestrator.status === "working");
     S = next;
     if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt);
@@ -137,6 +200,7 @@ function refreshState(fromPoll = false, keepLater = false) {
 }
 let stateTimer, stateDue = 0;
 const scheduleState = (ms = 800) => {
+  if (stateSchedSuppress > 0) return;
   const due = Date.now() + ms;
   if (stateTimer && stateDue <= due) return;
   clearTimeout(stateTimer);

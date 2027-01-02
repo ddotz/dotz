@@ -39,25 +39,3 @@ export const body = async (req: Request) => {
 };
 // Terminal sessions attached through POST /api/attach: one instance, read by /api/state and the harness graph.
 export const terminals = new Map<string, { cwd?: string; at: string }>();
-
-export function createStateCache<T>(ttlMs: number, maxEntries = 8) {
-	let epoch = 0;
-	const entries = new Map<string, { at: number; epoch: number; value: T }>();
-	return {
-		get(key: string, build: () => T, bypass = false): T {
-			if (bypass || ttlMs <= 0) return build();
-			const now = Date.now();
-			const hit = entries.get(key);
-			if (hit && hit.epoch === epoch && now - hit.at < ttlMs) return hit.value;
-			const value = build();
-			entries.delete(key);
-			if (entries.size >= maxEntries) entries.delete(entries.keys().next().value!);
-			entries.set(key, { at: now, epoch, value });
-			return value;
-		},
-		invalidate(): void {
-			epoch++;
-			entries.clear();
-		},
-	};
-}
