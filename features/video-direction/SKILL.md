@@ -64,7 +64,7 @@ $V bible lock kids-song --json
 - `plan lint|derive-timing|pilot <plan.json>` · `motion curve <kind>` · `depth probe|estimate`
 - `compose init|lint|render|export-remotion <scene.json> [--renderer auto|depth-parallax|svg] [--pilot]`
 - `flat2d init <dir> [--preset flat-cel|doodle] [--mode explainer|story|music] [--sprite <m.json>|--placeholder-svg]` · `flat2d lint|qa <dir>` (기본 `characterPlacement:"none"`, Flow 스프라이트 권장)
-- `sprite normalize <in> --out <dir> [--cols N] [--chroma-bg auto|#hex]` · `mc init <dir> [--preset] [--platform]`
+- `sprite plan|normalize|add` (다중 액션·크로마 제거·`foot-band` 정렬) · `mc init <dir> [--preset] [--platform]`
 - `portrait backends|animate` · `flf2v plan|render|verify|assemble` · `critique contact-sheet|beat-check`
 - `lookbook create|get|render <slug>` · `bible create|update|get|list|brief|lock|delete <slug>`
 - `sync <media> [--spectral] [--rhythm] [--subtitles]` · `sfx list|synth` · `mix --out <p>` · `fx presets|finish|concat`

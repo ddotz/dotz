@@ -186,6 +186,19 @@ function buildDefaultSyncData(
 	};
 }
 
+function pickAvailableAction(
+	available: readonly string[],
+	defaultAction: string | undefined,
+	preferred: readonly string[],
+): string | undefined {
+	if (available.length === 0) return undefined;
+	for (const p of preferred) {
+		if (available.includes(p)) return p;
+	}
+	if (defaultAction && available.includes(defaultAction)) return defaultAction;
+	return available[0];
+}
+
 function buildDefaultStoryboard(opts: {
 	title: string;
 	preset: Flat2dPreset;
@@ -197,12 +210,20 @@ function buildDefaultStoryboard(opts: {
 	durationSec: number;
 	audioFile?: string;
 	hasSprite: boolean;
+	spriteActions?: readonly string[];
+	spriteDefaultAction?: string;
 	placeholderSvg: boolean;
 }) {
 	const third = round3(opts.durationSec / 3);
 	const twoThird = round3((opts.durationSec * 2) / 3);
 	const showCharacter = opts.hasSprite || opts.placeholderSvg;
 	const place = (p: "center" | "host-left" | "host-right" | "none") => (showCharacter ? p : "none");
+	const actions = opts.spriteActions ?? [];
+	const actField = (preferred: readonly string[]) => {
+		if (!opts.hasSprite || actions.length === 0) return {};
+		const picked = pickAvailableAction(actions, opts.spriteDefaultAction, preferred);
+		return picked ? { characterAction: picked } : {};
+	};
 
 	const scenes =
 		opts.mode === "music"
@@ -217,6 +238,7 @@ function buildDefaultStoryboard(opts: {
 						stageVariant: "stripes",
 						headline: opts.title,
 						characterPlacement: place("center"),
+						...actField(["idle", "drum", "guitar", "dance"]),
 						cloneStack: 1,
 						cues: [{ atSec: 0.4, kind: "pop", label: "intro-pop" }],
 					},
@@ -230,6 +252,7 @@ function buildDefaultStoryboard(opts: {
 						stageVariant: "parallax-city",
 						headline: "RHYTHM ON TWOS",
 						characterPlacement: place("center"),
+						...actField(["drum", "guitar", "dance", "walk", "idle"]),
 						cloneStack: 2,
 						cues: [{ atSec: 0.5, kind: "tilt", label: "verse-tilt" }],
 					},
@@ -245,6 +268,7 @@ function buildDefaultStoryboard(opts: {
 						headline: "HIT THE BEAT",
 						characterPlacement: place("center"),
 						characterMode: "normal",
+						...actField(["drum", "dance", "guitar", "idle"]),
 						cloneStack: 4,
 						cues: [
 							{ atSec: 0.25, kind: "pop", label: "drop-hit" },
@@ -266,6 +290,7 @@ function buildDefaultStoryboard(opts: {
 							subline: "작은 아이디어에서 시작된 이야기",
 							narration: "모든 변화는 한 장의 스케치에서 시작돼요.",
 							characterPlacement: place("host-left"),
+							...actField(["walk", "idle", "talk", "explain"]),
 							cues: [{ atSec: 0.45, kind: "reveal", label: "open" }],
 						},
 						{
@@ -281,6 +306,7 @@ function buildDefaultStoryboard(opts: {
 							narration: "순간을 멈추면 핵심 구조가 선명하게 보여요.",
 							characterPlacement: place("center"),
 							characterMode: "silhouette",
+							...actField(["talk", "explain", "dance", "idle"]),
 							cues: [{ atSec: 0.4, kind: "tilt", label: "turn" }],
 						},
 						{
@@ -295,6 +321,7 @@ function buildDefaultStoryboard(opts: {
 							subline: "12fps 스텝 캐릭터와 부드러운 카메라의 결합",
 							narration: "이제 직접 나만의 이야기를 움직여 보세요.",
 							characterPlacement: place("host-right"),
+							...actField(["idle", "walk", "talk"]),
 							cues: [{ atSec: 0.35, kind: "pop", label: "resolve" }],
 						},
 					]
@@ -312,6 +339,7 @@ function buildDefaultStoryboard(opts: {
 							callout: { badge: "KEY STAT", statValue: 12, statUnit: "fps step" },
 							narration: "캐릭터는 12fps로 스텝을 밟고, 카메라는 부드럽게 움직여요.",
 							characterPlacement: place("host-left"),
+							...actField(["talk", "explain", "idle"]),
 							cues: [{ atSec: 0.4, kind: "callout", label: "stat-pop" }],
 						},
 						{
@@ -348,6 +376,7 @@ function buildDefaultStoryboard(opts: {
 							callout: { badge: "SUMMARY", stat: "READY" },
 							narration: "정적 린트와 3프레임 QA로 품질을 바로 확인해요.",
 							characterPlacement: place("host-right"),
+							...actField(["explain", "talk", "idle"]),
 							cues: [
 								{ atSec: 0.3, kind: "pop", label: "summary-pop" },
 								{ atSec: round3(Math.max(0.5, (opts.durationSec - twoThird) * 0.55)), kind: "flip", label: "accent-flip" },
@@ -445,12 +474,18 @@ export function initFlat2dProject(
 	}
 
 	let hasSprite = false;
+	let spriteActions: string[] = [];
+	let spriteDefaultAction: string | undefined;
 	if (opts.spriteManifestPath) {
 		const absManifest = resolve(opts.spriteManifestPath);
 		if (!existsSync(absManifest)) {
 			throw new Error(`--sprite manifest를 찾을 수 없어요: ${absManifest}`);
 		}
-		const manifestObj = JSON.parse(readFileSync(absManifest, "utf8")) as { spriteSheet?: string };
+		const manifestObj = JSON.parse(readFileSync(absManifest, "utf8")) as {
+			spriteSheet?: string;
+			defaultAction?: string;
+			actions?: Record<string, unknown>;
+		};
 		const sheetRel = manifestObj.spriteSheet ?? "sprite-sheet.png";
 		const absSheet = resolve(dirname(absManifest), sheetRel);
 		if (!existsSync(absSheet)) {
@@ -463,6 +498,10 @@ export function initFlat2dProject(
 		copyFileSync(absSheet, dstSheet);
 		files.push(dstManifest, dstSheet);
 		hasSprite = true;
+		if (manifestObj.actions && typeof manifestObj.actions === "object") {
+			spriteActions = Object.keys(manifestObj.actions);
+		}
+		spriteDefaultAction = manifestObj.defaultAction;
 	}
 
 	const syncData = loadedSync ?? buildDefaultSyncData(mode, fps, durationSec, bpm);
@@ -478,6 +517,8 @@ export function initFlat2dProject(
 		durationSec,
 		audioFile,
 		hasSprite,
+		spriteActions,
+		spriteDefaultAction,
 		placeholderSvg,
 	});
 

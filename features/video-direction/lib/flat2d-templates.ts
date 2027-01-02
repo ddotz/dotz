@@ -1,9 +1,13 @@
+import { buildSpriteActionRhythmBlock } from "./flat2d-sprite-rhythm-template.ts";
+
 export type Flat2dPreset = "flat-cel" | "doodle";
 export type Flat2dMode = "explainer" | "story" | "music";
 
 export function buildFlat2dTypesTs(): string {
 	return `export type ColorToken = "bg" | "bgAlt" | "surface" | "ink" | "primary" | "accent" | "highlight" | "muted";
 export type PaletteDef = { id: string; label: string; colors: Record<ColorToken, string> };
+import { buildSpriteActionRhythmBlock } from "./flat2d-sprite-rhythm-template.ts";
+
 export type Flat2dPreset = "flat-cel" | "doodle";
 export type Flat2dMode = "explainer" | "story" | "music";
 export type StageVariant = "color-block" | "split-panel" | "editorial-grid" | "parallax-sky" | "stripes" | "checkerboard" | "parallax-city";
@@ -12,13 +16,24 @@ export type CharacterMode = "normal" | "silhouette" | "colorswap";
 export type CharacterRenderer = "svg-rig" | "sprite-sheet";
 export type CueKind = "pop" | "reveal" | "callout" | "flip" | "tilt";
 export type MouthShape = "X" | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H";
-export type SceneCue = { atSec: number; kind: CueKind; label?: string };
+export type SpritePlayMode = "loop" | "pingpong" | "onset-step" | "kick-snare" | "vocal";
+export type SpriteActionTrigger = "beat" | "kick" | "snare" | "onset" | "cue" | "vocal";
+export type SpriteAlternatingPair = { anticipation?: number; hit: number; rebound?: number };
+export type SpriteActionClip = {
+	name: string; frames: number[]; playMode: SpritePlayMode; trigger?: SpriteActionTrigger;
+	stepFps?: number; beatsPerCycle?: number; holdSec?: number; anticipationSec?: number;
+	reboundSec?: number; readyFrame?: number; accentFrames?: number[];
+	alternatingPairs?: SpriteAlternatingPair[]; description?: string;
+};
+export type SceneCue = { atSec: number; kind: CueKind; label?: string; action?: string };
 export type SceneCallout = { stat?: string; statUnit?: string; statValue?: number; badge?: string; bullets?: string[] };
 export type StoryboardScene = {
 	id: string; label: string; mode: Flat2dMode; startSec: number; endSec: number;
 	paletteIndex: number; flipPalette?: boolean; stageVariant: StageVariant;
 	headline: string; subline?: string; narration?: string; callout?: SceneCallout;
 	characterPlacement: CharacterPlacement; characterMode?: CharacterMode;
+	characterAction?: string; characterPlayMode?: SpritePlayMode;
+	characterBeatsPerCycle?: number; characterFlipX?: boolean;
 	cloneStack?: 1 | 2 | 4; cameraFocus?: { x: number; y: number; zoom: number }; cues: SceneCue[];
 };
 export type StoryboardDoc = {
@@ -44,8 +59,16 @@ export type RhythmSyncData = {
 	emphasisCuesSec?: number[]; emphasisCuesFrames?: number[]; speechSegments?: SpeechSegment[];
 };
 export type SpriteManifest = {
-	version: 1; frameWidth: number; frameHeight: number; frameCount: number;
+	version: 1 | 2; frameWidth: number; frameHeight: number; frameCount: number;
 	cols: number; rows: number; anchor: { x: number; y: number }; padBottom: number; spriteSheet: string;
+	defaultAction?: string; anchorMode?: "foot-band" | "bbox-center";
+	scaleLock?: { referenceMedianHeightPx: number; frameWidth: number; frameHeight: number; padBottom: number; padTop: number; padX: number };
+	actions?: Record<string, SpriteActionClip>;
+};
+export type ResolvedSpriteFrame = {
+	frameIndex: number; actionName: string;
+	phase: "ready" | "anticipation" | "hit" | "rebound" | "accent" | "loop";
+	hitPulse: number;
 };
 `;
 }
@@ -85,7 +108,7 @@ export function resolveScenePalette(palette: PaletteDef, opts: { flip?: boolean;
 }
 
 export function buildFlat2dRhythmTs(): string {
-	return `import type { MouthShape, RhythmSyncData, SceneCue, StoryboardScene } from "./types";
+	return `import type { MouthShape, ResolvedSpriteFrame, RhythmSyncData, SceneCue, SpriteActionClip, SpriteManifest, StoryboardScene } from "./types";
 
 export function stepFrame(frame: number, fps: number, stepFps = 12): number {
 	return fps <= 0 ? 0 : Math.floor((Math.max(0, frame) * stepFps) / fps);
@@ -96,7 +119,7 @@ export function bpmLoopIndex(frame: number, fps: number, bpm: number | null | un
 	if (!bpm || bpm <= 0 || beatsPerCycle <= 0 || fps <= 0) return stepFrame(frame, fps, 12) % frameCount;
 	const beatPos = ((Math.max(0, frame) / fps) * bpm) / 60;
 	const phase = ((beatPos % beatsPerCycle) + beatsPerCycle) % beatsPerCycle;
-	return Math.floor((phase / beatsPerCycle) * frameCount) % frameCount;
+	return Math.floor((phase / beatsPerCycle) * frameCount + 1e-9) % frameCount;
 }
 
 export function onsetDecayPulse(frame: number, fps: number, onsetsSec: readonly number[], attackSec = 0.025, decayTauSec = 0.14): number {
@@ -200,6 +223,8 @@ export function unwrapRhythmSync(raw: unknown): RhythmSyncData | null {
 	if (!Array.isArray(candidate.kickOnsetsSec) || !Array.isArray(candidate.vocalEnvelope)) return null;
 	return candidate as unknown as RhythmSyncData;
 }
+
+${buildSpriteActionRhythmBlock()}
 `;
 }
 
@@ -385,14 +410,15 @@ export const L2MidgroundType: React.FC<Props> = ({ scene, localFrame, fps, width
 export function buildL3CharacterTsx(): string {
 	return `import React from "react";
 import { staticFile } from "remotion";
-import { bpmLoopIndex, followThrough, squashStretchTransform, stepFrame } from "../rhythm";
+import { followThrough, resolveSpriteActionFrame, squashStretchTransform, stepFrame } from "../rhythm";
 import { ENGINE_PRESET, STROKE_WIDTH } from "../tokens";
-import type { CharacterMode, CharacterPlacement, CharacterRenderer, ColorToken, MouthShape, SpriteManifest } from "../types";
+import type { CharacterMode, CharacterPlacement, CharacterRenderer, ColorToken, MouthShape, RhythmSyncData, SpriteManifest, StoryboardScene } from "../types";
 
 type Props = {
 	frame: number; fps: number; bpm: number | null; width: number; height: number;
 	palette: Record<ColorToken, string>; placement: CharacterPlacement; renderer: CharacterRenderer;
 	mode: CharacterMode; pulse: number; mouth: MouthShape;
+	scene?: StoryboardScene; sync?: RhythmSyncData | null;
 	spriteManifest?: SpriteManifest | null; spriteSheetFile?: string;
 };
 
@@ -403,11 +429,9 @@ function mouthRy(mouth: MouthShape): number {
 	return 3;
 }
 
-export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, palette, placement, renderer, mode, pulse, mouth, spriteManifest, spriteSheetFile }) => {
+export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, palette, placement, renderer, mode, pulse, mouth, scene, sync, spriteManifest, spriteSheetFile }) => {
 	if (placement === "none") return null;
 	const stepped = stepFrame(frame, fps, 12);
-	const sq = squashStretchTransform(pulse);
-	const bounceY = Math.round(Math.abs(Math.sin(stepped * 0.55)) * (8 + pulse * 14));
 	const bodyLeanDeg = followThrough(frame, fps, 3, d => Math.sin(stepFrame(d, fps, 12) * 0.45) * 4);
 	const earLagDeg = followThrough(frame, fps, 4, d => Math.sin(stepFrame(d, fps, 12) * 0.55) * 9);
 	const scarfLagPx = followThrough(frame, fps, 4, d => Math.cos(stepFrame(d, fps, 12) * 0.5) * 14);
@@ -428,16 +452,25 @@ export const L3Character: React.FC<Props> = ({ frame, fps, bpm, width, height, p
 	const frameScale = Math.min(charSize / frameW, charSize / frameH);
 	const drawW = Math.round(frameW * frameScale);
 	const drawH = Math.round(frameH * frameScale);
-	const spriteIdx = renderSprite ? bpmLoopIndex(frame, fps, bpm, 2, spriteManifest!.frameCount) : 0;
+	const fallbackScene: StoryboardScene = scene ?? { id: "s0", label: "", mode: "music", startSec: 0, endSec: 60, paletteIndex: 0, stageVariant: "color-block", headline: "", characterPlacement: placement, cues: [] };
+	const resolved = renderSprite ? resolveSpriteActionFrame(frame, fps, bpm, sync, fallbackScene, spriteManifest!) : null;
+	const spriteIdx = resolved?.frameIndex ?? 0;
 	const colIdx = spriteIdx % cols;
 	const rowIdx = Math.floor(spriteIdx / cols);
+	const activeClip = resolved && spriteManifest?.actions ? spriteManifest.actions[resolved.actionName] : undefined;
+	const activePlayMode = scene?.characterPlayMode ?? activeClip?.playMode ?? "loop";
+	const planted = renderSprite && (activePlayMode === "kick-snare" || activePlayMode === "vocal");
+	const combinedPulse = Math.max(pulse, (resolved?.hitPulse ?? 0) * 0.85);
+	const sq = squashStretchTransform(planted ? combinedPulse * 0.55 : combinedPulse);
+	const bounceY = planted ? 0 : Math.round(Math.abs(Math.sin(stepped * 0.55)) * (8 + pulse * 14));
+	const flipX = scene?.characterFlipX ? -1 : 1;
 
 	return (
 		<div style={{ position: "absolute", left: leftPx, bottom: groundBottom, width: charSize, height: charSize, transformOrigin: "50% 100%", transform: \`translateY(-\${bounceY}px) scaleX(\${sq.scaleX.toFixed(4)}) scaleY(\${sq.scaleY.toFixed(4)})\`, pointerEvents: "none" }}>
 			<div style={{ position: "absolute", left: "18%", right: "18%", bottom: -6, height: 18, borderRadius: "9999px", backgroundColor: palette.ink, opacity: 0.22, transform: \`scaleX(\${Math.max(0.7, 1 - bounceY * 0.01)})\` }} />
 			{renderSprite ? (
-				<div style={{ position: "absolute", left: Math.round((charSize - drawW) / 2), bottom: 0, width: drawW, height: drawH, overflow: "hidden", filter: isSil ? "brightness(0)" : mode === "colorswap" ? "hue-rotate(120deg) saturate(1.2)" : "none" }}>
-					<img src={staticFile(spriteSheetFile!)} alt="" style={{ position: "absolute", left: 0, top: 0, width: \`\${cols * 100}%\`, height: \`\${rows * 100}%\`, maxWidth: "none", objectFit: "contain", transform: \`translate3d(\${((-colIdx * 100) / cols).toFixed(6)}%, \${((-rowIdx * 100) / rows).toFixed(6)}%, 0)\` }} />
+				<div style={{ position: "absolute", left: Math.round((charSize - drawW) / 2), bottom: 0, width: drawW, height: drawH, overflow: "hidden", transformOrigin: "50% 100%", transform: flipX < 0 ? "scaleX(-1)" : "none", filter: isSil ? "brightness(0)" : mode === "colorswap" ? "hue-rotate(120deg) saturate(1.2)" : "none" }}>
+					<img src={staticFile(spriteSheetFile!)} alt="" style={{ position: "absolute", left: 0, top: 0, width: \`\${cols * 100}%\`, height: \`\${rows * 100}%\`, maxWidth: "none", transform: \`translate3d(\${((-colIdx * 100) / cols).toFixed(6)}%, \${((-rowIdx * 100) / rows).toFixed(6)}%, 0)\` }} />
 				</div>
 			) : (
 				<svg data-flat2d-placeholder="svg-rig" viewBox="0 0 320 320" width={charSize} height={charSize} style={{ overflow: "visible", transformOrigin: "50% 100%", transform: \`rotate(\${bodyLeanDeg.toFixed(2)}deg)\` }}>
@@ -576,7 +609,7 @@ export const Flat2dComposition: React.FC = () => {
 			<L4VirtualCamera frame={frame} fps={fps} scene={scene} sectionStartsSec={storyboard.scenes.map(s => s.startSec)} sync={sync} pulse={pulse}>
 				<L1StageParallax frame={frame} fps={fps} width={width} height={height} palette={palette} variant={scene.stageVariant} pulse={pulse} />
 				<L2MidgroundType scene={scene} localFrame={localFrame} fps={fps} width={width} height={height} palette={palette} pulse={pulse} isPortrait={height > width} />
-				<L3Character frame={frame} fps={fps} bpm={sync?.bpm ?? null} width={width} height={height} palette={palette} placement={scene.characterPlacement} renderer={storyboard.characterRenderer} mode={scene.characterMode ?? "normal"} pulse={pulse} mouth={mouth} spriteManifest={spriteManifest} ${spriteSheetProp} />
+				<L3Character frame={frame} fps={fps} bpm={sync?.bpm ?? null} width={width} height={height} palette={palette} placement={scene.characterPlacement} renderer={storyboard.characterRenderer} mode={scene.characterMode ?? "normal"} pulse={pulse} mouth={mouth} scene={scene} sync={sync} spriteManifest={spriteManifest} ${spriteSheetProp} />
 			</L4VirtualCamera>
 			<L5TactileOverlay frame={frame} fps={fps} width={width} height={height} palette={palette} mode={scene.mode} pulse={pulse} flash={flash} />${audioTag}
 		</AbsoluteFill>

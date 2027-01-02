@@ -17,7 +17,8 @@ import {
 } from "../lib/flat2d-png.ts";
 import { runFlat2dQa, selectQaFrames, type Flat2dStillRunner } from "../lib/flat2d-qa.ts";
 import { initFlat2dProject, type RhythmSyncInput } from "../lib/flat2d-scaffold.ts";
-import { normalizeSprites } from "../lib/sprite-normalize.ts";
+import { normalizeSprites, addSpritesToPack } from "../lib/sprite-normalize.ts";
+import { planSpriteAction } from "../lib/sprite-plan.ts";
 
 const FEATURE = join(import.meta.dir, "..");
 const createdTmp: string[] = [];
@@ -501,4 +502,298 @@ test("cli-flat2d 핸들러와 카탈로그·문서 계약이 정상 동작해요
 	expect(refDoc).toContain("explainer");
 	expect(refDoc).toContain("music");
 	expect(refDoc).not.toMatch(/\/Users\/[a-z0-9._-]+\//i);
+});
+
+function makeAsymmetricArmFrame(
+	w: number,
+	h: number,
+	torsoX: number,
+	arm: "left" | "right" | "none",
+): Uint8Array {
+	const data = new Uint8Array(w * h * 4);
+	const fill = (x0: number, y0: number, rw: number, rh: number, c: [number, number, number, number]) => {
+		for (let y = Math.max(0, y0); y < Math.min(h, y0 + rh); y++) {
+			for (let x = Math.max(0, x0); x < Math.min(w, x0 + rw); x++) {
+				const i = (y * w + x) * 4;
+				data[i] = c[0];
+				data[i + 1] = c[1];
+				data[i + 2] = c[2];
+				data[i + 3] = c[3];
+			}
+		}
+	};
+	fill(torsoX - 8, 28, 16, 30, [30, 60, 180, 255]);
+	if (arm === "left") fill(torsoX - 30, 10, 24, 6, [220, 60, 40, 255]);
+	if (arm === "right") fill(torsoX + 6, 10, 24, 6, [220, 60, 40, 255]);
+	return data;
+}
+
+function measureLowerBandCenterX(img: { width: number; height: number; data: Uint8Array }): number {
+	let maxY = -1;
+	let minY = img.height;
+	for (let y = 0; y < img.height; y++) {
+		for (let x = 0; x < img.width; x++) {
+			if (img.data[(y * img.width + x) * 4 + 3]! >= 12) {
+				if (y > maxY) maxY = y;
+				if (y < minY) minY = y;
+			}
+		}
+	}
+	const bandTop = Math.max(minY, Math.floor(maxY - (maxY - minY + 1) * 0.3));
+	let sumX = 0;
+	let sumW = 0;
+	for (let y = bandTop; y <= maxY; y++) {
+		for (let x = 0; x < img.width; x++) {
+			const a = img.data[(y * img.width + x) * 4 + 3]!;
+			if (a >= 12) {
+				sumX += x * a;
+				sumW += a;
+			}
+		}
+	}
+	return sumX / sumW;
+}
+
+test("sprite plan은 프리셋별 그리드·Flow 지원 비율·교대 메타데이터·명령어를 생성해요", () => {
+	const drum6 = planSpriteAction("drum", { frames: 6, style: "flat-cel" });
+	expect(drum6.cols).toBe(3);
+	expect(drum6.rows).toBe(2);
+	expect(["1:1", "4:3", "16:9", "3:4", "9:16"]).toContain(drum6.aspect);
+	expect(drum6.playMode).toBe("kick-snare");
+	expect(drum6.clipMeta.readyFrame).toBe(0);
+	expect(drum6.clipMeta.accentFrames).toEqual([5]);
+	expect(drum6.clipMeta.alternatingPairs).toEqual([
+		{ anticipation: 1, hit: 2, rebound: 0 },
+		{ anticipation: 3, hit: 4, rebound: 0 },
+	]);
+	expect(drum6.flowCommand).toContain("flow.ts generate");
+	expect(drum6.spriteCommand).toContain("sprite normalize");
+
+	const drum8 = planSpriteAction("drum", { frames: 8, style: "doodle" });
+	expect(drum8.cols).toBe(4);
+	expect(drum8.rows).toBe(2);
+	expect(drum8.aspect).toBe("16:9");
+	expect(drum8.clipMeta.accentFrames).toEqual([7]);
+	expect(drum8.clipMeta.alternatingPairs).toEqual([
+		{ anticipation: 1, hit: 2, rebound: 3 },
+		{ anticipation: 4, hit: 5, rebound: 6 },
+	]);
+
+	const walk8 = planSpriteAction("walk");
+	expect(walk8.frameCount).toBe(8);
+	expect(walk8.cols).toBe(4);
+	expect(walk8.rows).toBe(2);
+	expect(walk8.playMode).toBe("loop");
+
+	const talk6 = planSpriteAction("talk", { baseManifestPath: "./base/manifest.json" });
+	expect(talk6.frameCount).toBe(6);
+	expect(talk6.playMode).toBe("vocal");
+	expect(talk6.spriteCommand).toContain("sprite add");
+
+	const custom = planSpriteAction("wave", { poses: ["idle", "raise", "wave-l", "wave-r"] });
+	expect(custom.preset).toBe("custom");
+	expect(custom.frameCount).toBe(4);
+	expect(custom.cols).toBe(2);
+	expect(custom.rows).toBe(2);
+	expect(custom.aspect).toBe("1:1");
+	expect(custom.prompt).toContain("wave-l");
+});
+
+test("sprite normalize는 maxCols 다중 행 패킹과 foot-band 정렬로 비대칭 팔 스윙 흔들림을 제거해요", () => {
+	const dir = makeTempDir();
+	const rawDir = join(dir, "swing");
+	mkdirSync(rawDir, { recursive: true });
+	writeFileSync(join(rawDir, "0.png"), encodePngRgba(80, 64, makeAsymmetricArmFrame(80, 64, 40, "none")));
+	writeFileSync(join(rawDir, "1.png"), encodePngRgba(80, 64, makeAsymmetricArmFrame(80, 64, 40, "left")));
+	writeFileSync(join(rawDir, "2.png"), encodePngRgba(80, 64, makeAsymmetricArmFrame(80, 64, 40, "right")));
+
+	const footDir = join(dir, "norm-foot");
+	const bboxDir = join(dir, "norm-bbox");
+	const footRes = normalizeSprites(rawDir, { outDir: footDir, size: "128x128", anchorMode: "foot-band", maxCols: 2 });
+	const bboxRes = normalizeSprites(rawDir, { outDir: bboxDir, size: "128x128", anchorMode: "bbox-center", maxCols: 2 });
+
+	expect(footRes.manifest.version).toBe(2);
+	expect(footRes.manifest.cols).toBe(2);
+	expect(footRes.manifest.rows).toBe(2);
+	const footSheet = decodePngRgba(readFileSync(footRes.sheetPath));
+	expect(footSheet.width).toBe(256);
+	expect(footSheet.height).toBe(256);
+
+	const footCenters = footRes.framePaths.map(p => measureLowerBandCenterX(decodePngRgba(readFileSync(p))));
+	const bboxCenters = bboxRes.framePaths.map(p => measureLowerBandCenterX(decodePngRgba(readFileSync(p))));
+	const footSpread = Math.max(...footCenters) - Math.min(...footCenters);
+	const bboxSpread = Math.max(...bboxCenters) - Math.min(...bboxCenters);
+	expect(footSpread).toBeLessThan(2.5);
+	expect(bboxSpread).toBeGreaterThan(20);
+});
+
+test("sprite add는 v1 팩을 v2로 자동 승격하고 스케일 매칭·인덱스 오프셋·액션 교체를 처리해요", () => {
+	const dir = makeTempDir();
+	const idleDir = join(dir, "idle-raw");
+	const drumDir = join(dir, "drum-raw");
+	const drumV2Dir = join(dir, "drum-v2-raw");
+	mkdirSync(idleDir, { recursive: true });
+	mkdirSync(drumDir, { recursive: true });
+	mkdirSync(drumV2Dir, { recursive: true });
+
+	for (let i = 0; i < 4; i++) {
+		writeFileSync(join(idleDir, `${i}.png`), encodePngRgba(128, 128, makeSpriteFrame(128, 128, { x: 40, y: 20, rw: 48, rh: 88 }, [20, 80, 180, 255])));
+	}
+	for (let i = 0; i < 6; i++) {
+		writeFileSync(join(drumDir, `${i}.png`), encodePngRgba(64, 64, makeSpriteFrame(64, 64, { x: 20, y: 10, rw: 24, rh: 44 }, [220, 70, 40, 255])));
+	}
+	for (let i = 0; i < 6; i++) {
+		writeFileSync(join(drumV2Dir, `${i}.png`), encodePngRgba(64, 64, makeSpriteFrame(64, 64, { x: 18, y: 12, rw: 28, rh: 42 }, [40, 160, 80, 255])));
+	}
+
+	const baseRes = normalizeSprites(idleDir, { outDir: join(dir, "pack"), size: "128x128" });
+	expect(baseRes.manifest.version).toBe(1);
+	expect(baseRes.manifest.actions).toBeUndefined();
+
+	const added = addSpritesToPack(baseRes.manifestPath, drumDir, {
+		action: "drum",
+		scaleMatch: "median-height",
+		maxCols: 5,
+	});
+	expect(added.manifest.version).toBe(2);
+	expect(added.manifest.frameCount).toBe(10);
+	expect(added.manifest.cols).toBe(5);
+	expect(added.manifest.rows).toBe(2);
+	expect(added.manifest.actions?.default?.frames).toEqual([0, 1, 2, 3]);
+	expect(added.manifest.actions?.drum?.frames).toEqual([4, 5, 6, 7, 8, 9]);
+	expect(added.manifest.actions?.drum?.readyFrame).toBe(4);
+	expect(added.manifest.actions?.drum?.accentFrames).toEqual([9]);
+	expect(added.manifest.actions?.drum?.alternatingPairs).toEqual([
+		{ anticipation: 5, hit: 6, rebound: 4 },
+		{ anticipation: 7, hit: 8, rebound: 4 },
+	]);
+	const idleH = added.manifest.frames[0]!.placedBox.height;
+	const drumH = added.manifest.frames[4]!.placedBox.height;
+	expect(Math.abs(drumH - idleH)).toBeLessThanOrEqual(2);
+
+	expect(() => addSpritesToPack(added.manifestPath, drumV2Dir, { action: "drum" })).toThrow();
+
+	const replaced = addSpritesToPack(added.manifestPath, drumV2Dir, {
+		action: "drum",
+		replaceAction: true,
+		maxCols: 5,
+	});
+	expect(replaced.manifest.frameCount).toBe(10);
+	expect(replaced.manifest.actions?.default?.frames).toEqual([0, 1, 2, 3]);
+	expect(replaced.manifest.actions?.drum?.frames).toEqual([4, 5, 6, 7, 8, 9]);
+});
+
+test("resolveSpriteActionFrame은 5종 재생 모드·v1 호환·원샷 큐 오버라이드와 스캐폴드 자동 연동을 수행해요", async () => {
+	const dir = makeTempDir();
+	const idleDir = join(dir, "idle");
+	const drumDir = join(dir, "drum");
+	mkdirSync(idleDir, { recursive: true });
+	mkdirSync(drumDir, { recursive: true });
+	for (let i = 0; i < 4; i++) {
+		writeFileSync(join(idleDir, `${i}.png`), encodePngRgba(32, 32, makeSpriteFrame(32, 32, { x: 8, y: 4, rw: 16, rh: 24 }, [20, 80, 180, 255])));
+	}
+	for (let i = 0; i < 6; i++) {
+		writeFileSync(join(drumDir, `${i}.png`), encodePngRgba(32, 32, makeSpriteFrame(32, 32, { x: 8, y: 4, rw: 16, rh: 24 }, [220, 80, 40, 255])));
+	}
+	const idleNorm = normalizeSprites(idleDir, { outDir: join(dir, "pack"), size: "64x64", action: "idle" });
+	const fullPack = addSpritesToPack(idleNorm.manifestPath, drumDir, { action: "drum" });
+
+	const proj = initFlat2dProject(join(dir, "drum-proj"), {
+		mode: "music",
+		bpm: 120,
+		durationSec: 6,
+		spriteManifestPath: fullPack.manifestPath,
+		title: "DRUM DEMO",
+	});
+	expect(lintFlat2dProject(proj.outDir).errorCount).toBe(0);
+	expect(lintFlat2dProject(proj.outDir).warnCount).toBe(0);
+
+	const sb = JSON.parse(readFileSync(join(proj.outDir, "storyboard.json"), "utf8")) as {
+		scenes: Array<{ id: string; characterAction?: string; startSec: number; endSec: number; cues: Array<{ atSec: number; kind: string; action?: string }> }>;
+	};
+	expect(sb.scenes[0]?.characterAction).toBe("idle");
+	expect(sb.scenes[1]?.characterAction).toBe("drum");
+	expect(sb.scenes[2]?.characterAction).toBe("drum");
+
+	const rhythmMod = (await import(pathToFileURL(join(proj.outDir, "src", "engine", "rhythm.ts")).href)) as {
+		bpmLoopIndex: (f: number, fps: number, bpm: number | null, bpc: number, count: number) => number;
+		resolveSpriteActionFrame: (
+			frame: number,
+			fps: number,
+			bpm: number | null,
+			sync: RhythmSyncInput | null,
+			scene: Record<string, unknown>,
+			manifest: Record<string, unknown>,
+		) => { frameIndex: number; actionName: string; phase: string; hitPulse: number };
+	};
+
+	const v1Manifest = { version: 1, frameWidth: 64, frameHeight: 64, frameCount: 4, cols: 4, rows: 1, anchor: { x: 0.5, y: 1 }, padBottom: 8, spriteSheet: "sprite-sheet.png" };
+	expect(rhythmMod.resolveSpriteActionFrame(15, 30, 120, null, { id: "s", label: "", mode: "music", startSec: 0, endSec: 6, paletteIndex: 0, stageVariant: "stripes", headline: "", characterPlacement: "center", cues: [] }, v1Manifest).frameIndex)
+		.toBe(rhythmMod.bpmLoopIndex(15, 30, 120, 2, 4));
+
+	const syncDrum: RhythmSyncInput = {
+		version: 1,
+		backend: "builtin-dsp",
+		fps: 30,
+		durationSec: 6,
+		totalFrames: 180,
+		bpm: 120,
+		beatsSec: [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5],
+		beatFrames: [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165],
+		downbeatsSec: [0, 2, 4],
+		downbeatFrames: [0, 60, 120],
+		kickOnsetsSec: [0, 1, 2, 3, 4, 5],
+		kickOnsetFrames: [0, 30, 60, 90, 120, 150],
+		snareOnsetsSec: [0.5, 1.5, 2.5, 3.5, 4.5, 5.5],
+		snareOnsetFrames: [15, 45, 75, 105, 135, 165],
+		sections: [],
+		vocalEnvelope: Array.from({ length: 180 }, (_, f) => (f >= 60 && f < 120 ? 0.5 : 0.02)),
+		lipSyncCues: [],
+	};
+
+	const drumScene = { id: "s3", label: "DROP", mode: "music", startSec: 2, endSec: 6, paletteIndex: 3, stageVariant: "checkerboard", headline: "BEAT", characterPlacement: "center", characterAction: "drum", cues: [] };
+	const atCrash = rhythmMod.resolveSpriteActionFrame(Math.round(2.02 * 30), 30, 120, syncDrum, drumScene, fullPack.manifest);
+	const atBeat1Ant = rhythmMod.resolveSpriteActionFrame(Math.round(2.46 * 30), 30, 120, syncDrum, drumScene, fullPack.manifest);
+	const atBeat1Hit = rhythmMod.resolveSpriteActionFrame(Math.round(2.52 * 30), 30, 120, syncDrum, drumScene, fullPack.manifest);
+	const atReady = rhythmMod.resolveSpriteActionFrame(Math.round(2.8 * 30), 30, 120, syncDrum, drumScene, fullPack.manifest);
+	const atBeat2Ant = rhythmMod.resolveSpriteActionFrame(Math.round(2.96 * 30), 30, 120, syncDrum, drumScene, fullPack.manifest);
+	const atBeat2Hit = rhythmMod.resolveSpriteActionFrame(Math.round(3.02 * 30), 30, 120, syncDrum, drumScene, fullPack.manifest);
+	expect(atCrash.frameIndex).toBe(9);
+	expect(atCrash.phase).toBe("accent");
+	expect(atBeat1Ant.phase).toBe("anticipation");
+	expect(atBeat1Hit.phase).toBe("hit");
+	expect(atBeat1Hit.hitPulse).toBeGreaterThan(0.6);
+	expect(atReady.frameIndex).toBe(4);
+	expect(atBeat2Ant.phase).toBe("anticipation");
+	expect(atBeat2Hit.phase).toBe("hit");
+	expect(new Set([atBeat1Ant.frameIndex, atBeat2Ant.frameIndex])).toEqual(new Set([5, 7]));
+	expect(new Set([atBeat1Hit.frameIndex, atBeat2Hit.frameIndex])).toEqual(new Set([6, 8]));
+
+	const pingScene = { ...drumScene, characterAction: "idle", characterPlayMode: "pingpong" };
+	const pingSeq = [0, 10, 20, 30, 40, 50].map(f => rhythmMod.resolveSpriteActionFrame(f, 30, 120, syncDrum, pingScene, fullPack.manifest).frameIndex);
+	expect(pingSeq).toEqual([0, 1, 2, 3, 2, 1]);
+
+	const onsetScene = { ...drumScene, characterPlayMode: "onset-step" };
+	const onsetHit1 = rhythmMod.resolveSpriteActionFrame(Math.round(2.52 * 30), 30, 120, syncDrum, onsetScene, fullPack.manifest);
+	const onsetHit2 = rhythmMod.resolveSpriteActionFrame(Math.round(3.02 * 30), 30, 120, syncDrum, onsetScene, fullPack.manifest);
+	expect(onsetHit1.frameIndex).not.toBe(onsetHit2.frameIndex);
+
+	const vocalScene = { ...drumScene, characterAction: "idle", characterPlayMode: "vocal" };
+	expect(rhythmMod.resolveSpriteActionFrame(10, 30, 120, syncDrum, vocalScene, fullPack.manifest).phase).toBe("ready");
+	expect(rhythmMod.resolveSpriteActionFrame(75, 30, 120, syncDrum, vocalScene, fullPack.manifest).frameIndex).not.toBe(0);
+
+	const cueOverrideScene = { ...drumScene, characterAction: "idle", cues: [{ atSec: 0.5, kind: "pop", action: "drum" }] };
+	const cueRes = rhythmMod.resolveSpriteActionFrame(Math.round(2.55 * 30), 30, 120, syncDrum, cueOverrideScene, fullPack.manifest);
+	expect(cueRes.actionName).toBe("drum");
+	expect(cueRes.frameIndex).toBe(9);
+
+	const planParsed = parseVideoArgs(["sprite", "plan", "drum", "--frames", "6", "--json"]);
+	const planCli = handleSprite(planParsed.pos, planParsed.flags, true);
+	expect(planCli.code).toBe(0);
+	expect(planCli.json.cols).toBe(3);
+
+	const addParsed = parseVideoArgs(["sprite", "add", idleNorm.manifestPath, drumDir, "--action", "drum2", "--out", join(dir, "cli-added"), "--json"]);
+	const addCli = handleSprite(addParsed.pos, addParsed.flags, true);
+	expect(addCli.code).toBe(0);
+	expect((addCli.json.manifest as { frameCount: number }).frameCount).toBe(16);
 });

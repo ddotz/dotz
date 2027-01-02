@@ -11,8 +11,10 @@ V="bun {repo}/features/video-direction/bin/video.ts"
 
 $V engines setup rhythm-audio
 $V sync track.wav --rhythm --fps 30 --out audio-sync.json
-$V sprite normalize raw-walk.png --cols 4 --rows 1 --size 256x256 --chroma-bg auto --out ./sprite-norm
-$V flat2d init ./my-video --preset flat-cel --mode explainer --platform youtube --title "핵심 브리핑"
+$V sprite plan drum --frames 6 --style flat-cel --json
+$V sprite normalize raw-drum.png --cols 3 --rows 2 --size 512x512 --action drum --play-mode kick-snare --anchor-mode foot-band --chroma-bg auto --out ./sprite-pack
+$V sprite add ./sprite-pack/manifest.json raw-idle.png --action idle --cols 2 --rows 2 --chroma-bg auto --scale-match median-height
+$V flat2d init ./my-video --preset flat-cel --mode music --platform youtube --sprite ./sprite-pack/manifest.json --title "드럼 리듬"
 $V flat2d lint ./my-video --json
 $V flat2d qa ./my-video --json
 ```
@@ -38,12 +40,18 @@ $V flat2d qa ./my-video --json
 - `stepFrame(frame, fps, 12)`: 캐릭터·그레인 12fps 리미티드 스텝
 - `bpmLoopIndex(frame, fps, bpm, beatsPerCycle, frameCount)`: BPM 있을 때 박자 잠금, 없으면 12fps 스텝 폴백
 - `unifiedAccentPulse(frame, fps, sync, sceneCues, sceneStartSec)`: 음악 킥 온셋 + 음성 강조 큐 + 스토리보드 `cues` 통합 Fast Attack + Exponential Decay 펄스
+- `resolveSpriteActionFrame(frame, fps, bpm, sync, scene, manifest)`: v1 하위 호환(`bpmLoopIndex`) + v2 다중 액션 재생기.
+  - `loop` (BPM/stepFps 순환) · `pingpong` (왕복 루프) · `onset-step` (온셋별 교대 진행) · `kick-snare` (`anticipation → hit → rebound → ready`, 연속 타격 좌우 교대 + 강박/다운비트 `accentFrames`) · `vocal` (발화 구간 제스처, 무음 시 `readyFrame`).
+  - `scene.cues`의 `{ atSec, kind, action }`으로 원샷 액션(필·크래시·강조 제스처) 오버라이드 지원.
 - `squashStretchTransform(pulse)` · `followThrough(frame, fps, delayFrames, fn)` · `snareDutchTiltDeg` · `whipPanProgress`
 
-## 4. Track A / Track B 캐릭터 정규화
+## 4. Track A / Track B 캐릭터 정규화 (다중 액션 v2 팩)
 
 - **Track A (`svg-rig`)**: 별도 설치 없이 즉시 구동하는 자리표시 벡터 마스코트(몸통+머리+2~4f 지연 귀/스카프+12fps 포즈+`vocalEnvelope` 립싱크+Normal/Silhouette/ColorSwap). `--sprite` 미지정 시 기본 `characterPlacement: "none"`으로 비활성화되며, `--placeholder-svg`로 켜거나 수동 활성화하면 `F2D-WARN-PLACEHOLDER-SVG` 경고가 나와요(커스텀 SVG 리그로 교체해 `data-flat2d-placeholder="svg-rig"` 마커를 제거하면 경고 없음).
-- **Track B (`sprite-sheet`, 본편 기본 권장)**: Flow 스튜디오로 플랫 2D 포즈 시트를 생성한 뒤 `sprite normalize`가 순수 TypeScript(`node:zlib`)로 다중 PNG 또는 그리드 시트의 배경을 자동 제거(`--chroma-bg auto|#hex`)하고, 동일 스케일 비율로 **알파 바운딩 박스 하단 중앙**을 `(frameWidth/2, frameHeight - padBottom)`에 고정해 `sprite-sheet.png` + `manifest.json`을 출력해요.
+- **Track B (`sprite-sheet`, 본편 기본 권장)**:
+  - `sprite plan <action>`: `idle`(4f 2×2), `drum`(6f 3×2 / 8f 4×2), `talk`/`explain`(6f 3×2), `walk`(8f 4×2), `dance`(6f/8f), `guitar`(6f 3×2), `custom`(`--poses "a|b|..."`) 프리셋의 균일 그리드·크로마 배경·포즈 프롬프트와 `flow.ts`/`sprite` 명령어를 생성해요.
+  - `sprite normalize`: 순수 TypeScript(`node:zlib`)로 크로마 배경 제거(+가장자리 색 번짐 보정), `foot-band`(하단 30% 알파 가중 중심 정렬·좌우 경계 클램핑) 또는 `bbox-center` 정렬, `maxCols`(기본 8) 다중 행 아틀라스 패킹으로 GPU 텍스처 폭을 제한해 `sprite-sheet.png` + `manifest.json`(v1/v2)을 출력해요.
+  - `sprite add`: 기존 팩(v1 자동 승격 → `actions.default`)에 새 액션을 오프셋 등록하고 `--scale-match median-height|same-scale|fit`으로 다른 해상도 시트 간 캐릭터 크기를 맞춰요(`--replace-action`으로 교체 시 미사용 프레임 자동 압축).
 
 ## 5. Constitution 정적 린트 (`flat2d lint`)
 
