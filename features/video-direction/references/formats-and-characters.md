@@ -43,3 +43,20 @@
 - **강조**: 화면당 강조색 1종(`#FFE600` 등), 핵심 1~2어절만.
 - **폰트**: 상업 무료 한글 폰트(Pretendard, Paperlogy, Gmarket Sans, Noto Sans KR) 명시(두부 `□` 방지).
 - **`output-design` 경계**: `keep-all`·대비 기준은 공유하되, 웹 UI 모션 시간 제한(`300ms` 초과 금지·`scale(0)` 금지 등)은 영상 씬에 미적용.
+
+## 5. 3-Tier 캐릭터 상용 돌파 전략 (스티커 느낌 극복 · 표정 연기 일관성)
+
+2D 정지 컷아웃의 단순 바운스 한계를 넘기 위해 콘텐츠 난이도·예산에 맞춰 3개 Tier를 조합해요.
+
+| Tier | 구성 | 적용 구간 | 상용 필수 체크포인트 |
+|---|---|---|---|
+| **Tier 1: 헤드 앵커 레이어드 리깅 (`layered-rig`)** | `flow.ts generate --transparent` 동일 헤드 앵커 표정 세트(눈·입·눈썹 분리 또는 프레임 정렬 스왑) + Remotion/Motion Canvas 합성 | 해설·강의·쇼츠 호스트·가사 뮤비 기본 샷 | `grounding.headAnchorLocked: true`, **자연 눈 깜빡임 2.8~4.5초 주기**, `energyCurveSmooth` 바이짐 립싱크, 배경 광원 맞춘 **림라이트·콘택트 그림자 접지**(외곽 흰 후광 금지) |
+| **Tier 2: 감정/클라이맥스 AI 연기 컷인 (`ai-acting-cutin`)** | Flow I2V / FLF2V(`first-last-frame`) + 턴어라운드/7축 불변 토큰(`detailSpec`) 잠금 연기 컷을 Tier 1 사이에 혼합 | 후렴·감정 전환·행동 클라이맥스(<=6초/컷) | 6초 초과 시 `first-last-frame`/`prev-last-frame` 분할 앵커 필수(`VD-CHAR-002`), Tier 1과 **공통 색보정(`fx finish`/LUT)**으로 노출·채도 튐 차단(`shot_continuity`) |
+| **Tier 3: 3D 리깅 CG (`3d-rig`)** | Three.js/R3F 또는 Blender EEVEE/Cycles 3점 조명·PBR 셰이더·블렌드셰이프 | 360도 카메라·장기 시리즈 마스코트·공간 연출 | 키/필/림 3점 조명 + 매트·거칠기 PBR 맵(플라스틱 광택 차단), 저해상도 3프레임 PNG 사전 검수 |
+
+## 6. On-Model 표정 강도 규칙 (`expressionRange` & 7종 프리셋)
+
+- **기본값 `natural`**: 바이블 `--expression-range subtle|natural|expressive` (기본 `natural`) + `--character-detail "<7축 요약>"`로 7축 불변 디테일(`proportions`·`hair`·`eyes`·`skinOrSurface`·`outfitDetails`·`signatureProps`·`lineworkOrRender`)을 고정해요.
+- **On-Model 7종 프리셋 (`ON_MODEL_EXPRESSION_PRESETS`)**:
+  - `neutral`(기본 무표정) · `warm_smile`(따뜻한 미소) · `gentle_laugh`(자연스러운 웃음) · `singing_open`(노래·발성 오픈) · `curious_focus`(호기심·집중) · `soft_surprise`(부드러운 놀람) · `eyes_closed_blink`(눈 감음·깜박임)
+- **디자인 붕괴 금지 (`VD-CHAR-003`)**: 두상 실루엣·머리-몸 비율·눈 간격·헤어 볼륨·의상 카라는 100% 고정하고 **눈썹·눈꺼풀·입꼬리 변화만 허용**해요. `exaggerated screaming jaw`, `bulging eyes`, `caricature distortion`, `super deformed`, `chibi` 같은 과장 붕괴 지시는 자동 경고·차단해요.

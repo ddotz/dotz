@@ -3,9 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileEpisodeBrief, createBible, deleteBible, getBible, listBibles, lockBible, updateBible } from "../lib/bible.ts";
+import { TECH_STACKS } from "../lib/catalog.ts";
 import { dispatchVideoCli, parseVideoArgs } from "../lib/cli.ts";
-import { probeVideoEnv } from "../lib/env.ts";
+import { buildStackComparison, probeVideoEnv } from "../lib/env.ts";
 import {
+	buildLookbookDecisionCard,
 	createLookbook,
 	getLookbook,
 	inspectLookbookPrompt,
@@ -244,7 +246,16 @@ test("bible CRUD, 잠금 삭제 보호, codeStyle·flow-studio·reelforge·hybri
 test("lookbook의 reelforge 분류, --style 매핑, --overwrite, parseFlowJson, 캐시 파일 검증을 확인해요", async () => {
 	const dataDir = makeTempDir();
 
-	expect(inspectLookbookPrompt("flow-studio hyperframes WebGL GLSL bpy EEVEE GSAP Nano Banana Veo 1fps LaTeX").length).toBe(1);
+	const jargonWarnings = inspectLookbookPrompt("flow-studio hyperframes WebGL GLSL bpy EEVEE GSAP Nano Banana Veo 1fps LaTeX");
+	expect(jargonWarnings.some(w => w.includes("스택·기술 용어"))).toBe(true);
+	expect(jargonWarnings.some(w => w.includes("MISSING_PHYSICAL_GROUNDING"))).toBe(true);
+
+	const slopWarnings = inspectLookbookPrompt("hyperrealistic 8k masterpiece with bulging eyes and chibi distortion");
+	expect(slopWarnings.some(w => w.includes("AI_SLOP_BUZZWORDS"))).toBe(true);
+	expect(slopWarnings.some(w => w.includes("EXAGGERATED_EXPRESSION_BREAK"))).toBe(true);
+
+	const cleanWarnings = inspectLookbookPrompt("Warm daylight through studio window, matte linen fabric texture, 50mm eye-level medium shot, no text");
+	expect(cleanWarnings).toEqual([]);
 
 	const rawWithBrace = [
 		"[file] /tmp/dir/{bracket}/out.png",
@@ -507,4 +518,181 @@ test("CLI 파서 및 디스패처가 하이픈 값, --frame -1 거부, --notes='
 	], deps);
 	expect(clearedCraft.code).toBe(0);
 	expect(getBible(dataDir, "craft-series")?.fxPreset).toBeUndefined();
+
+	const exprBible = await dispatchVideoCli([
+		"bible",
+		"create",
+		"char-series",
+		"--name",
+		"캐릭터 시리즈",
+		"--platform",
+		"youtube",
+		"--format",
+		"character-story-mv",
+		"--character-mode",
+		"hybrid-ai-code",
+		"--stack",
+		"hybrid-flow-remotion",
+		"--expression-range",
+		"subtle",
+		"--character-detail",
+		"6등신, 갈색 웨이브 숏컷, 호박색 눈, 옐로우 니트 가디건, 2D 균일 선화",
+		"--json",
+	], deps);
+	expect(exprBible.code).toBe(0);
+	const savedChar = getBible(dataDir, "char-series")!;
+	expect(savedChar.expressionRange).toBe("subtle");
+	expect(savedChar.characterDetail).toContain("옐로우 니트 가디건");
+
+	const defaultExpr = createBible(dataDir, {
+		slug: "default-expr-series",
+		name: "기본 표정 시리즈",
+		platform: "shorts",
+		format: "host-explainer",
+		characterMode: "mascot-overlay",
+		stack: "hybrid-flow-remotion",
+	});
+	expect(defaultExpr.expressionRange).toBe("natural");
+
+	const updatedExpr = await dispatchVideoCli([
+		"bible",
+		"update",
+		"char-series",
+		"--expression-range",
+		"expressive",
+		"--json",
+	], deps);
+	expect(updatedExpr.code).toBe(0);
+	expect(getBible(dataDir, "char-series")?.expressionRange).toBe("expressive");
+
+	const badExpr = await dispatchVideoCli([
+		"bible",
+		"update",
+		"char-series",
+		"--expression-range",
+		"extreme_cartoon",
+		"--json",
+	], deps);
+	expect(badExpr.code).toBe(1);
+
+	const charBrief = compileEpisodeBrief(getBible(dataDir, "char-series")!, { episode: "1화 인사", repoRoot: REPO_ROOT });
+	expect(charBrief.briefMarkdown).toContain("On-Model 표정 (expressive)");
+	expect(charBrief.briefMarkdown).toContain("옐로우 니트 가디건");
+	expect(charBrief.briefMarkdown).toContain("AI Unslop");
+	expect(charBrief.briefMarkdown).toContain("3-Tier 합성");
+});
+
+test("스택 능력 매트릭스·buildStackComparison·lookbook --decision-card 보강을 검증해요", async () => {
+	for (const stack of TECH_STACKS) {
+		expect(stack.notFor.length).toBeGreaterThanOrEqual(2);
+		expect(stack.visualCeiling.trim().length).toBeGreaterThan(5);
+		expect(stack.motionProfile.trim().length).toBeGreaterThan(5);
+		expect(["frame-exact", "beat-approx", "cut-level"]).toContain(stack.syncPrecision);
+		expect(["fast", "medium", "heavy"]).toContain(stack.turnaround);
+		expect(["flow-lookbook", "pilot-3frame", "style-compare"]).toContain(stack.previewStrategy);
+	}
+	expect(TECH_STACKS.find(s => s.id === "flow-studio")?.notFor.some(n => n.includes("한글"))).toBe(true);
+	expect(TECH_STACKS.find(s => s.id === "flow-studio")?.upgradeTo).toBe("hybrid-flow-remotion");
+
+	const dataDir = "/virtual/dotz-compare";
+	const repoRoot = "/virtual/repo-compare";
+	const enabledMd = "---\nname: F\nwhat: W\ntrigger: 메시지 도착\nstage: orchestrator\nenabled: true\n---\n";
+	const existing = new Set([
+		join(repoRoot, "features", "flow-studio", "bin", "flow.ts"),
+		join(repoRoot, "features", "flow-studio", "feature.md"),
+		join(repoRoot, "features", "reelforge", "bin", "reelforge.ts"),
+		join(repoRoot, "features", "reelforge", "feature.md"),
+	]);
+	const bins: Record<string, string | null> = {
+		ffmpeg: "/usr/bin/ffmpeg",
+		ffprobe: "/usr/bin/ffprobe",
+		python3: "/usr/bin/python3",
+		bun: "/usr/bin/bun",
+		node: "/usr/bin/node",
+		npx: "/usr/bin/npx",
+		aside: "/usr/bin/aside",
+		blender: null,
+		manim: null,
+	};
+	const env = probeVideoEnv(dataDir, repoRoot, {
+		whichFn: bin => bins[bin] ?? null,
+		existsFn: p => existing.has(p),
+		readFileFn: p => (existing.has(p) ? enabledMd : null),
+	});
+
+	const infoComp = buildStackComparison(env, {
+		format: "kinetic-infographic",
+		characterMode: "none",
+		platform: "shorts",
+		includeSetupNeeded: true,
+		maxOptions: 3,
+	});
+	expect(infoComp.options.length).toBe(3);
+	expect(infoComp.recommended?.ready).toBe(true);
+	expect(infoComp.recommended?.role).toBe("recommended");
+	expect(infoComp.alternatives.length).toBe(2);
+	const families = new Set(infoComp.options.map(o => o.family));
+	expect(families.size).toBeGreaterThanOrEqual(2);
+	expect(infoComp.decisionCardLines.some(l => l.includes("1순위 추천"))).toBe(true);
+	expect(infoComp.decisionCardLines.some(l => l.includes("강점 vs 한계"))).toBe(true);
+
+	const readyOnly = buildStackComparison(env, {
+		format: "kinetic-infographic",
+		characterMode: "none",
+		includeSetupNeeded: false,
+		maxOptions: 3,
+	});
+	expect(readyOnly.options.every(o => o.ready)).toBe(true);
+
+	const cgComp = buildStackComparison(env, {
+		format: "character-story-mv",
+		characterMode: "3d-cg",
+		platform: "youtube",
+		includeSetupNeeded: true,
+		maxOptions: 3,
+	});
+	expect(cgComp.recommended?.ready).toBe(true);
+	const blenderOpt = cgComp.options.find(o => o.stack === "code-blender");
+	if (blenderOpt) {
+		expect(blenderOpt.ready).toBe(false);
+		expect(blenderOpt.setupCommand).toContain("blender");
+		expect(blenderOpt.setupEstimate).toContain("분");
+	}
+
+	const tmpDir = makeTempDir();
+	const created = createLookbook(tmpDir, {
+		slug: "card-enriched",
+		topic: "경제 요약 쇼츠",
+		platform: "shorts",
+		decisionCardMarkdown: "## 후보 비교 메모",
+		env,
+		frames: [
+			{
+				label: "하이브리드 안",
+				format: "host-explainer",
+				characterMode: "hybrid-ai-code",
+				stack: "hybrid-flow-remotion",
+				flowStyle: "webtoon_motion",
+				prompt: "Clean editorial studio host desk, bright soft lighting, no text",
+			},
+			{
+				label: "HTML 모션 안",
+				format: "kinetic-infographic",
+				characterMode: "none",
+				stack: "reelforge",
+				prompt: "Minimal typography cards",
+			},
+		],
+	});
+	const card = created.lookbook.decisionCardMarkdown ?? "";
+	expect(card).toContain("## 후보 비교 메모");
+	expect(card).toContain("#1 하이브리드 안");
+	expect(card).toContain("즉시 실행 가능");
+	expect(card).toContain("#2 HTML 모션 안");
+	expect(card).toContain("설치 필요");
+	expect(card).toContain("한계:");
+
+	const standaloneCard = buildLookbookDecisionCard(created.lookbook.frames, { topic: "경제 요약 쇼츠", platform: "shorts" });
+	expect(standaloneCard).toContain("Flow 시안 즉시 생성");
+	expect(standaloneCard).toContain("코드 3프레임 사전 렌더");
 });

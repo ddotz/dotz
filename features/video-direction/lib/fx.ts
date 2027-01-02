@@ -1,183 +1,66 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+	loadConcatBoundariesFromPlan,
+	runFxConcat,
+	type FxBoundarySpec,
+	type FxBoundarySummary,
+	type FxConcatOptions,
+	type FxConcatResult,
+	type SuggestedSfxCue,
+} from "./fx-concat.ts";
+import {
+	assertUnitRange,
+	escapeFilterPath,
+	FX_KEN_BURNS_MODES,
+	FX_LETTERBOX_MODES,
+	FX_PRESETS,
+	FX_TRANSITIONS,
+	FX_TRANSITION_SPECS,
+	getFxPresetSpec,
+	getFxTransitionSpec,
+	isFxKenBurnsMode,
+	isFxLetterboxMode,
+	isFxPreset,
+	isFxTransition,
+	probeClip,
+	type ClipProbe,
+	type FxKenBurnsMode,
+	type FxLetterboxMode,
+	type FxPresetId,
+	type FxPresetSpec,
+	type FxTransitionId,
+	type FxTransitionSpec,
+} from "./fx-specs.ts";
 import { buildExtraPath, runMediaCommand } from "./store.ts";
 
-export type FxPresetId =
-	| "clean_motion"
-	| "cinema_warm"
-	| "anime_pop"
-	| "neon_cyber"
-	| "vintage_16mm"
-	| "editorial_clean";
-
-export type FxTransitionId =
-	| "cut"
-	| "fade"
-	| "dissolve"
-	| "wipeleft"
-	| "wiperight"
-	| "slideleft"
-	| "slideright"
-	| "smoothleft"
-	| "smoothright"
-	| "zoomin"
-	| "circleopen";
-
-export type FxPresetSpec = {
-	id: FxPresetId;
-	nameKo: string;
-	description: string;
-	gradeFilters: string[];
-	defaults: {
-		grain: number;
-		vignette: number;
-		bloom: number;
-		chromatic: number;
-	};
+export {
+	FX_KEN_BURNS_MODES,
+	FX_LETTERBOX_MODES,
+	FX_PRESETS,
+	FX_TRANSITIONS,
+	FX_TRANSITION_SPECS,
+	getFxTransitionSpec,
+	isFxKenBurnsMode,
+	isFxLetterboxMode,
+	isFxPreset,
+	isFxTransition,
+	loadConcatBoundariesFromPlan,
+	runFxConcat,
 };
-
-export const FX_PRESETS: readonly FxPresetSpec[] = [
-	{
-		id: "clean_motion",
-		nameKo: "클린 모션",
-		description: "선명한 대비·미세 샤프닝·깔끔한 모션그래픽 마감",
-		gradeFilters: ["eq=contrast=1.04:saturation=1.05:brightness=0.01", "unsharp=5:5:0.4:5:5:0.0"],
-		defaults: { grain: 0, vignette: 0.08, bloom: 0, chromatic: 0 },
-	},
-	{
-		id: "cinema_warm",
-		nameKo: "시네마 웜",
-		description: "따뜻한 하이라이트·틸 섀도우·은은한 필름 그레인·비네팅",
-		gradeFilters: [
-			"colorbalance=rs=0.04:gs=0.01:bs=-0.04:rm=0.03:gm=0.01:bm=-0.02:rh=0.05:gh=0.02:bh=-0.03",
-			"eq=contrast=1.08:saturation=1.06:gamma=0.97",
-		],
-		defaults: { grain: 0.22, vignette: 0.35, bloom: 0.18, chromatic: 0 },
-	},
-	{
-		id: "anime_pop",
-		nameKo: "애니 팝",
-		description: "채도·하이라이트 블룸·선명한 윤곽 강조",
-		gradeFilters: ["eq=contrast=1.09:saturation=1.22:brightness=0.015", "unsharp=5:5:0.55:5:5:0.0"],
-		defaults: { grain: 0.05, vignette: 0.12, bloom: 0.28, chromatic: 0.08 },
-	},
-	{
-		id: "neon_cyber",
-		nameKo: "네온 사이버",
-		description: "고대비 시안·마젠타 글로우·색수차·야간 네온 톤",
-		gradeFilters: [
-			"colorbalance=rs=-0.04:gs=0.01:bs=0.08:rm=0.02:gm=-0.02:bm=0.06:rh=0.08:gh=-0.02:bh=0.05",
-			"eq=contrast=1.14:saturation=1.24:brightness=-0.02",
-		],
-		defaults: { grain: 0.15, vignette: 0.4, bloom: 0.4, chromatic: 0.32 },
-	},
-	{
-		id: "vintage_16mm",
-		nameKo: "빈티지 16mm",
-		description: "따뜻한 필름 감마·입자 그레인·부드러운 색수차·비네팅",
-		gradeFilters: [
-			"colorbalance=rs=0.06:gs=0.03:bs=-0.05:rm=0.03:gm=0.02:bm=-0.04:rh=0.07:gh=0.04:bh=-0.05",
-			"eq=contrast=0.96:saturation=0.86:brightness=0.02:gamma=1.04",
-		],
-		defaults: { grain: 0.45, vignette: 0.48, bloom: 0.22, chromatic: 0.18 },
-	},
-	{
-		id: "editorial_clean",
-		nameKo: "에디토리얼 클린",
-		description: "절제된 채도·차분한 다큐/매거진 톤·가벼운 비네팅",
-		gradeFilters: [
-			"colorbalance=rs=-0.01:gs=0.0:bs=0.01:rh=0.01:gh=0.01:bh=0.0",
-			"eq=contrast=1.06:saturation=0.94",
-			"unsharp=5:5:0.35:5:5:0.0",
-		],
-		defaults: { grain: 0.1, vignette: 0.18, bloom: 0, chromatic: 0 },
-	},
-];
-
-export const FX_TRANSITIONS: readonly FxTransitionId[] = [
-	"cut",
-	"fade",
-	"dissolve",
-	"wipeleft",
-	"wiperight",
-	"slideleft",
-	"slideright",
-	"smoothleft",
-	"smoothright",
-	"zoomin",
-	"circleopen",
-];
-
-export function isFxPreset(v: string | undefined): v is FxPresetId {
-	return Boolean(v && FX_PRESETS.some(p => p.id === v));
-}
-
-export function isFxTransition(v: string | undefined): v is FxTransitionId {
-	return Boolean(v && FX_TRANSITIONS.includes(v as FxTransitionId));
-}
-
-function getFxPresetSpec(id: FxPresetId): FxPresetSpec {
-	return FX_PRESETS.find(p => p.id === id)!;
-}
-
-type ClipProbe = {
-	path: string;
-	width: number;
-	height: number;
-	fps: number;
-	durationSec: number;
-	hasAudio: boolean;
+export type {
+	FxBoundarySpec,
+	FxBoundarySummary,
+	FxConcatOptions,
+	FxConcatResult,
+	FxKenBurnsMode,
+	FxLetterboxMode,
+	FxPresetId,
+	FxPresetSpec,
+	FxTransitionId,
+	FxTransitionSpec,
+	SuggestedSfxCue,
 };
-
-function parseFpsFraction(raw: unknown): number {
-	if (typeof raw !== "string" || !raw.includes("/")) return Number(raw) || 30;
-	const [nStr, dStr] = raw.split("/");
-	const n = Number(nStr);
-	const d = Number(dStr);
-	if (!Number.isFinite(n) || !Number.isFinite(d) || d <= 0) return 30;
-	const fps = n / d;
-	return fps > 0 && fps <= 240 ? Number(fps.toFixed(3)) : 30;
-}
-
-async function probeClip(filePath: string): Promise<ClipProbe> {
-	const res = await runMediaCommand(
-		["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath],
-		{ timeoutMs: 25_000 },
-	);
-	if (res.exitCode !== 0) {
-		throw new Error(`ffprobe 실패(${filePath}): ${res.stderr.trim() || `exit ${res.exitCode}`}`);
-	}
-	const parsed = JSON.parse(res.stdout) as { streams?: Record<string, unknown>[]; format?: Record<string, unknown> };
-	const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
-	const video = streams.find(s => s.codec_type === "video" && !(s.disposition as Record<string, unknown> | undefined)?.attached_pic);
-	if (!video) throw new Error(`비디오 스트림을 찾을 수 없어요: ${filePath}`);
-	const audio = streams.find(s => s.codec_type === "audio");
-	const fmtDur = Number(parsed.format?.duration ?? 0);
-	const vDur = Number(video.duration ?? 0);
-	const durationSec = Number((Number.isFinite(vDur) && vDur > 0 ? vDur : fmtDur).toFixed(3));
-	const width = Math.max(2, Math.floor(Number(video.width ?? 0) / 2) * 2);
-	const height = Math.max(2, Math.floor(Number(video.height ?? 0) / 2) * 2);
-	return {
-		path: filePath,
-		width,
-		height,
-		fps: parseFpsFraction(video.avg_frame_rate ?? video.r_frame_rate),
-		durationSec: Math.max(0.05, durationSec),
-		hasAudio: Boolean(audio),
-	};
-}
-
-function assertUnitRange(val: number | undefined, name: string): number | undefined {
-	if (val === undefined) return undefined;
-	if (!Number.isFinite(val) || val < 0 || val > 1) {
-		throw new Error(`유효하지 않은 --${name} 값이에요: ${val} (0..1)`);
-	}
-	return val;
-}
-
-function escapeFilterPath(p: string): string {
-	return p.replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
-}
 
 export type FxFinishOptions = {
 	outPath: string;
@@ -187,6 +70,12 @@ export type FxFinishOptions = {
 	bloom?: number;
 	chromatic?: number;
 	shakeAt?: number[];
+	kenBurns?: FxKenBurnsMode;
+	punchAt?: readonly number[];
+	punchStrength?: number;
+	punchDurSec?: number;
+	scrimBottom?: number;
+	letterbox?: FxLetterboxMode;
 	fadeInSec?: number;
 	fadeOutSec?: number;
 	lutPath?: string;
@@ -204,6 +93,12 @@ export type FxFinishResult = {
 		bloom: number;
 		chromatic: number;
 		shakeAt: number[];
+		kenBurns: FxKenBurnsMode;
+		punchAt: number[];
+		punchStrength: number;
+		punchDurSec: number;
+		scrimBottom: number;
+		letterbox: FxLetterboxMode;
 		fadeInSec: number;
 		fadeOutSec: number;
 		lut: string | null;
@@ -222,6 +117,102 @@ export function parseShakeAtList(raw: string | undefined): number[] {
 	return vals;
 }
 
+export function parsePunchAtList(raw: string | undefined): number[] {
+	if (!raw || !raw.trim()) return [];
+	const vals = raw
+		.split(",")
+		.map(s => Number(s.trim()))
+		.filter(n => Number.isFinite(n) && n >= 0);
+	if (vals.length === 0) throw new Error(`유효하지 않은 --punch-at 값이에요: "${raw}" (초 단위 쉼표 구분)`);
+	return vals;
+}
+
+function buildMotionZoompanFilter(
+	clip: ClipProbe,
+	kenBurns: FxKenBurnsMode,
+	punchAt: readonly number[],
+	punchStrength: number,
+	punchDurSec: number,
+): string[] {
+	if (kenBurns === "none" && punchAt.length === 0) return [];
+
+	const maxDim = Math.max(clip.width, clip.height);
+	const upScale = Math.max(1, Math.min(2, 3840 / Math.max(1, maxDim)));
+	const upW = Math.max(clip.width, Math.floor((clip.width * upScale) / 2) * 2);
+	const upH = Math.max(clip.height, Math.floor((clip.height * upScale) / 2) * 2);
+	const totalFrames = Math.max(2, Math.round(clip.durationSec * clip.fps));
+	const fpsStr = clip.fps.toFixed(3);
+	const smoothU = `(0.5-0.5*cos(PI*min(1\\,on/${totalFrames})))`;
+
+	let baseZ = "1";
+	let xExpr = "iw/2-(iw/zoom/2)";
+	let yExpr = "ih/2-(ih/zoom/2)";
+
+	if (kenBurns === "slow_in") {
+		baseZ = `1+0.04*${smoothU}`;
+	} else if (kenBurns === "slow_out") {
+		baseZ = `1.04-0.04*${smoothU}`;
+	} else if (kenBurns === "drift_right") {
+		baseZ = "1.04";
+		xExpr = `(iw-iw/zoom)*${smoothU}`;
+	} else if (kenBurns === "drift_left") {
+		baseZ = "1.04";
+		xExpr = `(iw-iw/zoom)*(1-${smoothU})`;
+	} else if (kenBurns === "breathe") {
+		const tExpr = `(on/${fpsStr})`;
+		baseZ = `1.02+0.018*(0.78*sin(2*PI*${tExpr}/4.2)+0.22*sin(4*PI*${tExpr}/4.2-0.7854))`;
+	}
+
+	let zExpr = baseZ;
+	if (punchAt.length > 0 && punchStrength > 0) {
+		const d = punchDurSec.toFixed(3);
+		const s = (punchStrength * 1.453).toFixed(4);
+		const terms = punchAt.map(ts => {
+			const t0 = ts.toFixed(3);
+			const t1 = (ts + punchDurSec).toFixed(3);
+			const uExpr = `clip((on/${fpsStr}-${t0})/${d}\\,0\\,1)`;
+			return `between(on/${fpsStr}\\,${t0}\\,${t1})*${s}*sin(PI*pow(${uExpr}\\,0.55))*exp(-1.6*${uExpr})`;
+		});
+		zExpr = `${baseZ}+${terms.join("+")}`;
+	}
+
+	return [
+		`fps=${fpsStr}`,
+		`scale=${upW}:${upH}:flags=lanczos`,
+		`zoompan=z='${zExpr}':x='${xExpr}':y='${yExpr}':d=1:s=${clip.width}x${clip.height}:fps=${fpsStr}`,
+		"setsar=1",
+		"setpts=PTS-STARTPTS",
+	];
+}
+
+function buildScrimBottomFilters(scrimBottom: number): string[] {
+	if (scrimBottom <= 0) return [];
+	const bands = 8;
+	const targetMax = Math.min(0.85, scrimBottom * 0.72);
+	const perBandAlpha = 1 - Math.pow(1 - targetMax, 1 / bands);
+	const alphaStr = perBandAlpha.toFixed(4);
+	const out: string[] = [];
+	for (let k = 0; k < bands; k++) {
+		const yFrac = 0.64 + 0.36 * (k / bands);
+		const hFrac = 1 - yFrac;
+		out.push(`drawbox=x=0:y=ih*${yFrac.toFixed(4)}:w=iw:h=ih*${hFrac.toFixed(4)}:color=black@${alphaStr}:t=fill`);
+	}
+	return out;
+}
+
+function buildLetterboxFilters(clip: ClipProbe, mode: FxLetterboxMode): string[] {
+	if (mode === "none") return [];
+	const targetAspect = mode === "cinema_239" ? 2.39 : 2.0;
+	const currentAspect = clip.width / Math.max(1, clip.height);
+	if (currentAspect >= targetAspect - 0.01) return [];
+	const activeH = Math.max(2, Math.floor(clip.width / targetAspect / 2) * 2);
+	const barH = Math.max(2, Math.floor((clip.height - activeH) / 2));
+	return [
+		`drawbox=x=0:y=0:w=iw:h=${barH}:color=black:t=fill`,
+		`drawbox=x=0:y=ih-${barH}:w=iw:h=${barH}:color=black:t=fill`,
+	];
+}
+
 export async function runFxFinish(inPath: string, opts: FxFinishOptions): Promise<FxFinishResult> {
 	const absIn = resolve(inPath);
 	if (!existsSync(absIn)) throw new Error(`입력 영상 파일을 찾을 수 없어요: ${absIn}`);
@@ -238,7 +229,28 @@ export async function runFxFinish(inPath: string, opts: FxFinishOptions): Promis
 	const vignette = assertUnitRange(opts.vignette, "vignette") ?? spec.defaults.vignette;
 	const bloom = assertUnitRange(opts.bloom, "bloom") ?? spec.defaults.bloom;
 	const chromatic = assertUnitRange(opts.chromatic, "chromatic") ?? spec.defaults.chromatic;
+	const scrimBottom = assertUnitRange(opts.scrimBottom, "scrim-bottom") ?? 0;
 	const shakeAt = (opts.shakeAt ?? []).filter(t => Number.isFinite(t) && t >= 0);
+
+	const kenBurns: FxKenBurnsMode = opts.kenBurns ?? "none";
+	if (!isFxKenBurnsMode(kenBurns)) {
+		throw new Error(`지원하지 않는 --ken-burns 모드예요: "${kenBurns}" (${FX_KEN_BURNS_MODES.join(" | ")})`);
+	}
+	const letterbox: FxLetterboxMode = opts.letterbox ?? "none";
+	if (!isFxLetterboxMode(letterbox)) {
+		throw new Error(`지원하지 않는 --letterbox 모드예요: "${letterbox}" (${FX_LETTERBOX_MODES.join(" | ")})`);
+	}
+
+	const punchAt = (opts.punchAt ?? []).filter(t => Number.isFinite(t) && t >= 0);
+	const punchStrength = opts.punchStrength ?? 0.035;
+	if (!Number.isFinite(punchStrength) || punchStrength < 0 || punchStrength > 0.25) {
+		throw new Error(`유효하지 않은 --punch-strength 값이에요: ${punchStrength} (0..0.25)`);
+	}
+	const punchDurSec = opts.punchDurSec ?? 0.28;
+	if (!Number.isFinite(punchDurSec) || punchDurSec < 0.05 || punchDurSec > 2.0) {
+		throw new Error(`유효하지 않은 --punch-dur 값이에요: ${punchDurSec} (0.05..2.0)`);
+	}
+
 	const fadeInSec = opts.fadeInSec ?? 0;
 	const fadeOutSec = opts.fadeOutSec ?? 0;
 	if (!Number.isFinite(fadeInSec) || fadeInSec < 0) throw new Error(`유효하지 않은 --fade-in 값이에요: ${fadeInSec}`);
@@ -274,10 +286,11 @@ export async function runFxFinish(inPath: string, opts: FxFinishOptions): Promis
 		const halfH = Math.max(2, Math.floor(clip.height / 4) * 2);
 		const sigma = (3 + bloom * 7).toFixed(2);
 		const opacity = (0.14 + bloom * 0.34).toFixed(3);
+		const halation = spec.warmHalation ? ",colorbalance=rs=0.06:gs=0.01:bs=-0.04:rh=0.10:gh=0.02:bh=-0.06" : "";
 		const out = nextLabel();
 		graphParts.push(
 			`${cur}split[b_main][b_src];` +
-				`[b_src]eq=brightness=-0.32:contrast=2.2,scale=${halfW}:${halfH}:flags=fast_bilinear,format=rgb24,gblur=sigma=${sigma},scale=${clip.width}:${clip.height}:flags=bilinear[b_glow];` +
+				`[b_src]eq=brightness=-0.32:contrast=2.2,scale=${halfW}:${halfH}:flags=fast_bilinear,format=rgb24,gblur=sigma=${sigma}${halation},scale=${clip.width}:${clip.height}:flags=bilinear[b_glow];` +
 				`[b_main]format=rgb24[b_rgb];` +
 				`[b_rgb][b_glow]blend=all_mode=screen:all_opacity=${opacity},format=yuv420p${out}`,
 		);
@@ -288,6 +301,13 @@ export async function runFxFinish(inPath: string, opts: FxFinishOptions): Promis
 		const shiftPx = Math.max(1, Math.round(chromatic * 6));
 		const out = nextLabel();
 		graphParts.push(`${cur}format=rgba,rgbashift=rh=${shiftPx}:bh=${-shiftPx}:edge=smear,format=yuv420p${out}`);
+		cur = out;
+	}
+
+	const motionFilters = buildMotionZoompanFilter(clip, kenBurns, punchAt, punchStrength, punchDurSec);
+	if (motionFilters.length > 0) {
+		const out = nextLabel();
+		graphParts.push(`${cur}${motionFilters.join(",")}${out}`);
 		cur = out;
 	}
 
@@ -316,6 +336,8 @@ export async function runFxFinish(inPath: string, opts: FxFinishOptions): Promis
 			`scale=${clip.width}:${clip.height}:flags=lanczos`,
 		);
 	}
+	postChain.push(...buildScrimBottomFilters(scrimBottom));
+	postChain.push(...buildLetterboxFilters(clip, letterbox));
 	if (fadeInSec > 0) {
 		postChain.push(`fade=t=in:st=0:d=${fadeInSec.toFixed(3)}`);
 	}
@@ -392,244 +414,18 @@ export async function runFxFinish(inPath: string, opts: FxFinishOptions): Promis
 				bloom,
 				chromatic,
 				shakeAt,
+				kenBurns,
+				punchAt: [...punchAt],
+				punchStrength,
+				punchDurSec,
+				scrimBottom,
+				letterbox,
 				fadeInSec,
 				fadeOutSec,
 				lut: lutPath ?? null,
 				crf,
 			},
 			audioMode,
-		};
-	} finally {
-		rmSync(tmpOut, { force: true });
-	}
-}
-
-export type FxConcatOptions = {
-	outPath: string;
-	transition?: FxTransitionId;
-	transitionDurSec?: number;
-	audioFadeSec?: number;
-	jcutSec?: number;
-	crf?: number;
-};
-
-export type FxConcatResult = {
-	ok: true;
-	outPath: string;
-	clipCount: number;
-	resolution: string;
-	fps: number;
-	transition: FxTransitionId;
-	transitionDurSec: number;
-	audioFadeSec: number;
-	jcutSec: number;
-	hasAudio: boolean;
-	estimatedDurationSec: number;
-};
-
-export async function runFxConcat(clipPaths: readonly string[], opts: FxConcatOptions): Promise<FxConcatResult> {
-	if (clipPaths.length < 2) {
-		throw new Error("fx concat requires at least 2 input clips (<clip1.mp4> <clip2.mp4> [...])");
-	}
-	if (!opts.outPath?.trim()) throw new Error("fx concat requires --out <out.mp4>");
-	const absOut = resolve(opts.outPath);
-	const absClips = clipPaths.map(p => resolve(p));
-	for (const p of absClips) {
-		if (!existsSync(p)) throw new Error(`입력 클립을 찾을 수 없어요: ${p}`);
-	}
-
-	const transition: FxTransitionId = opts.transition ?? "cut";
-	if (!isFxTransition(transition)) {
-		throw new Error(`지원하지 않는 transition이에요: "${transition}" (${FX_TRANSITIONS.join(" | ")})`);
-	}
-	const reqTransDur = opts.transitionDurSec ?? 0.35;
-	if (!Number.isFinite(reqTransDur) || reqTransDur < 0) {
-		throw new Error(`유효하지 않은 --transition-dur 값이에요: ${reqTransDur}`);
-	}
-	const reqAudioFade = opts.audioFadeSec ?? 0.25;
-	if (!Number.isFinite(reqAudioFade) || reqAudioFade < 0) {
-		throw new Error(`유효하지 않은 --audio-fade 값이에요: ${reqAudioFade}`);
-	}
-	const jcutSec = opts.jcutSec ?? 0;
-	if (!Number.isFinite(jcutSec) || jcutSec < 0) {
-		throw new Error(`유효하지 않은 --jcut 값이에요: ${jcutSec}`);
-	}
-	const crf = opts.crf ?? 18;
-	if (!Number.isFinite(crf) || crf < 0 || crf > 51) {
-		throw new Error(`유효하지 않은 --crf 값이에요: ${crf} (0..51)`);
-	}
-
-	const extraPath = buildExtraPath();
-	if (!Bun.which("ffmpeg", { PATH: extraPath }) || !Bun.which("ffprobe", { PATH: extraPath })) {
-		throw new Error("ffmpeg/ffprobe를 찾을 수 없어요 (brew install ffmpeg)");
-	}
-
-	const clips: ClipProbe[] = [];
-	for (const p of absClips) clips.push(await probeClip(p));
-
-	const targetW = clips[0]!.width;
-	const targetH = clips[0]!.height;
-	const targetFps = clips[0]!.fps;
-	const anyAudio = clips.some(c => c.hasAudio);
-	const minClipDur = Math.min(...clips.map(c => c.durationSec));
-	const tDur = transition === "cut" ? 0 : Math.min(reqTransDur, Number((minClipDur * 0.45).toFixed(3)));
-	const effectiveJcut = Math.min(jcutSec, Number((minClipDur * 0.4).toFixed(3)));
-
-	const inputs: string[] = [];
-	const filters: string[] = [];
-
-	for (let i = 0; i < clips.length; i++) {
-		const c = clips[i]!;
-		inputs.push("-i", c.path);
-		filters.push(
-			`[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,fps=${targetFps},setsar=1,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v${i}]`,
-		);
-		if (anyAudio) {
-			if (c.hasAudio) {
-				filters.push(
-					`[${i}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:${c.durationSec.toFixed(3)},apad=whole_dur=${c.durationSec.toFixed(3)},atrim=0:${c.durationSec.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`,
-				);
-			} else {
-				filters.push(`anullsrc=r=48000:cl=stereo:d=${c.durationSec.toFixed(3)}[a${i}]`);
-			}
-		}
-	}
-
-	const vStarts: number[] = [0];
-	let totalVideoDur = clips[0]!.durationSec;
-
-	if (transition === "cut" || tDur <= 0) {
-		for (let i = 1; i < clips.length; i++) {
-			vStarts.push(Number(totalVideoDur.toFixed(3)));
-			totalVideoDur += clips[i]!.durationSec;
-		}
-		const vConcatIn = clips.map((_, i) => `[v${i}]`).join("");
-		filters.push(`${vConcatIn}concat=n=${clips.length}:v=1:a=0[vout]`);
-	} else {
-		let prevV = "[v0]";
-		for (let i = 1; i < clips.length; i++) {
-			const offset = Math.max(0, Number((totalVideoDur - tDur).toFixed(3)));
-			vStarts.push(offset);
-			const outLbl = i === clips.length - 1 ? "[vout]" : `[vx${i}]`;
-			filters.push(`${prevV}[v${i}]xfade=transition=${transition}:duration=${tDur.toFixed(3)}:offset=${offset.toFixed(3)}${outLbl}`);
-			prevV = outLbl;
-			totalVideoDur = offset + clips[i]!.durationSec;
-		}
-	}
-	totalVideoDur = Number(totalVideoDur.toFixed(3));
-
-	if (anyAudio) {
-		if (effectiveJcut > 0) {
-			const fade = Math.min(reqAudioFade > 0 ? reqAudioFade : 0.15, effectiveJcut, 0.4);
-			const aTracks: string[] = [];
-			for (let i = 0; i < clips.length; i++) {
-				const c = clips[i]!;
-				const aStart = i === 0 ? 0 : Math.max(0, vStarts[i]! - effectiveJcut);
-				const nextBoundary = i < clips.length - 1 ? Math.max(aStart + 0.05, vStarts[i + 1]! - effectiveJcut) : totalVideoDur;
-				const clipWindow = Math.max(0.05, Math.min(c.durationSec, nextBoundary + (i < clips.length - 1 ? fade : 0) - aStart));
-				const chain: string[] = [`[a${i}]atrim=0:${clipWindow.toFixed(3)}`, "asetpts=PTS-STARTPTS"];
-				if (i > 0 && fade > 0.01) {
-					chain.push(`afade=t=in:st=0:d=${Math.min(fade, clipWindow * 0.4).toFixed(3)}`);
-				}
-				if (i < clips.length - 1 && fade > 0.01) {
-					const outSt = Math.max(0, clipWindow - fade);
-					chain.push(`afade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(fade, clipWindow * 0.4).toFixed(3)}`);
-				}
-				if (aStart > 0) {
-					const ms = Math.round(aStart * 1000);
-					chain.push(`adelay=${ms}|${ms}`);
-				}
-				const lbl = `[aj${i}]`;
-				filters.push(`${chain.join(",")}${lbl}`);
-				aTracks.push(lbl);
-			}
-			filters.push(
-				`${aTracks.join("")}amix=inputs=${aTracks.length}:duration=longest:normalize=0,atrim=0:${totalVideoDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`,
-			);
-		} else if (transition === "cut" || tDur <= 0) {
-			const edgeFade = Math.min(reqAudioFade * 0.5, minClipDur * 0.2);
-			const shaped: string[] = [];
-			for (let i = 0; i < clips.length; i++) {
-				const c = clips[i]!;
-				if (edgeFade > 0.01) {
-					const chain: string[] = [`[a${i}]`];
-					const parts: string[] = [];
-					if (i > 0) parts.push(`afade=t=in:st=0:d=${edgeFade.toFixed(3)}`);
-					if (i < clips.length - 1) parts.push(`afade=t=out:st=${Math.max(0, c.durationSec - edgeFade).toFixed(3)}:d=${edgeFade.toFixed(3)}`);
-					const lbl = `[ac${i}]`;
-					filters.push(`${chain[0]}${parts.join(",")}${lbl}`);
-					shaped.push(lbl);
-				} else {
-					shaped.push(`[a${i}]`);
-				}
-			}
-			filters.push(`${shaped.join("")}concat=n=${clips.length}:v=0:a=1[aout]`);
-		} else {
-			const aFade = Math.min(reqAudioFade > 0 ? reqAudioFade : tDur, tDur);
-			const trimTail = Math.max(0, Number((tDur - aFade).toFixed(3)));
-			const prepped: string[] = [];
-			for (let i = 0; i < clips.length; i++) {
-				if (trimTail > 0.005 && i < clips.length - 1) {
-					const trimmedDur = Math.max(aFade + 0.05, clips[i]!.durationSec - trimTail);
-					const lbl = `[at${i}]`;
-					filters.push(`[a${i}]atrim=0:${trimmedDur.toFixed(3)},asetpts=PTS-STARTPTS${lbl}`);
-					prepped.push(lbl);
-				} else {
-					prepped.push(`[a${i}]`);
-				}
-			}
-			let prevA = prepped[0]!;
-			for (let i = 1; i < clips.length; i++) {
-				const outLbl = i === clips.length - 1 ? "[aout]" : `[ax${i}]`;
-				filters.push(`${prevA}${prepped[i]!}acrossfade=d=${aFade.toFixed(3)}:c1=tri:c2=tri${outLbl}`);
-				prevA = outLbl;
-			}
-		}
-	}
-
-	mkdirSync(dirname(absOut), { recursive: true });
-	const tmpOut = join(dirname(absOut), `.${Date.now()}.${process.pid}.fx-concat.tmp.mp4`);
-	try {
-		const cmd = [
-			"ffmpeg",
-			"-nostdin",
-			"-hide_banner",
-			"-loglevel",
-			"error",
-			"-y",
-			...inputs,
-			"-filter_complex",
-			filters.join(";"),
-			"-map",
-			"[vout]",
-			...(anyAudio ? ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"] : ["-an"]),
-			"-c:v",
-			"libx264",
-			"-pix_fmt",
-			"yuv420p",
-			"-crf",
-			String(crf),
-			"-movflags",
-			"+faststart",
-			tmpOut,
-		];
-		const res = await runMediaCommand(cmd, { timeoutMs: 240_000 });
-		if (res.exitCode !== 0) {
-			throw new Error(`fx concat 실패: ${res.stderr.trim().slice(-400) || `exit ${res.exitCode}`}`);
-		}
-		renameSync(tmpOut, absOut);
-		return {
-			ok: true,
-			outPath: absOut,
-			clipCount: clips.length,
-			resolution: `${targetW}x${targetH}`,
-			fps: targetFps,
-			transition,
-			transitionDurSec: tDur,
-			audioFadeSec: reqAudioFade,
-			jcutSec: effectiveJcut,
-			hasAudio: anyAudio,
-			estimatedDurationSec: totalVideoDur,
 		};
 	} finally {
 		rmSync(tmpOut, { force: true });

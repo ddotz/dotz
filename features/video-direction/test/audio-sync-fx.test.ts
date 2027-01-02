@@ -4,7 +4,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseMixCuesJson, runAudioMix, SFX_PRESETS, synthesizeSfxWav } from "../lib/audio.ts";
 import { dispatchVideoCli } from "../lib/cli.ts";
-import { FX_PRESETS, FX_TRANSITIONS, runFxConcat, runFxFinish } from "../lib/fx.ts";
+import {
+	FX_KEN_BURNS_MODES,
+	FX_LETTERBOX_MODES,
+	FX_PRESETS,
+	FX_TRANSITION_SPECS,
+	FX_TRANSITIONS,
+	loadConcatBoundariesFromPlan,
+	parsePunchAtList,
+	runFxConcat,
+	runFxFinish,
+} from "../lib/fx.ts";
+import {
+	anticipationEase,
+	estimateSpringSettleFrames,
+	estimateSpringSettleSec,
+	MOTION_CURVE_KINDS,
+	organicBreathe,
+	overshootEase,
+	sampleMotionCurve,
+	springState,
+	springValue,
+	staggerTimes,
+} from "../lib/motion-curves.ts";
 import { runVideoQc } from "../lib/qc.ts";
 import { analyzePcmFeatures, downsampleEnergyCurve, parseSubtitles, runAudioSync, smoothEnergyCurve } from "../lib/sync.ts";
 
@@ -34,13 +56,26 @@ afterEach(() => {
 	}
 });
 
-test("SFX 13종 순수 TS DSP 합성이 유효한 48kHz stereo WAV·피크 제한·결정론 seed·riser 브리드 갭을 만족해요", () => {
+test("SFX 20종 순수 TS DSP 합성이 유효한 48kHz stereo WAV·피크 제한·결정론 seed·riser 브리드 갭을 만족해요", () => {
 	const dir = makeTempDir();
-	expect(SFX_PRESETS.length).toBe(13);
+	expect(SFX_PRESETS.length).toBe(20);
+	const expectedNew = [
+		"whip_whoosh",
+		"soft_swoosh",
+		"film_click",
+		"warm_pad_swell",
+		"sub_drop",
+		"page_turn",
+		"vinyl_crackle",
+		"tape_stop",
+	];
+	for (const id of expectedNew) {
+		expect(SFX_PRESETS.some(p => p.id === id)).toBe(true);
+	}
 
 	for (const spec of SFX_PRESETS) {
 		const out = join(dir, `${spec.id}.wav`);
-		const dur = spec.id === "room_tone" ? 1.5 : spec.defaultDurationSec;
+		const dur = spec.id === "room_tone" || spec.id === "vinyl_crackle" ? 1.5 : spec.defaultDurationSec;
 		const res = synthesizeSfxWav(spec.id, out, { durationSec: dur, seed: 77 });
 		expect(res.ok).toBe(true);
 		expect(res.sampleRate).toBe(48_000);
@@ -60,9 +95,16 @@ test("SFX 13종 순수 TS DSP 합성이 유효한 48kHz stereo WAV·피크 제�
 
 	const a = join(dir, "det-a.wav");
 	const b = join(dir, "det-b.wav");
-	synthesizeSfxWav("whoosh", a, { seed: 1234 });
-	synthesizeSfxWav("whoosh", b, { seed: 1234 });
+	synthesizeSfxWav("whip_whoosh", a, { seed: 1234 });
+	synthesizeSfxWav("whip_whoosh", b, { seed: 1234 });
 	expect(Buffer.compare(readFileSync(a), readFileSync(b))).toBe(0);
+
+	const vA = join(dir, "vinyl-a.wav");
+	const vB = join(dir, "vinyl-b.wav");
+	const vRes = synthesizeSfxWav("vinyl_crackle", vA, { durationSec: 1.0, seed: 99 });
+	synthesizeSfxWav("vinyl_crackle", vB, { durationSec: 1.0, seed: 99 });
+	expect(Buffer.compare(readFileSync(vA), readFileSync(vB))).toBe(0);
+	expect(vRes.peakLevelDbfs).toBeLessThanOrEqual(-19);
 
 	const riserPath = join(dir, "riser-check.wav");
 	synthesizeSfxWav("riser", riserPath, { durationSec: 1.0, seed: 9 });
@@ -304,7 +346,7 @@ test("CLI 라우팅: sfx list/synth, fx presets, catalog --json, mix/fx 오류 �
 
 	const sfxList = await dispatchVideoCli(["sfx", "list", "--json"], deps);
 	expect(sfxList.code).toBe(0);
-	expect((sfxList.json.presets as unknown[]).length).toBe(13);
+	expect((sfxList.json.presets as unknown[]).length).toBe(20);
 
 	const wavOut = join(dir, "cli-pop.wav");
 	const sfxSynth = await dispatchVideoCli(["sfx", "synth", "pop", "--out", wavOut, "--pitch", "1.1", "--pan", "-0.3", "--json"], deps);
@@ -330,3 +372,263 @@ test("CLI 라우팅: sfx list/synth, fx presets, catalog --json, mix/fx 오류 �
 	const badSfx = await dispatchVideoCli(["sfx", "synth", "unknown_sfx", "--out", wavOut, "--json"], deps);
 	expect(badSfx.code).toBe(1);
 });
+
+test("motion-curves 결정론 물리 커브(spring·anticipation·overshoot·breathe·stagger·sampleMotionCurve)를 검증해요", () => {
+	expect(MOTION_CURVE_KINDS).toEqual(["spring", "anticipation", "overshoot", "breathe", "stagger"]);
+
+	expect(springValue(0, { from: 10, to: 100 })).toBe(10);
+	expect(springValue(0.25, { stiffness: 180, damping: 16, mass: 1, from: 0, to: 1 })).toBe(
+		springValue(0.25, { stiffness: 180, damping: 16, mass: 1, from: 0, to: 1 }),
+	);
+	const underSettle = estimateSpringSettleSec({ stiffness: 200, damping: 14, mass: 1, from: 0, to: 1 });
+	expect(underSettle).toBeGreaterThan(0.2);
+	expect(underSettle).toBeLessThan(3.0);
+	expect(Math.abs(springValue(underSettle, { stiffness: 200, damping: 14, mass: 1, from: 0, to: 1 }) - 1)).toBeLessThan(0.01);
+	expect(springState(underSettle + 0.1, { stiffness: 200, damping: 14, mass: 1, from: 0, to: 1 }).settled).toBe(true);
+
+	const critVal = springValue(0.8, { stiffness: 100, damping: 20, mass: 1, from: 0, to: 1 });
+	expect(critVal).toBeGreaterThan(0.95);
+	expect(critVal).toBeLessThanOrEqual(1.0001);
+
+	const overVal = springValue(1.5, { stiffness: 100, damping: 30, mass: 1, from: 0, to: 1 });
+	expect(overVal).toBeGreaterThan(0.9);
+	expect(overVal).toBeLessThanOrEqual(1.0001);
+
+	const settleFrames = estimateSpringSettleFrames(30, { stiffness: 220, damping: 22, mass: 1 });
+	expect(settleFrames).toBeGreaterThanOrEqual(10);
+	expect(settleFrames).toBeLessThan(90);
+
+	expect(anticipationEase(0, 0.2)).toBe(0);
+	expect(anticipationEase(1, 0.2)).toBe(1);
+	expect(anticipationEase(0.28, 0.2)).toBeCloseTo(-0.2, 4);
+
+	expect(overshootEase(0, 0.15)).toBe(0);
+	expect(overshootEase(1, 0.15)).toBe(1);
+	expect(overshootEase(0.68, 0.15)).toBeCloseTo(1.15, 4);
+
+	const b0 = organicBreathe(0, { periodSec: 4, amplitude: 0.03, base: 1 });
+	const bPeriod = organicBreathe(4, { periodSec: 4, amplitude: 0.03, base: 1 });
+	expect(Math.abs(b0 - bPeriod)).toBeLessThan(1e-6);
+	for (let i = 0; i <= 40; i++) {
+		const v = organicBreathe(i * 0.1, { periodSec: 4, amplitude: 0.03, base: 1 });
+		expect(v).toBeGreaterThanOrEqual(1 - 0.0301);
+		expect(v).toBeLessThanOrEqual(1 + 0.0301);
+	}
+	const q1 = organicBreathe(1, { periodSec: 4, amplitude: 1, base: 0 });
+	const q3 = organicBreathe(3, { periodSec: 4, amplitude: 1, base: 0 });
+	expect(Math.abs(q1 + q3)).toBeGreaterThan(0.05);
+
+	expect(staggerTimes(0)).toEqual([]);
+	expect(staggerTimes(1, { startSec: 0.5 })).toEqual([0.5]);
+	expect(staggerTimes(4, { stepSec: 0.1, curve: "linear" })).toEqual([0, 0.1, 0.2, 0.3]);
+	const easeOutStagger = staggerTimes(4, { stepSec: 0.1, curve: "ease-out" });
+	expect(easeOutStagger[0]).toBe(0);
+	expect(easeOutStagger[3]).toBe(0.3);
+	expect(easeOutStagger[1]! - easeOutStagger[0]!).toBeGreaterThan(easeOutStagger[3]! - easeOutStagger[2]!);
+	const centerStagger = staggerTimes(5, { stepSec: 0.1, curve: "center-out" });
+	expect(centerStagger[2]).toBe(0);
+	expect(centerStagger[0]).toBe(centerStagger[4]);
+	expect(centerStagger[1]).toBe(centerStagger[3]);
+	expect(centerStagger[0]!).toBeGreaterThan(centerStagger[1]!);
+
+	const sampledSpring = sampleMotionCurve("spring", { fps: 30, stiffness: 200, damping: 18, from: 0, to: 100 });
+	expect(sampledSpring.ok).toBe(true);
+	expect(sampledSpring.settleFrame).toBeGreaterThan(0);
+	expect(sampledSpring.values.length).toBe(sampledSpring.frameCount);
+	expect(sampledSpring.values[0]).toBe(0);
+	expect(Math.abs(sampledSpring.values[sampledSpring.values.length - 1]! - 100)).toBeLessThan(1);
+
+	const sampledStagger = sampleMotionCurve("stagger", { fps: 30, count: 4, stepSec: 0.1, curve: "linear" });
+	expect(sampledStagger.staggerFrames).toEqual([0, 3, 6, 9]);
+
+	const sampledAnt = sampleMotionCurve("anticipation", { fps: 30, durationSec: 0.5, pullback: 0.2 });
+	expect(Math.min(...sampledAnt.values)).toBeLessThan(-0.15);
+	expect(sampledAnt.values[sampledAnt.values.length - 1]).toBe(1);
+
+	const sampledOv = sampleMotionCurve("overshoot", { fps: 30, durationSec: 0.5, amount: 0.15 });
+	expect(Math.max(...sampledOv.values)).toBeGreaterThan(1.1);
+	expect(sampledOv.values[sampledOv.values.length - 1]).toBe(1);
+
+	const sampledBreathe = sampleMotionCurve("breathe", { fps: 24, durationSec: 2, periodSec: 2, amplitude: 0.02, base: 1 });
+	expect(sampledBreathe.frameCount).toBe(49);
+});
+
+test("실제 ffmpeg E2E: 혼합 전환(cut+whip_left+warm_flash)·이종 클립 정규화·shot plan 경계 로드·suggestedSfxCues 믹스 연동", async () => {
+	const dir = makeTempDir();
+	expect(FX_TRANSITIONS.length).toBe(20);
+	expect(FX_TRANSITION_SPECS.length).toBe(20);
+	expect(FX_KEN_BURNS_MODES.length).toBe(6);
+	expect(FX_LETTERBOX_MODES.length).toBe(3);
+
+	const c1 = join(dir, "c1-720p-stereo.mp4");
+	const c2 = join(dir, "c2-540p-silent.mp4");
+	const c3 = join(dir, "c3-square-mono.mp4");
+	const c4 = join(dir, "c4-720p-stereo.mp4");
+
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1.6",
+		"-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=1.6",
+		"-af", "volume=-16dB", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		c1,
+	]);
+	runFfmpeg([
+		"-f", "lavfi", "-i", "smptehdbars=size=960x540:rate=25:duration=1.6",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+		c2,
+	]);
+	runFfmpeg([
+		"-f", "lavfi", "-i", "color=c=0x2a4d69:size=640x640:rate=24:duration=1.6",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1.6",
+		"-ac", "1", "-af", "volume=-16dB", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		c3,
+	]);
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1.6",
+		"-f", "lavfi", "-i", "sine=frequency=523:sample_rate=48000:duration=1.6",
+		"-af", "volume=-16dB", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		c4,
+	]);
+
+	const mixedOut = join(dir, "mixed-concat.mp4");
+	const mixedRes = await runFxConcat([c1, c2, c3, c4], {
+		outPath: mixedOut,
+		transitions: ["cut", "whip_left", "warm_flash"],
+		transitionDurs: [0, 0.25, 0.34],
+		crf: 22,
+	});
+	expect(mixedRes.ok).toBe(true);
+	expect(existsSync(mixedOut)).toBe(true);
+	expect(mixedRes.resolution).toBe("1280x720");
+	expect(mixedRes.hasAudio).toBe(true);
+	expect(mixedRes.boundaries.map(b => b.transition)).toEqual(["cut", "whip_left", "warm_flash"]);
+	expect(mixedRes.suggestedSfxCues.length).toBe(2);
+	expect(mixedRes.suggestedSfxCues[0]?.preset).toBe("whip_whoosh");
+	expect(mixedRes.suggestedSfxCues[0]?.transition).toBe("whip_left");
+	expect(mixedRes.suggestedSfxCues[1]?.preset).toBe("warm_pad_swell");
+	expect(mixedRes.suggestedSfxCues[1]?.transition).toBe("warm_flash");
+
+	const parsedFromResult = parseMixCuesJson(JSON.stringify(mixedRes), 30);
+	expect(parsedFromResult.length).toBe(2);
+
+	const sfxMixOut = join(dir, "transition-sfx-mix.wav");
+	const sfxMix = await runAudioMix({
+		outPath: sfxMixOut,
+		cues: mixedRes.suggestedSfxCues,
+		ambience: "vinyl_crackle",
+		durationSec: mixedRes.estimatedDurationSec,
+	});
+	expect(sfxMix.ok).toBe(true);
+	expect(existsSync(sfxMixOut)).toBe(true);
+	expect(sfxMix.tracks.cuesCount).toBe(2);
+	expect(sfxMix.tracks.ambience).toBe("vinyl_crackle");
+
+	const planPath = join(dir, "shot-plan.json");
+	writeFileSync(
+		planPath,
+		JSON.stringify({
+			mode: "storyboard-first",
+			shots: [
+				{ id: "s1", beat: "hook", layerMode: "ai-plate" },
+				{ id: "s2", beat: "rise", layerMode: "ai-plate", transitionIn: "whip_up", audioLeadInSec: 0.2 },
+				{ id: "s3", beat: "shift", layerMode: "ai-plate", transitionIn: "cross_blur", transitionDurSec: 0.36 },
+				{ id: "s4", beat: "close", layerMode: "ai-plate", transitionIn: "dip_black" },
+			],
+		}),
+		"utf8",
+	);
+	const planBounds = loadConcatBoundariesFromPlan(planPath);
+	expect(planBounds.map(b => b.transition)).toEqual(["whip_up", "cross_blur", "dip_black"]);
+	expect(planBounds[0]?.jcutSec).toBe(0.2);
+	expect(planBounds[1]?.durationSec).toBe(0.36);
+
+	const planOut = join(dir, "plan-concat.mp4");
+	const planRes = await runFxConcat([c1, c2, c3, c4], {
+		outPath: planOut,
+		boundarySpecs: planBounds,
+		crf: 23,
+	});
+	expect(planRes.ok).toBe(true);
+	expect(existsSync(planOut)).toBe(true);
+	expect(planRes.boundaries.map(b => b.transition)).toEqual(["whip_up", "cross_blur", "dip_black"]);
+
+	const shortFallbackOut = join(dir, "short-fallback.mp4");
+	const shortRes = await runFxConcat([c1, c2, c4], {
+		outPath: shortFallbackOut,
+		transitions: ["zoom_in"],
+		lcutSec: 0.22,
+		crf: 23,
+	});
+	expect(shortRes.ok).toBe(true);
+	expect(shortRes.boundaries.map(b => b.transition)).toEqual(["zoom_in", "cut"]);
+	expect(shortRes.boundaries[1]?.lcutSec).toBe(0.22);
+
+	const miniClip = join(dir, "mini.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "color=c=0x1f3a52:size=320x180:rate=24:duration=0.7",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+		miniClip,
+	]);
+	const tenClips = Array.from({ length: 10 }, () => miniClip);
+	const tenOut = join(dir, "ten-clips-chunked.mp4");
+	const tenRes = await runFxConcat(tenClips, {
+		outPath: tenOut,
+		transitions: ["cut", "whip_right", "cut", "flash_white", "cut", "whip_down", "cut", "dip_black", "cut"],
+		crf: 26,
+	});
+	expect(tenRes.ok).toBe(true);
+	expect(existsSync(tenOut)).toBe(true);
+	expect(tenRes.clipCount).toBe(10);
+	expect(tenRes.boundaries.length).toBe(9);
+	expect(tenRes.suggestedSfxCues.length).toBe(4);
+}, 35_000);
+
+test("실제 ffmpeg E2E: runFxFinish(kenBurns·punchAt·scrimBottom·letterbox·warm halation) 및 QC 통과", async () => {
+	const dir = makeTempDir();
+	expect(parsePunchAtList("0.5, 1.4")).toEqual([0.5, 1.4]);
+
+	const src = join(dir, "base.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=2.4",
+		"-f", "lavfi", "-i", "sine=frequency=260:sample_rate=48000:duration=2.4",
+		"-af", "volume=-15dB", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+		src,
+	]);
+
+	const outCinema = join(dir, "finish-cinema.mp4");
+	const resCinema = await runFxFinish(src, {
+		outPath: outCinema,
+		preset: "vintage_16mm",
+		kenBurns: "slow_in",
+		punchAt: [0.8, 1.6],
+		punchStrength: 0.035,
+		punchDurSec: 0.28,
+		scrimBottom: 0.6,
+		letterbox: "cinema_239",
+		crf: 21,
+	});
+	expect(resCinema.ok).toBe(true);
+	expect(existsSync(outCinema)).toBe(true);
+	expect(resCinema.applied.kenBurns).toBe("slow_in");
+	expect(resCinema.applied.punchAt).toEqual([0.8, 1.6]);
+	expect(resCinema.applied.scrimBottom).toBe(0.6);
+	expect(resCinema.applied.letterbox).toBe("cinema_239");
+
+	const qc = await runVideoQc(outCinema, { platform: "youtube", skipStrip: true });
+	const byId = Object.fromEntries(qc.checks.map(c => [c.id, c]));
+	expect(byId.codec_pixel_format?.status).toBe("pass");
+	expect(byId.aspect_resolution?.status).toBe("pass");
+	expect(byId.av_sync_drift?.status).toBe("pass");
+
+	const outBreathe = join(dir, "finish-breathe.mp4");
+	const resBreathe = await runFxFinish(src, {
+		outPath: outBreathe,
+		preset: "cinema_warm",
+		kenBurns: "breathe",
+		letterbox: "wide_200",
+		crf: 22,
+	});
+	expect(resBreathe.ok).toBe(true);
+	expect(existsSync(outBreathe)).toBe(true);
+	expect(resBreathe.applied.kenBurns).toBe("breathe");
+	expect(resBreathe.applied.letterbox).toBe("wide_200");
+}, 25_000);

@@ -27,6 +27,7 @@ export type AudioCueInput = {
 	durationSec?: number;
 	pitch?: number;
 	seed?: number;
+	transition?: string;
 };
 
 export type AudioMixOptions = {
@@ -74,10 +75,12 @@ export function parseMixCuesJson(rawText: string, fps: number): (AudioCueInput &
 	const list = Array.isArray(parsed)
 		? parsed
 		: parsed && typeof parsed === "object"
-			? ((parsed as Record<string, unknown>).cues ?? (parsed as Record<string, unknown>).suggestedCues)
+			? ((parsed as Record<string, unknown>).cues ??
+				(parsed as Record<string, unknown>).suggestedCues ??
+				(parsed as Record<string, unknown>).suggestedSfxCues)
 			: null;
 	if (!Array.isArray(list)) {
-		throw new Error("cues JSON은 배열이거나 { cues | suggestedCues } 형태여야 해요");
+		throw new Error("cues JSON은 배열이거나 { cues | suggestedCues | suggestedSfxCues } 형태여야 해요");
 	}
 	return list.map((entry, idx) => {
 		if (!entry || typeof entry !== "object") {
@@ -127,7 +130,7 @@ export async function runAudioMix(opts: AudioMixOptions): Promise<AudioMixResult
 	if (bgmPath && !existsSync(bgmPath)) throw new Error(`BGM 파일을 찾을 수 없어요: ${bgmPath}`);
 
 	const ambienceSpec = opts.ambience?.trim() || undefined;
-	const ambienceIsSynth = ambienceSpec === "room_tone";
+	const ambienceIsSynth = ambienceSpec === "room_tone" || ambienceSpec === "vinyl_crackle";
 	const ambienceFile = ambienceSpec && !ambienceIsSynth ? resolve(ambienceSpec) : undefined;
 	if (ambienceFile && !existsSync(ambienceFile)) throw new Error(`앰비언스 파일을 찾을 수 없어요: ${ambienceFile}`);
 
@@ -192,9 +195,12 @@ export async function runAudioMix(opts: AudioMixOptions): Promise<AudioMixResult
 		targetDur = Number(Math.max(0.2, targetDur).toFixed(3));
 
 		let resolvedAmbPath = ambienceFile;
-		if (ambienceIsSynth) {
-			resolvedAmbPath = join(tmpDir!, "room-tone.wav");
-			synthesizeSfxWav("room_tone", resolvedAmbPath, { durationSec: Math.min(8, Math.max(2, targetDur)), seed: 77 });
+		if (ambienceIsSynth && ambienceSpec) {
+			resolvedAmbPath = join(tmpDir!, `${ambienceSpec}.wav`);
+			synthesizeSfxWav(ambienceSpec as SfxPresetId, resolvedAmbPath, {
+				durationSec: Math.min(8, Math.max(2, targetDur)),
+				seed: 77,
+			});
 		}
 
 		const inputs: string[] = [];
@@ -291,8 +297,9 @@ export async function runAudioMix(opts: AudioMixOptions): Promise<AudioMixResult
 		if (mixLabels.length > 1) {
 			filters.push(`${mixLabels.join("")}amix=inputs=${mixLabels.length}:duration=longest:normalize=0[pre_master]`);
 		}
+		const tpLinear = Math.min(0.89, Math.max(0.1, Number((10 ** ((tp - 0.3) / 20)).toFixed(4))));
 		filters.push(
-			`${combinedLabel}atrim=0:${targetDur},asetpts=PTS-STARTPTS,loudnorm=I=${lufs}:TP=${tp}:LRA=11,aresample=48000[master]`,
+			`${combinedLabel}atrim=0:${targetDur},asetpts=PTS-STARTPTS,loudnorm=I=${lufs}:TP=${tp}:LRA=11,aresample=48000,alimiter=limit=${tpLinear}:level=false:attack=3:release=40[master]`,
 		);
 
 		const codecArgs = outExt === ".m4a" ? ["-c:a", "aac", "-b:a", "192k"] : ["-c:a", "pcm_s16le"];

@@ -23,10 +23,20 @@
    - **3초 훅(`VD-PLAN-002`)**: **0~0.3초** 내 첫 시각 이벤트+사운드 훅, **3.0초 이내** 첫 샷에서 갈등·질문·결과 티저를 제시해요(정적 로고 인트로 금지).
    - **Pattern Interrupt(`VD-PLAN-003`)**: 쇼츠·릴스 **1.5~4.5초**(유튜브 **3~8초**) 주기로 **5종 변화**(샷 크기 전환·구도/앵글 이동·정보 상태 변경·B-roll/오버레이 삽입·카메라 줌/패닝) 중 최소 1개를 배치해요. 전체 13종 금지 심사표는 `references/architecture-and-methods.md` 참조.
 
-### 키네틱 타이포 & 카메라 워크
+### 키네틱 타이포 · 물리 모션 커브 (`motion-curves.ts`, `video.ts motion curve`) & 카메라 워크
 
+- **결정론 물리 커브 CLI (`video.ts motion curve`)**: 코드 스택(Python·Remotion·Motion Canvas·Three.js)이나 JSON 키프레임에 바로 꽂을 수 있는 5종 물리 커브(`spring` · `anticipation` · `overshoot` · `breathe` · `stagger`)를 프레임 단위로 샘플링해요.
+  - `spring`: 감쇠 조화 진동자(underdamped/critically/overdamped) + 자동 정착 시간(`settleSec`/`settleFrame`) 산출.
+  - `anticipation`: 역방향 예비동작(`--pullback`, 기본 `0.15~0.18`) 후 스무스 가속 도착.
+  - `overshoot`: 목표 초과(`--amount`, 기본 `0.14~0.15`) 후 부드러운 복귀.
+  - `breathe`: 2고조파 유기적 아이들 호흡(`--period 3.2`, `--amplitude 0.03`)으로 `freeze_frames` 방지.
+  - `stagger`: 요소별 지연 시점(`--count 5 --step 0.08 --stagger-curve linear|ease-out|center-out`)과 `staggerFrames` 출력.
+  ```bash
+  bun {repo}/features/video-direction/bin/video.ts motion curve spring --fps 30 --stiffness 180 --damping 18 --mass 1 --from 0 --to 1 --out spring.json --json
+  bun {repo}/features/video-direction/bin/video.ts motion curve stagger --fps 30 --count 5 --step 0.08 --stagger-curve ease-out --json
+  ```
 - **키네틱 타이포**: 문장 일괄 페이드 대신 단어·어절 단위 팝(`stagger 2~4f`), 하단 클립 마스크 리빌(`10~14f`), 숫자 카운트업 롤링(`easeOutQuart`), 핵심 1~2어절만 강조색+스케일(`+8~12%`). 한글 `word-break: keep-all` 필수.
-- **카메라 워크**: 정적 컷엔 **2~4% 슬로우 줌/푸시** 또는 미세 패닝(서브픽셀 보간), 임팩트 순간엔 **4~6f 감쇠 마이크로 쉐이크**(진폭 4~10px → 0, `fx finish --shake-at <sec,sec>` 지원).
+- **카메라 워크**: 정적 컷엔 `fx finish --ken-burns slow_in|slow_out|drift_right|drift_left|breathe`로 **2~4% 슬로우 줌/드리프트**, 비트·강조 지점엔 `--punch-at <t1,t2> --punch-strength 0.035 --punch-dur 0.22` 마이크로 펀치 줌, 임팩트 순간엔 **4~6f 감쇠 마이크로 쉐이크**(`--shake-at <sec,sec>`), 하단 자막 가독성이 필요하면 `--scrim-bottom 0.45` 그라데이션 스크림과 `--letterbox none|cinema_239|wide_200`을 적용해요.
 
 ## 2. 싱크 (Audio-Visual Sync)
 
@@ -49,7 +59,7 @@ bun {repo}/features/video-direction/bin/video.ts sync voice-or-bgm.wav \
   - `subtitleCues` (SRT/VTT/JSON 자막 제공 시 `{ index, startSec, endSec, startFrame, endFrame, text }[]`)
   - `suggestedCues` (자동 추천 SFX 큐 `{ frame, timeSec, preset, reason, gainDb }[]`)
   - `suggestedShotBoundsSec` (발화 휴지·강한 온셋 기반 2.0~4.5초 리듬 추천 샷 분할 시점 배열)
-- **자동 샷 타이밍 파생**: `video.ts plan derive-timing <plan.json> --sync sync-map.json --beat-snap --jcut 0.25 --out timed-plan.json`으로 수동 `durationSec` 없이 정수 프레임 경계를 생성해요.
+- **자동 샷 타이밍 파생**: `video.ts plan derive-timing <plan.json> --sync sync-map.json --beat-snap --jcut 0.25 --lcut 0.2 --emit-sfx-cues sfx-cues.json --out timed-plan.json`으로 수동 `durationSec` 없이 정수 프레임 경계(`audioLeadInSec`/`audioLeadOutSec`)와 전환 SFX 큐시트(`{ suggestedSfxCues }`, 바로 `mix --cues` 입력 가능)를 동시 생성해요.
 
 ### 심리음향 · 편집 싱크 4규칙
 
@@ -72,23 +82,30 @@ bun {repo}/features/video-direction/bin/video.ts sync voice-or-bgm.wav \
 - **최종 마스터 목표**: **`-14 LUFS` / `-1.5 dBTP`** (`LRA 4~11 LU`).
 - **5종 프리셋 선택 (`catalog.ts` 기준)**: `podcast_crisp`(음성 중심·깊은 덕킹 `-24dB`·룸톤) · `shorts_punchy`(타이트 보이스·리듬 BGM `-11dB`·SFX 포인트) · `cinematic_score`(풍성한 BGM `-10dB`·임팩트/라이저·룸톤) · `lofi_essay`(따뜻한 BGM `-14dB`·절제된 클릭·룸톤) · `minimal_voice`(나레이션 단독·룸톤 공백 방지).
 
-### 13종 프로시저럴 SFX 매핑 (`video.ts sfx`)
+### 20종 프로시저럴 SFX 매핑 (`video.ts sfx`, `lib/sfx-dsp.ts` 기준)
 
 | 연출 이벤트 | 프리셋 (`sfx synth`) | 권장 레벨 | 활용 메모 |
 |---|---|---|---|
-| 표준 컷·슬라이드·화면 전환 | `whoosh` | `-9 dB` | 속도감 있는 씬·레이어 이동 |
-| 대형 3D 카메라·강한 휩팬 | `whoosh_heavy` | `-8 dB` | 묵직한 저역 전환 |
-| 빠른 카드·자막·UI 스윕 | `swish` | `-11 dB` | 짧고 가벼운 등장 |
+| 표준 컷·슬라이드·화면 전환 | `whoosh` | `-9 dB` | 주파수·스테레오 패닝 스윕 전환음 |
+| 대형 3D 카메라·강한 휩팬 | `whoosh_heavy` | `-8 dB` | 저역 바디(65~140Hz) 묵직한 전환음 |
+| 빠른 카드·자막·UI 스윕 | `swish` | `-11 dB` | 짧고 날카로운 하이-미드 스윕 |
 | 키워드·아이콘·배지 등장 | `pop` | `-10 dB` | 스태거 시 `--pitch 0.92~1.12` 변주 |
 | 숫자 롤링·스텝·타임라인 | `tick` | `-12 dB` | 연속 틱은 3~5회 이내 절제 |
-| 코드 줄 하이라이트·버튼 | `click_soft` | `-12 dB` | 보이스 간섭 적은 부드러운 클릭 |
-| 요약·정답·부드러운 강조 | `chime` | `-10 dB` | 긍정 포인트·챕터 전환 |
-| 핵심 수치·체크·알림 | `ding_bright` | `-9 dB` | 짧은 하이라이트 1회 |
-| 타이틀 착지·강조 펀치 | `impact` | `-7 dB` | 쉐이크 4~6f와 동시 배치 |
-| 묵직한 전환·엔딩 펀치 | `sub_drop` | `-7 dB` | `riser` 직후 저역 드롭 |
-| 클라이맥스·전환 빌드업 | `riser` | `-9 dB` | 임팩트 0.4~1.2초 전 선행 |
-| 디지털·코드·사이버 전환 | `glitch` | `-10 dB` | 테크·네온 스타일 컷 |
+| 코드 줄 하이라이트·버튼 | `click_soft` | `-12 dB` | 보이스 간섭 적은 로우-미드 탭 |
+| 요약·정답·부드러운 강조 | `chime` | `-10 dB` | 조화 배음 벨 + 스테레오 코러스 |
+| 핵심 수치·체크·알림 | `ding_bright` | `-9 dB` | 밝은 고역 2음 화음 벨 |
+| 타이틀 착지·강조 펀치 | `impact` | `-7 dB` | 서브 펀치 + 미드 크랙, 쉐이크와 동시 배치 |
+| 묵직한 전환·엔딩 펀치 | `sub_drop` | `-7 dB` | `riser` 직후 808 깊은 피치 드롭 |
+| 클라이맥스·전환 빌드업 | `riser` | `-9 dB` | 지수 상승 스윕 + 컷 직전 15ms 브리드 갭 |
+| 디지털·코드·사이버 전환 | `glitch` | `-10 dB` | 짧은 스태터·비트크러시·스테레오 점프 |
 | 발화 사이 무음 공백 메우기 | `room_tone` | `-30 dB` | `mix --ambience room_tone` 자동 생성 |
+| 휩 팬·휩 틸트·줌 인 전환 | `whip_whoosh` | `-9 dB` | 빠른 도플러 피치·스테레오 휩팬 스우시 |
+| 페이드·디졸브·와이프 전환 | `soft_swoosh` | `-12 dB` | 부드럽고 공기감 있는 장면 전환 스우시 |
+| 필름 릴·셔터·스냅 컷 포인트 | `film_click` | `-12 dB` | 아날로그 기계식 더블 클릭 |
+| 플래시·딥 투 블랙·챕터 전환 | `warm_pad_swell` | `-11 dB` | 따뜻한 화성 패드 스웰 |
+| 문서·카드·책장 넘김 연출 | `page_turn` | `-11 dB` | 종이·책장·카드 넘김 질감 효과음 |
+| 레트로·감성 에세이 배경 질감 | `vinyl_crackle` | `-26 dB` | 초저볼륨 레코드 텍스처 앰비언스 |
+| 반전·급정지·아날로그 브레이크 | `tape_stop` | `-9 dB` | 아날로그 테이프 감속·정지 전환음 |
 
 - **과잉 SFX 방지**: **초당 2개 이하**(`sync --min-gap 0.18` 이상), 발화 자음 대역(2~5kHz) 마스킹을 피하려 발화 중 고역 SFX는 `-10 dB` 이하로 낮추고, 동일 SFX 3회 연속 사용 시 `--pitch`·`--seed`를 변주해요.
 
@@ -119,16 +136,23 @@ bun {repo}/features/video-direction/bin/video.ts mix --out master-mix.m4a \
 
 ## 4. 영상 효과 (VFX, Transitions & Finishing)
 
-### 전환 비율 & 선택 원칙
+### 전환 20종 (`FX_TRANSITION_SPECS`) & 선택 원칙
 
-- **하드컷 70%+ / 디자인 전환 30% 이하**: 컷 자체의 리듬(모션 매치컷·비트 컷·J-cut)이 기본이에요. 무분별한 화려한 전환을 매 컷에 넣지 않아요.
-- **의도별 `fx concat --transition` 선택**: 기본 직결 `cut` · 시간/장면 여운 `fade`/`dissolve` · 방향성 흐름 `wipeleft`/`wiperight`/`slideleft`/`slideright`/`smoothleft`/`smoothright` · 에너지 집중 `zoomin`/`circleopen` (`--transition-dur 0.25~0.45`).
+- **하드컷 70%+ / 디자인 전환 30% 이하**: 컷 자체의 리듬(모션 매치컷·비트 컷·J/L-cut)이 기본이에요. 이종 해상도·FPS·무오디오 클립도 `fx concat`이 자동 정규화해요.
+- **카테고리별 20종 전환 (`fx concat --transition` / `--transitions <t1,t2>` / `--plan <plan.json>`)**:
+  - **Cut (1)**: `cut` (하드 컷 + 선택적 J/L-cut 오디오 오버랩)
+  - **Dissolve (3)**: `fade`, `dissolve`, `cross_blur` (초점 블러 펄스 결합 디졸브)
+  - **Wipe / Slide (7)**: `wipeleft`, `wiperight`, `slideleft`, `slideright`, `smoothleft`, `smoothright`, `circleopen`
+  - **Whip Motion-Blur (4)**: `whip_left`, `whip_right`, `whip_up`, `whip_down` (방향성 모션블러 펄스 결합)
+  - **Flash / Dip (3)**: `flash_white`, `warm_flash` (필름 번 앰버 톤), `dip_black`
+  - **Motion Zoom (2)**: `zoomin`, `zoom_in` (시네마 줌 인)
+- **전환-SFX 자동 연계**: `fx concat --emit-sfx-cues cues.json`을 지정하면 각 전환 경계에 매칭된 SFX(`whip_whoosh`/`soft_swoosh`/`warm_pad_swell`)가 `{ suggestedSfxCues }`로 저장돼 바로 `mix --cues cues.json`에 투입돼요.
 
-### 깊이감 · 질감 4요소 (디지털 플랫함 제거)
+### 깊이감 · 질감 · 모션 마감 요소 (디지털 플랫함 제거)
 
-1. **레이어 분리 비네트/그라데이션**: 외곽 10~20%를 은은히 눌러 중앙 주역·자막에 시선 집중(`--vignette 0.15~0.35`).
-2. **컨택트 섀도우**: 카드·마스코트·3D 오브젝트 접지면에 부드러운 그림자로 공중 부양감 제거.
-3. **선택적 하이라이트 블룸**: 밝은 포인트만 은은히 글로우(`--bloom 0.1~0.35`, 전체 뿌옇게 뜸 금지).
+1. **레이어 분리 비네트 & 하단 스크림**: 외곽 비네트(`--vignette 0.15~0.35`)와 하단 자막용 어두운 그라데이션 스크림(`--scrim-bottom 0..1`)으로 자막 대비 `>= 4.5:1`을 확보해요.
+2. **Ken Burns & 비트 펀치 줌**: 정적 컷엔 `--ken-burns none|slow_in|slow_out|drift_right|drift_left|breathe`, 강조 비트엔 `--punch-at <t1,t2> --punch-strength 0.035 --punch-dur 0.22`를 적용해요.
+3. **선택적 하이라이트 블룸 & 레터박스**: 밝은 포인트 글로우(`--bloom 0.1~0.35`), 필요 시 시네마 프레임(`--letterbox none|cinema_239|wide_200`).
 4. **미세 필름 그레인**: **2~5% 수준**(`--grain 0.08~0.22`)으로 8비트 밴딩과 차가운 디지털 플랫함 제거.
 
 ### 6종 피니싱 프리셋 (`--fx-preset`) & 실행 명령
@@ -143,12 +167,17 @@ bun {repo}/features/video-direction/bin/video.ts mix --out master-mix.m4a \
 | `editorial_clean` | 뉴트럴 화이트 밸런스, 정돈된 콘트라스트, 저그레인 | 다큐·강의·뉴스·비즈니스 리포트 |
 
 ```bash
-# 프리셋 조회 · 멀티클립 전환/J-cut 합본 · 최종 피니싱
+# 프리셋·전환 20종·Ken Burns·레터박스 목록 조회
 bun {repo}/features/video-direction/bin/video.ts fx presets --json
-bun {repo}/features/video-direction/bin/video.ts fx concat clip1.mp4 clip2.mp4 \
-  --out joined.mp4 --transition smoothleft --transition-dur 0.35 \
-  --audio-fade 0.25 --jcut 0.3 --crf 18 --json
+
+# 멀티클립 경계별 전환 + J/L-cut 합본 + 전환 SFX 큐 자동 추출
+bun {repo}/features/video-direction/bin/video.ts fx concat c1.mp4 c2.mp4 c3.mp4 \
+  --out joined.mp4 --transitions whip_left,warm_flash --transition-durs 0.24,0.34 \
+  --jcut 0.25 --lcut 0.2 --emit-sfx-cues sfx-cues.json --crf 18 --json
+
+# Shot Plan 기반 자동 합본 (--plan) 및 최종 피니싱 (Ken Burns + 펀치 + 하단 스크림)
+bun {repo}/features/video-direction/bin/video.ts fx concat c1.mp4 c2.mp4 --out joined.mp4 --plan timed-plan.json --json
 bun {repo}/features/video-direction/bin/video.ts fx finish joined.mp4 \
-  --out final.mp4 --preset cinema_warm --grain 0.15 --vignette 0.22 \
-  --bloom 0.18 --chromatic 0.05 --shake-at 4.5,9.2 --fade-in 0.2 --fade-out 0.4 --crf 18 --json
+  --out final.mp4 --preset anime_pop --ken-burns breathe --punch-at 1.5,3.5 \
+  --punch-strength 0.035 --punch-dur 0.22 --scrim-bottom 0.45 --letterbox none --crf 18 --json
 ```

@@ -2,7 +2,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getPlatformSpec, getStackSpec, isCharacterMode, isDesignFormat, isFlowStyle, isPlatform, isStack } from "./catalog.ts";
 import type { CharacterModeId, DesignFormatId, FlowStyleId, PlatformId, StackId } from "./catalog.ts";
+import type { VideoEnvReport } from "./env.ts";
 import { buildExtraPath, loadJson, normalizeSlug, resolveRepoRoot, videoDirectionRoot, writeAtomic } from "./store.ts";
+import { auditVideoPromptUnslop } from "./unslop.ts";
 
 export type LookbookPreviewMode = "flow-image" | "code-preview";
 
@@ -57,6 +59,7 @@ export type CreateLookbookInput = {
 	platform: string;
 	durationSec?: number;
 	decisionCardMarkdown?: string;
+	env?: VideoEnvReport;
 	overwrite?: boolean;
 	frames: LookbookFrameInput[];
 };
@@ -121,7 +124,61 @@ export function inspectLookbookPrompt(prompt: string): string[] {
 	if (HANGUL_RE.test(prompt)) {
 		warnings.push("한글이 이미지 프롬프트에 포함되어 있어요 (Flow 시안 프롬프트는 순수 영문 시각 묘사 권장)");
 	}
+	const unslop = auditVideoPromptUnslop(prompt, { checkPhysicalGrounding: true });
+	for (const issue of unslop.issues) {
+		warnings.push(`[${issue.code}] ${issue.message}`);
+	}
 	return warnings;
+}
+
+export function buildLookbookDecisionCard(
+	frames: readonly LookbookFrame[],
+	opts: {
+		topic?: string;
+		platform?: PlatformId;
+		env?: VideoEnvReport;
+		customMarkdown?: string;
+	} = {},
+): string {
+	const readySet = opts.env ? new Set<StackId>(opts.env.readyStacks) : null;
+	const setupMap = opts.env
+		? new Map<StackId, string>(opts.env.setupNeededStacks.map(item => [item.stack, item.reasons.join(" / ")]))
+		: null;
+
+	const cardLines: string[] = [];
+	const custom = opts.customMarkdown?.trim();
+	if (custom) {
+		cardLines.push(custom);
+	} else {
+		const platformName = opts.platform ? getPlatformSpec(opts.platform).nameKo : "";
+		const title = opts.topic ? `### 시안 비교 카드 — ${opts.topic}${platformName ? ` (${platformName})` : ""}` : "### 시안 비교 카드";
+		cardLines.push(title);
+	}
+
+	const summaryLines: string[] = [];
+	for (const frame of frames) {
+		const spec = getStackSpec(frame.stack);
+		const readiness = readySet
+			? readySet.has(frame.stack)
+				? "즉시 실행 가능"
+				: `설치 필요(${setupMap?.get(frame.stack) ?? "환경 확인 필요"})`
+			: frame.previewMode === "flow-image"
+				? "Flow 시안 즉시 생성"
+				: "코드 3프레임 사전 렌더";
+		summaryLines.push(
+			`- **#${frame.index} ${frame.label}** (${spec.nameKo} · ${readiness}) — ${spec.visualCeiling} / ${spec.motionProfile}`,
+		);
+		summaryLines.push(
+			`  강점: ${spec.whenToUse} · 한계: ${spec.notFor.slice(0, 2).join(", ")}`,
+		);
+	}
+
+	if (custom) {
+		cardLines.push("", "#### 후보별 스택 능력·한계·준비 상태", ...summaryLines);
+	} else {
+		cardLines.push(...summaryLines);
+	}
+	return cardLines.join("\n");
 }
 
 function lookbookPath(dataDir: string, slug: string): string {
@@ -224,13 +281,20 @@ export function createLookbook(dataDir: string, input: CreateLookbookInput): Cre
 		};
 	});
 
+	const decisionCardMarkdown = buildLookbookDecisionCard(frames, {
+		topic,
+		platform: platform.id,
+		env: input.env,
+		customMarkdown: input.decisionCardMarkdown,
+	});
+
 	const record: LookbookRecord = {
 		slug,
 		topic,
 		platform: platform.id,
 		durationSec,
 		aspect: platform.aspect,
-		...(input.decisionCardMarkdown?.trim() ? { decisionCardMarkdown: input.decisionCardMarkdown.trim() } : {}),
+		decisionCardMarkdown,
 		frames,
 		createdAt: now,
 		updatedAt: now,

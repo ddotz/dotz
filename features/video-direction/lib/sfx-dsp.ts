@@ -14,7 +14,14 @@ export type SfxPresetId =
 	| "sub_drop"
 	| "riser"
 	| "glitch"
-	| "room_tone";
+	| "room_tone"
+	| "whip_whoosh"
+	| "soft_swoosh"
+	| "film_click"
+	| "warm_pad_swell"
+	| "page_turn"
+	| "vinyl_crackle"
+	| "tape_stop";
 
 export type SfxPresetSpec = {
 	id: SfxPresetId;
@@ -37,6 +44,13 @@ export const SFX_PRESETS: readonly SfxPresetSpec[] = [
 	{ id: "riser", nameKo: "라이저", description: "지수 상승 노이즈·신스 스윕 + 컷 직전 15ms 브리드 갭", defaultDurationSec: 1.2 },
 	{ id: "glitch", nameKo: "글리치", description: "짧은 스태터·비트크러시·스테레오 점프", defaultDurationSec: 0.22 },
 	{ id: "room_tone", nameKo: "룸 톤", description: "자연스러운 저레벨 핑크/브라운 앰비언스(루프 친화)", defaultDurationSec: 5.0 },
+	{ id: "whip_whoosh", nameKo: "휩 우쉬", description: "빠른 도플러 피치·스테레오 휩팬 스우시", defaultDurationSec: 0.34 },
+	{ id: "soft_swoosh", nameKo: "소프트 스우시", description: "부드럽고 공기감 있는 장면 전환 스우시", defaultDurationSec: 0.45 },
+	{ id: "film_click", nameKo: "필름 클릭", description: "미세한 아날로그 릴·셔터 기계식 더블 클릭", defaultDurationSec: 0.065 },
+	{ id: "warm_pad_swell", nameKo: "웜 패드 스웰", description: "장면·챕터 전환용 따뜻한 화성 스웰", defaultDurationSec: 1.4 },
+	{ id: "page_turn", nameKo: "페이지 턴", description: "종이·책장·카드 넘김 질감 효과음", defaultDurationSec: 0.38 },
+	{ id: "vinyl_crackle", nameKo: "바이닐 크래클", description: "감성·빈티지 톤용 초저볼륨 레코드 텍스처", defaultDurationSec: 4.0 },
+	{ id: "tape_stop", nameKo: "테이프 스톱", description: "아날로그 테이프 감속·정지 전환음", defaultDurationSec: 0.55 },
 ];
 
 export function isSfxPreset(v: string | undefined): v is SfxPresetId {
@@ -113,19 +127,29 @@ export type SynthSfxResult = {
 	bytes: number;
 };
 
-function renderPresetSamples(
-	preset: SfxPresetId,
-	dur: number,
-	pitch: number,
-	pan: number,
-	seed: number,
-): { left: Float32Array; right: Float32Array; targetCeiling: number; fadeIn: number; fadeOut: number } {
-	const n = Math.max(256, Math.round(dur * SAMPLE_RATE));
-	const left = new Float32Array(n);
-	const right = new Float32Array(n);
-	const rand = mulberry32(seed);
-	const white = () => rand() * 2 - 1;
-	const [baseL, baseR] = panGains(pan);
+type PresetSampleResult = {
+	left: Float32Array;
+	right: Float32Array;
+	targetCeiling: number;
+	fadeIn: number;
+	fadeOut: number;
+};
+
+type PresetRenderCtx = {
+	n: number;
+	dur: number;
+	pitch: number;
+	pan: number;
+	left: Float32Array;
+	right: Float32Array;
+	rand: () => number;
+	white: () => number;
+	baseL: number;
+	baseR: number;
+};
+
+function renderCorePresetSamples(preset: SfxPresetId, ctx: PresetRenderCtx): PresetSampleResult | null {
+	const { n, pitch, pan, left, right, white, baseL, baseR } = ctx;
 
 	if (preset === "whoosh" || preset === "whoosh_heavy" || preset === "swish") {
 		const isSwish = preset === "swish";
@@ -334,6 +358,229 @@ function renderPresetSamples(
 		return { left, right, targetCeiling: PEAK_CEILING * 0.92, fadeIn: 0.002, fadeOut: 0.006 };
 	}
 
+	return null;
+}
+
+function renderExtendedPresetSamples(preset: SfxPresetId, ctx: PresetRenderCtx): PresetSampleResult {
+	const { n, dur, pitch, pan, left, right, rand, white, baseL, baseR } = ctx;
+
+	if (preset === "whip_whoosh") {
+		let lp = 0;
+		let bp = 0;
+		let bodyPhase = 0;
+		let airPrev = 0;
+		const panDir = pan < 0 ? -1 : 1;
+		for (let i = 0; i < n; i++) {
+			const u = i / n;
+			const peakShape = Math.sin(Math.PI * Math.pow(u, 0.72));
+			const env = Math.pow(Math.max(0, peakShape), 1.45) * Math.exp(-u * 0.85);
+			const doppler = 1.28 - 0.58 * u;
+			const fc = (420 + 4600 * Math.pow(Math.max(0, peakShape), 1.65) * doppler) * pitch;
+			const f = clampNum(2 * Math.sin((Math.PI * clampNum(fc, 80, 14500)) / SAMPLE_RATE), 0.006, 1.42);
+			const x = white();
+			const hp = x - lp - 0.52 * bp;
+			bp += f * hp;
+			lp += f * bp;
+			const air = (x - airPrev) * 0.35;
+			airPrev = x * 0.65 + airPrev * 0.35;
+			const bodyFreq = (260 * Math.exp(-u * 2.2) + 75) * pitch;
+			bodyPhase += (2 * Math.PI * bodyFreq) / SAMPLE_RATE;
+			const sig = softLimit((bp * 0.88 + air * 0.24 + Math.sin(bodyPhase) * 0.42) * env, 1.35);
+			const sweepPan = clampNum(pan * 0.25 + panDir * (u * 2 - 1) * 0.82, -1, 1);
+			const [pL, pR] = panGains(sweepPan);
+			left[i] = sig * pL;
+			right[i] = sig * pR;
+		}
+		return { left, right, targetCeiling: PEAK_CEILING, fadeIn: 0.004, fadeOut: 0.014 };
+	}
+
+	if (preset === "soft_swoosh") {
+		let lp = 0;
+		let bp = 0;
+		let b0 = 0;
+		let b1 = 0;
+		let b2 = 0;
+		for (let i = 0; i < n; i++) {
+			const u = i / n;
+			const env = Math.pow(Math.sin(Math.PI * u), 1.65);
+			const fc = (260 + 1450 * Math.sin(Math.PI * Math.pow(u, 0.9))) * pitch;
+			const f = clampNum(2 * Math.sin((Math.PI * clampNum(fc, 80, 9500)) / SAMPLE_RATE), 0.005, 1.15);
+			const w = white();
+			b0 = 0.996 * b0 + w * 0.08;
+			b1 = 0.975 * b1 + w * 0.16;
+			b2 = 0.9 * b2 + w * 0.3;
+			const pink = (b0 + b1 + b2 + w * 0.25) * 0.38;
+			const hp = pink - lp - 1.05 * bp;
+			bp += f * hp;
+			lp += f * bp;
+			const sig = (bp * 0.85 + lp * 0.25) * env;
+			const sweepPan = clampNum(pan + (u * 2 - 1) * 0.34, -1, 1);
+			const [pL, pR] = panGains(sweepPan);
+			left[i] = sig * pL;
+			right[i] = sig * pR;
+		}
+		return { left, right, targetCeiling: PEAK_CEILING * 0.88, fadeIn: 0.012, fadeOut: 0.024 };
+	}
+
+	if (preset === "film_click") {
+		let lp = 0;
+		let hpPrev = 0;
+		const latchTime = Math.min(dur * 0.36, 0.021);
+		for (let i = 0; i < n; i++) {
+			const t = i / SAMPLE_RATE;
+			const w = white();
+			const hp = w - hpPrev;
+			hpPrev = w * 0.72 + hpPrev * 0.28;
+			lp = lp * 0.78 + w * 0.22;
+			const primary =
+				(Math.sin(2 * Math.PI * 1420 * pitch * t) * 0.45 +
+					Math.sin(2 * Math.PI * 2880 * pitch * t) * 0.35 +
+					hp * 0.75) *
+				Math.exp(-t * 240);
+			const dt = t - latchTime;
+			const latch =
+				dt >= 0
+					? (Math.sin(2 * Math.PI * 960 * pitch * dt) * 0.4 + lp * 0.55) * Math.exp(-dt * 190) * 0.62
+					: 0;
+			const sig = primary + latch;
+			left[i] = sig * baseL;
+			right[i] = (sig * 0.94 + latch * 0.08) * baseR;
+		}
+		return { left, right, targetCeiling: PEAK_CEILING * 0.82, fadeIn: 0.001, fadeOut: 0.005 };
+	}
+
+	if (preset === "warm_pad_swell") {
+		const ratios = [1, 1.12246, 1.4983, 2.0, 2.24492];
+		const amps = [0.36, 0.22, 0.28, 0.2, 0.12];
+		const baseFreq = 220 * pitch;
+		let lpL = 0;
+		let lpR = 0;
+		for (let i = 0; i < n; i++) {
+			const t = i / SAMPLE_RATE;
+			const u = i / n;
+			const attack = Math.pow(Math.sin((Math.PI * Math.min(1, u / 0.62)) / 2), 1.5);
+			const release = u <= 0.56 ? 1 : Math.pow(Math.cos(((u - 0.56) / 0.44) * (Math.PI / 2)), 1.45);
+			const env = attack * release;
+			const cutoff = 320 + 1850 * env;
+			const alpha = clampNum((2 * Math.PI * cutoff) / (SAMPLE_RATE + 2 * Math.PI * cutoff), 0.01, 0.65);
+			let sL = 0;
+			let sR = 0;
+			for (let k = 0; k < ratios.length; k++) {
+				const fL = baseFreq * ratios[k]! * (1 - 0.0022 * ((k % 2) * 2 - 1));
+				const fR = baseFreq * ratios[k]! * (1 + 0.0026 * ((k % 2) * 2 - 1));
+				const phaseOff = k * 0.7;
+				sL += Math.sin(2 * Math.PI * fL * t + phaseOff) * amps[k]!;
+				sR += Math.sin(2 * Math.PI * fR * t + phaseOff + 0.18) * amps[k]!;
+			}
+			lpL += alpha * (sL * env - lpL);
+			lpR += alpha * (sR * env - lpR);
+			left[i] = lpL * baseL + lpR * baseL * 0.18;
+			right[i] = lpR * baseR + lpL * baseR * 0.18;
+		}
+		return { left, right, targetCeiling: PEAK_CEILING * 0.85, fadeIn: 0.04, fadeOut: 0.08 };
+	}
+
+	if (preset === "page_turn") {
+		let lp = 0;
+		let bp = 0;
+		let hpPrev = 0;
+		let settlePhase = 0;
+		for (let i = 0; i < n; i++) {
+			const u = i / n;
+			const w = white();
+			const liftEnv = u < 0.28 ? Math.sin((Math.PI * u) / 0.28) * 0.55 : 0;
+			const sweepU = clampNum((u - 0.14) / 0.72, 0, 1);
+			const flutter = 0.82 + 0.18 * Math.sin(2 * Math.PI * 19 * u);
+			const sweepEnv = u >= 0.14 && u <= 0.86 ? Math.pow(Math.sin(Math.PI * sweepU), 1.35) * flutter : 0;
+			const settleU = clampNum((u - 0.72) / 0.28, 0, 1);
+			const settleEnv = u >= 0.72 ? Math.sin(Math.PI * settleU) * Math.exp(-settleU * 2.5) * 0.45 : 0;
+
+			const fc = (1050 + 2350 * Math.sin(Math.PI * sweepU) + 1200 * liftEnv) * pitch;
+			const f = clampNum(2 * Math.sin((Math.PI * clampNum(fc, 220, 12000)) / SAMPLE_RATE), 0.01, 1.3);
+			const hp = w - lp - 0.72 * bp;
+			bp += f * hp;
+			lp += f * bp;
+			const crisp = w - hpPrev;
+			hpPrev = w * 0.78 + hpPrev * 0.22;
+
+			settlePhase += (2 * Math.PI * 210 * pitch) / SAMPLE_RATE;
+			const sig = bp * (sweepEnv * 0.9 + liftEnv * 0.45) + crisp * liftEnv * 0.35 + Math.sin(settlePhase) * settleEnv;
+			const pagePan = clampNum(pan + (u * 2 - 1) * 0.42, -1, 1);
+			const [pL, pR] = panGains(pagePan);
+			left[i] = sig * pL;
+			right[i] = sig * pR;
+		}
+		return { left, right, targetCeiling: PEAK_CEILING * 0.84, fadeIn: 0.004, fadeOut: 0.014 };
+	}
+
+	if (preset === "vinyl_crackle") {
+		let b0 = 0;
+		let b1 = 0;
+		let b2 = 0;
+		let hpL = 0;
+		let hpR = 0;
+		let popL = 0;
+		let popR = 0;
+		let popDecay = 0.92;
+		for (let i = 0; i < n; i++) {
+			const wL = white();
+			const wR = white();
+			b0 = 0.992 * b0 + wL * 0.08;
+			b1 = 0.96 * b1 + wL * 0.15;
+			b2 = 0.85 * b2 + wR * 0.22;
+			const hissL = (b0 + b1 + wL * 0.14) * 0.12;
+			const hissR = (b0 + b2 + wR * 0.14) * 0.12;
+			hpL = hpL * 0.96 + hissL * 0.04;
+			hpR = hpR * 0.96 + hissR * 0.04;
+
+			const trig = rand();
+			if (trig > 0.99945) {
+				const amp = (0.35 + rand() * 0.65) * (rand() > 0.5 ? 1 : -1);
+				const pPan = rand() * 2 - 1;
+				const [cL, cR] = panGains(pPan);
+				popL += amp * cL;
+				popR += amp * cR;
+				popDecay = 0.72 + rand() * 0.2;
+			} else if (trig < 0.0018) {
+				const dust = (0.1 + rand() * 0.22) * (rand() > 0.5 ? 1 : -1);
+				popL += dust * 0.7;
+				popR += dust * 0.7;
+				popDecay = 0.62;
+			}
+			popL *= popDecay;
+			popR *= popDecay;
+
+			left[i] = (hissL - hpL + popL * 0.95) * baseL;
+			right[i] = (hissR - hpR + popR * 0.95) * baseR;
+		}
+		return { left, right, targetCeiling: Math.pow(10, -23 / 20), fadeIn: 0.06, fadeOut: 0.06 };
+	}
+
+	if (preset === "tape_stop") {
+		let p1 = 0;
+		let p2 = 0;
+		let p3 = 0;
+		let lp = 0;
+		for (let i = 0; i < n; i++) {
+			const u = i / n;
+			const speed = Math.pow(Math.max(0, 1 - u), 1.85);
+			const fBase = (293.66 * speed + 24) * pitch;
+			p1 += (2 * Math.PI * fBase) / SAMPLE_RATE;
+			p2 += (2 * Math.PI * fBase * 1.498) / SAMPLE_RATE;
+			p3 += (2 * Math.PI * fBase * 2.0) / SAMPLE_RATE;
+			const tone = Math.sin(p1) * 0.5 + Math.sin(p2) * 0.3 + Math.sin(p3) * 0.16;
+			const hiss = white() * 0.08 * speed;
+			const raw = (tone + hiss) * (0.2 + 0.8 * Math.sqrt(speed));
+			const alpha = clampNum(0.04 + 0.38 * speed, 0.02, 0.45);
+			lp += alpha * (raw - lp);
+			const stopClick = u > 0.92 && u < 0.96 ? white() * Math.exp(-(u - 0.92) * 90) * 0.32 : 0;
+			const sig = softLimit(lp + stopClick, 1.3);
+			left[i] = sig * baseL;
+			right[i] = sig * baseR;
+		}
+		return { left, right, targetCeiling: PEAK_CEILING * 0.9, fadeIn: 0.005, fadeOut: 0.015 };
+	}
+
 	let b0 = 0;
 	let b1 = 0;
 	let b2 = 0;
@@ -366,6 +613,23 @@ function renderPresetSamples(
 		right[i] = (rawR - hpR) * baseR;
 	}
 	return { left, right, targetCeiling: Math.pow(10, -24 / 20), fadeIn: 0.08, fadeOut: 0.08 };
+}
+
+function renderPresetSamples(
+	preset: SfxPresetId,
+	dur: number,
+	pitch: number,
+	pan: number,
+	seed: number,
+): PresetSampleResult {
+	const n = Math.max(256, Math.round(dur * SAMPLE_RATE));
+	const left = new Float32Array(n);
+	const right = new Float32Array(n);
+	const rand = mulberry32(seed);
+	const white = () => rand() * 2 - 1;
+	const [baseL, baseR] = panGains(pan);
+	const ctx: PresetRenderCtx = { n, dur, pitch, pan, left, right, rand, white, baseL, baseR };
+	return renderCorePresetSamples(preset, ctx) ?? renderExtendedPresetSamples(preset, ctx);
 }
 
 function encodeStereoWav16(left: Float32Array, right: Float32Array): Uint8Array {
@@ -434,7 +698,10 @@ export function synthesizeSfxWav(preset: SfxPresetId, outPath: string, opts: Syn
 		if (aR > rawPeak) rawPeak = aR;
 	}
 
-	const levelScale = preset === "room_tone" ? rendered.targetCeiling : rendered.targetCeiling * (0.25 + 0.75 * intensity);
+	const levelScale =
+		preset === "room_tone" || preset === "vinyl_crackle"
+			? rendered.targetCeiling
+			: rendered.targetCeiling * (0.25 + 0.75 * intensity);
 	const gain = rawPeak > 1e-6 ? levelScale / rawPeak : 0;
 
 	let peak = 0;

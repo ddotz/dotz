@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBible, lockBible } from "../lib/bible.ts";
+import { parseMixCuesJson } from "../lib/audio.ts";
 import { AUDIO_PRESETS, MOTION_PRESETS } from "../lib/catalog.ts";
 import { dispatchVideoCli } from "../lib/cli.ts";
 import {
@@ -413,4 +414,477 @@ test("문서 <-> 코드 스키마 드리프트 방지: craft-motion-audio-fx.md�
 	for (const code of ["VD-PLAN-001", "VD-PLAN-002", "VD-PLAN-003", "VD-PLAN-004", "VD-PLAN-005", "VD-PLAN-006", "VD-PLAN-007"]) {
 		expect(archDoc).toContain(code);
 	}
+});
+
+test("VD-FLOW-001 ~ VD-FLOW-004 영상 구성 자연스러움 린트를 red -> green으로 검증해요", () => {
+	const unnaturalPlan: ShotPlan = {
+		title: "단조로운 구성 플랜",
+		platform: "youtube",
+		mode: "storyboard-first",
+		shots: [
+			{
+				id: "f01",
+				beat: "hook",
+				layerMode: "code-overlay",
+				durationSec: 3.0,
+				visualHook: "타이틀 등장",
+				motionBeat: "pop",
+				audioRef: "v1.wav",
+				shotScale: "ms",
+				layoutPattern: "center-card",
+				cameraMove: "static",
+				subtitleText: "첫 번째 줄 자막\n두 번째 줄 자막\n세 번째 줄 초과 자막입니다",
+			},
+			{
+				id: "f02",
+				beat: "p2",
+				layerMode: "code-overlay",
+				durationSec: 3.0,
+				motionBeat: "slide",
+				audioRef: "v2.wav",
+				shotScale: "ms",
+				layoutPattern: "center-card",
+				cameraMove: "static",
+				subtitleText: "이 자막은 3초 동안 읽기엔 글자 수가 서른두 자를 훨씬 넘어가서 시청자 피로가 높아집니다",
+			},
+			{
+				id: "f03",
+				beat: "p3",
+				layerMode: "code-overlay",
+				durationSec: 3.0,
+				motionBeat: "slide",
+				audioRef: "v3.wav",
+				shotScale: "ms",
+				layoutPattern: "center-card",
+				cameraMove: "pan-left",
+				subtitleText: "짧은 문장",
+			},
+			{
+				id: "f04",
+				beat: "p4",
+				layerMode: "code-overlay",
+				durationSec: 3.0,
+				motionBeat: "slide",
+				audioRef: "v4.wav",
+				shotScale: "cu",
+				layoutPattern: "split-left",
+				cameraMove: "pan-right",
+			},
+			{
+				id: "f05",
+				beat: "p5",
+				layerMode: "code-overlay",
+				durationSec: 3.0,
+				motionBeat: "slide",
+				audioRef: "v5.wav",
+				shotScale: "insert",
+				layoutPattern: "full-bleed",
+				cameraMove: "pan-left",
+			},
+			{
+				id: "f06",
+				beat: "long-static",
+				layerMode: "code-overlay",
+				durationSec: 14.0,
+				audioRef: "v6.wav",
+				shotScale: "ws",
+				layoutPattern: "grid-3x3",
+				cameraMove: "static",
+			},
+		],
+	};
+
+	const red = lintShotPlan(unnaturalPlan);
+	const codes = new Set(red.issues.map(i => i.code));
+	expect(codes.has("VD-FLOW-001")).toBe(true);
+	expect(codes.has("VD-FLOW-002")).toBe(true);
+	expect(codes.has("VD-FLOW-003")).toBe(true);
+	expect(codes.has("VD-FLOW-004")).toBe(true);
+	expect(red.issues.filter(i => i.code === "VD-FLOW-001").length).toBe(2);
+	expect(red.issues.filter(i => i.code === "VD-FLOW-002").length).toBe(2);
+	expect(red.issues.filter(i => i.code === "VD-FLOW-003").length).toBe(2);
+	expect(red.issues.filter(i => i.code === "VD-FLOW-004").length).toBe(2);
+	expect(red.issues.filter(i => i.code.startsWith("VD-FLOW-")).every(i => i.severity === "warn")).toBe(true);
+
+	const naturalPlan: ShotPlan = {
+		title: "자연스러운 완급 플랜",
+		platform: "youtube",
+		mode: "storyboard-first",
+		shots: [
+			{
+				id: "n01",
+				beat: "hook",
+				layerMode: "code-overlay",
+				durationSec: 2.2,
+				visualHook: "0.2s 임팩트 타이틀",
+				motionBeat: "pop",
+				audioRef: "v1.wav",
+				shotScale: "cu",
+				layoutPattern: "full-bleed",
+				cameraMove: "push-in",
+				energyLevel: "high",
+				subtitleText: "3분 만에 정리해요",
+			},
+			{
+				id: "n02",
+				beat: "context",
+				layerMode: "code-overlay",
+				durationSec: 4.8,
+				motionBeat: "slide",
+				audioRef: "v2.wav",
+				shotScale: "ws",
+				layoutPattern: "split-left",
+				cameraMove: "drift",
+				energyLevel: "medium",
+				subtitleText: "핵심 원리는 세 단계로 나뉘어요",
+			},
+			{
+				id: "n03",
+				beat: "detail",
+				layerMode: "code-overlay",
+				durationSec: 3.1,
+				motionBeat: "highlight",
+				audioRef: "v3.wav",
+				shotScale: "insert",
+				layoutPattern: "center-card",
+				cameraMove: "static",
+				energyLevel: "medium",
+				subtitleText: "먼저 수치를 비교해 보세요",
+			},
+			{
+				id: "n04",
+				beat: "payoff",
+				layerMode: "code-overlay",
+				durationSec: 5.5,
+				motionBeat: "reveal",
+				audioRef: "v4.wav",
+				shotScale: "mcu",
+				layoutPattern: "grid-3x3",
+				cameraMove: "pull-out",
+				energyLevel: "peak",
+				subtitleText: "결과는 한눈에 드러납니다",
+			},
+		],
+	};
+
+	const green = lintShotPlan(naturalPlan);
+	expect(green.ok).toBe(true);
+	expect(green.status).toBe("pass");
+	expect(green.issues).toEqual([]);
+});
+
+test("deriveShotPlanTiming이 L-cut/J-cut 교차, 오프닝 훅 3초 제한, 아웃트로 여운, 전환 SFX 큐를 산출해요", () => {
+	const syncMap = makeSyncMapFixture();
+	const plan: ShotPlan = {
+		title: "전환 SFX + L-cut 플랜",
+		platform: "shorts",
+		mode: "audio-first",
+		shots: [
+			{ id: "s01", beat: "hook", layerMode: "code-overlay", subtitleIndex: 1, visualHook: "pop", motionBeat: "pop" },
+			{
+				id: "s02",
+				beat: "mid",
+				layerMode: "code-overlay",
+				subtitleIndex: 2,
+				motionBeat: "slide",
+				transitionIn: "slideleft",
+				transitionDurSec: 0.3,
+				energyLevel: "high",
+			},
+			{
+				id: "s03",
+				beat: "outro",
+				layerMode: "code-overlay",
+				subtitleIndex: 3,
+				motionBeat: "reveal",
+				transitionIn: "dissolve",
+				transitionDurSec: 0.4,
+				energyLevel: "low",
+			},
+		],
+	};
+
+	const derived = deriveShotPlanTiming(plan, syncMap, {
+		fps: 30,
+		beatSnap: true,
+		jcutSec: 0.25,
+		lcutSec: 0.3,
+	});
+	expect(derived.lcutSec).toBe(0.3);
+	expect(derived.openingHookSec).toBeLessThanOrEqual(3.0);
+	expect(derived.outroBreathingSec).toBeCloseTo(0.2, 2);
+
+	const [s1, s2, s3] = derived.plan.shots;
+	expect(s1!.audioLeadInSec).toBe(0);
+	expect(s2!.audioLeadInSec).toBe(0.25);
+	expect(s2!.audioLeadOutSec).toBe(0.3);
+	expect(s3!.audioLeadInSec).toBe(0);
+
+	expect(derived.transitionSfxCues.length).toBe(2);
+	expect(derived.transitionSfxCues[0]!.preset).toBe("swish");
+	expect(derived.transitionSfxCues[0]!.timeSec).toBeCloseTo(2.35, 2);
+	expect(derived.transitionSfxCues[1]!.preset).toBe("chime");
+	expect(derived.transitionSfxCues[1]!.timeSec).toBeCloseTo(5.8, 2);
+
+	const longUniformSync: SyncAnalysisResult = {
+		...syncMap,
+		durationSec: 15.0,
+		subtitleCues: undefined,
+		speechSegments: [],
+		suggestedShotBoundsSec: [],
+	};
+	const hookBounded = deriveShotPlanTiming(
+		{
+			mode: "audio-first",
+			shots: [
+				{ id: "h1", beat: "hook", layerMode: "code-overlay", visualHook: "flash" },
+				{ id: "h2", beat: "body", layerMode: "code-overlay", transitionIn: "cut" },
+				{ id: "h3", beat: "end", layerMode: "code-overlay", transitionIn: "zoomin", energyLevel: "peak" },
+			],
+		},
+		longUniformSync,
+		{ fps: 30, jcutSec: 0, lcutSec: 0.2 },
+	);
+	expect(hookBounded.openingHookSec).toBeLessThanOrEqual(3.0);
+	expect(hookBounded.outroBreathingSec).toBeGreaterThan(0);
+	expect(hookBounded.plan.shots[0]!.audioLeadOutSec).toBe(0.2);
+	expect(hookBounded.plan.shots[1]!.audioLeadOutSec).toBe(0.2);
+	expect(hookBounded.plan.shots[2]!.audioLeadOutSec).toBeUndefined();
+	expect(hookBounded.transitionSfxCues.length).toBe(1);
+	expect(hookBounded.transitionSfxCues[0]!.preset).toBe("whoosh_heavy");
+});
+
+test("CLI: plan derive-timing --lcut --emit-sfx-cues가 mix 호환 SFX 큐시트를 저장해요", async () => {
+	const dir = makeTempDir();
+	const deps = { dataDir: dir, repoRoot: REPO_ROOT };
+	const planPath = join(dir, "plan-lcut.json");
+	const syncPath = join(dir, "sync-lcut.json");
+	const timedPath = join(dir, "timed-lcut.json");
+	const cuesPath = join(dir, "derived-cues.json");
+
+	writeFileSync(
+		planPath,
+		JSON.stringify({
+			title: "LCut CLI 테스트",
+			platform: "shorts",
+			mode: "audio-first",
+			shots: [
+				{ id: "sh1", beat: "hook", layerMode: "code-overlay", subtitleIndex: 1, visualHook: "pop", motionBeat: "pop" },
+				{ id: "sh2", beat: "body", layerMode: "code-overlay", subtitleIndex: 2, motionBeat: "slide", transitionIn: "slideleft" },
+				{ id: "sh3", beat: "outro", layerMode: "code-overlay", subtitleIndex: 3, motionBeat: "reveal", transitionIn: "dissolve" },
+			],
+		}),
+	);
+	writeFileSync(
+		syncPath,
+		JSON.stringify({
+			ok: true,
+			inputPath: "/virtual/voice.wav",
+			durationSec: 7.5,
+			fps: 30,
+			bpm: 120,
+			beatsSec: [0.5, 1.0, 2.0, 2.5, 5.0, 5.5],
+			beatFrames: [15, 30, 60, 75, 150, 165],
+			onsetsSec: [0.5, 2.4, 5.1],
+			onsetFrames: [15, 72, 153],
+			speechSegments: [
+				{ startSec: 0.1, endSec: 2.2, startFrame: 3, endFrame: 66 },
+				{ startSec: 2.4, endSec: 4.9, startFrame: 72, endFrame: 147 },
+				{ startSec: 5.1, endSec: 7.2, startFrame: 153, endFrame: 216 },
+			],
+			silenceSegments: [],
+			energyCurve: [0.1, 0.7, 0.5],
+			energyCurveHz: 30,
+			energyCurveSmooth: [0.1, 0.6, 0.5],
+			subtitleCues: [
+				{ index: 1, startSec: 0.1, endSec: 2.2, startFrame: 3, endFrame: 66, text: "첫 줄" },
+				{ index: 2, startSec: 2.4, endSec: 4.9, startFrame: 72, endFrame: 147, text: "둘째 줄" },
+				{ index: 3, startSec: 5.1, endSec: 7.2, startFrame: 153, endFrame: 216, text: "마지막 줄" },
+			],
+			suggestedCues: [],
+			suggestedShotBoundsSec: [2.4, 5.1],
+		}),
+	);
+
+	const res = await dispatchVideoCli(
+		[
+			"plan", "derive-timing", planPath,
+			"--sync", syncPath,
+			"--out", timedPath,
+			"--fps", "30",
+			"--beat-snap",
+			"--jcut", "0.25",
+			"--lcut", "0.2",
+			"--emit-sfx-cues", cuesPath,
+			"--json",
+		],
+		deps,
+	);
+	expect(res.code).toBe(0);
+	expect(res.json.lcutSec).toBe(0.2);
+	expect(existsSync(timedPath)).toBe(true);
+	expect(existsSync(cuesPath)).toBe(true);
+	const rawCues = JSON.parse(readFileSync(cuesPath, "utf8")) as { suggestedSfxCues: unknown[] };
+	expect(Array.isArray(rawCues.suggestedSfxCues)).toBe(true);
+	expect(rawCues.suggestedSfxCues.length).toBe(2);
+	const mixParsed = parseMixCuesJson(readFileSync(cuesPath, "utf8"), 30);
+	expect(mixParsed.length).toBe(2);
+});
+
+test("VD-CHAR-001~003 & VD-UNSLOP-001~003 캐릭터 일관성·표정·AI Unslop 린트를 red -> green으로 검증해요", () => {
+	const dir = makeTempDir();
+	const charBible = createBible(dir, {
+		slug: "mv-series",
+		name: "캐릭터 뮤비",
+		platform: "youtube",
+		format: "character-story-mv",
+		characterMode: "ai-keyframe-i2v",
+		stack: "flow-studio",
+		expressionRange: "natural",
+		characterDetail: "6등신, 숏컷 흑발, 크림 셔츠",
+	});
+
+	const badPlan: ShotPlan = {
+		title: "미래를 여는 혁신적인 캐릭터 영상",
+		platform: "youtube",
+		mode: "storyboard-first",
+		shots: [
+			{
+				id: "c01",
+				beat: "hook",
+				layerMode: "ai-plate",
+				actingTier: "ai-acting-cutin",
+				durationSec: 2.5,
+				visualHook: "인물 클로즈업",
+				cameraMove: "push-in",
+				audioRef: "v1.wav",
+				subtitleText: "지금 바로 만나보세요 놀라운 여정",
+				visualPrompt: "hyperrealistic 8k masterpiece character with exaggerated screaming jaw and plastic skin",
+			},
+			{
+				id: "c02",
+				beat: "long-ai",
+				layerMode: "ai-plate",
+				actingTier: "ai-acting-cutin",
+				characterId: "milo",
+				durationSec: 7.5,
+				cameraMove: "drift",
+				continuityAnchor: "world-bible",
+				transitionIn: "whip_left",
+				audioRef: "v2.wav",
+				visualPrompt: "warm sunlight on matte cotton shirt, 50mm close-up shot",
+			},
+			{
+				id: "c03",
+				beat: "rig-ungrounded",
+				layerMode: "code-overlay",
+				actingTier: "layered-rig",
+				characterId: "milo",
+				durationSec: 3.0,
+				motionBeat: "blink",
+				transitionIn: "warm_flash",
+				audioRef: "v3.wav",
+				subtitleText: "This is a game-changer",
+			},
+			{
+				id: "c04",
+				beat: "soup-3",
+				layerMode: "code-overlay",
+				durationSec: 3.2,
+				motionBeat: "slide",
+				transitionIn: "zoom_in",
+				audioRef: "v4.wav",
+				visualPrompt: "plain abstract futuristic city vibe",
+			},
+		],
+	};
+
+	const red = lintShotPlan(badPlan, { bible: charBible });
+	expect(red.ok).toBe(false);
+	const codes = new Set(red.issues.map(i => i.code));
+	expect(codes.has("VD-CHAR-001")).toBe(true);
+	expect(codes.has("VD-CHAR-002")).toBe(true);
+	expect(codes.has("VD-CHAR-003")).toBe(true);
+	expect(codes.has("VD-UNSLOP-001")).toBe(true);
+	expect(codes.has("VD-UNSLOP-002")).toBe(true);
+	expect(codes.has("VD-UNSLOP-003")).toBe(true);
+	expect(red.issues.find(i => i.code === "VD-CHAR-001")?.severity).toBe("fail");
+	expect(red.issues.find(i => i.code === "VD-CHAR-002" && i.shotId === "c02")?.severity).toBe("warn");
+	expect(red.issues.filter(i => i.code === "VD-CHAR-003").length).toBeGreaterThanOrEqual(2);
+	expect(red.issues.some(i => i.code === "VD-UNSLOP-002" && i.severity === "fail")).toBe(true);
+	expect(red.issues.some(i => i.code === "VD-UNSLOP-002" && i.severity === "warn")).toBe(true);
+	expect(red.issues.filter(i => i.code === "VD-UNSLOP-003").length).toBeGreaterThanOrEqual(2);
+
+	const cleanPlan: ShotPlan = {
+		title: "겨울 창가의 첫인사",
+		platform: "youtube",
+		mode: "storyboard-first",
+		shots: [
+			{
+				id: "g01",
+				beat: "hook",
+				layerMode: "ai-plate",
+				actingTier: "ai-acting-cutin",
+				characterId: "milo",
+				expressionPreset: "warm_smile",
+				expressionRange: "natural",
+				durationSec: 2.5,
+				visualHook: "0.2s 창가 눈빛 클로즈업",
+				shotScale: "cu",
+				cameraMove: "push-in",
+				audioRef: "v1.wav",
+				subtitleText: "창문 너머로 첫눈이 내려요",
+				visualPrompt: "Soft morning window light on matte wool sweater, 50mm eye-level close-up portrait of character milo",
+			},
+			{
+				id: "g02",
+				beat: "long-anchored",
+				layerMode: "ai-plate",
+				actingTier: "ai-acting-cutin",
+				characterId: "milo",
+				expressionPreset: "gentle_laugh",
+				expressionRange: "natural",
+				durationSec: 6.5,
+				shotScale: "ms",
+				cameraMove: "drift",
+				continuityAnchor: "first-last-frame",
+				transitionIn: "cut",
+				audioRef: "v2.wav",
+				subtitleText: "따뜻한 머그컵을 두 손으로 감싸요",
+				visualPrompt: "Warm tungsten desk lamp, matte ceramic mug texture, 35mm medium shot of character milo",
+			},
+			{
+				id: "g03",
+				beat: "rig-grounded",
+				layerMode: "code-overlay",
+				actingTier: "layered-rig",
+				characterId: "milo",
+				expressionPreset: "singing_open",
+				expressionRange: "natural",
+				grounding: { headAnchorLocked: true, shadow: true, rimLightMatch: true },
+				durationSec: 3.4,
+				shotScale: "mcu",
+				motionBeat: "viseme-sync",
+				transitionIn: "cut",
+				audioRef: "v3.wav",
+				subtitleText: "오늘의 세 가지 포인트를 짚어볼게요",
+			},
+			{
+				id: "g04",
+				beat: "outro",
+				layerMode: "code-overlay",
+				durationSec: 4.1,
+				shotScale: "ws",
+				cameraMove: "pull-out",
+				transitionIn: "dissolve",
+				audioRef: "v4.wav",
+				subtitleText: "다음 화에서 이어서 만나요",
+			},
+		],
+	};
+
+	const green = lintShotPlan(cleanPlan, { bible: charBible });
+	expect(green.ok).toBe(true);
+	expect(green.status).toBe("pass");
+	expect(green.issues).toEqual([]);
 });

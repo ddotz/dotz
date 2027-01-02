@@ -25,6 +25,7 @@ import {
 	type StackId,
 } from "./catalog.ts";
 import { loadJson, normalizeSlug, shellQuote, videoDirectionRoot, writeAtomic } from "./store.ts";
+import { isExpressionRange, ON_MODEL_EXPRESSION_PRESETS, type ExpressionRange } from "./unslop.ts";
 
 export type SeriesBible = {
 	slug: string;
@@ -39,6 +40,8 @@ export type SeriesBible = {
 	flowCharacter?: string;
 	flowWorld?: string;
 	flowStyle?: FlowStyleId;
+	expressionRange?: ExpressionRange;
+	characterDetail?: string;
 	palette?: string;
 	subtitleStyle: string;
 	safeZone: string;
@@ -63,6 +66,8 @@ export type CreateBibleInput = {
 	flowCharacter?: string;
 	flowWorld?: string;
 	flowStyle?: string;
+	expressionRange?: string;
+	characterDetail?: string;
 	palette?: string;
 	subtitleStyle?: string;
 	motionPreset?: string;
@@ -120,6 +125,7 @@ function validateEnums(input: {
 	characterMode?: string;
 	stack?: string;
 	flowStyle?: string;
+	expressionRange?: string;
 	motionPreset?: string;
 	audioPreset?: string;
 	fxPreset?: string;
@@ -138,6 +144,9 @@ function validateEnums(input: {
 	}
 	if (input.flowStyle !== undefined && input.flowStyle !== "" && !isFlowStyle(input.flowStyle)) {
 		throw new Error(`지원하지 않는 flow-style이에요: "${input.flowStyle}"`);
+	}
+	if (input.expressionRange !== undefined && input.expressionRange !== "" && !isExpressionRange(input.expressionRange)) {
+		throw new Error(`지원하지 않는 expression-range이에요: "${input.expressionRange}" (subtle | natural | expressive)`);
 	}
 	if (input.motionPreset !== undefined && input.motionPreset !== "" && !isMotionPreset(input.motionPreset)) {
 		throw new Error(`지원하지 않는 motion-preset이에요: "${input.motionPreset}"`);
@@ -200,6 +209,8 @@ export function createBible(dataDir: string, input: CreateBibleInput): SeriesBib
 		...(input.flowCharacter?.trim() ? { flowCharacter: normalizeSlug(input.flowCharacter, "flow-character") } : {}),
 		...(input.flowWorld?.trim() ? { flowWorld: normalizeSlug(input.flowWorld, "flow-world") } : {}),
 		...(input.flowStyle?.trim() ? { flowStyle: input.flowStyle.trim() as FlowStyleId } : {}),
+		expressionRange: (input.expressionRange?.trim() as ExpressionRange) || "natural",
+		...(input.characterDetail?.trim() ? { characterDetail: input.characterDetail.trim() } : {}),
 		...(input.palette?.trim() ? { palette: input.palette.trim() } : {}),
 		subtitleStyle: input.subtitleStyle?.trim() || format.subtitleStyle,
 		safeZone: platform.safeZoneKo,
@@ -239,6 +250,8 @@ export function updateBible(dataDir: string, slug: string, patch: UpdateBiblePat
 		...(patch.flowCharacter !== undefined ? { flowCharacter: patch.flowCharacter.trim() ? normalizeSlug(patch.flowCharacter, "flow-character") : undefined } : {}),
 		...(patch.flowWorld !== undefined ? { flowWorld: patch.flowWorld.trim() ? normalizeSlug(patch.flowWorld, "flow-world") : undefined } : {}),
 		...(patch.flowStyle !== undefined ? { flowStyle: patch.flowStyle.trim() ? (patch.flowStyle.trim() as FlowStyleId) : undefined } : {}),
+		...(patch.expressionRange !== undefined ? { expressionRange: (patch.expressionRange.trim() as ExpressionRange) || "natural" } : {}),
+		...(patch.characterDetail !== undefined ? { characterDetail: patch.characterDetail.trim() || undefined } : {}),
 		...(patch.palette !== undefined ? { palette: patch.palette.trim() || undefined } : {}),
 		...(patch.subtitleStyle !== undefined && patch.subtitleStyle.trim() ? { subtitleStyle: patch.subtitleStyle.trim() } : {}),
 		...(patch.motionPreset !== undefined ? { motionPreset: patch.motionPreset.trim() ? (patch.motionPreset.trim() as MotionPresetId) : undefined } : {}),
@@ -390,12 +403,16 @@ export function compileEpisodeBrief(
 	const qcCommand = `bun ${repo}/features/video-direction/bin/video.ts qc <out.mp4> --platform ${bible.platform} --bible ${bible.slug} --json`;
 	const codeRefFile = CODE_STACK_REF_FILE[bible.stack];
 
+	const exprRange: ExpressionRange = bible.expressionRange ?? "natural";
+	const presetKeys = Object.keys(ON_MODEL_EXPRESSION_PRESETS).join(", ");
 	const summaryLines = [
 		`시리즈: ${bible.name} (${bible.slug}) ${bible.locked ? "[잠금]" : "[초안]"}`,
 		`에피소드: ${episode} · 목표 길이 ${durationSec}초`,
 		`규격: ${plat.nameKo} (${bible.resolution}) · 세이프존: ${bible.safeZone}`,
 		`디렉팅: ${fmt.nameKo} × ${chr.nameKo} → ${stk.nameKo}${bible.codeStyle ? ` [${bible.codeStyle}]` : ""}`,
 		`크래프트: ${craft.summary}`,
+		`표정·캐릭터 규율: on-model ${exprRange} (7종 프리셋: ${presetKeys}; 과장 표정·비율 붕괴 금지)`,
+		...(bible.characterDetail ? [`캐릭터 불변 디테일: ${bible.characterDetail}`] : []),
 		`자막: ${bible.subtitleStyle} (keep-all · 대비 >= 4.5:1 · 행당 <= ${plat.maxCharsPerLine}자)`,
 		...(bible.codeStyle ? [`코드 세부 스타일: ${bible.codeStyle}`] : []),
 		...(codeRefFile ? [`코드 스택 레퍼런스: ${repo}/features/video-direction/references/code-stacks/${codeRefFile}`] : []),
@@ -410,15 +427,21 @@ export function compileEpisodeBrief(
 		`## 영상 제작 브리프 — ${bible.name} / ${episode}`,
 		...summaryLines.map(line => `- ${line}`),
 		"",
+		"### 캐릭터 일관성 · AI Unslop · 3-Tier 상용 합성 체크포인트",
+		`- **On-Model 표정 (${exprRange})**: 두상·눈 간격·헤어·의상 100% 고정, 눈썹·눈꺼풀·입꼬리 변화만 허용 (${presetKeys}).`,
+		...(bible.characterDetail ? [`- **불변 디테일**: ${bible.characterDetail}`] : []),
+		"- **AI Unslop**: 프롬프트에 광원·표면 질감·렌즈 물리 근거 명시, 슬롭 버즈워드·AI 번역투 카피·비-컷 전환 35% 초과/3연속 금지.",
+		"- **3-Tier 합성**: Tier 1 헤드 앵커 고정 리깅(눈깜빡임 2.8~4.5s·바이짐 립싱크·그림자/림라이트 접지) · Tier 2 클라이맥스 I2V/FLF2V 연기 컷인+공통 색보정 · Tier 3 3D 3점 조명·PBR.",
+		"",
 		"### 실행 경로",
 		...commandHints.map(cmd => `- \`${cmd}\``),
 		"",
 		"### 크래프트 파이프라인 (싱크·사운드·FX)",
 		...craft.hints.map(cmd => `- \`${cmd}\``),
 		"",
-		"### 마감 QC",
+		"### 마감 QC (상용 게이트 >=85 · A등급+)",
 		`- 실측: \`${qcCommand}\``,
-		`- 육안: \`<stem>.qc/qc-contact-sheet.jpg\`, \`qc-start/mid/end.jpg\`를 \`read_file\`로 세이프존·자막·화풍 확인 (${stk.verifyHint})`,
+		`- 육안: \`<stem>.qc/qc-contact-sheet.jpg\`, \`qc-start/mid/end.jpg\`를 \`read_file\`로 캐릭터 일관성·on-model 표정·림라이트/그림자 접지·세이프존·자막 확인 (${stk.verifyHint})`,
 		"- 오디오: -14 LUFS (`loudnorm=I=-14:TP=-1.5:LRA=11`), 발화 구간 BGM 덕킹",
 		`- SKILL: \`${repo}/features/video-direction/SKILL.md\``,
 	].join("\n");

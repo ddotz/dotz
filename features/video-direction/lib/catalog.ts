@@ -99,6 +99,10 @@ export type CharacterModeSpec = {
 	pipelineHint: string;
 };
 
+export type SyncPrecision = "frame-exact" | "beat-approx" | "cut-level";
+export type TurnaroundSpeed = "fast" | "medium" | "heavy";
+export type PreviewStrategy = "flow-lookbook" | "pilot-3frame" | "style-compare";
+
 export type StackSpec = {
 	id: StackId;
 	nameKo: string;
@@ -106,6 +110,13 @@ export type StackSpec = {
 	summary: string;
 	whenToUse: string;
 	verifyHint: string;
+	notFor: readonly string[];
+	visualCeiling: string;
+	motionProfile: string;
+	syncPrecision: SyncPrecision;
+	turnaround: TurnaroundSpeed;
+	previewStrategy: PreviewStrategy;
+	upgradeTo?: StackId;
 };
 
 export type PlatformSpec = {
@@ -219,6 +230,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "Google Flow 10종 상업 스타일 + 캐릭터·세계관 시트 + story 멀티씬 합본",
 		whenToUse: "캐릭터 연기·감정선·시네마틱 카메라워크가 핵심인 단편·뮤비·광고",
 		verifyHint: "flow.ts story audit + video.ts qc 컨택트 시트 검수",
+		notFor: ["화면 한글 타이포·가사 직접 렌더", "정밀 차트·도표·수식·코드 표기", "프레임 단위 박자 싱크"],
+		visualCeiling: "상업 CF·극장판 애니·시네마틱 3D급 비주얼",
+		motionProfile: "캐릭터 연기·표정 변화·시네마틱 카메라워크",
+		syncPrecision: "cut-level",
+		turnaround: "medium",
+		previewStrategy: "flow-lookbook",
+		upgradeTo: "hybrid-flow-remotion",
 	},
 	{
 		id: "reelforge",
@@ -227,6 +245,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "브리프·대본 기반 HTML 모션그래픽 + edge-tts + 1fps Strip QC",
 		whenToUse: "지식 쇼츠·뉴스 요약·데이터/타이포 나레이션 영상",
 		verifyHint: "reelforge.ts lint + reelforge.ts strip-qc + video.ts qc",
+		notFor: ["실사 인물 연기·고화질 캐릭터 표정", "3D 라이팅·물리 시뮬레이션", "시네마틱 필름 룩"],
+		visualCeiling: "에디토리얼 HTML 모션그래픽·지식/뉴스 쇼츠급",
+		motionProfile: "카드 슬라이드·키네틱 타이포·TTS 연동 컷 전환",
+		syncPrecision: "beat-approx",
+		turnaround: "fast",
+		previewStrategy: "style-compare",
+		upgradeTo: "hybrid-flow-reelforge",
 	},
 	{
 		id: "hybrid-flow-remotion",
@@ -235,6 +260,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "Flow 캐릭터·배경·투명 컷아웃 + Remotion 박자·가사·도표·자막·템플릿 합성",
 		whenToUse: "동요·뮤비 가사 싱크, 마스코트 강의, 실사+자막 오버레이, 시리즈 반복 제작",
 		verifyHint: "video.ts qc 컨택트 시트·세이프존·-14 LUFS 실측 검수",
+		notFor: ["실시간 3D 턴테이블·물리 렌더", "초단기 단발 텍스트 쇼츠(과설계)"],
+		visualCeiling: "AI 화풍·캐릭터 퀄리티 + 방송급 한글 자막·박자 싱크 합성",
+		motionProfile: "AI 클린 플레이트 위 결정적 프레임 타이포·그래픽·비트 정렬 모션",
+		syncPrecision: "frame-exact",
+		turnaround: "medium",
+		previewStrategy: "flow-lookbook",
+		upgradeTo: "code-blender",
 	},
 	{
 		id: "hybrid-flow-reelforge",
@@ -243,6 +275,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "reelforge.ts images(Flow 어댑터) 삽화 공급 + HTML 모션·TTS·Strip QC",
 		whenToUse: "일러스트 에세이·마스코트 브리핑·삽화형 지식 쇼츠",
 		verifyHint: "reelforge.ts lint + images PNG 검증 + video.ts qc",
+		notFor: ["복잡한 다중 캐릭터 연기 I2V", "프레임 정밀 립싱크·박자 뮤비", "실시간 3D 씬"],
+		visualCeiling: "고품질 AI 삽화·캐릭터 + 정돈된 HTML 모션·TTS 내레이션",
+		motionProfile: "삽화 켄번즈·패럴랙스 + HTML 텍스트·자막 리듬 전개",
+		syncPrecision: "beat-approx",
+		turnaround: "fast",
+		previewStrategy: "flow-lookbook",
+		upgradeTo: "hybrid-flow-remotion",
 	},
 	{
 		id: "code-python",
@@ -251,6 +290,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "칠판 수식 변환, CSV 차트 애니메이션, 페인터리 질감, 픽셀아트, 제너러티브",
 		whenToUse: "수학·알고리즘 증명, 데이터 차트, 그림책 질감, 레트로 도트",
 		verifyHint: "3프레임 PNG 사전 확인 + video.ts qc (yuv420p/블랙/프리즈 검증)",
+		notFor: ["실사 인물·고화질 애니 캐릭터 연기", "복잡한 3D PBR 라이팅", "빠른 시네마틱 컷 편집"],
+		visualCeiling: "수식 증명·정밀 데이터 차트·페인터리/픽셀 아트 특화",
+		motionProfile: "수식 변형·데이터 보간·결정적 수학 곡선 모션",
+		syncPrecision: "frame-exact",
+		turnaround: "medium",
+		previewStrategy: "pilot-3frame",
+		upgradeTo: "code-motion-canvas",
 	},
 	{
 		id: "code-motion-canvas",
@@ -259,6 +305,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "TypeScript generator 기반 플랫 벡터·외곽선·코드 diff·선 draw-on·타임 이벤트",
 		whenToUse: "개발 코드 튜토리얼, 구조도·흐름도, 탄성 이징 만화풍 설명",
 		verifyHint: "yield* 누락 점검 + 3프레임 사전 확인 + video.ts qc",
+		notFor: ["실사 영상·AI 일러스트 화풍", "3D 볼륨·재질 라이팅", "자연스러운 캐릭터 표정 연기"],
+		visualCeiling: "프리미엄 2D 벡터 다이어그램·코드 diff·만화풍 UI 설명",
+		motionProfile: "제너레이터 기반 탄성 이징·선 draw-on·정밀 시간축 이벤트",
+		syncPrecision: "frame-exact",
+		turnaround: "medium",
+		previewStrategy: "pilot-3frame",
+		upgradeTo: "code-remotion",
 	},
 	{
 		id: "code-remotion",
@@ -267,6 +320,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "useCurrentFrame 기반 결정적 React 영상, Whisper 자막, zod 파라미터 대량 렌더",
 		whenToUse: "데이터 기반 반복 시리즈, 웹 모션그래픽, 오디오그램, 숏폼 자막",
 		verifyHint: "delayRender 폰트 로드 확인 + video.ts qc",
+		notFor: ["순수 AI 캐릭터 연기·시네마틱 실사 생성", "복잡한 3D PBR 셰이딩"],
+		visualCeiling: "방송·SNS 템플릿급 React UI·단어별 자막·데이터 시리즈",
+		motionProfile: "useCurrentFrame 기반 스프링·키프레임 결정적 모션",
+		syncPrecision: "frame-exact",
+		turnaround: "fast",
+		previewStrategy: "pilot-3frame",
+		upgradeTo: "hybrid-flow-remotion",
 	},
 	{
 		id: "code-threejs",
@@ -275,6 +335,13 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "네온 bloom, 카툰 셀셰이딩, 로우폴리 디오라마, 파티클 셰이더, glTF 제품 뷰",
 		whenToUse: "빠른 3D 인트로, 빛/파티클 연출, 웹과 공유하는 3D 에셋 영상",
 		verifyHint: "frame/fps 결정적 타임스텝 + 3프레임 PNG 사전 확인 + video.ts qc",
+		notFor: ["실사 인물 연기·표정 서사", "오프라인 레이트레이싱 포토리얼 광고", "긴 나레이션 자막 중심 에세이"],
+		visualCeiling: "실시간 WebGL 네온·셀셰이딩·로우폴리 디오라마·파티클 3D",
+		motionProfile: "360도 카메라 궤도·셰이더 파티클·결정적 타임스텝 3D 모션",
+		syncPrecision: "frame-exact",
+		turnaround: "medium",
+		previewStrategy: "pilot-3frame",
+		upgradeTo: "code-blender",
 	},
 	{
 		id: "code-blender",
@@ -283,6 +350,12 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		summary: "장난감 스타일라이즈드 CG, 실사 제품 턴테이블, NPR 툰, Geometry Nodes",
 		whenToUse: "고품질 3D 마스코트 단편, 실사 빛/재질 제품 광고, 3D 모션그래픽",
 		verifyHint: "blender --version API 확인 + 저해상도 3프레임 사전 렌더 + video.ts qc",
+		notFor: ["초단기 빠른 쇼츠 반복 제작", "단순 텍스트·차트 위주 브리핑"],
+		visualCeiling: "극장·광고급 3D 스타일라이즈드 CG·실사 PBR 제품·NPR 툰",
+		motionProfile: "풀 3D 카메라·리그 애니메이션·물리/지오메트리 노드 모션",
+		syncPrecision: "frame-exact",
+		turnaround: "heavy",
+		previewStrategy: "pilot-3frame",
 	},
 ];
 

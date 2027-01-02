@@ -2,32 +2,13 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { getBible } from "./bible.ts";
 import { getPlatformSpec, isPlatform, type PlatformId, type SafeMargins } from "./catalog.ts";
-import {
-	buildSurgicalTargets,
-	evaluateQcChecks,
-	parseSilenceDetect,
-	type BlackInterval,
-	type FreezeInterval,
-	type LoudnormMetrics,
-	type QcCheck,
-	type QcStatus,
-	type SilenceInterval,
-	type SurgicalTarget,
-	type VideoProbeMeta,
-} from "./qc-checks.ts";
+import { evaluateQcChecks } from "./qc-checks.ts";
+import { buildSurgicalTargets, COMMERCIAL_VISUAL_CHECKLIST, compareQcReports, computeQualityScorecard, evaluateCommercialGate, type CommercialGate, type QcCheckChange, type QcComparisonReport, type QcReportComparable, type QualityGrade, type QualityScorecard, type ScorecardAxis, type ScorecardAxisId } from "./qc-scorecard.ts";
+import { computePacingRhythm, computeShotContinuity, parseCropDetect, parseSafeZoneEdgeActivity, parseSceneChanges, parseSignalStats, parseSignalStatsFrames, parseSilenceDetect, type BlackInterval, type CropDetectSummary, type FreezeInterval, type LoudnormMetrics, type PacingRhythmSummary, type QcCheck, type QcStatus, type QcVisualSignals, type SafeZoneEdgeSummary, type SceneChangeEvent, type ShotContinuityJump, type ShotContinuitySummary, type SignalFrameSample, type SignalStatsSummary, type SilenceInterval, type SurgicalTarget, type VideoProbeMeta } from "./qc-signals.ts";
 import { buildExtraPath, readStreamBounded } from "./store.ts";
 
-export type {
-	BlackInterval,
-	FreezeInterval,
-	LoudnormMetrics,
-	QcCheck,
-	QcStatus,
-	SilenceInterval,
-	SurgicalTarget,
-	VideoProbeMeta,
-};
-export { parseSilenceDetect };
+export type { BlackInterval, CommercialGate, CropDetectSummary, FreezeInterval, LoudnormMetrics, PacingRhythmSummary, QcCheck, QcCheckChange, QcComparisonReport, QcReportComparable, QcStatus, QcVisualSignals, QualityGrade, QualityScorecard, SafeZoneEdgeSummary, SceneChangeEvent, ScorecardAxis, ScorecardAxisId, ShotContinuityJump, ShotContinuitySummary, SignalFrameSample, SignalStatsSummary, SilenceInterval, SurgicalTarget, VideoProbeMeta };
+export { COMMERCIAL_VISUAL_CHECKLIST, compareQcReports, computePacingRhythm, computeQualityScorecard, computeShotContinuity, evaluateCommercialGate, parseCropDetect, parseSafeZoneEdgeActivity, parseSceneChanges, parseSignalStats, parseSignalStatsFrames, parseSilenceDetect };
 
 export type QcCommandResult = { exitCode: number; stdout: string; stderr: string; timedOut?: boolean };
 export type QcRunner = (cmd: string[], opts?: { timeoutMs?: number }) => QcCommandResult | Promise<QcCommandResult>;
@@ -65,6 +46,13 @@ export type VideoQcReport = {
 	freezeIntervals: FreezeInterval[];
 	silenceIntervals: SilenceInterval[];
 	loudness?: LoudnormMetrics;
+	cropSummary?: CropDetectSummary;
+	signalStats?: SignalStatsSummary;
+	shotContinuity?: ShotContinuitySummary;
+	pacingRhythm?: PacingRhythmSummary;
+	safeZoneEdge?: SafeZoneEdgeSummary;
+	scorecard?: QualityScorecard;
+	commercialGate?: CommercialGate;
 	checks: QcCheck[];
 	fixHints: string[];
 	surgicalTargets: SurgicalTarget[];
@@ -81,9 +69,10 @@ const FLYWHEEL_NOTE = "Flywheel 원칙: 동일 결함이 2회 이상 반복되�
 const SHEET_TILE_LONG = 224;
 const SHOT_LONG = 720;
 const JPEG_QUALITY = "5";
-const STDERR_FILTER_LINE_RE = /black_start:|freeze_(?:start|duration|end):|silence_(?:start|end|duration):/;
+const STDERR_FILTER_LINE_RE =
+	/black_start:|freeze_(?:start|duration|end):|silence_(?:start|end|duration):|\bcrop=\d+:\d+:\d+:\d+|lavfi\.scd\.time:|\[metadata@(?:sig|sztop|szbot|szright)\b.*(?:frame:|lavfi\.signalstats\.(?:YAVG|YLOW|YHIGH|SATAVG)=)/;
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
-const MAX_FILTER_BYTES = 256 * 1024;
+const MAX_FILTER_BYTES = 512 * 1024;
 const MAX_TAIL_BYTES = 32 * 1024;
 
 async function readBoundedStderr(stream: ReadableStream<Uint8Array> | null): Promise<string> {
@@ -297,11 +286,38 @@ export function parseProbeJson(stdout: string): VideoProbeMeta | null {
 		const [sarW, sarH] = applySar(Number(video.width ?? 0), Number(video.height ?? 0), video.sample_aspect_ratio);
 		const rotation = extractRotation(video);
 		const swapped = Math.abs(Math.round(rotation)) % 180 === 90;
+		const width = swapped ? sarH : sarW;
+		const height = swapped ? sarW : sarH;
+
+		const rawVideoBps = Number(video.bit_rate ?? 0);
+		const videoBitrateBps = Number.isFinite(rawVideoBps) && rawVideoBps > 0 ? Math.round(rawVideoBps) : undefined;
+		const rawFormatBps = Number(parsed.format?.bit_rate ?? 0);
+		const rawFormatSize = Number(parsed.format?.size ?? 0);
+		const formatBitrateBps =
+			Number.isFinite(rawFormatBps) && rawFormatBps > 0
+				? Math.round(rawFormatBps)
+				: Number.isFinite(rawFormatSize) && rawFormatSize > 0 && validDur > 0
+					? Math.round((rawFormatSize * 8) / validDur)
+					: undefined;
+		const rawAudioBps = Number(audio?.bit_rate ?? 0);
+		const audioBps = Number.isFinite(rawAudioBps) && rawAudioBps > 0 ? rawAudioBps : 0;
+		const effectiveVideoBps =
+			videoBitrateBps ??
+			(formatBitrateBps !== undefined
+				? formatBitrateBps > audioBps
+					? formatBitrateBps - audioBps
+					: formatBitrateBps
+				: undefined);
+		const bitsPerPixel =
+			effectiveVideoBps !== undefined && width > 0 && height > 0 && fps > 0
+				? Number((effectiveVideoBps / (width * height * fps)).toFixed(4))
+				: undefined;
+
 		return {
 			codec: String(video.codec_name ?? "unknown"),
 			pixFmt: String(video.pix_fmt ?? "unknown"),
-			width: swapped ? sarH : sarW,
-			height: swapped ? sarW : sarH,
+			width,
+			height,
 			fps,
 			durationSec: validDur,
 			...(Number.isFinite(streamDur) && streamDur > 0 ? { videoDurationSec: Number(streamDur.toFixed(3)) } : {}),
@@ -311,10 +327,69 @@ export function parseProbeJson(stdout: string): VideoProbeMeta | null {
 			...(audio?.codec_name ? { audioCodec: String(audio.codec_name) } : {}),
 			...(audio?.sample_rate ? { sampleRate: Number(audio.sample_rate) } : {}),
 			...(audio?.channels ? { channels: Number(audio.channels) } : {}),
+			...(videoBitrateBps !== undefined ? { videoBitrateBps } : {}),
+			...(formatBitrateBps !== undefined ? { formatBitrateBps } : {}),
+			...(bitsPerPixel !== undefined ? { bitsPerPixel } : {}),
 		};
 	} catch {
 		return null;
 	}
+}
+
+function computeAnalysisDims(width: number, height: number): { width: number; height: number } {
+	if (width <= 0 || height <= 0) return { width: 0, height: 0 };
+	if (width >= height) {
+		const w = Math.min(480, width);
+		const h = Math.max(2, Math.round(((height * w) / width) / 2) * 2);
+		return { width: w, height: h };
+	}
+	const h = Math.min(480, height);
+	const w = Math.max(2, Math.round(((width * h) / height) / 2) * 2);
+	return { width: w, height: h };
+}
+
+function buildAnalysisFilterComplex(
+	meta: VideoProbeMeta,
+	platform: PlatformId | undefined,
+	sheetFilter: string | null,
+): { filterComplex: string; nullMaps: string[] } {
+	const isSubSecond = meta.durationSec < 1;
+	const sigSampler = isSubSecond
+		? "select='eq(n,0)'"
+		: `fps=${meta.durationSec > 60 ? Number(Math.max(0.25, 60 / meta.durationSec).toFixed(4)) : 2}`;
+	const edgeSampler = isSubSecond
+		? "select='eq(n,0)'"
+		: `fps=${meta.durationSec > 30 ? Number(Math.max(0.2, 30 / meta.durationSec).toFixed(4)) : 1}`;
+	const splits: string[] = ["[va]", "[vm]"];
+	if (platform) splits.push("[ve]");
+	if (sheetFilter) splits.push("[vs]");
+
+	const chains: string[] = [
+		`[0:V:0]${ANALYSIS_SCALE},format=yuv420p,split=${splits.length}${splits.join("")}`,
+		`[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0,scdet=t=12[vnull]`,
+		`[vm]${sigSampler},cropdetect=limit=24:round=2:reset=0:skip=0,signalstats,metadata@sig=mode=print[vsig]`,
+	];
+	const nullMaps = ["[vnull]", "[vsig]"];
+
+	if (platform) {
+		const m = getPlatformSpec(platform).safeMargins;
+		const topH = `min(ih\\,max(4\\,trunc(ih*${m.top}/2)*2))`;
+		const botH = `min(ih\\,max(4\\,trunc(ih*${m.bottom}/2)*2))`;
+		const rightW = `min(iw\\,max(4\\,trunc(iw*${m.right}/2)*2))`;
+		chains.push(
+			`[ve]${edgeSampler},format=gray,split=3[zt][zb][zr]`,
+			`[zt]crop=iw:${topH}:0:0,edgedetect=low=0.1:high=0.3,signalstats,metadata@sztop=mode=print:key=lavfi.signalstats.YAVG[ot]`,
+			`[zb]crop=iw:${botH}:0:ih-${botH},edgedetect=low=0.1:high=0.3,signalstats,metadata@szbot=mode=print:key=lavfi.signalstats.YAVG[ob]`,
+			`[zr]crop=${rightW}:ih:iw-${rightW}:0,edgedetect=low=0.1:high=0.3,signalstats,metadata@szright=mode=print:key=lavfi.signalstats.YAVG[or]`,
+		);
+		nullMaps.push("[ot]", "[ob]", "[or]");
+	}
+
+	if (sheetFilter) {
+		chains.push(`[vs]${sheetFilter}[sheet]`);
+	}
+
+	return { filterComplex: chains.join(";"), nullMaps };
 }
 
 function buildSafeZoneFilter(margins: SafeMargins): string {
@@ -421,6 +496,14 @@ function errorReport(videoPath: string, error: string, fixHints: string[] = []):
 		blackIntervals: [],
 		freezeIntervals: [],
 		silenceIntervals: [],
+		commercialGate: {
+			ready: false,
+			minScore: 85,
+			score: 0,
+			grade: "F",
+			blockers: [error],
+			visualChecklist: [...COMMERCIAL_VISUAL_CHECKLIST],
+		},
 		checks: [],
 		fixHints,
 		surgicalTargets: [],
@@ -477,34 +560,44 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const audioFilter = "silencedetect=noise=-42dB:d=1.2,loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json";
 	const analysisTimeoutMs = Math.max(120_000, Math.min(600_000, Math.ceil(meta.durationSec * 1500)));
 	const sheetSpec = !opts.skipStrip ? buildContactSheetFilter(meta, safeBox, opts.stripFps) : null;
-	const analysisCmd = opts.skipStrip
-		? [
-			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-threads", "4", "-i", absVideo,
-			"-map", "0:V:0", ...(meta.hasAudio ? ["-map", "0:a:0"] : []),
-			"-vf", `${ANALYSIS_SCALE},blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0`,
-			...(meta.hasAudio ? ["-af", audioFilter] : ["-an"]),
-			"-f", "null", "-",
-		]
-		: [
-			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-y", "-threads", "4", "-i", absVideo,
-			"-filter_complex",
-			`[0:V:0]${ANALYSIS_SCALE},split=2[va][vs];[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.0[vnull];[vs]${sheetSpec!.filter}[sheet]`,
-			"-map", "[vnull]", ...(meta.hasAudio ? ["-map", "0:a:0", "-af", audioFilter] : ["-an"]),
-			"-f", "null", "-",
-			"-map", "[sheet]", "-frames:v", "1", "-q:v", JPEG_QUALITY, contactSheet,
-		];
+	const { filterComplex, nullMaps } = buildAnalysisFilterComplex(meta, platform, sheetSpec ? sheetSpec.filter : null);
+	const analysisCmd = [
+		"ffmpeg", "-nostdin", "-hide_banner", "-nostats",
+		...(!opts.skipStrip ? ["-y"] : []),
+		"-threads", "4", "-i", absVideo,
+		"-filter_complex", filterComplex,
+		...nullMaps.flatMap(label => ["-map", label]),
+		...(meta.hasAudio ? ["-map", "0:a:0", "-af", audioFilter] : ["-an"]),
+		"-f", "null", "-",
+		...(!opts.skipStrip ? ["-map", "[sheet]", "-frames:v", "1", "-q:v", JPEG_QUALITY, contactSheet] : []),
+	];
 	const analysisRes = await runner(analysisCmd, { timeoutMs: analysisTimeoutMs });
 	if (analysisRes.exitCode !== 0) {
 		const reason = analysisRes.timedOut ? analysisRes.stderr.trim() : analysisRes.stderr.trim().slice(-400) || `exit ${analysisRes.exitCode}`;
 		return errorReport(absVideo, `ffmpeg 실측 분석 실패: ${reason}`);
 	}
 
+	const analysisDims = computeAnalysisDims(meta.width, meta.height);
 	const blackIntervals = parseBlackDetect(analysisRes.stderr);
 	const freezeIntervals = parseFreezeDetect(analysisRes.stderr, meta.durationSec);
 	const silenceIntervals = meta.hasAudio ? parseSilenceDetect(analysisRes.stderr, meta.durationSec) : [];
 	const loudness = meta.hasAudio ? parseLoudnormJson(analysisRes.stderr) : null;
-	const checks = evaluateQcChecks(absVideo, meta, platform, blackIntervals, freezeIntervals, silenceIntervals, loudness, Boolean(opts.silentOk));
-	const surgicalTargets = buildSurgicalTargets(meta, checks, blackIntervals, freezeIntervals, silenceIntervals, loudness);
+	const cropSummary = parseCropDetect(analysisRes.stderr, analysisDims.width, analysisDims.height);
+	const signalFrames = parseSignalStatsFrames(analysisRes.stderr);
+	const signalStats = parseSignalStats(analysisRes.stderr);
+	const sceneChanges = parseSceneChanges(analysisRes.stderr);
+	const shotContinuity = computeShotContinuity(signalFrames, sceneChanges);
+	const safeZoneEdge = platform ? parseSafeZoneEdgeActivity(analysisRes.stderr) : null;
+	const pacingRhythm = computePacingRhythm(meta, platform, sceneChanges);
+	const checks = evaluateQcChecks(absVideo, meta, platform, blackIntervals, freezeIntervals, silenceIntervals, loudness, Boolean(opts.silentOk), {
+		cropSummary,
+		signalStats,
+		signalFrames,
+		shotContinuity,
+		sceneChanges,
+		safeZoneEdge,
+	});
+	const surgicalTargets = buildSurgicalTargets(meta, checks, blackIntervals, freezeIntervals, silenceIntervals, loudness, shotContinuity);
 
 	let artifacts: QcArtifacts | undefined;
 	if (!opts.skipStrip) {
@@ -523,13 +616,33 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		}
 	}
 
+	const scorecard = computeQualityScorecard({
+		meta,
+		checks,
+		loudness,
+		blackIntervals,
+		freezeIntervals,
+		silenceIntervals,
+		cropSummary,
+		signalStats,
+		pacingRhythm,
+		safeZoneEdge,
+	});
+	const commercialGate = evaluateCommercialGate(scorecard, checks);
+
 	const status = overallStatus(checks);
 	const fixHints = [...new Set(checks.map(c => c.fixHint).filter((v): v is string => Boolean(v)))];
 	const flywheelNote = status === "fail" ? FLYWHEEL_NOTE : undefined;
+	const axisSummary = `기술 ${scorecard.axes.technical.score}/20 · 오디오 ${scorecard.axes.audio.score}/20 · 시각 ${scorecard.axes.visual.score}/20 · 페이싱 ${scorecard.axes.pacing.score}/20 · 플랫폼 ${scorecard.axes.platformReadiness.score}/20`;
+	const gateLine = `  상용 게이트: ${commercialGate.ready ? "READY" : "NOT READY"} (${commercialGate.score}/${commercialGate.minScore}, ${commercialGate.grade}${commercialGate.blockers.length > 0 ? ` · 차단 ${commercialGate.blockers.length}건` : ""})`;
 	const summaryLines: string[] = [
-		`QC 판정: ${status.toUpperCase()} | ${basename(absVideo)}${platform ? ` (${platform})` : ""} | ${meta.width}x${meta.height} ${meta.fps}fps ${meta.durationSec}s ${meta.pixFmt}`,
+		`QC 판정: ${status.toUpperCase()} | 점수 ${scorecard.totalScore}/100 (${scorecard.grade}${scorecard.cappedByFail ? ", fail 상한" : ""}) | ${basename(absVideo)}${platform ? ` (${platform})` : ""} | ${meta.width}x${meta.height} ${meta.fps}fps ${meta.durationSec}s ${meta.pixFmt}`,
+		`  5축 점수: ${axisSummary}`,
+		gateLine,
+		...commercialGate.blockers.map(b => `    - 차단: ${b}`),
 		...checks.map(c => `  [${c.status.toUpperCase()}] ${c.id}: ${c.summary}`),
 		...(artifacts?.contactSheet ? [`[file] ${artifacts.contactSheet}`] : []),
+		`  육안 체크리스트 (${commercialGate.visualChecklist.length}항목): 캐릭터 일관성 · on-model 표정 · 해부학 · 림라이트/그림자 접지 · 한글 자막/세이프존`,
 		...(surgicalTargets.length > 0
 			? [
 				`국소 재렌더 대상 (${surgicalTargets.length}건):`,
@@ -551,6 +664,13 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 		freezeIntervals,
 		silenceIntervals,
 		...(loudness ? { loudness } : {}),
+		...(cropSummary ? { cropSummary } : {}),
+		...(signalStats ? { signalStats } : {}),
+		shotContinuity,
+		pacingRhythm,
+		...(safeZoneEdge ? { safeZoneEdge } : {}),
+		scorecard,
+		commercialGate,
 		checks,
 		fixHints,
 		surgicalTargets,

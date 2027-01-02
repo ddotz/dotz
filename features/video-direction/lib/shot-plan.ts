@@ -1,100 +1,56 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { SeriesBible } from "./bible.ts";
 import { getPlatformSpec, isPlatform, type PlatformId } from "./catalog.ts";
+import {
+	lintShotPlan,
+	type CameraMove,
+	type ContinuityAnchor,
+	type DirectionFreeze,
+	type EnergyLevel,
+	type PlanLintCode,
+	type PlanLintIssue,
+	type PlanLintReport,
+	type PlanMode,
+	type ShotLayerMode,
+	type ShotPlan,
+	type ShotScale,
+	type ShotSfxCue,
+	type ShotSpec,
+} from "./shot-plan-lint.ts";
 import { writeAtomic } from "./store.ts";
 import type { SyncAnalysisResult } from "./sync.ts";
 
-export type PlanMode = "audio-first" | "storyboard-first";
-export type ShotLayerMode = "ai-plate" | "code-overlay" | "hybrid-3plane" | "3d-cg";
-export type ContinuityAnchor = "prev-last-frame" | "turnaround-sheet" | "world-bible" | "first-last-frame";
-export type PlanLintCode =
-	| "VD-PLAN-001"
-	| "VD-PLAN-002"
-	| "VD-PLAN-003"
-	| "VD-PLAN-004"
-	| "VD-PLAN-005"
-	| "VD-PLAN-006"
-	| "VD-PLAN-007";
-
-export type DirectionFreeze = {
-	palette?: string;
-	typography?: string;
-	motionPreset?: string;
-	audioPreset?: string;
-	fxPreset?: string;
-	forbidden?: string[];
-};
-
-export type ShotSfxCue = {
-	preset: string;
-	offsetSec?: number;
-	timeSec?: number;
-	gainDb?: number;
-	db?: number;
-	reason?: string;
-};
-
-export type ShotSpec = {
-	id: string;
-	beat: string;
-	layerMode: ShotLayerMode;
-	durationSec?: number;
-	startSec?: number;
-	endSec?: number;
-	startFrame?: number;
-	endFrame?: number;
-	durationFrames?: number;
-	audioLeadInSec?: number;
-	audioRef?: string;
-	subtitleIndex?: number;
-	visualHook?: string;
-	motionBeat?: string;
-	cameraMove?: string;
-	transitionIn?: string;
-	onScreenText?: string | string[];
-	dataChart?: string | Record<string, unknown> | boolean;
-	continuityAnchor?: ContinuityAnchor | string;
-	sfxCues?: ShotSfxCue[];
-	acceptanceRubric?: string[];
-};
-
-export type ShotPlan = {
-	title?: string;
-	platform?: PlatformId;
-	mode: PlanMode;
-	fps?: number;
-	timingDerivedFrom?: string;
-	directionFreeze?: DirectionFreeze;
-	shots: ShotSpec[];
-};
-
-export type PlanLintIssue = {
-	code: PlanLintCode;
-	shotId?: string;
-	severity: "fail" | "warn";
-	message: string;
-	fixHint: string;
-};
-
-export type PlanLintReport = {
-	ok: boolean;
-	status: "pass" | "warn" | "fail";
-	planPath?: string;
-	bibleSlug?: string;
-	shotCount: number;
-	failCount: number;
-	warnCount: number;
-	issues: PlanLintIssue[];
-	summaryLines: string[];
+export { lintShotPlan };
+export type {
+	CameraMove,
+	ContinuityAnchor,
+	DirectionFreeze,
+	EnergyLevel,
+	PlanLintCode,
+	PlanLintIssue,
+	PlanLintReport,
+	PlanMode,
+	ShotLayerMode,
+	ShotPlan,
+	ShotScale,
+	ShotSfxCue,
+	ShotSpec,
 };
 
 export type DeriveTimingOptions = {
 	fps?: number;
 	beatSnap?: boolean;
 	jcutSec?: number;
+	lcutSec?: number;
 	syncPath?: string;
 	outPath?: string;
+};
+
+export type TransitionSfxCue = {
+	timeSec: number;
+	preset: string;
+	gainDb: number;
+	reason: string;
 };
 
 export type DerivedTimingResult = {
@@ -104,6 +60,10 @@ export type DerivedTimingResult = {
 	totalFrames: number;
 	beatSnappedCount: number;
 	jcutSec: number;
+	lcutSec: number;
+	openingHookSec: number;
+	outroBreathingSec: number;
+	transitionSfxCues: TransitionSfxCue[];
 	plan: ShotPlan;
 	outPath?: string;
 	summaryLines: string[];
@@ -130,25 +90,10 @@ export type PilotGateResult = {
 
 const VALID_MODES = new Set<PlanMode>(["audio-first", "storyboard-first"]);
 const VALID_LAYERS = new Set<ShotLayerMode>(["ai-plate", "code-overlay", "hybrid-3plane", "3d-cg"]);
-const VALID_ANCHORS = new Set<string>(["prev-last-frame", "turnaround-sheet", "world-bible", "first-last-frame"]);
-const AI_LAYERS = new Set<ShotLayerMode>(["ai-plate", "hybrid-3plane"]);
 const BEAT_SNAP_WINDOW_SEC = 0.2;
 
 function round3(n: number): number {
 	return Math.round(n * 1000) / 1000;
-}
-
-function hasNonEmptyText(val: ShotSpec["onScreenText"]): boolean {
-	if (typeof val === "string") return val.trim().length > 0;
-	if (Array.isArray(val)) return val.some(item => typeof item === "string" && item.trim().length > 0);
-	return false;
-}
-
-function hasDataChart(val: ShotSpec["dataChart"]): boolean {
-	if (val === undefined || val === null || val === false) return false;
-	if (typeof val === "string") return val.trim().length > 0;
-	if (typeof val === "object") return Object.keys(val).length > 0;
-	return val === true;
 }
 
 export function loadShotPlan(planPath: string): ShotPlan {
@@ -194,183 +139,6 @@ export function loadSyncMap(syncPath: string): SyncAnalysisResult {
 	return parsed as SyncAnalysisResult;
 }
 
-function staticThresholdForPlatform(platform?: PlatformId): number {
-	if (platform === "shorts" || platform === "reels") return 4.5;
-	if (platform === "youtube") return 8.0;
-	return 6.0;
-}
-
-export function lintShotPlan(
-	plan: ShotPlan,
-	opts: {
-		planPath?: string;
-		bible?: SeriesBible | null;
-		syncMap?: Partial<SyncAnalysisResult> | null;
-	} = {},
-): PlanLintReport {
-	const issues: PlanLintIssue[] = [];
-	const effectivePlatform = plan.platform ?? opts.bible?.platform;
-	const shots = plan.shots;
-
-	if (plan.mode === "audio-first" && !opts.syncMap && !plan.timingDerivedFrom) {
-		const manualDurationShots = shots.filter(s => typeof s.durationSec === "number" && s.durationSec > 0);
-		if (manualDurationShots.length > 0) {
-			issues.push({
-				code: "VD-PLAN-001",
-				severity: "warn",
-				message: `audio-first 모드에서 sync 파생 없이 ${manualDurationShots.length}개 샷에 수동 durationSec가 하드코딩됐어요`,
-				fixHint: "video.ts plan derive-timing <plan.json> --sync <sync-map.json>으로 오디오 기반 타이밍을 자동 산출하세요",
-			});
-		}
-	}
-
-	const first = shots[0];
-	if (first) {
-		const tooLong = typeof first.durationSec === "number" && first.durationSec > 3.0;
-		const missingHook = !first.visualHook || !first.visualHook.trim();
-		if (tooLong || missingHook) {
-			const reasons = [
-				...(tooLong ? [`첫 샷 길이 ${first.durationSec}s > 3.0s`] : []),
-				...(missingHook ? ["visualHook 미지정"] : []),
-			];
-			issues.push({
-				code: "VD-PLAN-002",
-				shotId: first.id,
-				severity: "warn",
-				message: `3초 훅 가드 위반 (${reasons.join(", ")})`,
-				fixHint: "첫 샷을 3.0초 이하로 압축하고 0.3초 내 시각 이벤트를 visualHook에 명시하세요",
-			});
-		}
-	}
-
-	const maxStaticSec = staticThresholdForPlatform(effectivePlatform);
-	let silentStreakStart = -1;
-	let silentStreakCount = 0;
-
-	const flushSilentStreak = (endIdx: number) => {
-		if (silentStreakCount >= 3) {
-			const firstId = shots[silentStreakStart]!.id;
-			const lastId = shots[endIdx]!.id;
-			issues.push({
-				code: "VD-PLAN-006",
-				shotId: firstId,
-				severity: "warn",
-				message: `오디오·SFX 큐가 없는 샷이 ${silentStreakCount}회 연속이에요 (${firstId}~${lastId})`,
-				fixHint: "연속 무음 구간에 audioRef·subtitleIndex·sfxCues 또는 room_tone 전환 큐를 배치하세요",
-			});
-		}
-		silentStreakStart = -1;
-		silentStreakCount = 0;
-	};
-
-	for (let i = 0; i < shots.length; i++) {
-		const shot = shots[i]!;
-		const hasMotion = Boolean(shot.motionBeat?.trim() || shot.cameraMove?.trim());
-		if (typeof shot.durationSec === "number" && shot.durationSec > maxStaticSec && !hasMotion) {
-			issues.push({
-				code: "VD-PLAN-003",
-				shotId: shot.id,
-				severity: "warn",
-				message: `정적 슬라이드쇼 위험: ${shot.durationSec}s > ${maxStaticSec}s 구간에 motionBeat·cameraMove가 모두 없어요`,
-				fixHint: "2~4.5초(유튜브 <=8초) 주기로 motionBeat 또는 cameraMove 패턴 인터럽트를 추가하세요",
-			});
-		}
-
-		if (shot.layerMode === "ai-plate" && (hasNonEmptyText(shot.onScreenText) || hasDataChart(shot.dataChart))) {
-			issues.push({
-				code: "VD-PLAN-004",
-				shotId: shot.id,
-				severity: "fail",
-				message: "ai-plate 샷에 onScreenText 또는 dataChart가 포함돼 AI 텍스트·차트 깨짐 위험이 있어요",
-				fixHint: "layerMode를 code-overlay 또는 hybrid-3plane으로 분리하고 AI 플레이트는 무텍스트 클린 배경으로 유지하세요",
-			});
-		}
-
-		if (i > 0 && AI_LAYERS.has(shots[i - 1]!.layerMode) && AI_LAYERS.has(shot.layerMode)) {
-			const anchor = shot.continuityAnchor?.trim();
-			if (!anchor || !VALID_ANCHORS.has(anchor)) {
-				issues.push({
-					code: "VD-PLAN-005",
-					shotId: shot.id,
-					severity: "warn",
-					message: `연속 AI 샷(${shots[i - 1]!.id} -> ${shot.id})에 유효한 continuityAnchor가 없어요`,
-					fixHint: "continuityAnchor에 prev-last-frame | turnaround-sheet | world-bible | first-last-frame 중 하나를 지정하세요",
-				});
-			}
-		}
-
-		const sfxCount = shot.sfxCues?.length ?? 0;
-		if (sfxCount > 0) {
-			const denom = typeof shot.durationSec === "number" && shot.durationSec > 0 ? shot.durationSec : 1;
-			const density = sfxCount / denom;
-			if (density > 2.0) {
-				issues.push({
-					code: "VD-PLAN-006",
-					shotId: shot.id,
-					severity: "warn",
-					message: `SFX 과밀: ${shot.id}에 초당 ${density.toFixed(2)}개(${sfxCount}개/${denom}s > 2개/초) SFX가 배치됐어요`,
-					fixHint: "핵심 임팩트·전환만 남기고 초당 2개 이하로 SFX를 절제하세요",
-				});
-			}
-		}
-
-		const hasAudioPresence = Boolean(shot.audioRef?.trim() || shot.subtitleIndex !== undefined || sfxCount > 0);
-		if (!hasAudioPresence) {
-			if (silentStreakCount === 0) silentStreakStart = i;
-			silentStreakCount++;
-		} else {
-			flushSilentStreak(i - 1);
-		}
-	}
-	flushSilentStreak(shots.length - 1);
-
-	if (opts.bible) {
-		const bible = opts.bible;
-		const freeze = plan.directionFreeze;
-		const conflicts: string[] = [];
-		if (plan.platform && plan.platform !== bible.platform) {
-			conflicts.push(`platform(${plan.platform} != ${bible.platform})`);
-		}
-		if (freeze?.motionPreset && bible.motionPreset && freeze.motionPreset !== bible.motionPreset) {
-			conflicts.push(`motionPreset(${freeze.motionPreset} != ${bible.motionPreset})`);
-		}
-		if (freeze?.audioPreset && bible.audioPreset && freeze.audioPreset !== bible.audioPreset) {
-			conflicts.push(`audioPreset(${freeze.audioPreset} != ${bible.audioPreset})`);
-		}
-		if (freeze?.fxPreset && bible.fxPreset && freeze.fxPreset !== bible.fxPreset) {
-			conflicts.push(`fxPreset(${freeze.fxPreset} != ${bible.fxPreset})`);
-		}
-		if (conflicts.length > 0) {
-			issues.push({
-				code: "VD-PLAN-007",
-				severity: "fail",
-				message: `바이블(${bible.slug}) 설정과 충돌해요: ${conflicts.join(", ")}`,
-				fixHint: `plan의 platform·directionFreeze를 바이블(${bible.slug}) 잠금 값과 일치시키세요`,
-			});
-		}
-	}
-
-	const failCount = issues.filter(i => i.severity === "fail").length;
-	const warnCount = issues.filter(i => i.severity === "warn").length;
-	const status: PlanLintReport["status"] = failCount > 0 ? "fail" : warnCount > 0 ? "warn" : "pass";
-	const summaryLines = [
-		`플랜 린트: ${status.toUpperCase()} | ${shots.length}샷 | fail ${failCount} · warn ${warnCount}`,
-		...issues.map(i => `  [${i.severity.toUpperCase()}] ${i.code}${i.shotId ? ` (${i.shotId})` : ""}: ${i.message} -> ${i.fixHint}`),
-	];
-
-	return {
-		ok: failCount === 0,
-		status,
-		...(opts.planPath ? { planPath: resolve(opts.planPath) } : {}),
-		...(opts.bible ? { bibleSlug: opts.bible.slug } : {}),
-		shotCount: shots.length,
-		failCount,
-		warnCount,
-		issues,
-		summaryLines,
-	};
-}
-
 function nearestBeat(targetSec: number, beatsSec: readonly number[], maxDeltaSec: number): number | null {
 	let best: number | null = null;
 	let bestDiff = maxDeltaSec + 1e-9;
@@ -382,6 +150,72 @@ function nearestBeat(targetSec: number, beatsSec: readonly number[], maxDeltaSec
 		}
 	}
 	return best;
+}
+
+function suggestTransitionSfx(
+	shot: ShotSpec,
+	startSec: number,
+): TransitionSfxCue | null {
+	const raw = shot.transitionIn?.trim().toLowerCase();
+	if (!raw || raw === "cut" || raw === "none") return null;
+	const lead = Math.min(shot.transitionDurSec ?? 0.35, 0.4) * 0.5;
+	const timeSec = round3(Math.max(0, startSec - lead));
+	const highEnergy = shot.energyLevel === "high" || shot.energyLevel === "peak";
+
+	if (raw === "fade" || raw === "dissolve" || raw === "crossfade") {
+		return {
+			timeSec,
+			preset: highEnergy ? "whoosh" : "chime",
+			gainDb: highEnergy ? -12 : -16,
+			reason: `${shot.id} ${raw} 전환 브리지`,
+		};
+	}
+	if (
+		raw === "wipeleft" ||
+		raw === "wiperight" ||
+		raw === "slideleft" ||
+		raw === "slideright" ||
+		raw === "smoothleft" ||
+		raw === "smoothright" ||
+		raw === "whip"
+	) {
+		return {
+			timeSec,
+			preset: "swish",
+			gainDb: highEnergy ? -9 : -11,
+			reason: `${shot.id} ${raw} 방향 전환 스윕`,
+		};
+	}
+	if (raw === "zoomin" || raw === "circleopen" || raw === "zoom") {
+		return {
+			timeSec,
+			preset: highEnergy ? "whoosh_heavy" : "whoosh",
+			gainDb: highEnergy ? -9 : -10,
+			reason: `${shot.id} ${raw} 줌·오픈 전환`,
+		};
+	}
+	if (raw === "glitch" || raw === "flash") {
+		return {
+			timeSec,
+			preset: "glitch",
+			gainDb: -10,
+			reason: `${shot.id} ${raw} 임팩트 전환`,
+		};
+	}
+	if (raw === "impact" || raw === "hit" || raw === "slam") {
+		return {
+			timeSec,
+			preset: "impact",
+			gainDb: -9,
+			reason: `${shot.id} ${raw} 강조 전환`,
+		};
+	}
+	return {
+		timeSec,
+		preset: "whoosh",
+		gainDb: -12,
+		reason: `${shot.id} ${raw} 전환 브리지`,
+	};
 }
 
 export function deriveShotPlanTiming(
@@ -397,6 +231,10 @@ export function deriveShotPlanTiming(
 	if (!Number.isFinite(jcutSec) || jcutSec < 0 || jcutSec > 5) {
 		throw new Error(`유효하지 않은 --jcut 값이에요: ${jcutSec} (0~5초)`);
 	}
+	const lcutSec = opts.lcutSec ?? 0;
+	if (!Number.isFinite(lcutSec) || lcutSec < 0 || lcutSec > 5) {
+		throw new Error(`유효하지 않은 --lcut 값이에요: ${lcutSec} (0~5초)`);
+	}
 
 	const shots = plan.shots;
 	const n = shots.length;
@@ -410,16 +248,19 @@ export function deriveShotPlanTiming(
 	const subs = syncMap.subtitleCues ?? [];
 	const speech = syncMap.speechSegments ?? [];
 	const suggestedBounds = syncMap.suggestedShotBoundsSec ?? [];
+	const usingUniformFallback = subs.length < n && speech.length < n && suggestedBounds.length < n - 1;
 
 	const rawBoundsSec: number[] = new Array(n + 1);
 	rawBoundsSec[0] = 0;
 	rawBoundsSec[n] = totalDur;
 
+	const explicitSubMapped = new Set<number>();
 	for (let k = 1; k < n; k++) {
 		const shot = shots[k]!;
 		const mappedCue = shot.subtitleIndex !== undefined ? subMap.get(shot.subtitleIndex) : undefined;
 		if (mappedCue) {
 			rawBoundsSec[k] = mappedCue.startSec;
+			explicitSubMapped.add(k);
 		} else if (subs.length >= n) {
 			const idx = Math.min(subs.length - 1, Math.floor((k * subs.length) / n));
 			rawBoundsSec[k] = subs[idx]!.startSec;
@@ -431,6 +272,18 @@ export function deriveShotPlanTiming(
 			rawBoundsSec[k] = suggestedBounds[idx]!;
 		} else {
 			rawBoundsSec[k] = (totalDur * k) / n;
+		}
+	}
+
+	if (n >= 2 && !explicitSubMapped.has(1) && rawBoundsSec[1]! > 3.0 && totalDur > 3.5) {
+		const hookCap = round3(Math.min(3.0, totalDur * 0.4));
+		rawBoundsSec[1] = hookCap;
+		if (usingUniformFallback && n >= 3) {
+			const outroReserve = round3(Math.min(0.6, totalDur * 0.08));
+			const middleSpan = Math.max(0.5, totalDur - hookCap - outroReserve);
+			for (let k = 2; k < n; k++) {
+				rawBoundsSec[k] = round3(hookCap + (middleSpan * (k - 1)) / (n - 1));
+			}
 		}
 	}
 
@@ -456,7 +309,46 @@ export function deriveShotPlanTiming(
 		boundFrames[k] = Math.max(minFrame, Math.min(maxFrame, candidate));
 	}
 
+	const baseDurs = new Array<number>(n);
+	for (let i = 0; i < n; i++) {
+		baseDurs[i] = round3((boundFrames[i + 1]! - boundFrames[i]!) / fps);
+	}
+
+	const leadIns = new Array<number>(n).fill(0);
+	const leadOuts = new Array<number>(n).fill(0);
+
+	for (let b = 0; b < n - 1; b++) {
+		const prevShot = shots[b]!;
+		const nextShot = shots[b + 1]!;
+		const prevDur = baseDurs[b]!;
+		const nextDur = baseDurs[b + 1]!;
+		const maxOverlap = Math.min(prevDur * 0.5, nextDur * 0.5);
+
+		const explicitL = prevShot.lcutSec;
+		const explicitJ = nextShot.jcutSec;
+
+		if (explicitL !== undefined || explicitJ !== undefined) {
+			if (explicitL !== undefined && explicitL > 0) {
+				leadOuts[b] = round3(Math.min(explicitL, maxOverlap));
+			}
+			if (explicitJ !== undefined && explicitJ > 0) {
+				leadIns[b + 1] = round3(Math.min(explicitJ, maxOverlap));
+			}
+		} else if (jcutSec > 0 && lcutSec > 0) {
+			if (b % 2 === 0) {
+				leadIns[b + 1] = round3(Math.min(jcutSec, maxOverlap));
+			} else {
+				leadOuts[b] = round3(Math.min(lcutSec, maxOverlap));
+			}
+		} else if (jcutSec > 0) {
+			leadIns[b + 1] = round3(Math.min(jcutSec, maxOverlap));
+		} else if (lcutSec > 0) {
+			leadOuts[b] = round3(Math.min(lcutSec, maxOverlap));
+		}
+	}
+
 	const timedShots: ShotSpec[] = [];
+	const transitionSfxCues: TransitionSfxCue[] = [];
 	for (let i = 0; i < n; i++) {
 		const startFrame = boundFrames[i]!;
 		const endFrame = boundFrames[i + 1]!;
@@ -464,8 +356,8 @@ export function deriveShotPlanTiming(
 		const startSec = round3(startFrame / fps);
 		const endSec = round3(endFrame / fps);
 		const durationSec = round3(durationFrames / fps);
-		const prevDur = i > 0 ? timedShots[i - 1]!.durationSec ?? 0 : 0;
-		const audioLeadInSec = i === 0 || jcutSec <= 0 ? 0 : round3(Math.min(jcutSec, prevDur * 0.5, durationSec * 0.5));
+		const audioLeadInSec = leadIns[i]!;
+		const audioLeadOutSec = leadOuts[i]!;
 		timedShots.push({
 			...shots[i]!,
 			startSec,
@@ -475,8 +367,25 @@ export function deriveShotPlanTiming(
 			endFrame,
 			durationFrames,
 			audioLeadInSec,
+			...(audioLeadOutSec > 0 ? { audioLeadOutSec } : {}),
 		});
+		if (i > 0) {
+			const cue = suggestTransitionSfx(shots[i]!, startSec);
+			if (cue) transitionSfxCues.push(cue);
+		}
 	}
+
+	const openingHookSec = timedShots[0]?.durationSec ?? 0;
+	const lastVoiceEnd = Math.max(
+		subs.length > 0 ? subs[subs.length - 1]!.endSec : 0,
+		speech.length > 0 ? speech[speech.length - 1]!.endSec : 0,
+	);
+	const outroBreathingSec =
+		lastVoiceEnd > 0
+			? round3(Math.max(0, totalDur - lastVoiceEnd))
+			: usingUniformFallback && n >= 3 && totalDur > 3.5
+				? round3(Math.min(0.6, totalDur * 0.08))
+				: 0;
 
 	const timedPlan: ShotPlan = {
 		...plan,
@@ -492,9 +401,10 @@ export function deriveShotPlanTiming(
 	}
 
 	const summaryLines = [
-		`타이밍 파생 완료: ${n}샷 · ${round3(totalFrames / fps)}s (${totalFrames}f @ ${fps}fps) | beat-snap ${beatSnappedCount}건 · jcut ${jcutSec}s`,
+		`타이밍 파생 완료: ${n}샷 · ${round3(totalFrames / fps)}s (${totalFrames}f @ ${fps}fps) | beat-snap ${beatSnappedCount}건 · jcut ${jcutSec}s · lcut ${lcutSec}s · 전환 SFX ${transitionSfxCues.length}건`,
 		...timedShots.map(
-			s => `  ${s.id}: ${s.startSec}s~${s.endSec}s (${s.durationSec}s / ${s.durationFrames}f, leadIn=${s.audioLeadInSec}s)`,
+			s =>
+				`  ${s.id}: ${s.startSec}s~${s.endSec}s (${s.durationSec}s / ${s.durationFrames}f, leadIn=${s.audioLeadInSec}s${s.audioLeadOutSec ? `, leadOut=${s.audioLeadOutSec}s` : ""})`,
 		),
 		...(absOut ? [`[file] ${absOut}`] : []),
 	];
@@ -506,6 +416,10 @@ export function deriveShotPlanTiming(
 		totalFrames,
 		beatSnappedCount,
 		jcutSec,
+		lcutSec,
+		openingHookSec,
+		outroBreathingSec,
+		transitionSfxCues,
 		plan: timedPlan,
 		...(absOut ? { outPath: absOut } : {}),
 		summaryLines,

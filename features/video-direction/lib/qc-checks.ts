@@ -1,68 +1,93 @@
 import { basename, dirname, extname, join } from "node:path";
 import { getPlatformSpec, type PlatformId } from "./catalog.ts";
+import {
+	buildSurgicalTargets,
+	COMMERCIAL_VISUAL_CHECKLIST,
+	compareQcReports,
+	computeQualityScorecard,
+	evaluateCommercialGate,
+	type CommercialGate,
+	type QcCheckChange,
+	type QcComparisonReport,
+	type QcReportComparable,
+	type QualityGrade,
+	type QualityScorecard,
+	type ScorecardAxis,
+	type ScorecardAxisId,
+} from "./qc-scorecard.ts";
+import {
+	computePacingRhythm,
+	computeShotContinuity,
+	parseCropDetect,
+	parseSafeZoneEdgeActivity,
+	parseSceneChanges,
+	parseSignalStats,
+	parseSignalStatsFrames,
+	parseSilenceDetect,
+	type BlackInterval,
+	type CropDetectSummary,
+	type FreezeInterval,
+	type LoudnormMetrics,
+	type PacingRhythmSummary,
+	type QcCheck,
+	type QcStatus,
+	type QcVisualSignals,
+	type SafeZoneEdgeSummary,
+	type SceneChangeEvent,
+	type ShotContinuityJump,
+	type ShotContinuitySummary,
+	type SignalFrameSample,
+	type SignalStatsSummary,
+	type SilenceInterval,
+	type SurgicalTarget,
+	type VideoProbeMeta,
+} from "./qc-signals.ts";
 import { shellQuote } from "./store.ts";
 
-export type QcStatus = "pass" | "warn" | "fail";
-export type QcCheck = { id: string; status: QcStatus; summary: string; detail?: string; fixHint?: string };
-export type SurgicalTarget = {
-	startSec: number;
-	endSec: number;
-	checkId: string;
-	severity: "fail" | "warn";
-	action: string;
+export {
+	buildSurgicalTargets,
+	COMMERCIAL_VISUAL_CHECKLIST,
+	compareQcReports,
+	computePacingRhythm,
+	computeQualityScorecard,
+	computeShotContinuity,
+	evaluateCommercialGate,
+	parseCropDetect,
+	parseSafeZoneEdgeActivity,
+	parseSceneChanges,
+	parseSignalStats,
+	parseSignalStatsFrames,
+	parseSilenceDetect,
 };
-export type BlackInterval = { start: number; end: number; duration: number };
-export type FreezeInterval = { start: number; end: number; duration: number };
-export type SilenceInterval = { start: number; end: number; duration: number };
-export type LoudnormMetrics = { inputI: number | null; inputTp: number | null; inputLra: number | null; inputThresh?: number | null };
-
-export type VideoProbeMeta = {
-	codec: string;
-	pixFmt: string;
-	width: number;
-	height: number;
-	fps: number;
-	durationSec: number;
-	videoDurationSec?: number;
-	audioDurationSec?: number;
-	rotation?: number;
-	hasAudio: boolean;
-	audioCodec?: string;
-	sampleRate?: number;
-	channels?: number;
+export type {
+	BlackInterval,
+	CommercialGate,
+	CropDetectSummary,
+	FreezeInterval,
+	LoudnormMetrics,
+	PacingRhythmSummary,
+	QcCheck,
+	QcCheckChange,
+	QcComparisonReport,
+	QcReportComparable,
+	QcStatus,
+	QcVisualSignals,
+	QualityGrade,
+	QualityScorecard,
+	SafeZoneEdgeSummary,
+	SceneChangeEvent,
+	ScorecardAxis,
+	ScorecardAxisId,
+	ShotContinuityJump,
+	ShotContinuitySummary,
+	SignalFrameSample,
+	SignalStatsSummary,
+	SilenceInterval,
+	SurgicalTarget,
+	VideoProbeMeta,
 };
 
 const MODERN_ALT_CODECS = new Set(["hevc", "av1", "vp9"]);
-
-export function parseSilenceDetect(stderr: string, fallbackDurationSec?: number): SilenceInterval[] {
-	const out: SilenceInterval[] = [];
-	let openStart: number | null = null;
-	for (const line of stderr.split(/\r?\n/)) {
-		const startMatch = /silence_start:\s*([0-9.]+)/.exec(line);
-		if (startMatch) {
-			openStart = Number(startMatch[1]);
-			continue;
-		}
-		const endMatch = /silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/.exec(line);
-		if (endMatch) {
-			const end = Number(endMatch[1]);
-			const duration = Number(endMatch[2]);
-			const start = openStart ?? Math.max(0, Number((end - duration).toFixed(3)));
-			if (Number.isFinite(start) && Number.isFinite(end) && Number.isFinite(duration)) {
-				out.push({ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), duration: Number(duration.toFixed(3)) });
-			}
-			openStart = null;
-		}
-	}
-	if (openStart !== null && Number.isFinite(openStart) && fallbackDurationSec && fallbackDurationSec > openStart) {
-		out.push({
-			start: Number(openStart.toFixed(3)),
-			end: Number(fallbackDurationSec.toFixed(3)),
-			duration: Number((fallbackDurationSec - openStart).toFixed(3)),
-		});
-	}
-	return out;
-}
 
 function evaluateAudioCheck(
 	qIn: string,
@@ -246,6 +271,240 @@ function evaluateMotionPacing(meta: VideoProbeMeta, freezeIntervals: readonly Fr
 	return { id: "motion_pacing", status: "pass", summary: "모션 페이싱 정상 (오프닝·정적 정체 없음)" };
 }
 
+function evaluateLetterboxBars(cropSummary: CropDetectSummary | null | undefined): QcCheck {
+	if (!cropSummary || cropSummary.sampleCount === 0) {
+		return { id: "letterbox_bars", status: "pass", summary: "레터박스/필러박스 분석 생략 (샘플 없음)" };
+	}
+	const pct = Math.round(cropSummary.maxBarRatio * 100);
+	const kind = cropSummary.horizontalBarRatio >= cropSummary.verticalBarRatio ? "상하 레터박스" : "좌우 필러박스";
+	if (cropSummary.sustainedRatio >= 0.5 && cropSummary.maxBarRatio >= 0.18) {
+		return {
+			id: "letterbox_bars",
+			status: "fail",
+			summary: `의도치 않은 ${kind} 심각 (${pct}% 검은 여백, 유효영역 ${cropSummary.medianCropW}x${cropSummary.medianCropH}/${cropSummary.frameWidth}x${cropSummary.frameHeight})`,
+			fixHint: "목표 플랫폼 비율에 맞춰 캔버스를 풀블리드로 채우거나 crop+scale로 검은 여백을 제거하세요",
+		};
+	}
+	if (cropSummary.sustainedRatio >= 0.5 && cropSummary.maxBarRatio >= 0.06) {
+		return {
+			id: "letterbox_bars",
+			status: "warn",
+			summary: `지속적인 ${kind} 탐지 (${pct}% 검은 여백, 유효영역 ${cropSummary.medianCropW}x${cropSummary.medianCropH})`,
+			fixHint: "의도된 시네마스코프가 아니라면 플랫폼 종횡비에 맞춰 풀프레임으로 재렌더하세요",
+		};
+	}
+	return { id: "letterbox_bars", status: "pass", summary: `레터박스/필러박스 없음 (여백 ${pct}%)` };
+}
+
+function evaluateExposureContrast(signalStats: SignalStatsSummary | null | undefined): QcCheck {
+	if (!signalStats || signalStats.sampleCount === 0) {
+		return { id: "visual_exposure_contrast", status: "pass", summary: "노출·대비 신호 분석 생략 (샘플 없음)" };
+	}
+	const failReasons: string[] = [];
+	const warnReasons: string[] = [];
+
+	if (signalStats.meanYavg < 12) {
+		failReasons.push(`극단적 암부 뭉개짐(YAVG ${signalStats.meanYavg} < 12)`);
+	} else if (signalStats.meanYavg < 16 || signalStats.darkFrameRatio >= 0.5) {
+		warnReasons.push(`암부 뭉개짐 주의(YAVG ${signalStats.meanYavg}, 암부 프레임 ${Math.round(signalStats.darkFrameRatio * 100)}%)`);
+	}
+
+	if (signalStats.meanYavg > 248) {
+		failReasons.push(`극단적 과노출·백화(YAVG ${signalStats.meanYavg} > 248)`);
+	} else if (signalStats.meanYavg > 242 || signalStats.brightFrameRatio >= 0.5) {
+		warnReasons.push(`과노출 주의(YAVG ${signalStats.meanYavg}, 과노출 프레임 ${Math.round(signalStats.brightFrameRatio * 100)}%)`);
+	}
+
+	if (signalStats.meanContrast < 30 && signalStats.flatContrastRatio >= 0.5) {
+		warnReasons.push(`평탄 대비(YHIGH-YLOW 평균 ${signalStats.meanContrast} < 30)`);
+	}
+	if (signalStats.lowSatRatio >= 0.6 && signalStats.meanSatavg < 3.0) {
+		warnReasons.push(`채도 붕괴/무채색 주의(SATAVG ${signalStats.meanSatavg} < 3.0)`);
+	}
+
+	if (failReasons.length > 0) {
+		return {
+			id: "visual_exposure_contrast",
+			status: "fail",
+			summary: `시각 노출 결함: ${failReasons.join(" · ")}`,
+			fixHint: "렌더 조명·감마·컬러그레이딩 노출을 보정한 뒤 video.ts fx finish로 톤을 재조정하세요",
+		};
+	}
+	if (warnReasons.length > 0) {
+		return {
+			id: "visual_exposure_contrast",
+			status: "warn",
+			summary: `노출·대비 주의: ${warnReasons.join(" · ")}`,
+			fixHint: "video.ts fx finish 또는 색보정 필터로 명암비(YHIGH-YLOW >= 30)와 채도를 확보하세요",
+		};
+	}
+	return {
+		id: "visual_exposure_contrast",
+		status: "pass",
+		summary: `노출·대비 정상 (YAVG ${signalStats.meanYavg} · 대비 ${signalStats.meanContrast} · SAT ${signalStats.meanSatavg})`,
+	};
+}
+
+function evaluateBitrateQuality(meta: VideoProbeMeta): QcCheck {
+	const bpp = meta.bitsPerPixel;
+	if (bpp === undefined || !Number.isFinite(bpp) || bpp <= 0) {
+		return { id: "bitrate_quality", status: "pass", summary: "비트레이트 메타데이터 없음 — bpp 검사 생략" };
+	}
+	const modern = MODERN_ALT_CODECS.has(meta.codec);
+	const failTh = modern ? 0.008 : 0.012;
+	const warnTh = modern ? 0.02 : 0.035;
+	const kbps = meta.videoBitrateBps
+		? Math.round(meta.videoBitrateBps / 1000)
+		: meta.formatBitrateBps
+			? Math.round(meta.formatBitrateBps / 1000)
+			: 0;
+	if (bpp < failTh) {
+		return {
+			id: "bitrate_quality",
+			status: "fail",
+			summary: `비트레이트 극단적 부족 (bpp ${bpp.toFixed(4)} < ${failTh}, ${kbps}kbps — 심한 블록 노이즈 위험)`,
+			fixHint: "libx264 -crf 18 -preset medium 이상으로 재인코딩해 비트레이트 품질을 확보하세요",
+		};
+	}
+	if (bpp < warnTh) {
+		return {
+			id: "bitrate_quality",
+			status: "warn",
+			summary: `비트레이트 낮음 (bpp ${bpp.toFixed(4)} < ${warnTh}, ${kbps}kbps — 움직임 구간 블록 노이즈 주의)`,
+			fixHint: "움직임이 많은 씬이라면 CRF 값을 낮추거나(18~20) 목표 비트레이트를 높이세요",
+		};
+	}
+	return {
+		id: "bitrate_quality",
+		status: "pass",
+		summary: `비트레이트 품질 정상 (bpp ${bpp.toFixed(4)}${kbps > 0 ? `, ${kbps}kbps` : ""})`,
+	};
+}
+
+function evaluatePacingRhythm(rhythm: PacingRhythmSummary, durationSec: number): QcCheck {
+	const rangeLabel = `${rhythm.targetMinSec}~${rhythm.targetMaxSec}s`;
+	if (rhythm.cutCount === 0) {
+		if (durationSec > rhythm.targetMaxSec * 1.4) {
+			return {
+				id: "pacing_rhythm",
+				status: "warn",
+				summary: `장시간 컷 전환 없음 (${durationSec.toFixed(1)}s 동안 0컷; 목표 리듬 ${rangeLabel})`,
+				fixHint: `플랫폼 목표 리듬(${rangeLabel})에 맞춰 시각 전환·컷 인터럽트를 배치하세요`,
+			};
+		}
+		return {
+			id: "pacing_rhythm",
+			status: "pass",
+			summary: `컷 리듬 정상 (단일 숏 ${durationSec.toFixed(1)}s, 목표 ${rangeLabel})`,
+		};
+	}
+
+	const issues: string[] = [];
+	if (rhythm.monotonous && rhythm.cv !== undefined) {
+		issues.push(`단조로운 동일 간격 메트로놈 리듬(CV ${rhythm.cv} < 0.08, ${rhythm.intervalsSec.length}구간)`);
+	}
+	if (rhythm.meanIntervalSec !== undefined) {
+		if (rhythm.meanIntervalSec < rhythm.targetMinSec * 0.55) {
+			issues.push(`평균 컷 간격 과속(${rhythm.meanIntervalSec}s < 목표 ${rangeLabel})`);
+		} else if (rhythm.meanIntervalSec > rhythm.targetMaxSec * 1.25) {
+			issues.push(`평균 컷 간격 느림(${rhythm.meanIntervalSec}s > 목표 ${rangeLabel})`);
+		}
+	}
+
+	if (issues.length > 0) {
+		return {
+			id: "pacing_rhythm",
+			status: "warn",
+			summary: `페이싱 리듬 주의: ${issues.join(" · ")}`,
+			fixHint: `플랫폼 목표(${rangeLabel}) 안에서 짧은 훅 컷과 긴 호흡 컷을 섞어 완급을 주세요`,
+		};
+	}
+	return {
+		id: "pacing_rhythm",
+		status: "pass",
+		summary: `페이싱 리듬 정상 (${rhythm.cutCount}컷 · 평균 ${rhythm.meanIntervalSec ?? durationSec}s · 목표 ${rangeLabel})`,
+	};
+}
+
+function evaluateShotContinuity(continuity: ShotContinuitySummary | null | undefined): QcCheck {
+	if (!continuity || continuity.cutCount === 0 || continuity.evaluatedCuts === 0) {
+		return {
+			id: "shot_continuity",
+			status: "pass",
+			summary: "컷 간 색감/노출 연속성 정상 (단일 숏 또는 급변 없음)",
+		};
+	}
+	const failJumps = continuity.jumps.filter(j => j.severity === "fail");
+	const warnJumps = continuity.jumps.filter(j => j.severity === "warn");
+	if (failJumps.length > 0) {
+		const worst = failJumps[0]!;
+		return {
+			id: "shot_continuity",
+			status: "fail",
+			summary: `컷 경계 노출/색감 급변 심각 (${failJumps.length}건; ${worst.cutTimeSec}s에서 ΔYAVG ${worst.deltaYavg}, ΔSAT ${worst.deltaSatavg})`,
+			fixHint: "컷 경계 전후 클립에 공통 LUT·피니싱 프리셋(video.ts fx finish)을 적용해 휘도·채도를 맞추세요",
+		};
+	}
+	if (warnJumps.length > 0) {
+		const worst = warnJumps[0]!;
+		return {
+			id: "shot_continuity",
+			status: "warn",
+			summary: `컷 경계 색감/조명 튐 주의 (${warnJumps.length}건; ${worst.cutTimeSec}s에서 ΔYAVG ${worst.deltaYavg}, ΔSAT ${worst.deltaSatavg})`,
+			fixHint: "인접 컷 간 노출·채도 차이를 공통 색보정(fx finish)으로 정돈하세요",
+		};
+	}
+	return {
+		id: "shot_continuity",
+		status: "pass",
+		summary: `컷 간 색감/노출 연속성 정상 (${continuity.evaluatedCuts}경계 · 최대 ΔYAVG ${continuity.maxDeltaYavg} · ΔSAT ${continuity.maxDeltaSatavg})`,
+	};
+}
+
+function evaluateAiSlopSheen(signalStats: SignalStatsSummary | null | undefined): QcCheck {
+	if (!signalStats || signalStats.sampleCount === 0) {
+		return { id: "ai_slop_sheen", status: "pass", summary: "AI 광택/과포화 분석 생략 (샘플 없음)" };
+	}
+	const clipRatio = signalStats.highSatClipRatio ?? 0;
+	const meanYhigh = signalStats.meanYhigh ?? 0;
+	if (clipRatio >= 0.35 || (signalStats.meanSatavg >= 85 && meanYhigh >= 238)) {
+		return {
+			id: "ai_slop_sheen",
+			status: "warn",
+			summary: `과포화·인공 네온 광택(AI sheen) 위험 (SATAVG ${signalStats.meanSatavg} · YHIGH ${meanYhigh} · 과포화 클립 ${Math.round(clipRatio * 100)}%)`,
+			fixHint: "과포화·하이라이트 클리핑을 완화하도록 채도를 낮추고 video.ts fx finish --preset clean_motion 또는 cinema_warm으로 톤을 정돈하세요",
+		};
+	}
+	return {
+		id: "ai_slop_sheen",
+		status: "pass",
+		summary: `AI 광택/과포화 이상 없음 (SATAVG ${signalStats.meanSatavg} · 과포화 클립 ${Math.round(clipRatio * 100)}%)`,
+	};
+}
+
+function evaluateSafeZoneEdge(platform: PlatformId | undefined, safeZoneEdge: SafeZoneEdgeSummary | null | undefined): QcCheck {
+	if (!platform || !safeZoneEdge) {
+		return {
+			id: "safezone_edge_activity",
+			status: "pass",
+			summary: !platform ? "플랫폼 미지정 — 세이프존 엣지 검사 생략" : "세이프존 엣지 활성도 샘플 없음 — 생략",
+		};
+	}
+	if (safeZoneEdge.hotZones.length > 0) {
+		return {
+			id: "safezone_edge_activity",
+			status: "warn",
+			summary: `${platform} 위험 구역(오버레이) 엣지 활성도 높음: ${safeZoneEdge.hotZones.join(", ")} (컨택트 시트 육안 확인 권장)`,
+			fixHint: `${getPlatformSpec(platform).safeZoneKo} 안쪽으로 자막·핵심 UI를 이동하세요`,
+		};
+	}
+	return {
+		id: "safezone_edge_activity",
+		status: "pass",
+		summary: `${platform} 세이프존 외곽 활성도 안정 (상 ${safeZoneEdge.topMean ?? "-"} · 하 ${safeZoneEdge.bottomMean ?? "-"} · 우 ${safeZoneEdge.rightMean ?? "-"})`,
+	};
+}
+
 export function evaluateQcChecks(
 	videoPath: string,
 	meta: VideoProbeMeta,
@@ -255,6 +514,7 @@ export function evaluateQcChecks(
 	silenceIntervals: readonly SilenceInterval[],
 	loudness: LoudnormMetrics | null,
 	silentOk: boolean,
+	signals: QcVisualSignals = {},
 ): QcCheck[] {
 	const videoDir = dirname(videoPath);
 	const stem = basename(videoPath, extname(videoPath));
@@ -397,123 +657,20 @@ export function evaluateQcChecks(
 	checks.push(evaluateAvSyncDrift(meta, silentOk));
 	checks.push(evaluateAudioDynamics(meta, loudness, silenceIntervals, silentOk));
 	checks.push(evaluateMotionPacing(meta, freezeIntervals));
+	checks.push(evaluateLetterboxBars(signals.cropSummary));
+	checks.push(evaluateExposureContrast(signals.signalStats));
+	const shotContinuity =
+		signals.shotContinuity !== undefined
+			? signals.shotContinuity
+			: signals.signalFrames
+				? computeShotContinuity(signals.signalFrames, signals.sceneChanges ?? [])
+				: null;
+	checks.push(evaluateShotContinuity(shotContinuity));
+	checks.push(evaluateAiSlopSheen(signals.signalStats));
+	checks.push(evaluateBitrateQuality(meta));
+	const pacingRhythm = computePacingRhythm(meta, platform, signals.sceneChanges ?? []);
+	checks.push(evaluatePacingRhythm(pacingRhythm, meta.durationSec));
+	checks.push(evaluateSafeZoneEdge(platform, signals.safeZoneEdge));
 
 	return checks;
-}
-
-export function buildSurgicalTargets(
-	meta: VideoProbeMeta,
-	checks: readonly QcCheck[],
-	blackIntervals: readonly BlackInterval[],
-	freezeIntervals: readonly FreezeInterval[],
-	silenceIntervals: readonly SilenceInterval[],
-	loudness: LoudnormMetrics | null,
-): SurgicalTarget[] {
-	const byId = new Map(checks.map(c => [c.id, c]));
-	const targets: SurgicalTarget[] = [];
-	const freezeKeys = new Set<string>();
-
-	const blackCheck = byId.get("black_frames");
-	if (blackCheck && blackCheck.status !== "pass") {
-		const sev = blackCheck.status;
-		for (const b of blackIntervals) {
-			targets.push({
-				startSec: b.start,
-				endSec: b.end,
-				checkId: "black_frames",
-				severity: sev,
-				action: b.start <= 0.5
-					? "시작 블랙 구간만 트림하거나 오프닝 샷을 국소 재렌더하세요"
-					: "블랙 프레임 발생 샷만 국소 재렌더하거나 컷 편집으로 교체하세요",
-			});
-		}
-	}
-
-	const freezeCheck = byId.get("freeze_frames");
-	if (freezeCheck && freezeCheck.status !== "pass") {
-		const sev = freezeCheck.status;
-		for (const f of freezeIntervals) {
-			if (f.duration < 1.5) continue;
-			freezeKeys.add(`${f.start}:${f.end}`);
-			targets.push({
-				startSec: f.start,
-				endSec: f.end,
-				checkId: "freeze_frames",
-				severity: sev,
-				action: "정지 화면 구간 샷만 국소 교체하거나 카메라 이동·모션 이벤트를 보강하세요",
-			});
-		}
-	}
-
-	const pacingCheck = byId.get("motion_pacing");
-	if (pacingCheck && pacingCheck.status !== "pass") {
-		const sev = pacingCheck.status;
-		for (const f of freezeIntervals) {
-			if (!((f.start < 1.5 && f.duration >= 1.0) || f.duration >= 2.0)) continue;
-			if (freezeKeys.has(`${f.start}:${f.end}`)) continue;
-			targets.push({
-				startSec: f.start,
-				endSec: f.end,
-				checkId: "motion_pacing",
-				severity: sev,
-				action: "정적 컷 구간에 슬로우 줌·패럴랙스·패턴 인터럽트를 추가하세요",
-			});
-		}
-	}
-
-	const dynCheck = byId.get("audio_dynamics");
-	if (dynCheck && dynCheck.status !== "pass") {
-		const sev = dynCheck.status;
-		const longSilences = silenceIntervals.filter(s => s.duration >= 1.2);
-		if (longSilences.length > 0) {
-			for (const s of longSilences) {
-				targets.push({
-					startSec: s.start,
-					endSec: s.end,
-					checkId: "audio_dynamics",
-					severity: sev,
-					action: "무음 공백 구간에 room_tone·BGM을 채우거나 컷을 트림하세요",
-				});
-			}
-		} else {
-			targets.push({
-				startSec: 0,
-				endSec: meta.durationSec,
-				checkId: "audio_dynamics",
-				severity: sev,
-				action: "비디오는 유지하고 오디오만 4-Bus 컴프레서·덕킹(-14 LUFS)으로 재믹스하세요",
-			});
-		}
-	}
-
-	const loudCheck = byId.get("audio_loudness");
-	if (loudCheck && loudCheck.status !== "pass") {
-		const sev = loudCheck.status;
-		const isClipping = loudness?.inputTp !== null && loudness?.inputTp !== undefined && loudness.inputTp > 0;
-		targets.push({
-			startSec: 0,
-			endSec: meta.durationSec,
-			checkId: "audio_loudness",
-			severity: sev,
-			action: isClipping
-				? "오디오 클리핑 제거를 위해 비디오는 유지하고 오디오만 -14 LUFS / TP -1.5 dBTP로 재마스터하세요"
-				: "비디오는 유지하고 오디오 트랙만 -14 LUFS 기준으로 재마스터하세요",
-		});
-	}
-
-	const syncCheck = byId.get("av_sync_drift");
-	if (syncCheck && syncCheck.status !== "pass") {
-		const sev = syncCheck.status;
-		const vDur = meta.videoDurationSec ?? meta.durationSec;
-		const aDur = meta.audioDurationSec ?? meta.durationSec;
-		targets.push({
-			startSec: Number(Math.min(vDur, aDur).toFixed(3)),
-			endSec: Number(Math.max(vDur, aDur).toFixed(3)),
-			checkId: "av_sync_drift",
-			severity: sev,
-			action: "A/V 드리프트 끝점 구간만 트림하거나 video.ts mix --duration으로 재정렬하세요",
-		});
-	}
-
-	return targets.sort((a, b) => (a.startSec !== b.startSec ? a.startSec - b.startSec : a.endSec - b.endSec));
 }

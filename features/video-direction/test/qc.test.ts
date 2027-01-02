@@ -3,7 +3,26 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBible } from "../lib/bible.ts";
-import { parseBlackDetect, parseFreezeDetect, parseLoudnormJson, parseProbeJson, parseSilenceDetect, runVideoQc, type QcRunner } from "../lib/qc.ts";
+import {
+	COMMERCIAL_VISUAL_CHECKLIST,
+	compareQcReports,
+	computePacingRhythm,
+	computeQualityScorecard,
+	computeShotContinuity,
+	evaluateCommercialGate,
+	parseBlackDetect,
+	parseCropDetect,
+	parseFreezeDetect,
+	parseLoudnormJson,
+	parseProbeJson,
+	parseSafeZoneEdgeActivity,
+	parseSceneChanges,
+	parseSignalStats,
+	parseSignalStatsFrames,
+	parseSilenceDetect,
+	runVideoQc,
+	type QcRunner,
+} from "../lib/qc.ts";
 
 const createdTmp: string[] = [];
 
@@ -450,4 +469,306 @@ test("qc --strip-fps 36타일 상한 가드, surgicalTargets 국소 지목 및 f
 	const invalidStrip = await runVideoQc(goodVideo, { stripFps: 0 });
 	expect(invalidStrip.ok).toBe(false);
 	expect(invalidStrip.error).toContain("--strip-fps");
+});
+
+test("신규 실측 파서(cropdetect · signalstats · scdet · safezone · bpp)와 5축 스코어카드·전후 비교를 검증해요", () => {
+	const cropStderr = [
+		"[Parsed_cropdetect_3 @ 0x1] x1:0 x2:479 y1:54 y2:215 w:480 h:162 x:0 y:54 pts:0 t:0.0 crop=480:162:0:54",
+		"[Parsed_cropdetect_3 @ 0x1] x1:0 x2:479 y1:54 y2:215 w:480 h:162 x:0 y:54 pts:1 t:0.5 crop=480:162:0:54",
+	].join("\n");
+	const crop = parseCropDetect(cropStderr, 480, 270);
+	expect(crop?.sampleCount).toBe(2);
+	expect(crop?.horizontalBarRatio).toBe(0.4);
+	expect(crop?.sustainedRatio).toBe(1);
+
+	const sigStderr = [
+		"[metadata@sig @ 0x1] frame:0 pts:0 pts_time:0",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YAVG=11.2",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YLOW=8",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YHIGH=22",
+		"[metadata@sig @ 0x1] lavfi.signalstats.SATAVG=1.5",
+		"[metadata@sig @ 0x1] frame:1 pts:1 pts_time:0.5",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YAVG=10.8",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YLOW=8",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YHIGH=20",
+		"[metadata@sig @ 0x1] lavfi.signalstats.SATAVG=1.5",
+	].join("\n");
+	const sig = parseSignalStats(sigStderr);
+	expect(sig?.sampleCount).toBe(2);
+	expect(sig?.meanYavg).toBe(11);
+	expect(sig?.meanContrast).toBe(13);
+	expect(sig?.darkFrameRatio).toBe(1);
+	expect(sig?.flatContrastRatio).toBe(1);
+	expect(sig?.lowSatRatio).toBe(1);
+
+	const scdStderr = [
+		"[Parsed_scdet_2 @ 0x1] lavfi.scd.score: 25.4, lavfi.scd.time: 2.0",
+		"[Parsed_scdet_2 @ 0x1] lavfi.scd.score: 28.1, lavfi.scd.time: 4.0",
+		"[Parsed_scdet_2 @ 0x1] lavfi.scd.score: 22.0, lavfi.scd.time: 6.0",
+	].join("\n");
+	const cuts = parseSceneChanges(scdStderr);
+	expect(cuts.length).toBe(3);
+	const rhythm = computePacingRhythm(
+		{ codec: "h264", pixFmt: "yuv420p", width: 1080, height: 1920, fps: 30, durationSec: 8.0, hasAudio: false },
+		"shorts",
+		cuts,
+	);
+	expect(rhythm.cutCount).toBe(3);
+	expect(rhythm.monotonous).toBe(true);
+	expect(rhythm.cv).toBe(0);
+
+	const szStderr = [
+		"[metadata@sztop @ 0x1] lavfi.signalstats.YAVG=4.2",
+		"[metadata@szbot @ 0x2] lavfi.signalstats.YAVG=38.5",
+		"[metadata@szright @ 0x3] lavfi.signalstats.YAVG=2.1",
+	].join("\n");
+	const sz = parseSafeZoneEdgeActivity(szStderr);
+	expect(sz?.bottomMean).toBe(38.5);
+	expect(sz?.hotZones.some(z => z.startsWith("하단"))).toBe(true);
+
+	const probeWithBps = parseProbeJson(
+		JSON.stringify({
+			format: { duration: "2.0", bit_rate: "220000" },
+			streams: [
+				{
+					codec_type: "video",
+					codec_name: "h264",
+					pix_fmt: "yuv420p",
+					width: 1280,
+					height: 720,
+					avg_frame_rate: "30/1",
+					bit_rate: "200000",
+				},
+			],
+		}),
+	);
+	expect(probeWithBps?.videoBitrateBps).toBe(200000);
+	expect(probeWithBps?.bitsPerPixel).toBeCloseTo(0.0072, 4);
+
+	const cappedCard = computeQualityScorecard({
+		checks: [
+			{ id: "codec_pixel_format", status: "fail", summary: "yuv444p" },
+			{ id: "aspect_resolution", status: "pass", summary: "ok" },
+			{ id: "audio_loudness", status: "pass", summary: "ok" },
+		],
+	});
+	expect(cappedCard.totalScore).toBe(92);
+	expect(cappedCard.cappedByFail).toBe(true);
+	expect(cappedCard.grade).toBe("C");
+	expect(cappedCard.deductions.length).toBeGreaterThanOrEqual(2);
+
+	const beforeMock = {
+		checks: [
+			{ id: "codec_pixel_format", status: "fail" as const, summary: "yuv444p" },
+			{ id: "letterbox_bars", status: "warn" as const, summary: "10% 여백" },
+			{ id: "audio_loudness", status: "pass" as const, summary: "ok" },
+		],
+		scorecard: computeQualityScorecard({
+			checks: [
+				{ id: "codec_pixel_format", status: "fail", summary: "yuv444p" },
+				{ id: "letterbox_bars", status: "warn", summary: "10% 여백" },
+				{ id: "audio_loudness", status: "pass", summary: "ok" },
+			],
+		}),
+	};
+	const afterMock = {
+		checks: [
+			{ id: "codec_pixel_format", status: "pass" as const, summary: "h264 yuv420p" },
+			{ id: "letterbox_bars", status: "pass" as const, summary: "여백 0%" },
+			{ id: "audio_loudness", status: "warn" as const, summary: "-17 LUFS" },
+		],
+		scorecard: computeQualityScorecard({
+			checks: [
+				{ id: "codec_pixel_format", status: "pass", summary: "h264 yuv420p" },
+				{ id: "letterbox_bars", status: "pass", summary: "여백 0%" },
+				{ id: "audio_loudness", status: "warn", summary: "-17 LUFS" },
+			],
+		}),
+	};
+	const diff = compareQcReports(beforeMock, afterMock);
+	expect(diff.totalDelta).toBeGreaterThan(0);
+	expect(diff.beforeGrade).toBe("C");
+	expect(diff.afterGrade).toBe("S");
+	expect(diff.resolved.map(r => r.id).sort()).toEqual(["codec_pixel_format", "letterbox_bars"]);
+	expect(diff.regressed.map(r => r.id)).toEqual(["audio_loudness"]);
+	expect(diff.summary).toContain("해소 2건");
+	expect(diff.summary).toContain("회귀 1건");
+});
+
+test("실제 ffmpeg E2E: 레터박스 · 저노출 · 저비트레이트 · 세이프존 외곽 활성도 · 5축 스코어카드 전후 개선을 검증해요", async () => {
+	const dir = makeTempDir();
+
+	const letterboxVid = join(dir, "letterbox-dark-lowbpp.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x360:rate=30:duration=2.0",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
+		"-vf", "pad=1280:720:0:180:black",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-b:v", "80k", "-maxrate", "80k", "-bufsize", "80k", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-b:a", "128k", "-shortest",
+		letterboxVid,
+	]);
+	const badReport = await runVideoQc(letterboxVid, { platform: "youtube", skipStrip: true });
+	expect(badReport.checks.find(c => c.id === "letterbox_bars")?.status).toBe("fail");
+	expect(badReport.checks.find(c => c.id === "bitrate_quality")?.status).toBe("fail");
+	expect(badReport.scorecard?.cappedByFail).toBe(true);
+	expect(["C", "F"]).toContain(badReport.scorecard?.grade);
+	expect(badReport.scorecard!.axes.visual.score).toBeLessThan(20);
+	expect(badReport.scorecard!.axes.technical.score).toBeLessThan(20);
+
+	const darkFlatVid = join(dir, "dark-flat.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "color=c=0x040404:s=1280x720:r=30:d=1.2",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-b:a", "128k", "-shortest",
+		darkFlatVid,
+	]);
+	const darkReport = await runVideoQc(darkFlatVid, { platform: "youtube", skipStrip: true });
+	expect(["warn", "fail"]).toContain(darkReport.checks.find(c => c.id === "visual_exposure_contrast")?.status);
+
+	const cleanVid = join(dir, "clean-fullbleed.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=2.0",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-b:a", "128k", "-shortest",
+		cleanVid,
+	]);
+	const goodReport = await runVideoQc(cleanVid, { platform: "youtube", skipStrip: true });
+	expect(goodReport.ok).toBe(true);
+	expect(goodReport.scorecard?.totalScore).toBe(100);
+	expect(goodReport.scorecard?.grade).toBe("S");
+	expect(goodReport.scorecard?.deductions).toEqual([]);
+
+	const cmp = compareQcReports(badReport, goodReport);
+	expect(cmp.improved).toBe(true);
+	expect(cmp.totalDelta).toBeGreaterThan(20);
+	expect(cmp.resolved.some(r => r.id === "letterbox_bars")).toBe(true);
+	expect(cmp.resolved.some(r => r.id === "bitrate_quality")).toBe(true);
+	expect(cmp.regressed).toEqual([]);
+
+	const hotEdgeVid = join(dir, "shorts-hot-bottom.mp4");
+	runFfmpeg([
+		"-f", "lavfi", "-i", "color=c=0x1e3a5f:s=720x1280:r=30:d=1.5",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.5",
+		"-vf", "drawgrid=w=10:h=10:t=2:c=white",
+		"-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000",
+		"-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-b:a", "128k", "-shortest",
+		hotEdgeVid,
+	]);
+	const edgeReport = await runVideoQc(hotEdgeVid, { platform: "shorts", skipStrip: true });
+	expect(edgeReport.checks.find(c => c.id === "safezone_edge_activity")?.status).toBe("warn");
+	expect(edgeReport.safeZoneEdge?.hotZones.length).toBeGreaterThanOrEqual(1);
+});
+
+test("shot_continuity · ai_slop_sheen · commercialGate · compareQcReports 상용 게이트 변화를 검증해요", async () => {
+	const jumpStderr = [
+		"[Parsed_scdet_2 @ 0x1] lavfi.scd.score: 42.0, lavfi.scd.time: 2.0",
+		"[metadata@sig @ 0x1] frame:0 pts:0 pts_time:0.5",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YAVG=40",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YLOW=20",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YHIGH=180",
+		"[metadata@sig @ 0x1] lavfi.signalstats.SATAVG=18",
+		"[metadata@sig @ 0x1] frame:1 pts:1 pts_time:1.5",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YAVG=42",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YLOW=22",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YHIGH=182",
+		"[metadata@sig @ 0x1] lavfi.signalstats.SATAVG=20",
+		"[metadata@sig @ 0x1] frame:2 pts:2 pts_time:2.5",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YAVG=180",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YLOW=80",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YHIGH=250",
+		"[metadata@sig @ 0x1] lavfi.signalstats.SATAVG=96",
+		"[metadata@sig @ 0x1] frame:3 pts:3 pts_time:3.5",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YAVG=182",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YLOW=82",
+		"[metadata@sig @ 0x1] lavfi.signalstats.YHIGH=252",
+		"[metadata@sig @ 0x1] lavfi.signalstats.SATAVG=98",
+	].join("\n");
+
+	const frames = parseSignalStatsFrames(jumpStderr);
+	expect(frames.length).toBe(4);
+	const cuts = parseSceneChanges(jumpStderr);
+	const continuity = computeShotContinuity(frames, cuts);
+	expect(continuity.evaluatedCuts).toBe(1);
+	expect(continuity.maxDeltaYavg).toBe(138);
+	expect(continuity.maxDeltaSatavg).toBe(76);
+	expect(continuity.jumps.length).toBe(1);
+	expect(continuity.jumps[0]!.severity).toBe("fail");
+
+	const sig = parseSignalStats(jumpStderr);
+	expect(sig?.highSatClipRatio).toBe(0.5);
+
+	let spawnCount = 0;
+	const mockJumpRunner: QcRunner = (cmd) => {
+		spawnCount++;
+		if (cmd[0] === "ffprobe") {
+			return {
+				exitCode: 0,
+				stdout: JSON.stringify({
+					format: { duration: "4.0", bit_rate: "3000000" },
+					streams: [
+						{ codec_type: "video", codec_name: "h264", pix_fmt: "yuv420p", width: 1080, height: 1920, avg_frame_rate: "30/1", duration: "4.0", bit_rate: "2800000" },
+						{ codec_type: "audio", codec_name: "aac", sample_rate: "48000", channels: 2, duration: "4.0" },
+					],
+				}),
+				stderr: "",
+			};
+		}
+		return {
+			exitCode: 0,
+			stdout: "",
+			stderr: `${jumpStderr}\n{"input_i":"-14.0","input_tp":"-1.5","input_lra":"6.0"}`,
+		};
+	};
+
+	const jumpReport = await runVideoQc("/virtual/jump-sheen.mp4", {
+		platform: "reels",
+		skipStrip: true,
+		runner: mockJumpRunner,
+	});
+	expect(spawnCount).toBe(2);
+	expect(jumpReport.checks.find(c => c.id === "shot_continuity")?.status).toBe("fail");
+	expect(jumpReport.checks.find(c => c.id === "ai_slop_sheen")?.status).toBe("warn");
+	expect(jumpReport.surgicalTargets.some(t => t.checkId === "shot_continuity")).toBe(true);
+	expect(jumpReport.commercialGate?.ready).toBe(false);
+	expect(jumpReport.commercialGate?.minScore).toBe(85);
+	expect(jumpReport.commercialGate?.blockers.length).toBeGreaterThanOrEqual(1);
+	expect(jumpReport.commercialGate?.visualChecklist).toEqual(COMMERCIAL_VISUAL_CHECKLIST);
+	expect(jumpReport.summaryLines.some(l => l.includes("상용 게이트: NOT READY"))).toBe(true);
+
+	const cleanCard = computeQualityScorecard({
+		checks: [
+			{ id: "codec_pixel_format", status: "pass", summary: "ok" },
+			{ id: "shot_continuity", status: "pass", summary: "ok" },
+			{ id: "ai_slop_sheen", status: "pass", summary: "ok" },
+		],
+	});
+	const cleanGate = evaluateCommercialGate(cleanCard, [
+		{ id: "codec_pixel_format", status: "pass", summary: "ok" },
+		{ id: "shot_continuity", status: "pass", summary: "ok" },
+		{ id: "ai_slop_sheen", status: "pass", summary: "ok" },
+	]);
+	expect(cleanGate.ready).toBe(true);
+	expect(cleanGate.score).toBe(100);
+	expect(cleanGate.grade).toBe("S");
+	expect(cleanGate.blockers).toEqual([]);
+
+	const cmp = compareQcReports(jumpReport, {
+		checks: [
+			{ id: "codec_pixel_format", status: "pass", summary: "ok" },
+			{ id: "shot_continuity", status: "pass", summary: "ok" },
+			{ id: "ai_slop_sheen", status: "pass", summary: "ok" },
+		],
+		scorecard: cleanCard,
+		commercialGate: cleanGate,
+	});
+	expect(cmp.commercialGate.beforeReady).toBe(false);
+	expect(cmp.commercialGate.afterReady).toBe(true);
+	expect(cmp.commercialGate.status).toBe("unlocked");
+	expect(cmp.summaryLines.some(l => l.includes("NOT READY -> READY (unlocked)"))).toBe(true);
 });

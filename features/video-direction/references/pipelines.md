@@ -1,6 +1,16 @@
 # 파이프라인 매핑 · 제작 레시피 · QC 불합격 수정
 
-## 1. 형식 × 캐릭터 → 스택 매핑
+## 1. 형식 × 캐릭터 → 스택 매핑 & `stacks` 능력 매트릭스
+
+실제 제안 전에는 `video.ts stacks`로 로컬 `env` 준비 상태·적합도·패밀리 다양성·강점/한계·설치 예상 시간을 자동 비교해 2~3개 압축 후보를 뽑아요.
+
+```bash
+bun {repo}/features/video-direction/bin/video.ts stacks \
+  --format kinetic-infographic --character-mode none --platform shorts --max 3 --json
+```
+
+- **출력 필드**: `recommended` (1순위 추천) · `alternatives` (대안) · `options[]` (`stack`, `ready`, `fitScore`, `visualCeiling`, `motionProfile`, `strengths`, `limitations`, `syncPrecision`, `turnaround`, `previewStrategy`, `upgradeTo?`, `setupCommand?`, `setupEstimate?`) · `decisionCardLines`.
+- **룩북 연동**: `video.ts lookbook create ... --decision-card`는 내부에서 `probeVideoEnv`를 호출해 각 시안 프레임의 실제 준비 상태·강점·한계를 결정 카드에 자동 반영해요.
 
 | 형식 | 캐릭터 | 1순위 스택 | 대안 | 선택 이유 |
 |---|---|---|---|---|
@@ -26,10 +36,10 @@
 모든 레시피는 풀 렌더 전에 **Shot IR 정적 린트(`plan lint`) → Audio-First 자동 타이밍(`plan derive-timing`) → 1샷 파일럿 선검증(`plan pilot`) → 풀 렌더 → 1fps 스트립 QC(`qc --strip-fps 1`) & `surgicalTargets` 국소 재렌더** 루프를 따라요. 상세 아키텍처는 `references/architecture-and-methods.md` 참조.
 
 ### A — Flow → Remotion (하이브리드 3-Plane: 마스코트·뮤비·가사/도표·자막)
-1. `video.ts bible create`+`lock` (`--motion-preset`·`--audio-preset`·`--fx-preset` 포함). 샷 플랜(`plan.json`) 작성 시 AI 배경은 `ai-plate`/`hybrid-3plane`(텍스트·차트 금지)으로 분리하고 `video.ts plan lint plan.json --bible <slug> --json` 통과.
-2. TTS/음원 확정 후 `video.ts sync <audio> --fps 30 --subtitles <srt|vtt|json> --out sync-map.json --json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --jcut 0.25 --out timed-plan.json --json`으로 정수 프레임 경계 자동 산출.
-3. `video.ts plan pilot timed-plan.json --json`으로 대표 1샷을 먼저 렌더·검수(마스코트 `--transparent` 3~5장 + `energyCurveSmooth` 립싱크 + 자막 `keep-all`, 대비 `>= 4.5:1`)한 뒤 본편 `<Sequence>` 전체 렌더.
-4. `video.ts mix`(보이스+BGM 덕킹+SFX 큐+`room_tone`) → `npx remotion render` → `video.ts fx finish --preset <fx>` → `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → `qc-contact-sheet.jpg` 육안 점검 및 실패 시 `surgicalTargets` 구간·레이어만 국소 교체.
+1. `video.ts bible create`+`lock` (`--expression-range natural --character-detail "..."` + `--motion-preset`·`--audio-preset`·`--fx-preset`). 샷 플랜(`plan.json`)은 `VD-PLAN-001~007`·`VD-FLOW-001~004`·`VD-CHAR-001~003`·`VD-UNSLOP-001~003` 전부 통과(70%+ 깔끔한 컷·`layered-rig` `grounding`·on-model 표정 준수).
+2. TTS/음원 확정 후 `video.ts sync <audio> --fps 30 --subtitles <srt|vtt|json> --out sync-map.json --json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --jcut 0.25 --lcut 0.2 --emit-sfx-cues sfx-cues.json --out timed-plan.json --json`으로 정수 프레임 경계와 전환 SFX 큐를 동시 산출.
+3. `video.ts plan pilot timed-plan.json --json`으로 대표 1샷 선검증(Tier 1 헤드 앵커 `--transparent` 표정 + 눈깜빡임 2.8~4.5s + `energyCurveSmooth` 바이짐 립싱크 + 림라이트/그림자 접지; 클라이맥스는 Tier 2 FLF2V 컷인 혼합)한 뒤 본편 `<Sequence>` 전체 렌더.
+4. `video.ts mix --cues sfx-cues.json`(보이스+BGM 덕킹+SFX 큐+`room_tone`) → `npx remotion render` → `video.ts fx finish --preset <fx> --ken-burns breathe --scrim-bottom 0.45` → `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → `commercialGate.ready` 확인 + `qc-contact-sheet.jpg` 육안 검수 + `video.ts qc compare` 개선 검증.
 
 ### B — Flow → ReelForge (HTML 모션 + AI 삽화 + Strip QC)
 1. `reelforge.ts init <projectDir> --format 9:16` → 바이블 팔레트·비율·프리셋 반영(D1~D5 동결) → `reelforge.ts lint <projectDir>` + `video.ts plan lint plan.json --bible <slug> --json` 교차 검증.
@@ -40,11 +50,11 @@
 ### C — Flow 순수 멀티씬 (`world` + `character` + `story`)
 1. `flow.ts world create` + `character create` + `character generate-sheet` (`portrait`/`turnaround`) → 오너 확인 후 `character lock` → 바이블 `--flow-world`/`--flow-character`/`--flow-style` 및 품질 프리셋 연결.
 2. `plan.json`에 연속 AI 샷별 `continuityAnchor`(`prev-last-frame`/`turnaround-sheet`/`first-last-frame`) 명시 후 `video.ts plan lint` → `plan pilot` 1씬 선검증 → `flow.ts story plan`/`audit`/`keyframes`/`approve`/`render`.
-3. 씬 합본은 `story assemble --bgm <path> --subtitle-style <style>` 또는 고급 후반 시 `video.ts sync` + `plan derive-timing` + `sfx`/`mix` + `fx concat --jcut 0.3` + `fx finish --preset <fx>` 실행.
+3. 씬 합본은 `story assemble --bgm <path> --subtitle-style <style>` 또는 고급 후반 시 `video.ts sync` + `plan derive-timing --lcut 0.2 --emit-sfx-cues cues.json` + `fx concat --plan timed-plan.json --jcut 0.25 --lcut 0.2 --emit-sfx-cues fx-cues.json` + `sfx`/`mix --cues fx-cues.json` + `fx finish --preset <fx> --ken-burns slow_in --scrim-bottom 0.4` 실행.
 4. 합본 MP4에 `video.ts qc --strip-fps 1` + `qc-contact-sheet.jpg` 확인; 실패 구간은 `surgicalTargets` 기준 해당 씬만 `story render --scene N --force`로 국소 교체.
 
 ### D — 코드 단독 스택 5종 (`references/code-stacks/*.md`)
-1. 바이블 해상도·FPS·팔레트·세이프존·모션 프리셋을 `theme.ts`/`config.py` 상수화하고, `plan.json`을 `video.ts plan lint`로 검증. 오디오가 있으면 `video.ts sync <audio> --fps 30 --out sync-map.json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --out timed-plan.json` 선행(Audio-First).
+1. 바이블 해상도·FPS·팔레트·세이프존·모션 프리셋을 `theme.ts`/`config.py` 상수화하고, `plan.json`을 `video.ts plan lint`로 검증(3레이어 패럴랙스 깊이 + 표면 질감 그레인 + 비-컷 전환 <=35% 적용). 오디오가 있으면 `video.ts sync <audio> --fps 30 --out sync-map.json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --out timed-plan.json` 선행(Audio-First).
 2. `video.ts plan pilot timed-plan.json --json`으로 파일럿 1샷 + 시작·중간·끝 3프레임 PNG를 `read_file`로 구도·한글 폰트·세이프존 사전 점검.
 3. 결정적 렌더(`t = frame / fps`, 고정 seed, `sync-map.json`의 `beatsSec`/`onsetsSec`/`energyCurveSmooth` 바인딩; `requestAnimationFrame`·실시간 `Math.random()` 금지) → `frames/f_%04d.png`.
 4. 4레이어 오디오 믹스(`video.ts mix --out master.m4a ...`) → 인코딩 → 후반 피니싱(`fx finish`) & 1fps 스트립 QC:
@@ -56,19 +66,48 @@
    ```
    결함 발생 시 `surgicalTargets`에 지목된 `startSec~endSec` 샷·오디오 레이어만 국소 재렌더하고, 2회 연속 동일 실패 시 `flywheelNote`에 따라 바이블·템플릿을 먼저 수정해요.
 
-## 4. `video.ts qc` 판정 (`fail` / `warn`) & 수정
+## 4. `video.ts qc` 5축 스코어카드 · 상용 게이트 (`commercialGate`) · `qc compare` · 불합격 수정
+
+### 5축 품질 스코어카드 (`scorecard`, 0~100점 · 등급 `S/A/B/C/F`) & `commercialGate`
+
+`video.ts qc`는 모든 정량 체크를 5개 축(각 20점, 총 100점)으로 환산해 `scorecard`와 등급(`S`>=92, `A`>=82, `B`>=70, `C`>=55, `F`<55; `fail` 체크 존재 시 `cappedByFail` C 상한)을 출력하고, **`commercialGate`**(`ready`: `score >= 85 && failCount === 0 && blockers.length === 0`, A등급+) 및 5항목 `visualChecklist`(캐릭터 일관성·on-model 자연 표정·해부학·림라이트/그림자 접지·한글 자막/세이프존)를 함께 판정해요.
+
+| 축 (`axes.*`) | 만점 | 핵심 측정 신호 |
+|---|---|---|
+| `technical` | 20 | `codec_pixel_format`, `duration_fps`, `bitrate_quality`(bpp), `black_frames` |
+| `audio` | 20 | `audio_loudness`(-14 LUFS/TP), `audio_dynamics`(LRA·무음 공백), `av_sync_drift` |
+| `visual` | 20 | `visual_exposure_contrast`(YAVG·대비·채도), `shot_continuity`(컷 경계 색감/노출 연속성), `ai_slop_sheen`(과포화·인공 네온 광택), `letterbox_bars` |
+| `pacing` | 20 | `freeze_frames`, `motion_pacing`, `pacing_rhythm`(장면 전환 밀도·정체 구간) |
+| `platformReadiness` | 20 | `aspect_resolution`, `safezone_edge_activity`(상·하단 UI 영역 과밀), `platform_unset` |
+
+### 전→후 정량 비교 (`video.ts qc compare`)
+
+수정 전/후 QC JSON 리포트 또는 영상 파일을 직접 넣어 총점·등급·`commercialGate` 상태 변화(`unlocked`/`maintained-ready`/`regressed`/`still-blocked`)·5축 변화량·해소(`resolved`)·회귀(`regressed`) 항목을 비교해요.
+
+```bash
+bun {repo}/features/video-direction/bin/video.ts qc compare before-qc.json after-qc.json --json
+bun {repo}/features/video-direction/bin/video.ts qc compare raw.mp4 final.mp4 --platform reels --json
+```
+
+### 체크별 `fail` / `warn` 판정 및 수정 조치
 
 | 체크 ID | `fail` (배포 차단) | `warn` (보완 권장) | 수정 명령·조치 |
 |---|---|---|---|
-| `codec_pixel_format` | `pix_fmt !== "yuv420p"` 또는 비표준 코덱(`mpeg4` 등) | `hevc`·`av1`·`vp9` + `yuv420p` | `ffmpeg -y -i '<in>' -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a copy '<dir>/<stem>-h264-yuv420p.mp4'` (비-AAC `-c:a aac -b:a 192k`, 무오디오 `-an`) |
+| `codec_pixel_format` | `pix_fmt !== "yuv420p"` 또는 비표준 코덱(`mpeg4` 등) | `hevc`·`av1`·`vp9` + `yuv420p` | `ffmpeg -y -i '<in>' -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a copy '<dir>/<stem>-h264-yuv420p.mp4'` |
 | `aspect_resolution` | 플랫폼 비율 `>3%` 불일치(회전·SAR 반영) 또는 0 | 짧은 변 `< 720px` | 소스 재렌더 권장; 급할 땐 `scale=W:H:force_original_aspect_ratio=decrease,pad=...` + `libx264`/`yuv420p` |
-| `audio_loudness` | `<-24` 또는 `>-8 LUFS`, 클리핑 `TP > 0.0 dBTP`, 완전 무음(`--silent-ok` 미지정) | `-16.5~-11.5 LUFS` 이탈, `TP > -1.0 dBTP`, 오디오 누락, `<0.5s` 초단편 | `ffmpeg -y -i '<in>' -c:v copy -af "loudnorm=I=-14:TP=-1.5:LRA=11" -ar 48000 -c:a aac -b:a 192k '<dir>/<stem>-loudnorm.mp4'` (무음은 오디오 합성 또는 `--silent-ok`, 발화 시 BGM `-18~-22 dB` 덕킹) |
+| `bitrate_quality` | 극저비트레이트(심각한 블록 노이즈) | 권장 bpp 미만 저비트레이트 | `-crf 18` 재인코딩 (`fx finish --crf 18`) |
+| `audio_loudness` | `<-24` 또는 `>-8 LUFS`, 클리핑 `TP > 0.0 dBTP`, 완전 무음(`--silent-ok` 미지정) | `-16.5~-11.5 LUFS` 이탈, `TP > -1.0 dBTP`, 오디오 누락 | `video.ts mix --lufs -14 --tp -1.5` 또는 `loudnorm=I=-14:TP=-1.5:LRA=11` 재마스터 |
 | `black_frames` | 시작(`<=0.5s`) `>=0.4s` 또는 `>=1.0s` 블랙 | 짧은 블랙 | 시작 블랙은 `-ss <blackEnd+0.04>` 트림, 전체·중간 블랙은 재렌더·컷 편집 |
-| `freeze_frames` | 시작(`<=0.5s`) `>=1.5s` 또는 `>=3.0s` 정지 | 기타 정지 구간 | 오프닝 0.3초 내 시각 이벤트·카메라 이동 추가 또는 컷 편집 |
-| `av_sync_drift` | 오디오-비디오 길이 편차 과다(심각한 싱크 어긋남) | 경미한 스트림 길이 차이 | `video.ts mix --duration <videoSec>` 재마스터 또는 `ffmpeg -i v.mp4 -i a.m4a -c:v copy -c:a aac -shortest`로 길이 정렬 |
-| `audio_dynamics` | 극단적 LRA 과압축/과편차 또는 장기 무음 공백(dead air) | LRA 권장 범위(`4~11 LU`) 이탈·짧은 무음 공백 | `video.ts mix --ambience room_tone --bgm-db -12 --duck-db -20 --lufs -14 --tp -1.5`로 룸톤·덕킹·컴프 재믹스 |
-| `motion_pacing` | 오프닝 `1.5s` 정체 또는 장시간 정적 구간 지속 | 컷/움직임 변화 간격이 길어 템포 저하 | 오프닝 0.3s 훅 추가, 아이들 호흡/슬로우 줌(2~4%) 삽입, `fx concat`으로 3~5초 리듬 컷 재편집 |
+| `freeze_frames` | 시작(`<=0.5s`) `>=1.5s` 또는 `>=3.0s` 정지 | 기타 정지 구간 | 오프닝 0.3초 내 시각 이벤트·`fx finish --ken-burns breathe` 추가 |
+| `av_sync_drift` | 오디오-비디오 길이 편차 과다(심각한 싱크 어긋남) | 경미한 스트림 길이 차이 | `video.ts mix --duration <videoSec>` 재마스터 또는 `-shortest` 길이 정렬 |
+| `audio_dynamics` | 극단적 LRA 과압축/과편차 또는 장기 무음 공백 | LRA 권장(`4~11 LU`) 이탈·짧은 무음 공백 | `video.ts mix --ambience room_tone --bgm-db -12 --duck-db -20 --lufs -14 --tp -1.5` |
+| `motion_pacing` | 오프닝 `1.5s` 정체 또는 장시간 정적 구간 지속 | 컷/움직임 변화 간격이 길어 템포 저하 | 오프닝 0.3s 훅, `--ken-burns`/`--punch-at`, `fx concat`으로 리듬 컷 재편집 |
+| `pacing_rhythm` | 숏폼 장시간 무전환 또는 극단적 초단위 컷 남발 | 평균 샷 간격 권장 범위 이탈 | `fx concat --transitions` 또는 `plan derive-timing --beat-snap`으로 리듬 완급 조정 |
+| `letterbox_bars` | 과도한 의도치 않은 검은 테두리(`cropdetect`) | 경미한 레터박스/필러박스 여백 | `fx concat` 자동 정규화·`scale/crop`으로 프레임 꽉 채우기 |
+| `visual_exposure_contrast` | 심각한 저노출/과노출·무대비 화면 | 어두운 톤·저대비·저채도 | `fx finish --preset anime_pop|clean_motion|cinema_warm` 톤·대비 보정 |
+| `shot_continuity` | 컷 경계 `ΔYAVG>=85` 또는 `ΔSAT>=70` 급변 | `ΔYAVG>=45` 또는 `ΔSAT>=35` 색감/조명 튐 | `surgicalTargets` 경계 전후 클립에 공통 LUT·`fx finish` 색보정 통일 |
+| `ai_slop_sheen` | — | 과포화(`SATAVG>=85`) + 하이라이트 클리핑(`YHIGH>=238`) 인공 광택 | 채도 하향·하이라이트 롤오프(`fx finish --preset clean_motion\|cinema_warm`) |
+| `safezone_edge_activity` | — | 상·하단 플랫폼 UI 세이프존 외곽 고밀도 요소 | 자막·핵심 요소를 연두 안전선 안으로 이동, 필요 시 `--scrim-bottom` 보강 |
 | `platform_unset` | — (`--bible` 미존재·불일치는 즉시 오류) | `--platform`/`--bible` 모두 미지정 | `--platform youtube\|shorts\|reels\|square` 또는 `--bible <slug>` 지정 |
 | `visual_artifacts` | — | 컨택트 시트·키프레임 일부 생성 실패 | `ffmpeg` 디코딩·폴더 권한 확인 후 재검수 |
-| 세이프존 침범(육안) | `<stem>.qc/qc-contact-sheet.jpg` 빨강/주황 영역에 자막·얼굴 겹침 | — | 연두 안전선 안으로 이동 후 재렌더·재검수 |
-| `surgicalTargets` / `flywheelNote` | `fail`/`warn` 구간의 `{ startSec, endSec, checkId, severity, action }` 자동 출력 | 실패 시 `flywheelNote` 1줄 동반(통과 시 생략) | 전체 재렌더 대신 지목된 구간·레이어만 국소 교체; 2연속 동일 실패 시 바이블·레퍼런스 규칙 수정 |
+| `surgicalTargets` / `flywheelNote` | `fail`/`warn` 구간 `{ startSec, endSec, checkId, severity, action }` 자동 출력 | 실패 시 `flywheelNote` 1줄 동반 | 지목 구간·레이어만 국소 교체; 2연속 동일 실패 시 바이블·레퍼런스 규칙 수정 |

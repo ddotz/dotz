@@ -19,19 +19,35 @@
 | 단계 | 실행 CLI / 산출물 | 핵심 게이트 |
 |---|---|---|
 | **1. Beat Sheet** | 주제·플랫폼·톤·3초 훅·비트 초안 | 0~0.3초 첫 시각 이벤트, 0~3초 갈등/질문 티저 |
-| **2. Shot IR & Lint** | `plan.json` → `video.ts plan lint <plan.json> --bible <slug> --json` | `VD-PLAN-001~007` 정적 린트(수동 duration·훅·슬라이드쇼·AI 텍스트·연속성·SFX·바이블 충돌 차단) |
-| **3. D1~D5 Freeze & Bible** | `video.ts bible create` + `lock` + `directionFreeze` | 팔레트·타이포·모션/오디오/FX 프리셋·금지 규칙 동결 |
+| **2. Shot IR & Lint** | `plan.json` → `video.ts plan lint <plan.json> --bible <slug> --json` | `VD-PLAN-001~007` + `VD-FLOW-001~004` + `VD-CHAR-001~003` + `VD-UNSLOP-001~003` |
+| **3. D1~D5 Freeze & Bible** | `video.ts stacks` 비교 → `bible create --expression-range natural --character-detail ...` + `lock` | 스택 능력·한계 확정, 7축 캐릭터 디테일·on-model 표정·팔레트·프리셋 동결 |
 | **4. Pilot Gate** | `video.ts plan pilot <plan.json> --json` → 1샷 렌더 → `qc --strip-fps 1` | 풀 렌더 전 대표 1샷으로 세이프존·화풍·모션·싱크 선검증 |
-| **5. Audio-First Sync & Timing** | `video.ts sync <audio> --out sync-map.json` → `video.ts plan derive-timing <plan.json> --sync sync-map.json --beat-snap --jcut 0.25 --out timed-plan.json` | 수동 `duration` 금지 — 정수 프레임 경계(`startFrame`/`endFrame`/`durationFrames`/`audioLeadInSec`) 자동 산출 |
-| **6. Render / I2V / Code Plate** | 스택별 병렬 씬 렌더(컨텍스트 슬라이싱) | AI 플레이트 무텍스트, 코드 `t = frame / fps` 결정론 캡처 |
-| **7. 4-Bus Mix & Finishing** | `video.ts sfx` + `mix`(-14 LUFS) + `fx concat --jcut` + `fx finish` | Voice/SFX/BGM/Room tone 4-Bus, 하드컷 70%+ |
-| **8. 3계층 Critic & Surgical Re-render** | `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` | `surgicalTargets` 구간·레이어만 교체, 2연속 실패 시 Flywheel 수리 |
+| **5. Audio-First Sync & Timing** | `video.ts sync <audio> --out sync-map.json` → `video.ts plan derive-timing <plan.json> --sync sync-map.json --beat-snap --jcut 0.25 --lcut 0.2 --emit-sfx-cues cues.json --out timed-plan.json` | 수동 `duration` 금지 — 정수 프레임 경계(`audioLeadInSec`/`audioLeadOutSec`)·전환 SFX 큐 자동 산출 |
+| **6. Render / I2V / Code Plate** | 스택별 병렬 씬 렌더(컨텍스트 슬라이싱 + `motion curve` 물리 이징) | AI 플레이트 무텍스트, 코드 `t = frame / fps` 결정론 캡처 |
+| **7. 4-Bus Mix & Finishing** | `video.ts sfx` + `mix`(-14 LUFS) + `fx concat --transitions/--plan --jcut --lcut --emit-sfx-cues` + `fx finish --ken-burns/--punch-at/--scrim-bottom` | Voice/SFX/BGM/Room tone 4-Bus, 20종 전환(하드컷 70%+), 피니싱 마감 |
+| **8. 3계층 Critic & Surgical Re-render** | `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` + `video.ts qc compare <before> <after> --json` | 5축 `scorecard` + `shot_continuity`/`ai_slop_sheen` + `commercialGate`(>=85 A등급+), `surgicalTargets` 국소 교체 |
 
-### 1.3 선언적 Shot IR 계약 (`plan.json`)
+### 1.3 선언적 Shot IR 계약 (`plan.json`) & `VD-FLOW` · `VD-CHAR` · `VD-UNSLOP` 린트
 
 - 최상위: `{ title?, platform?, mode: "audio-first"|"storyboard-first", fps?, directionFreeze?: { palette?, typography?, motionPreset?, audioPreset?, fxPreset?, forbidden? }, shots: ShotSpec[] }`
-- `ShotSpec`: `id`, `beat`, `layerMode`(`"ai-plate"|"code-overlay"|"hybrid-3plane"|"3d-cg"`), `durationSec?`, 파생 필드(`startSec`/`endSec`/`startFrame`/`endFrame`/`durationFrames`/`audioLeadInSec`), `audioRef?`, `subtitleIndex?`, `visualHook?`, `motionBeat?`, `cameraMove?`, `transitionIn?`, `onScreenText?`, `dataChart?`, `continuityAnchor?`(`"prev-last-frame"|"turnaround-sheet"|"world-bible"|"first-last-frame"`), `sfxCues?`, `acceptanceRubric?`.
+- `ShotSpec`: `id`, `beat`, `layerMode`(`"ai-plate"|"code-overlay"|"hybrid-3plane"|"3d-cg"`), `durationSec?`, 파생 필드(`startSec`/`endSec`/`startFrame`/`endFrame`/`durationFrames`/`audioLeadInSec`/`audioLeadOutSec`), `audioRef?`, `subtitleIndex?`, `subtitleText?`, `visualHook?`, `motionBeat?`, `shotScale?`(`ews|ws|ms|mcu|cu|ecu|insert|graphic`), `cameraMove?`, `layoutPattern?`, `energyLevel?`(`low|medium|high|peak`), `transitionIn?`, `transitionDurSec?`, `jcutSec?`, `lcutSec?`, `onScreenText?`, `dataChart?`, `continuityAnchor?`, `characterId?`, `expressionPreset?`, `expressionRange?`(`subtle|natural|expressive`), `visualPrompt?`, `actingTier?`(`layered-rig|ai-acting-cutin|3d-rig`), `grounding?`(`{ shadow?, rimLightMatch?, headAnchorLocked? }`), `sfxCues?`, `acceptanceRubric?`.
 - OTIO `RationalTime` 원칙에 따라 샷 경계를 부동소수점이 아닌 정수 프레임 경계로 확정해 A/V 누적 드리프트를 차단해요.
+- **자연스러움·흐름 (`VD-FLOW-001~004`)**: `VD-FLOW-001`(동일 `shotScale`/`layoutPattern` 3연속), `VD-FLOW-002`(`static` 2연속·반대 방향 3연속 핑퐁), `VD-FLOW-003`(12초+ 정적·메트로놈 `CV < 0.08`/`0.06`), `VD-FLOW-004`(자막 2줄·32자·초당 14자 초과).
+- **캐릭터 일관성 (`VD-CHAR-001~003`)**:
+  - `VD-CHAR-001`(`fail`): AI 캐릭터 샷에 `characterId`/바이블 `flowCharacter` 누락 차단.
+  - `VD-CHAR-002`(`warn`): 6초 초과 AI 캐릭터 샷에 `first-last-frame`/`prev-last-frame` 분할 앵커 미지정 경고.
+  - `VD-CHAR-003`(`warn`): 과장 표정 디자인 붕괴(`exaggerated screaming jaw`·`bulging eyes`·`chibi` 등) 또는 `layered-rig` 샷 `grounding`(헤드 앵커·그림자/림라이트) 누락 경고.
+- **AI Unslop 규율 (`VD-UNSLOP-001~003`)**:
+  - `VD-UNSLOP-001`(`warn`): `subtitleText`/제목/화면 텍스트의 AI 번역투·클리셰(`혁신적인`·`놀라운 여정`·`지금 바로 만나보세요`·`unlock the power`·`game-changer` 등) 탐지.
+  - `VD-UNSLOP-002`(`warn`/`fail`): 화려한 비-컷 전환이 전체 경계 35% 초과(`warn`, 상업 편집은 70%+ 깔끔한 컷 유지) 또는 3연속 비-컷 전환(`fail` — transition soup 차단).
+  - `VD-UNSLOP-003`(`warn`): `visualPrompt`의 AI 슬롭 버즈워드(`hyperrealistic`·`8k`·`masterpiece`·`unreal engine`·플라스틱 피부/네온 광택) 또는 광원·재질·렌즈 물리 근거 결여 탐지.
+
+### 1.4 코드 단독 상용 아트디렉션 폴리시
+
+코드 단독(`code-*`·`reelforge`)이 싸구려 PPT처럼 보이지 않도록 3요소를 기본 적용해요:
+1. **3레이어 패럴랙스 깊이**: 원경(저대비 그라데이션·미세 노이즈) / 중경(주 오브젝트·도표·캐릭터 + 콘택트 섀도) / 전경(스태거 타이포·스캔/라이트 스윕) 속도차 분리.
+2. **표면 질감(Surface Grain)**: 평면 단색 대신 종이·필름 그레인(`0.15~0.35`)·미세 비네팅·서브틀 하이라이트로 재질감 부여.
+3. **피니싱 그레이드**: 전 씬 합본 후 `video.ts fx finish --preset <fx> --scrim-bottom`으로 톤·색온도·자막 가독성을 단일 패스 통일.
 
 ---
 
@@ -126,7 +142,7 @@ AI 단독 생성 취약 4대 요소(**한글/영문 텍스트·수치/차트·�
 
 | 계층 | 실행 수단 | 탐지 대상 |
 |---|---|---|
-| **Tier 1: 정량 게이트** | `video.ts qc <out.mp4> --platform <p> --bible <slug>` | 코덱(`yuv420p`)·비율·`-14 LUFS`/클리핑·블랙·프리즈·A/V 드리프트·무음·페이싱 |
+| **Tier 1: 정량 게이트 · 5축 스코어카드 · 상용 게이트** | `video.ts qc <out.mp4> --platform <p> --bible <slug>` + `video.ts qc compare <before> <after>` | 5축 `scorecard`(`technical`/`audio`/`visual`/`pacing`/`platformReadiness`) + `shot_continuity`(컷 경계 `YAVG`/`SATAVG` 튐)·`ai_slop_sheen`(과포화·하이라이트 클리핑) + `commercialGate`(`ready`: >=85점·A등급+·fail 0·blockers 0 + 5항목 육안 체크리스트) |
 | **Tier 2: 시각 스트립** | `video.ts qc ... --strip-fps 1` (최대 36타일 상한, 추가 ffmpeg spawn 0) + `qc-start/mid/end.jpg` | 세이프존, 13종 금지, 컷 리듬, 한글 `keep-all`, 색온도 튐 |
 | **Tier 3: VLM 5축 루브릭** | VBench-2.0 / VideoScore2 CoT 평가 + Shot IR 대조 | 의심 샷 집중 판정 (아래 5축) |
 
@@ -156,3 +172,5 @@ AI 단독 생성 취약 4대 요소(**한글/영문 텍스트·수치/차트·�
 | **6** | SFX 폭주 또는 무음 공백 | 초당 2+ SFX / 룸톤 누락 | `VD-PLAN-006` + `mix --ambience room_tone` + `qc` `audio_dynamics` |
 | **7** | 전체 재렌더 폭증 · 결함 반복 | 모놀리식 렌더·임시 샷 패치 | `plan pilot` + `surgicalTargets` + `flywheelNote`(2연속 실패 시 바이블 수리) |
 | **8** | 시리즈 규격·프리셋 충돌 | 플랜과 잠긴 바이블 불일치 | `VD-PLAN-007`(`fail`) + `bible lock` + `qc --bible <slug>` |
+| **9** | 단조로운 화면·카메라·리듬·과밀 자막 | 스케일/레이아웃 반복, `static` 정체·핑퐁, 메트로놈 컷, 긴 자막 | `VD-FLOW-001~004` + `motion curve` + `fx finish --ken-burns/--scrim-bottom` + `qc compare` |
+| **10** | AI 슬롭 · 캐릭터 표정 붕괴 · 컷 간 색감 튐 | 버즈워드·클리셰·전환 남발·과장 표정·컷 간 색온도 불일치 | `VD-CHAR-001~003` + `VD-UNSLOP-001~003` + `qc` `shot_continuity`/`ai_slop_sheen`/`commercialGate`(>=85) |

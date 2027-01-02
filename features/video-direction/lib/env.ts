@@ -1,6 +1,20 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StackId } from "./catalog.ts";
+import {
+	getCharacterModeSpec,
+	getFormatSpec,
+	getPlatformSpec,
+	getStackSpec,
+	TECH_STACKS,
+	type CharacterModeId,
+	type DesignFormatId,
+	type PlatformId,
+	type PreviewStrategy,
+	type StackId,
+	type StackSpec,
+	type SyncPrecision,
+	type TurnaroundSpeed,
+} from "./catalog.ts";
 import { buildExtraPath } from "./store.ts";
 
 export type ToolName = "ffmpeg" | "ffprobe" | "python3" | "bun" | "node" | "npx" | "aside" | "blender" | "manim";
@@ -294,4 +308,287 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 	const report: VideoEnvReport = { tools, features, readyStacks, setupNeededStacks, stackNotes, summaryLines };
 	if (canCache) envProbeCache.set(cacheKey, { at: Date.now(), report });
 	return report;
+}
+
+export type StackComparisonOptions = {
+	format?: DesignFormatId;
+	characterMode?: CharacterModeId;
+	platform?: PlatformId;
+	includeSetupNeeded?: boolean;
+	maxOptions?: number;
+};
+
+export type StackComparisonOption = {
+	rank: number;
+	role: "recommended" | "alternative";
+	stack: StackId;
+	nameKo: string;
+	family: StackSpec["family"];
+	ready: boolean;
+	fitScore: number;
+	fitReason: string;
+	visualCeiling: string;
+	motionProfile: string;
+	strengths: string;
+	limitations: readonly string[];
+	syncPrecision: SyncPrecision;
+	turnaround: TurnaroundSpeed;
+	previewStrategy: PreviewStrategy;
+	upgradeTo?: StackId;
+	setupSummary?: string;
+	setupCommand?: string;
+	setupEstimate?: string;
+	note?: string;
+};
+
+export type StackComparisonResult = {
+	format?: DesignFormatId;
+	characterMode?: CharacterModeId;
+	platform?: PlatformId;
+	recommended: StackComparisonOption | null;
+	alternatives: StackComparisonOption[];
+	options: StackComparisonOption[];
+	decisionCardLines: string[];
+};
+
+const FORMAT_AFFINITY: Record<DesignFormatId, { primary: readonly StackId[]; secondary: readonly StackId[] }> = {
+	"character-story-mv": {
+		primary: ["flow-studio", "hybrid-flow-remotion"],
+		secondary: ["code-blender", "hybrid-flow-reelforge", "code-threejs"],
+	},
+	"host-explainer": {
+		primary: ["hybrid-flow-remotion", "hybrid-flow-reelforge"],
+		secondary: ["code-remotion", "code-motion-canvas", "reelforge"],
+	},
+	"kinetic-infographic": {
+		primary: ["reelforge", "code-remotion", "code-motion-canvas"],
+		secondary: ["code-python", "hybrid-flow-reelforge", "hybrid-flow-remotion"],
+	},
+	"live-motion-overlay": {
+		primary: ["hybrid-flow-remotion", "code-remotion"],
+		secondary: ["hybrid-flow-reelforge", "flow-studio"],
+	},
+	"illustrated-essay": {
+		primary: ["flow-studio", "hybrid-flow-reelforge"],
+		secondary: ["hybrid-flow-remotion", "code-python"],
+	},
+};
+
+const CHARACTER_AFFINITY: Record<CharacterModeId, readonly StackId[]> = {
+	"mascot-overlay": ["hybrid-flow-remotion", "hybrid-flow-reelforge", "code-remotion"],
+	"svg-rig": ["code-motion-canvas", "code-remotion", "reelforge"],
+	"ai-keyframe-i2v": ["flow-studio", "hybrid-flow-remotion", "hybrid-flow-reelforge"],
+	"hybrid-ai-code": ["hybrid-flow-remotion", "hybrid-flow-reelforge"],
+	"3d-cg": ["code-blender", "code-threejs", "flow-studio"],
+	none: ["reelforge", "code-remotion", "code-motion-canvas", "code-python", "hybrid-flow-remotion", "hybrid-flow-reelforge", "code-threejs", "flow-studio"],
+};
+
+function describeSetupGuidance(reasons: readonly string[]): {
+	setupSummary: string;
+	setupCommand?: string;
+	setupEstimate?: string;
+} {
+	const commands: string[] = [];
+	let maxMinutes = 1;
+	for (const r of reasons) {
+		if (r.includes("reelforge 엔진 미설치")) {
+			commands.push("bun features/reelforge/bin/onboard.ts");
+			maxMinutes = Math.max(maxMinutes, 3);
+		} else if (r.includes("blender 미설치")) {
+			commands.push("brew install --cask blender");
+			maxMinutes = Math.max(maxMinutes, 5);
+		} else if (r.includes("ffmpeg 미설치")) {
+			commands.push("brew install ffmpeg");
+			maxMinutes = Math.max(maxMinutes, 2);
+		} else if (r.includes("node 미설치") || r.includes("npx 미설치")) {
+			commands.push("brew install node");
+			maxMinutes = Math.max(maxMinutes, 2);
+		} else if (r.includes("python3 미설치")) {
+			commands.push("brew install python");
+			maxMinutes = Math.max(maxMinutes, 2);
+		} else if (r.includes("aside CLI 미설치")) {
+			commands.push("aside CLI 설치 후 브라우저 연결");
+			maxMinutes = Math.max(maxMinutes, 2);
+		} else if (r.includes("비활성화됨")) {
+			commands.push("dotz 기능 feature.md에서 enabled: true 활성화");
+			maxMinutes = Math.max(maxMinutes, 1);
+		}
+	}
+	const uniqueCommands = [...new Set(commands)];
+	const setupEstimate = maxMinutes <= 1 ? "1분 미만" : `약 ${maxMinutes}분`;
+	return {
+		setupSummary: reasons.join(" / "),
+		...(uniqueCommands.length > 0 ? { setupCommand: uniqueCommands.join(" && ") } : {}),
+		setupEstimate,
+	};
+}
+
+function scoreStackForComparison(
+	spec: StackSpec,
+	ready: boolean,
+	opts: StackComparisonOptions,
+): { score: number; reasons: string[] } {
+	let score = 40;
+	const reasons: string[] = [];
+
+	if (opts.format) {
+		const fmt = getFormatSpec(opts.format);
+		const aff = FORMAT_AFFINITY[opts.format];
+		if (fmt.defaultStack === spec.id) {
+			score += 24;
+			reasons.push(`${fmt.nameKo} 기본 권장 스택`);
+		} else if (aff.primary.includes(spec.id)) {
+			score += 20;
+			reasons.push(`${fmt.nameKo} 1순위 적합`);
+		} else if (aff.secondary.includes(spec.id)) {
+			score += 10;
+			reasons.push(`${fmt.nameKo} 대안 적합`);
+		} else {
+			score -= 8;
+		}
+	}
+
+	if (opts.characterMode) {
+		const cm = getCharacterModeSpec(opts.characterMode);
+		const list = CHARACTER_AFFINITY[opts.characterMode];
+		const idx = list.indexOf(spec.id);
+		if (idx === 0) {
+			score += 22;
+			reasons.push(`${cm.nameKo} 최적 지원`);
+		} else if (idx > 0 && idx <= 2) {
+			score += 14;
+			reasons.push(`${cm.nameKo} 지원`);
+		} else if (idx > 2) {
+			score += 6;
+		} else {
+			score -= 10;
+		}
+	}
+
+	if (opts.platform === "square") {
+		if (spec.id === "flow-studio") {
+			score -= 6;
+			reasons.push("1:1 정방은 크롭/패딩 필요");
+		} else if (spec.family === "code" || spec.family === "hybrid") {
+			score += 4;
+		}
+	} else if (opts.platform === "shorts" || opts.platform === "reels") {
+		if (spec.turnaround === "fast") score += 4;
+		if (spec.syncPrecision === "frame-exact") score += 3;
+	}
+
+	if (ready) {
+		score += 14;
+		reasons.push("즉시 실행 가능");
+	} else {
+		score -= 6;
+	}
+
+	if (reasons.length === 0) {
+		reasons.push(spec.whenToUse);
+	}
+	return { score: Math.max(0, Math.min(100, score)), reasons };
+}
+
+export function buildStackComparison(
+	env: VideoEnvReport,
+	opts: StackComparisonOptions = {},
+): StackComparisonResult {
+	const includeSetupNeeded = opts.includeSetupNeeded ?? true;
+	const maxOptions = Math.max(1, Math.min(TECH_STACKS.length, Math.round(opts.maxOptions ?? 3)));
+	const readySet = new Set<StackId>(env.readyStacks);
+	const setupMap = new Map<StackId, readonly string[]>(
+		env.setupNeededStacks.map(item => [item.stack, item.reasons]),
+	);
+
+	const candidates = TECH_STACKS
+		.filter(spec => includeSetupNeeded || readySet.has(spec.id))
+		.map(spec => {
+			const ready = readySet.has(spec.id);
+			const { score, reasons } = scoreStackForComparison(spec, ready, opts);
+			const missingReasons = setupMap.get(spec.id) ?? [];
+			const setup = !ready && missingReasons.length > 0 ? describeSetupGuidance(missingReasons) : undefined;
+			return {
+				spec,
+				ready,
+				score,
+				fitReason: reasons.join(" · "),
+				setup,
+			};
+		})
+		.sort((a, b) => {
+			if (b.score !== a.score) return b.score - a.score;
+			if (a.ready !== b.ready) return a.ready ? -1 : 1;
+			return a.spec.id.localeCompare(b.spec.id);
+		});
+
+	const picked: typeof candidates = [];
+	if (candidates.length > 0) {
+		const topReady = candidates.find(c => c.ready);
+		const topOverall = candidates[0]!;
+		const first = topReady && topOverall.score - topReady.score <= 16 ? topReady : topOverall;
+		picked.push(first);
+
+		const remaining = candidates.filter(c => c.spec.id !== first.spec.id);
+		const usedFamilies = new Set<StackSpec["family"]>([first.spec.family]);
+
+		while (picked.length < maxOptions && remaining.length > 0) {
+			const diverseIdx = remaining.findIndex(c => !usedFamilies.has(c.spec.family));
+			const pickIdx = diverseIdx >= 0 ? diverseIdx : 0;
+			const next = remaining.splice(pickIdx, 1)[0]!;
+			picked.push(next);
+			usedFamilies.add(next.spec.family);
+		}
+	}
+
+	const options: StackComparisonOption[] = picked.map((entry, idx) => ({
+		rank: idx + 1,
+		role: idx === 0 ? "recommended" : "alternative",
+		stack: entry.spec.id,
+		nameKo: entry.spec.nameKo,
+		family: entry.spec.family,
+		ready: entry.ready,
+		fitScore: entry.score,
+		fitReason: entry.fitReason,
+		visualCeiling: entry.spec.visualCeiling,
+		motionProfile: entry.spec.motionProfile,
+		strengths: entry.spec.whenToUse,
+		limitations: entry.spec.notFor,
+		syncPrecision: entry.spec.syncPrecision,
+		turnaround: entry.spec.turnaround,
+		previewStrategy: entry.spec.previewStrategy,
+		...(entry.spec.upgradeTo ? { upgradeTo: entry.spec.upgradeTo } : {}),
+		...(entry.setup ? entry.setup : {}),
+		...(env.stackNotes[entry.spec.id] ? { note: env.stackNotes[entry.spec.id] } : {}),
+	}));
+
+	const headerParts: string[] = [];
+	if (opts.format) headerParts.push(getFormatSpec(opts.format).nameKo);
+	if (opts.characterMode) headerParts.push(getCharacterModeSpec(opts.characterMode).nameKo);
+	if (opts.platform) headerParts.push(getPlatformSpec(opts.platform).nameKo);
+
+	const decisionCardLines: string[] = [
+		headerParts.length > 0
+			? `제작 스택 추천 (${headerParts.join(" · ")})`
+			: "제작 스택 추천",
+	];
+	for (const opt of options) {
+		const badge = opt.role === "recommended" ? "1순위 추천" : `대안 ${opt.rank - 1}`;
+		const readiness = opt.ready
+			? "즉시 실행 가능"
+			: `설치 필요(${opt.setupEstimate ?? "확인 필요"}${opt.setupCommand ? `: ${opt.setupCommand}` : ""})`;
+		decisionCardLines.push(`[${badge}] ${opt.nameKo} (${opt.stack}) — 준비: ${readiness}`);
+		decisionCardLines.push(`  그림·움직임: ${opt.visualCeiling} / ${opt.motionProfile}`);
+		decisionCardLines.push(`  강점 vs 한계: ${opt.strengths} | 한계: ${opt.limitations.slice(0, 2).join(", ")}`);
+	}
+
+	return {
+		...(opts.format ? { format: opts.format } : {}),
+		...(opts.characterMode ? { characterMode: opts.characterMode } : {}),
+		...(opts.platform ? { platform: opts.platform } : {}),
+		recommended: options[0] ?? null,
+		alternatives: options.slice(1),
+		options,
+		decisionCardLines,
+	};
 }
