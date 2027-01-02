@@ -28,7 +28,7 @@ import {
 	type StaggerCurve,
 } from "./motion-curves.ts";
 import { writeAtomic } from "./store.ts";
-import { runAudioSync } from "./sync.ts";
+import { runAudioSync, type RhythmBackendRequest } from "./sync.ts";
 
 export type VideoCliOutcome = {
 	code: number;
@@ -51,6 +51,7 @@ const BOOL_OPTIONS = new Set([
 	"no-strip",
 	"beat-snap",
 	"spectral",
+	"rhythm",
 	"include-setup",
 	"pilot",
 	"with-joyvasa",
@@ -215,19 +216,39 @@ export function handleCatalog(asJson: boolean): VideoCliOutcome {
 	return { code: 0, asJson, json: { ok: true, ...snap }, lines };
 }
 
-export async function handleSync(pos: string[], flags: FlagMap, asJson: boolean): Promise<VideoCliOutcome> {
+export async function handleSync(
+	pos: string[],
+	flags: FlagMap,
+	asJson: boolean,
+	deps?: { dataDir?: string; repoRoot?: string },
+): Promise<VideoCliOutcome> {
 	const inputPath = pos[1] ?? getStr(flags, "input");
 	if (!inputPath) return fail("sync requires <inputAudioOrVideo>", asJson);
+	const rawBackend = getStr(flags, "backend");
+	if (rawBackend && rawBackend !== "auto" && rawBackend !== "builtin" && rawBackend !== "demucs") {
+		return fail(`지원하지 않는 --backend 값이에요: "${rawBackend}" (auto | builtin | demucs)`, asJson);
+	}
 	const res = await runAudioSync(inputPath, {
 		fps: parseOptionalNumber(flags, "fps"),
 		outPath: getStr(flags, "out"),
 		subtitlesPath: getStr(flags, "subtitles"),
 		minGapSec: parseOptionalNumber(flags, "min-gap"),
 		spectral: getBool(flags, "spectral"),
+		rhythm: getBool(flags, "rhythm"),
+		rhythmBackend: rawBackend as RhythmBackendRequest | undefined,
+		rhythmOutPath: getStr(flags, "rhythm-out"),
+		stemsDir: getStr(flags, "stems-dir"),
+		dataDir: deps?.dataDir,
+		repoRoot: deps?.repoRoot,
 	});
+	const r = res.rhythm;
+	const rhythmSummary = r
+		? ` · 리듬[${r.backend}/${r.audioKind}] BPM=${r.bpm ?? "none"} kick=${r.kickOnsetsSec.length} snare=${r.snareOnsetsSec.length} downbeat=${r.downbeatsSec.length} sec=${r.sections.length} cue=${r.emphasisCuesSec.length}`
+		: "";
 	const lines = [
-		`싱크 분석 완료: ${res.durationSec}s @ ${res.fps}fps | BPM=${res.bpm ?? "none"} | 온셋 ${res.onsetsSec.length}건 · 비트 ${res.beatsSec.length}건 · 발화 ${res.speechSegments.length}구간 · 무음 ${res.silenceSegments.length}구간 · 추천 SFX ${res.suggestedCues.length}건${res.spectralFrameCount ? ` · 스펙트럼 ${res.spectralFrameCount}f` : ""}`,
+		`싱크 분석 완료: ${res.durationSec}s @ ${res.fps}fps | BPM=${res.bpm ?? "none"} | 온셋 ${res.onsetsSec.length}건 · 비트 ${res.beatsSec.length}건 · 발화 ${res.speechSegments.length}구간 · 무음 ${res.silenceSegments.length}구간 · 추천 SFX ${res.suggestedCues.length}건${res.spectralFrameCount ? ` · 스펙트럼 ${res.spectralFrameCount}f` : ""}${rhythmSummary}`,
 		...(res.outPath ? [`[file] ${res.outPath}`] : []),
+		...(res.rhythmOutPath ? [`[file] ${res.rhythmOutPath}`] : []),
 	];
 	return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };
 }

@@ -48,6 +48,7 @@ export type VideoEnvReport = {
 	engines: {
 		depth: EngineStatus;
 		portraitMlx: EngineStatus;
+		rhythmAudio: EngineStatus;
 	};
 	readyStacks: StackId[];
 	setupNeededStacks: SetupNeededStack[];
@@ -310,6 +311,7 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 	const engines = {
 		depth: enginesProbe.depth,
 		portraitMlx: enginesProbe.portraitMlx,
+		rhythmAudio: enginesProbe.rhythmAudio,
 	};
 
 	const availableTools = TOOL_NAMES.filter(t => tools[t].available);

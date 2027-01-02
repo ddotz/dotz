@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname, resolve } from "node:path";
-import { buildExtraPath, writeAtomic } from "./store.ts";
+import { writeAtomic } from "./store.ts";
 import {
 	buildSuggestedCues,
 	computeMaxEventSec,
@@ -16,6 +16,21 @@ import {
 	type TimeSegment,
 } from "./sync-helpers.ts";
 import { SpectralStreamAccumulator, type SpectralFrame } from "./sync-spectral.ts";
+import {
+	extractRhythmSync,
+	streamMonoPcm16k,
+	type LipSyncCue,
+	type LipSyncMouth,
+	type RhythmAudioKind,
+	type RhythmBackendId,
+	type RhythmBackendRequest,
+	type RhythmSection,
+	type RhythmSectionLabel,
+	type RhythmSpeechSegment,
+	type RhythmStemsMeta,
+	type RhythmSyncData,
+} from "./sync-rhythm.ts";
+import type { ProbeEnginesOptions } from "./engines.ts";
 
 export {
 	computeMaxEventSec,
@@ -24,6 +39,16 @@ export {
 	downsampleEnergyCurve,
 	parseSubtitles,
 	smoothEnergyCurve,
+	type LipSyncCue,
+	type LipSyncMouth,
+	type RhythmAudioKind,
+	type RhythmBackendId,
+	type RhythmBackendRequest,
+	type RhythmSection,
+	type RhythmSectionLabel,
+	type RhythmSpeechSegment,
+	type RhythmStemsMeta,
+	type RhythmSyncData,
 	type SpectralFrame,
 	type SubtitleCue,
 	type SuggestedSfxCue,
@@ -50,6 +75,8 @@ export type SyncAnalysisResult = {
 	suggestedCues: SuggestedSfxCue[];
 	spectralFrames?: SpectralFrame[];
 	spectralFrameCount?: number;
+	rhythm?: RhythmSyncData;
+	rhythmOutPath?: string;
 	outPath?: string;
 	truncated?: boolean;
 	syncNote: string;
@@ -62,6 +89,13 @@ export type RunSyncOptions = {
 	minGapSec?: number;
 	maxDurationSec?: number;
 	spectral?: boolean;
+	rhythm?: boolean;
+	rhythmBackend?: RhythmBackendRequest;
+	rhythmOutPath?: string;
+	stemsDir?: string;
+	dataDir?: string;
+	repoRoot?: string;
+	engineProbeOpts?: ProbeEnginesOptions;
 };
 
 const SAMPLE_RATE = 16_000;
@@ -428,113 +462,42 @@ export async function runAudioSync(inputPath: string, opts: RunSyncOptions = {})
 		subtitleCues = parseSubtitles(readFileSync(absSub, "utf8"), extname(absSub), fps);
 	}
 
-	const extraPath = buildExtraPath();
-	if (!Bun.which("ffmpeg", { PATH: extraPath })) {
-		throw new Error("ffmpeg를 찾을 수 없어요 (brew install ffmpeg)");
-	}
-
 	const maxHops = Math.max(1, Math.ceil(maxDurationSec * HOP_RATE));
 	const hopRms: number[] = [];
 	const hopFlux: number[] = [];
 	const spectralAcc = opts.spectral
 		? new SpectralStreamAccumulator(fps, SAMPLE_RATE, Math.max(1, Math.ceil(maxDurationSec * fps)) + 4)
 		: null;
-	let truncated = false;
 
-	const proc = Bun.spawn(
-		[
-			"ffmpeg",
-			"-nostdin",
-			"-hide_banner",
-			"-loglevel",
-			"error",
-			"-i",
-			absInput,
-			"-vn",
-			"-ac",
-			"1",
-			"-ar",
-			String(SAMPLE_RATE),
-			"-f",
-			"f32le",
-			"pipe:1",
-		],
-		{
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-			env: { ...process.env, PATH: extraPath },
-			timeout: 120_000,
-			killSignal: "SIGTERM",
-		},
-	);
-
-	const stderrPromise = new Response(proc.stderr).text();
-	const reader = proc.stdout.getReader();
-
-	let byteRem = new Uint8Array(0);
 	let hopCount = 0;
 	let hopSumSq = 0;
 	let hopSumDiff = 0;
 	let prevSample = 0;
 	let hasPrev = false;
 
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (!value || value.byteLength === 0) continue;
-
-			let buf: Uint8Array;
-			if (byteRem.byteLength > 0) {
-				buf = new Uint8Array(byteRem.byteLength + value.byteLength);
-				buf.set(byteRem, 0);
-				buf.set(value, byteRem.byteLength);
-			} else {
-				buf = value;
+	const { truncated } = await streamMonoPcm16k(
+		absInput,
+		maxDurationSec,
+		s => {
+			if (spectralAcc) spectralAcc.pushSample(s);
+			hopSumSq += s * s;
+			if (hasPrev) hopSumDiff += Math.abs(s - prevSample);
+			prevSample = s;
+			hasPrev = true;
+			hopCount++;
+			if (hopCount === HOP_SAMPLES) {
+				hopRms.push(Math.sqrt(hopSumSq / HOP_SAMPLES));
+				hopFlux.push(hopSumDiff / HOP_SAMPLES);
+				hopCount = 0;
+				hopSumSq = 0;
+				hopSumDiff = 0;
 			}
-
-			const remLen = buf.byteLength & 3;
-			const usableBytes = buf.byteLength - remLen;
-			byteRem = remLen > 0 ? buf.slice(usableBytes) : new Uint8Array(0);
-
-			const view = new DataView(buf.buffer, buf.byteOffset, usableBytes);
-			const sampleCount = usableBytes >> 2;
-			for (let i = 0; i < sampleCount; i++) {
-				const s = view.getFloat32(i << 2, true);
-				if (spectralAcc) spectralAcc.pushSample(s);
-				hopSumSq += s * s;
-				if (hasPrev) hopSumDiff += Math.abs(s - prevSample);
-				prevSample = s;
-				hasPrev = true;
-				hopCount++;
-
-				if (hopCount === HOP_SAMPLES) {
-					hopRms.push(Math.sqrt(hopSumSq / HOP_SAMPLES));
-					hopFlux.push(hopSumDiff / HOP_SAMPLES);
-					hopCount = 0;
-					hopSumSq = 0;
-					hopSumDiff = 0;
-					if (hopRms.length >= maxHops) {
-						truncated = true;
-						proc.kill("SIGTERM");
-						break;
-					}
-				}
-			}
-			if (truncated) break;
-		}
-		if (!truncated && hopCount > 0) {
-			hopRms.push(Math.sqrt(hopSumSq / hopCount));
-			hopFlux.push(hopSumDiff / hopCount);
-		}
-	} finally {
-		reader.releaseLock();
-	}
-
-	const [exitCode, stderr] = await Promise.all([proc.exited, stderrPromise]);
-	if (!truncated && exitCode !== 0) {
-		throw new Error(`오디오 디코딩 실패 (exit ${exitCode}): ${stderr.trim() || "오디오 트랙이 없거나 손상됐어요"}`);
+		},
+		() => hopRms.length >= maxHops,
+	);
+	if (!truncated && hopCount > 0) {
+		hopRms.push(Math.sqrt(hopSumSq / hopCount));
+		hopFlux.push(hopSumDiff / hopCount);
 	}
 	if (hopRms.length === 0) {
 		throw new Error("입력 파일에서 오디오 샘플을 추출하지 못했어요 (오디오 트랙 유무를 확인하세요)");
@@ -556,17 +519,39 @@ export async function runAudioSync(inputPath: string, opts: RunSyncOptions = {})
 		})
 		: undefined;
 
+	let rhythm: RhythmSyncData | undefined;
+	let rhythmOutPath: string | undefined;
+	if (opts.rhythm) {
+		rhythm = await extractRhythmSync(absInput, {
+			fps,
+			backend: opts.rhythmBackend ?? "auto",
+			stemsDir: opts.stemsDir,
+			dataDir: opts.dataDir,
+			repoRoot: opts.repoRoot,
+			maxDurationSec,
+			engineProbeOpts: opts.engineProbeOpts,
+		});
+		if (opts.rhythmOutPath) {
+			rhythmOutPath = resolve(opts.rhythmOutPath);
+			writeAtomic(rhythmOutPath, `${JSON.stringify(rhythm)}\n`);
+		}
+	}
+
 	if (opts.outPath) {
 		const absOut = resolve(opts.outPath);
 		const outPayload: SyncAnalysisResult = {
 			...full,
 			...(spectralFrames ? { spectralFrames, spectralFrameCount: spectralFrames.length } : {}),
+			...(rhythm ? { rhythm } : {}),
+			...(rhythmOutPath ? { rhythmOutPath } : {}),
 			outPath: absOut,
 		};
 		writeAtomic(absOut, `${JSON.stringify(outPayload)}\n`);
 		return {
 			...compact,
 			...(spectralFrames ? { spectralFrameCount: spectralFrames.length } : {}),
+			...(rhythm ? { rhythm } : {}),
+			...(rhythmOutPath ? { rhythmOutPath } : {}),
 			outPath: absOut,
 		};
 	}
@@ -574,5 +559,7 @@ export async function runAudioSync(inputPath: string, opts: RunSyncOptions = {})
 	return {
 		...compact,
 		...(spectralFrames ? { spectralFrames, spectralFrameCount: spectralFrames.length } : {}),
+		...(rhythm ? { rhythm } : {}),
+		...(rhythmOutPath ? { rhythmOutPath } : {}),
 	};
 }

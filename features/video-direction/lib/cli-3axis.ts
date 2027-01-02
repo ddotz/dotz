@@ -96,6 +96,7 @@ export async function handleEngines(
 			probe.summaryLine,
 			`  depth: ${probe.depth.ready ? `준비됨 (${probe.depth.dir})` : probe.depth.reason ?? "미설치"}`,
 			`  portrait-mlx: ${probe.portraitMlx.ready ? `준비됨 (${probe.portraitMlx.dir}, joyvasa=${Boolean(probe.portraitMlx.joyvasaInstalled)})` : probe.portraitMlx.reason ?? "미설치"}`,
+			`  rhythm-audio: ${probe.rhythmAudio.ready ? `준비됨 (${probe.rhythmAudio.dir})` : probe.rhythmAudio.reason ?? "미설치"}`,
 		];
 		return { code: 0, asJson, json: { ok: true, ...probe }, lines };
 	}
@@ -118,7 +119,7 @@ export async function handleEngines(
 			lines: summaryLines,
 		};
 	}
-	return fail("engines 하위 명령은 status | setup <depth|portrait-mlx> 중 하나여야 해요", asJson);
+	return fail(`engines 하위 명령은 status | setup <${ENGINE_IDS.join("|")}> 중 하나여야 해요`, asJson);
 }
 
 export async function handlePortrait(

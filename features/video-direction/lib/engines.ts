@@ -2,12 +2,14 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildExtraPath, readStreamBounded, writeAtomic } from "./store.ts";
 
-export const ENGINE_IDS = ["depth", "portrait-mlx"] as const;
+export const ENGINE_IDS = ["depth", "portrait-mlx", "rhythm-audio"] as const;
 export type EngineId = (typeof ENGINE_IDS)[number];
 
 export const FASTER_LIVE_PORTRAIT_MLX_REPO = "https://github.com/ivanfioravanti/FasterLivePortrait-MLX.git";
 export const DEPTH_MODEL_ID = "depth-anything/Depth-Anything-V2-Small-hf";
 export const JOYVASA_MODEL_ID = "jdh-algo/JoyVASA";
+export const RHYTHM_AUDIO_MODEL_ID = "htdemucs";
+export const RHYTHM_AUDIO_PACKAGES = ["numpy", "soundfile", "librosa", "torch", "torchaudio", "demucs"] as const;
 
 export type EngineExecOpts = {
 	cwd?: string;
@@ -56,6 +58,14 @@ export type EnginePaths = {
 		joyvasaDir: string;
 		stateFile: string;
 	};
+	rhythmAudio: {
+		dir: string;
+		venvDir: string;
+		pythonBin: string;
+		pipBin: string;
+		pyvenvCfg: string;
+		stateFile: string;
+	};
 };
 
 export type EngineSavedState = {
@@ -92,6 +102,7 @@ export type VideoEnginesProbe = {
 	isAppleSilicon: boolean;
 	depth: EngineStatus;
 	portraitMlx: EngineStatus;
+	rhythmAudio: EngineStatus;
 	summaryLine: string;
 };
 
@@ -133,6 +144,8 @@ export function resolveEnginePaths(dataDir: string): EnginePaths {
 	const portraitDir = join(root, "portrait-mlx");
 	const portraitRepo = join(portraitDir, "repo");
 	const portraitVenv = join(portraitDir, ".venv");
+	const rhythmDir = join(root, "rhythm-audio");
+	const rhythmVenv = join(rhythmDir, ".venv");
 	return {
 		root,
 		depth: {
@@ -152,6 +165,14 @@ export function resolveEnginePaths(dataDir: string): EnginePaths {
 			runScript: join(portraitRepo, "run.py"),
 			joyvasaDir: join(portraitDir, "checkpoints", "JoyVASA"),
 			stateFile: join(portraitDir, "state.json"),
+		},
+		rhythmAudio: {
+			dir: rhythmDir,
+			venvDir: rhythmVenv,
+			pythonBin: join(rhythmVenv, "bin", "python"),
+			pipBin: join(rhythmVenv, "bin", "pip"),
+			pyvenvCfg: join(rhythmVenv, "pyvenv.cfg"),
+			stateFile: join(rhythmDir, "state.json"),
 		},
 	};
 }
@@ -254,12 +275,30 @@ export function probeVideoEngines(
 		...(portraitReason ? { reason: portraitReason } : {}),
 	};
 
+	const rhythmSaved = parseSavedState(readFileFn(paths.rhythmAudio.stateFile));
+	const rhythmInstalled =
+		existsFn(paths.rhythmAudio.pythonBin) &&
+		(rhythmSaved?.ok === true || existsFn(paths.rhythmAudio.pyvenvCfg));
+	const rhythmSetupCmd = formatEngineSetupCommand(repoRoot, "rhythm-audio");
+	const rhythmStatus: EngineStatus = {
+		id: "rhythm-audio",
+		installed: rhythmInstalled,
+		ready: rhythmInstalled,
+		supported: true,
+		dir: paths.rhythmAudio.dir,
+		pythonBin: paths.rhythmAudio.pythonBin,
+		stateFile: paths.rhythmAudio.stateFile,
+		setupCommand: rhythmSetupCmd,
+		savedState: rhythmSaved,
+		...(!rhythmInstalled ? { reason: `미설치 — 설치 명령: ${rhythmSetupCmd}` } : {}),
+	};
+
 	const portraitLabel = portraitReady
 		? `준비됨${joyvasaInstalled ? "(+JoyVASA)" : ""}`
 		: isAppleSilicon
 			? "미설치"
 			: `미지원(${platform}/${arch})`;
-	const summaryLine = `로컬 영상 엔진: depth=${depthStatus.ready ? "준비됨" : "미설치"} · portrait-mlx=${portraitLabel}`;
+	const summaryLine = `로컬 영상 엔진: depth=${depthStatus.ready ? "준비됨" : "미설치"} · portrait-mlx=${portraitLabel} · rhythm-audio=${rhythmStatus.ready ? "준비됨" : "미설치"}`;
 
 	return {
 		rootDir: paths.root,
@@ -268,6 +307,7 @@ export function probeVideoEngines(
 		isAppleSilicon,
 		depth: depthStatus,
 		portraitMlx: portraitStatus,
+		rhythmAudio: rhythmStatus,
 		summaryLine,
 	};
 }
@@ -459,6 +499,60 @@ function buildPortraitMlxSteps(
 	return { installer, steps };
 }
 
+function buildRhythmAudioSteps(io: EngineIo, paths: EnginePaths): {
+	installer: "uv" | "venv";
+	steps: PlannedStep[];
+	error?: string;
+} {
+	const hasUv = Boolean(io.which("uv"));
+	const verifyStep: PlannedStep = {
+		label: "rhythm-audio 패키지 import 검증",
+		cmd: [paths.rhythmAudio.pythonBin, "-c", "import demucs, librosa, soundfile, numpy, torch; print('ok')"],
+		timeoutMs: 120_000,
+	};
+	if (hasUv) {
+		const pyTarget = io.which("python3.11") ? "3.11" : io.which("python3.12") ? "3.12" : "3.11";
+		return {
+			installer: "uv",
+			steps: [
+				{
+					label: `uv venv 생성 (Python ${pyTarget})`,
+					cmd: ["uv", "venv", "--python", pyTarget, paths.rhythmAudio.venvDir],
+					timeoutMs: 120_000,
+				},
+				{
+					label: "Demucs + librosa 의존성 설치 (uv)",
+					cmd: ["uv", "pip", "install", "--python", paths.rhythmAudio.pythonBin, ...RHYTHM_AUDIO_PACKAGES],
+					timeoutMs: 900_000,
+				},
+				verifyStep,
+			],
+		};
+	}
+	const py311 = io.which("python3.11");
+	const py312 = io.which("python3.12");
+	const pyBin = py311 ?? py312;
+	if (!pyBin) {
+		return {
+			installer: "venv",
+			steps: [],
+			error: "rhythm-audio는 Python 3.11 또는 3.12가 필요해요 (Python 3.13+는 PyTorch/Demucs 휠 미지원). `brew install uv` 또는 `brew install python@3.11` 후 다시 실행하세요.",
+		};
+	}
+	return {
+		installer: "venv",
+		steps: [
+			{ label: "Python 3.11/3.12 venv 생성", cmd: [pyBin, "-m", "venv", paths.rhythmAudio.venvDir], timeoutMs: 180_000 },
+			{
+				label: "Demucs + librosa 의존성 설치 (pip)",
+				cmd: [paths.rhythmAudio.pipBin, "install", ...RHYTHM_AUDIO_PACKAGES],
+				timeoutMs: 900_000,
+			},
+			verifyStep,
+		],
+	};
+}
+
 export async function setupVideoEngine(
 	engine: EngineId,
 	io: EngineIo,
@@ -469,7 +563,9 @@ export async function setupVideoEngine(
 	const plan =
 		engine === "depth"
 			? buildDepthSteps(io, paths, isAppleSilicon)
-			: buildPortraitMlxSteps(io, paths, opts);
+			: engine === "portrait-mlx"
+				? buildPortraitMlxSteps(io, paths, opts)
+				: buildRhythmAudioSteps(io, paths);
 
 	const probeNow = () => {
 		const probed = probeVideoEngines(io.dataDir, io.repoRoot, {
@@ -479,7 +575,11 @@ export async function setupVideoEngine(
 			platform: io.platform,
 			arch: io.arch,
 		});
-		return engine === "depth" ? probed.depth : probed.portraitMlx;
+		return engine === "depth"
+			? probed.depth
+			: engine === "portrait-mlx"
+				? probed.portraitMlx
+				: probed.rhythmAudio;
 	};
 
 	if (plan.error) {
@@ -518,7 +618,12 @@ export async function setupVideoEngine(
 	}
 
 	if (opts.rebuild) {
-		const targetDir = engine === "depth" ? paths.depth.dir : paths.portraitMlx.dir;
+		const targetDir =
+			engine === "depth"
+				? paths.depth.dir
+				: engine === "portrait-mlx"
+					? paths.portraitMlx.dir
+					: paths.rhythmAudio.dir;
 		if (io.exists(targetDir)) io.remove(targetDir);
 	}
 
@@ -558,8 +663,14 @@ export async function setupVideoEngine(
 		...(engine === "portrait-mlx"
 			? { withJoyvasa: Boolean(opts.withJoyvasa), repoUrl: FASTER_LIVE_PORTRAIT_MLX_REPO }
 			: {}),
+		...(engine === "rhythm-audio" ? { modelId: RHYTHM_AUDIO_MODEL_ID } : {}),
 	};
-	const statePath = engine === "depth" ? paths.depth.stateFile : paths.portraitMlx.stateFile;
+	const statePath =
+		engine === "depth"
+			? paths.depth.stateFile
+			: engine === "portrait-mlx"
+				? paths.portraitMlx.stateFile
+				: paths.rhythmAudio.stateFile;
 	io.write(statePath, `${JSON.stringify(savedState, null, 2)}\n`);
 
 	const status = probeNow();

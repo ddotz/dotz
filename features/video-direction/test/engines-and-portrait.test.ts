@@ -112,9 +112,10 @@ function createVirtualEngineIo(opts: {
 }
 
 test("engines: resolveEnginePaths · probeVideoEngines · arm64 가드 · 미설치 1줄 가이드를 검증해요", () => {
-	expect(ENGINE_IDS).toEqual(["depth", "portrait-mlx"]);
+	expect(ENGINE_IDS).toEqual(["depth", "portrait-mlx", "rhythm-audio"]);
 	expect(isEngineId("depth")).toBe(true);
 	expect(isEngineId("portrait-mlx")).toBe(true);
+	expect(isEngineId("rhythm-audio")).toBe(true);
 	expect(isEngineId("unknown")).toBe(false);
 
 	const dataDir = "/virtual/dotz";
@@ -122,6 +123,7 @@ test("engines: resolveEnginePaths · probeVideoEngines · arm64 가드 · 미설
 	expect(paths.root).toBe(join(dataDir, "video-engines"));
 	expect(paths.depth.venvDir).toBe(join(dataDir, "video-engines", "depth", ".venv"));
 	expect(paths.portraitMlx.dir).toBe(join(dataDir, "video-engines", "portrait-mlx"));
+	expect(paths.rhythmAudio.venvDir).toBe(join(dataDir, "video-engines", "rhythm-audio", ".venv"));
 
 	const armProbe = probeVideoEngines(dataDir, REPO_ROOT, {
 		existsFn: () => false,
@@ -188,6 +190,31 @@ test("engines: setupVideoEngine의 dry-run, uv/venv 폴백, portrait-mlx + JoyVA
 	expect(pOk.status.savedState?.repoUrl).toBe(FASTER_LIVE_PORTRAIT_MLX_REPO);
 	expect(armPortrait.executed.some(c => c.includes(FASTER_LIVE_PORTRAIT_MLX_REPO))).toBe(true);
 	expect(armPortrait.executed.some(c => c.includes(JOYVASA_MODEL_ID))).toBe(true);
+
+	const uvRhythm = createVirtualEngineIo({
+		dataDir,
+		bins: { uv: "/opt/homebrew/bin/uv", "python3.11": "/opt/homebrew/bin/python3.11", python3: "/opt/homebrew/bin/python3" },
+	});
+	const rDry = await setupVideoEngine("rhythm-audio", uvRhythm.io, { dryRun: true });
+	expect(rDry.ok).toBe(true);
+	expect(rDry.plannedCommands[0]).toEqual(["uv", "venv", "--python", "3.11", resolveEnginePaths(dataDir).rhythmAudio.venvDir]);
+	expect(rDry.plannedCommands[2]?.[1]).toBe("-c");
+
+	const py312Rhythm = createVirtualEngineIo({
+		dataDir,
+		bins: { uv: null, "python3.12": "/opt/homebrew/bin/python3.12", python3: "/opt/homebrew/bin/python3" },
+	});
+	const r312 = await setupVideoEngine("rhythm-audio", py312Rhythm.io, { dryRun: true });
+	expect(r312.ok).toBe(true);
+	expect(r312.plannedCommands[0]?.[0]).toBe("/opt/homebrew/bin/python3.12");
+
+	const barePy3Rhythm = createVirtualEngineIo({
+		dataDir,
+		bins: { uv: null, python3: "/opt/homebrew/bin/python3" },
+	});
+	const rBlocked = await setupVideoEngine("rhythm-audio", barePy3Rhythm.io);
+	expect(rBlocked.ok).toBe(false);
+	expect(rBlocked.error).toContain("3.11");
 });
 
 test("portrait: 어댑터 3종(faster-live-portrait-mlx 기본, onnx 폴백, external-motion 비활성)과 모드 검증을 확인해요", async () => {
@@ -324,7 +351,8 @@ test("env.ts 신규 engines 프로브 및 CLI engines/portrait 라우팅을 검�
 	expect(env.engines.depth.ready).toBe(true);
 	expect(env.engines.portraitMlx.ready).toBe(true);
 	expect(env.engines.portraitMlx.joyvasaInstalled).toBe(true);
-	expect(env.summaryLines.some(l => l.includes("로컬 영상 엔진:") && l.includes("depth=준비됨") && l.includes("+JoyVASA"))).toBe(true);
+	expect(env.engines.rhythmAudio.ready).toBe(false);
+	expect(env.summaryLines.some(l => l.includes("로컬 영상 엔진:") && l.includes("depth=준비됨") && l.includes("+JoyVASA") && l.includes("rhythm-audio="))).toBe(true);
 
 	const { io } = createVirtualEngineIo({ dataDir: dir });
 	const deps = {
