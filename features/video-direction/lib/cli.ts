@@ -134,11 +134,12 @@ function handleCatalog(asJson: boolean): VideoCliOutcome {
 
 function handleEnv(deps: VideoCliDeps, asJson: boolean): VideoCliOutcome {
 	const report = probeVideoEnv(deps.dataDir, deps.repoRoot, deps.envProbeOpts);
+	const { summaryLines, ...jsonReport } = report;
 	return {
 		code: 0,
 		asJson,
-		json: { ok: true, ...report },
-		lines: report.summaryLines,
+		json: { ok: true, ...jsonReport },
+		lines: summaryLines,
 	};
 }
 
@@ -159,11 +160,12 @@ async function handleQc(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJso
 		runner: deps.qcRunner,
 		whichFn: deps.envProbeOpts?.whichFn,
 	});
+	const { summaryLines, ...jsonReport } = report;
 	return {
 		code: report.ok ? 0 : 1,
 		asJson,
-		json: report as unknown as Record<string, unknown>,
-		lines: report.summaryLines,
+		json: jsonReport as unknown as Record<string, unknown>,
+		lines: summaryLines,
 	};
 }
 
@@ -251,7 +253,9 @@ async function handleLookbook(pos: string[], flags: FlagMap, deps: VideoCliDeps,
 				...out.skippedCodeFrames.map(s => `[code-preview #${s.index}] ${s.guidance}`),
 				`시안 룩북 렌더 결과 (${slug}): 렌더 ${out.renderedCount}건 · 코드스킵 ${out.skippedCodeFrames.length}건 · 실패 ${out.failedCount}건`,
 			];
-		return { code: out.ok ? 0 : 1, asJson, json: out as unknown as Record<string, unknown>, lines };
+		const { commands, ...restOut } = out;
+		const jsonPayload = out.dryRun ? out : restOut;
+		return { code: out.ok ? 0 : 1, asJson, json: jsonPayload as unknown as Record<string, unknown>, lines };
 	}
 	return fail("lookbook 하위 명령은 create | get | render 중 하나여야 해요", asJson);
 }
@@ -344,7 +348,8 @@ function handleBible(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJson: 
 			durationSec,
 			repoRoot: deps.repoRoot,
 		});
-		return { code: 0, asJson, json: { ok: true, ...brief }, lines: [brief.briefMarkdown] };
+		const { summaryLines: _summaryLines, ...jsonBrief } = brief;
+		return { code: 0, asJson, json: { ok: true, ...jsonBrief }, lines: [brief.briefMarkdown] };
 	}
 	if (sub === "create" || sub === "update" || sub === "lock" || sub === "delete") {
 		return handleBibleMutation(sub, slug, flags, deps, asJson);

@@ -335,10 +335,10 @@ export function compileEpisodeBrief(
 		...commandHints.map(cmd => `- \`${cmd}\``),
 		"",
 		"### 마감 QC",
-		`- 실측 검수(필수): \`${qcCommand}\``,
-		`- 육안 검수: 생성된 \`<stem>.qc/qc-contact-sheet.png\`와 \`qc-start/mid/end.png\`를 \`read_file\`로 열어 세이프존·자막·화풍 확인 (${stk.verifyHint})`,
-		"- 오디오: 통합 음압 -14 LUFS (`loudnorm=I=-14:TP=-1.5:LRA=11`), 발화 구간 BGM 덕킹",
-		`- 참조: \`${repo}/features/video-direction/SKILL.md\``,
+		`- 실측: \`${qcCommand}\``,
+		`- 육안: \`<stem>.qc/qc-contact-sheet.jpg\`, \`qc-start/mid/end.jpg\`를 \`read_file\`로 세이프존·자막·화풍 확인 (${stk.verifyHint})`,
+		"- 오디오: -14 LUFS (`loudnorm=I=-14:TP=-1.5:LRA=11`), 발화 구간 BGM 덕킹",
+		`- SKILL: \`${repo}/features/video-direction/SKILL.md\``,
 	].join("\n");
 
 	return {

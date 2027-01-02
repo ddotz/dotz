@@ -142,8 +142,17 @@ function checkStack(
 	}
 }
 
+const ENV_CACHE_TTL_MS = 10_000;
+const envProbeCache = new Map<string, { at: number; report: VideoEnvReport }>();
+
 export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvOptions = {}): VideoEnvReport {
 	const extraPath = buildExtraPath();
+	const canCache = !opts.whichFn && !opts.existsFn && !opts.readFileFn;
+	const cacheKey = canCache ? `${dataDir}\0${repoRoot}\0${extraPath}` : "";
+	if (canCache) {
+		const hit = envProbeCache.get(cacheKey);
+		if (hit && Date.now() - hit.at < ENV_CACHE_TTL_MS) return hit.report;
+	}
 	const whichFn = opts.whichFn ?? (bin => Bun.which(bin, { PATH: extraPath }));
 	const existsFn = opts.existsFn ?? existsSync;
 	const readFileFn = opts.readFileFn ?? defaultReadFile;
@@ -282,5 +291,7 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 			: []),
 	];
 
-	return { tools, features, readyStacks, setupNeededStacks, stackNotes, summaryLines };
+	const report: VideoEnvReport = { tools, features, readyStacks, setupNeededStacks, stackNotes, summaryLines };
+	if (canCache) envProbeCache.set(cacheKey, { at: Date.now(), report });
+	return report;
 }

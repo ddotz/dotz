@@ -293,6 +293,34 @@ export function parseFlowJson(stdout: string): Record<string, unknown> | null {
 	return null;
 }
 
+async function readCappedStream(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<string> {
+	if (!stream) return "";
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	const chunks: string[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+			const text = decoder.decode(value, { stream: true });
+			chunks.push(text);
+			total += value.byteLength;
+			while (total > maxBytes && chunks.length > 1) {
+				const dropped = chunks.shift()!;
+				total -= Buffer.byteLength(dropped, "utf8");
+			}
+		}
+		const tail = decoder.decode();
+		if (tail) chunks.push(tail);
+	} finally {
+		reader.releaseLock();
+	}
+	const joined = chunks.join("");
+	return joined.length > maxBytes ? joined.slice(-maxBytes) : joined;
+}
+
 function createFlowLookbookRunner(dataDir: string, timeoutMs = 180_000): LookbookRunner {
 	const extraPath = buildExtraPath();
 	return async req => {
@@ -305,8 +333,8 @@ function createFlowLookbookRunner(dataDir: string, timeoutMs = 180_000): Lookboo
 			killSignal: "SIGTERM",
 		});
 		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
+			readCappedStream(proc.stdout, 512 * 1024),
+			readCappedStream(proc.stderr, 64 * 1024),
 			proc.exited,
 		]);
 		if (proc.signalCode === "SIGTERM") {
@@ -362,6 +390,7 @@ export async function renderLookbook(
 		f.status === "rendered" && Boolean(f.imagePath) && existsSync(f.imagePath!) && !opts.force;
 	const skippedCodeFrames: { index: number; stack: StackId; guidance: string }[] = [];
 	const commands: string[][] = [];
+	const frameCommands = new Map<number, string[]>();
 
 	for (const frame of current.frames) {
 		if (!isTargeted(frame)) continue;
@@ -372,7 +401,9 @@ export async function renderLookbook(
 				guidance: `${frame.stack} 스택은 Flow AI 가짜 시안 대신 실제 코드로 시작·중간·끝 3프레임 PNG를 사전 렌더해 검수하세요`,
 			});
 		} else if (!isCached(frame)) {
-			commands.push(buildFlowCommand(repoRoot, frame));
+			const cmd = buildFlowCommand(repoRoot, frame);
+			commands.push(cmd);
+			frameCommands.set(frame.index, cmd);
 		}
 	}
 
@@ -394,6 +425,8 @@ export async function renderLookbook(
 	const files: string[] = [];
 	let renderedCount = 0;
 	let failedCount = 0;
+	let dirty = false;
+	let latestRecord = current;
 	const file = lookbookPath(dataDir, current.slug);
 
 	const persist = (): LookbookRecord => {
@@ -403,6 +436,8 @@ export async function renderLookbook(
 			updatedAt: new Date().toISOString(),
 		};
 		writeAtomic(file, `${JSON.stringify(updatedRecord, null, 2)}\n`);
+		latestRecord = updatedRecord;
+		dirty = false;
 		return updatedRecord;
 	};
 
@@ -410,7 +445,10 @@ export async function renderLookbook(
 		const frame = nextFrames[idx]!;
 		if (!isTargeted(frame)) continue;
 		if (frame.previewMode === "code-preview") {
-			nextFrames[idx] = { ...frame, status: "skipped-code-preview" };
+			if (frame.status !== "skipped-code-preview") {
+				nextFrames[idx] = { ...frame, status: "skipped-code-preview" };
+				dirty = true;
+			}
 			continue;
 		}
 		if (isCached(frame)) {
@@ -418,7 +456,7 @@ export async function renderLookbook(
 			renderedCount++;
 			continue;
 		}
-		const cmd = buildFlowCommand(repoRoot, frame);
+		const cmd = frameCommands.get(frame.index) ?? buildFlowCommand(repoRoot, frame);
 		const res = await runner({ slug: current.slug, frame, command: cmd });
 		if (res.ok && res.imagePath) {
 			nextFrames[idx] = {
@@ -447,7 +485,7 @@ export async function renderLookbook(
 		persist();
 	}
 
-	const finalRecord = persist();
+	const finalRecord = dirty ? persist() : latestRecord;
 	return {
 		ok: failedCount === 0,
 		dryRun: false,

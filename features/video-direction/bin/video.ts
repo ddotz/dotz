@@ -8,7 +8,7 @@ if (import.meta.main) {
 		repoRoot: resolveRepoRoot(import.meta.dir),
 	});
 	if (out.asJson) {
-		console.log(JSON.stringify(out.json, null, 2));
+		console.log(JSON.stringify(out.json));
 	} else if (out.lines.length > 0) {
 		console.log(out.lines.join("\n"));
 	}

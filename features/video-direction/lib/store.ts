@@ -14,7 +14,11 @@ export function videoDirectionRoot(dataDir: string): string {
 	return join(dataDir, "video-direction");
 }
 
+let cachedBasePath: string | undefined;
+let cachedExtraPath = "";
+
 export function buildExtraPath(basePath = process.env.PATH ?? ""): string {
+	if (cachedBasePath === basePath && cachedExtraPath) return cachedExtraPath;
 	const home = homedir();
 	const extras = [
 		"/opt/homebrew/bin",
@@ -32,7 +36,10 @@ export function buildExtraPath(basePath = process.env.PATH ?? ""): string {
 		seen.add(trimmed);
 		parts.push(trimmed);
 	}
-	return parts.join(":");
+	const joined = parts.join(":");
+	cachedBasePath = basePath;
+	cachedExtraPath = joined;
+	return joined;
 }
 
 export function shellQuote(value: string): string {

@@ -184,7 +184,7 @@ test("bible CRUD, 잠금 삭제 보호, codeStyle·flow-studio·reelforge·hybri
 	expect(hybridBrief.qcCommand).toBe(
 		`bun ${REPO_ROOT}/features/video-direction/bin/video.ts qc <out.mp4> --platform youtube --bible kids_song --json`,
 	);
-	expect(hybridBrief.briefMarkdown).toContain("<stem>.qc/qc-contact-sheet.png");
+	expect(hybridBrief.briefMarkdown).toContain("<stem>.qc/qc-contact-sheet.jpg");
 
 	expect(() => compileEpisodeBrief(locked, { episode: "2화", durationSec: 0 })).toThrow(/--duration/);
 	expect(() => compileEpisodeBrief(locked, { episode: "2화", durationSec: Number.NaN })).toThrow(/--duration/);

@@ -65,6 +65,89 @@ export type VideoQcReport = {
 };
 
 const MODERN_ALT_CODECS = new Set(["hevc", "av1", "vp9"]);
+const ANALYSIS_SCALE = "scale='if(gte(iw,ih),min(480,iw),-2)':'if(gte(iw,ih),-2,min(480,ih))':flags=fast_bilinear";
+const SHEET_MAX_FRAMES = 24;
+const SHEET_TILE_LONG = 224;
+const SHOT_LONG = 720;
+const JPEG_QUALITY = "5";
+const STDERR_FILTER_LINE_RE = /black_start:|freeze_(?:start|duration|end):/;
+const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
+const MAX_FILTER_BYTES = 256 * 1024;
+const MAX_TAIL_BYTES = 32 * 1024;
+
+async function readBoundedText(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<string> {
+	if (!stream) return "";
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	const parts: string[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+			if (total < maxBytes) {
+				const slice = total + value.byteLength > maxBytes ? value.subarray(0, maxBytes - total) : value;
+				parts.push(decoder.decode(slice, { stream: true }));
+				total += slice.byteLength;
+			}
+		}
+		const tail = decoder.decode();
+		if (tail && total < maxBytes) parts.push(tail);
+	} finally {
+		reader.releaseLock();
+	}
+	return parts.join("");
+}
+
+async function readBoundedStderr(stream: ReadableStream<Uint8Array> | null): Promise<string> {
+	if (!stream) return "";
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	const filterLines: string[] = [];
+	const tailLines: string[] = [];
+	let filterBytes = 0;
+	let tailBytes = 0;
+	let pending = "";
+
+	const pushLine = (line: string) => {
+		if (!line) return;
+		const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+		if (STDERR_FILTER_LINE_RE.test(line)) {
+			if (filterBytes + lineBytes <= MAX_FILTER_BYTES) {
+				filterLines.push(line);
+				filterBytes += lineBytes;
+			}
+			return;
+		}
+		tailLines.push(line);
+		tailBytes += lineBytes;
+		while (tailBytes > MAX_TAIL_BYTES && tailLines.length > 1) {
+			const dropped = tailLines.shift()!;
+			tailBytes -= Buffer.byteLength(dropped, "utf8") + 1;
+		}
+	};
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+			pending += decoder.decode(value, { stream: true });
+			const parts = pending.split(/\r?\n/);
+			pending = parts.pop() ?? "";
+			for (const line of parts) pushLine(line);
+		}
+		pending += decoder.decode();
+		if (pending) pushLine(pending);
+	} finally {
+		reader.releaseLock();
+	}
+
+	const tail = tailLines.join("\n");
+	if (filterLines.length === 0) return tail;
+	return tail ? `${filterLines.join("\n")}\n${tail}` : filterLines.join("\n");
+}
 
 function createDefaultQcRunner(extraPath: string): QcRunner {
 	return async (cmd: string[], opts: { timeoutMs?: number } = {}): Promise<QcCommandResult> => {
@@ -78,8 +161,8 @@ function createDefaultQcRunner(extraPath: string): QcRunner {
 			killSignal: "SIGTERM",
 		});
 		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
+			readBoundedText(proc.stdout, MAX_STDOUT_BYTES),
+			readBoundedStderr(proc.stderr),
 			proc.exited,
 		]);
 		if (proc.signalCode === "SIGTERM") {
@@ -477,57 +560,59 @@ function evaluateChecks(
 	return checks;
 }
 
-async function generateVisualArtifacts(
-	videoPath: string,
-	meta: VideoProbeMeta,
-	platform: PlatformId | undefined,
-	outDir: string,
-	runner: QcRunner,
-): Promise<{ artifacts: QcArtifacts; failedNames: string[] }> {
-	mkdirSync(outDir, { recursive: true });
-	const safeBox = platform ? buildSafeZoneFilter(getPlatformSpec(platform).safeMargins) : "";
+function buildContactSheetFilter(meta: VideoProbeMeta, safeBox: string): string {
 	const actualDur = Math.max(0.001, meta.durationSec);
 	const isSubSecond = actualDur < 1;
-	const sampleFpsStr = actualDur > 36 ? Math.max(1e-6, 36 / actualDur).toFixed(6) : "1";
-	const frameCount = isSubSecond ? 1 : Math.max(1, Math.min(36, Math.ceil(actualDur * Number(sampleFpsStr))));
-	const cols = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(frameCount))));
+	const sampleFpsStr = actualDur > SHEET_MAX_FRAMES ? Math.max(1e-6, SHEET_MAX_FRAMES / actualDur).toFixed(6) : "1";
+	const frameCount = isSubSecond ? 1 : Math.max(1, Math.min(SHEET_MAX_FRAMES, Math.ceil(actualDur * Number(sampleFpsStr))));
+	const cols = frameCount >= 20 ? 6 : Math.min(6, Math.max(1, Math.ceil(Math.sqrt(frameCount))));
 	const rows = Math.max(1, Math.ceil(frameCount / cols));
-
-	const contactSheet = join(outDir, "qc-contact-sheet.png");
-	const sheetFilter = [
+	return [
 		isSubSecond ? "select='eq(n,0)'" : `fps=${sampleFpsStr}`,
-		"scale='if(gte(iw,ih),320,-2)':'if(gte(iw,ih),-2,320)'",
+		`scale='if(gte(iw,ih),${SHEET_TILE_LONG},-2)':'if(gte(iw,ih),-2,${SHEET_TILE_LONG})'`,
 		...(safeBox ? [safeBox] : []),
 		`tile=${cols}x${rows}:padding=4:color=black`,
 	].join(",");
-	const sheetTimeoutMs = Math.max(60_000, Math.min(300_000, Math.ceil(actualDur * 1000)));
-	const sheetCmd = ["ffmpeg", "-nostdin", "-hide_banner", "-y", "-i", videoPath, "-map", "0:V:0", "-vf", sheetFilter, "-frames:v", "1", contactSheet];
+}
 
+async function generateShotArtifacts(
+	videoPath: string,
+	meta: VideoProbeMeta,
+	safeBox: string,
+	outDir: string,
+	contactSheet: string,
+	runner: QcRunner,
+): Promise<{ artifacts: QcArtifacts; failedNames: string[] }> {
+	const actualDur = Math.max(0.001, meta.durationSec);
 	const safeEndCap = Math.max(0, actualDur - Math.min(0.1, actualDur * 0.15));
-	const frameFilter = ["scale='if(gte(iw,ih),min(960,iw),-2)':'if(gte(iw,ih),-2,min(960,ih))'", ...(safeBox ? [safeBox] : [])].join(",");
+	const frameFilter = [
+		`scale='if(gte(iw,ih),min(${SHOT_LONG},iw),-2)':'if(gte(iw,ih),-2,min(${SHOT_LONG},ih))'`,
+		...(safeBox ? [safeBox] : []),
+	].join(",");
 	const shots: { key: "startFrame" | "midFrame" | "endFrame"; name: string; ts: number }[] = [
-		{ key: "startFrame", name: "qc-start.png", ts: Math.min(actualDur * 0.05, safeEndCap) },
-		{ key: "midFrame", name: "qc-mid.png", ts: Math.min(actualDur * 0.5, safeEndCap) },
-		{ key: "endFrame", name: "qc-end.png", ts: Math.max(0, Math.min(actualDur * 0.9, safeEndCap)) },
+		{ key: "startFrame", name: "qc-start.jpg", ts: Math.min(actualDur * 0.05, safeEndCap) },
+		{ key: "midFrame", name: "qc-mid.jpg", ts: Math.min(actualDur * 0.5, safeEndCap) },
+		{ key: "endFrame", name: "qc-end.jpg", ts: Math.max(0, Math.min(actualDur * 0.9, safeEndCap)) },
 	];
 
-	const [sheetRes, ...shotResults] = await Promise.all([
-		Promise.resolve(runner(sheetCmd, { timeoutMs: sheetTimeoutMs })),
-		...shots.map(shot => {
-			const target = join(outDir, shot.name);
-			const cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-y", "-ss", shot.ts.toFixed(3), "-i", videoPath, "-map", "0:V:0", "-vf", frameFilter, "-frames:v", "1", target];
-			return Promise.resolve(runner(cmd, { timeoutMs: 30_000 })).then(res => ({ shot, target, res }));
-		}),
-	]);
+	const shotsCmd = [
+		"ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+		...shots.flatMap(shot => ["-threads", "1", "-ss", shot.ts.toFixed(3), "-i", videoPath]),
+		...shots.flatMap((shot, idx) => [
+			"-map", `${idx}:V:0`, "-vf", frameFilter, "-frames:v", "1", "-q:v", JPEG_QUALITY, join(outDir, shot.name),
+		]),
+	];
+	const shotsRes = await runner(shotsCmd, { timeoutMs: 45_000 });
 
 	const failedNames: string[] = [];
 	const artifacts: QcArtifacts = { outDir };
-	if (sheetRes.exitCode === 0 && existsSync(contactSheet)) artifacts.contactSheet = contactSheet;
-	else failedNames.push("qc-contact-sheet.png");
+	if (existsSync(contactSheet)) artifacts.contactSheet = contactSheet;
+	else failedNames.push("qc-contact-sheet.jpg");
 
-	for (const item of shotResults) {
-		if (item.res.exitCode === 0 && existsSync(item.target)) artifacts[item.shot.key] = item.target;
-		else failedNames.push(item.shot.name);
+	for (const shot of shots) {
+		const target = join(outDir, shot.name);
+		if (shotsRes.exitCode === 0 && existsSync(target)) artifacts[shot.key] = target;
+		else failedNames.push(shot.name);
 	}
 	return { artifacts, failedNames };
 }
@@ -586,14 +671,29 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const meta = parseProbeJson(probeRes.stdout);
 	if (!meta) return errorReport(absVideo, "ffprobe 출력에서 비디오 스트림 메타데이터를 읽지 못했어요");
 
+	const safeBox = platform ? buildSafeZoneFilter(getPlatformSpec(platform).safeMargins) : "";
+	const stem = basename(absVideo, extname(absVideo));
+	const outDir = opts.outDir ? resolve(opts.outDir) : join(dirname(absVideo), `${stem}.qc`);
+	const contactSheet = join(outDir, "qc-contact-sheet.jpg");
+	if (!opts.skipStrip) mkdirSync(outDir, { recursive: true });
+
 	const analysisTimeoutMs = Math.max(120_000, Math.min(600_000, Math.ceil(meta.durationSec * 1500)));
-	const analysisCmd = [
-		"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", absVideo,
-		"-map", "0:V:0", ...(meta.hasAudio ? ["-map", "0:a:0"] : []),
-		"-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5",
-		...(meta.hasAudio ? ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json"] : ["-an"]),
-		"-f", "null", "-",
-	];
+	const analysisCmd = opts.skipStrip
+		? [
+			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-threads", "4", "-i", absVideo,
+			"-map", "0:V:0", ...(meta.hasAudio ? ["-map", "0:a:0"] : []),
+			"-vf", `${ANALYSIS_SCALE},blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5`,
+			...(meta.hasAudio ? ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json"] : ["-an"]),
+			"-f", "null", "-",
+		]
+		: [
+			"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-y", "-threads", "4", "-i", absVideo,
+			"-filter_complex",
+			`[0:V:0]${ANALYSIS_SCALE},split=2[va][vs];[va]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5[vnull];[vs]${buildContactSheetFilter(meta, safeBox)}[sheet]`,
+			"-map", "[vnull]", ...(meta.hasAudio ? ["-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json"] : ["-an"]),
+			"-f", "null", "-",
+			"-map", "[sheet]", "-frames:v", "1", "-q:v", JPEG_QUALITY, contactSheet,
+		];
 	const analysisRes = await runner(analysisCmd, { timeoutMs: analysisTimeoutMs });
 	if (analysisRes.exitCode !== 0) {
 		const reason = analysisRes.timedOut ? analysisRes.stderr.trim() : analysisRes.stderr.trim().slice(-400) || `exit ${analysisRes.exitCode}`;
@@ -607,15 +707,13 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 
 	let artifacts: QcArtifacts | undefined;
 	if (!opts.skipStrip) {
-		const stem = basename(absVideo, extname(absVideo));
-		const outDir = opts.outDir ? resolve(opts.outDir) : join(dirname(absVideo), `${stem}.qc`);
-		const generated = await generateVisualArtifacts(absVideo, meta, platform, outDir, runner);
+		const generated = await generateShotArtifacts(absVideo, meta, safeBox, outDir, contactSheet, runner);
 		artifacts = generated.artifacts;
 		if (generated.failedNames.length > 0) {
 			checks.push({
 				id: "visual_artifacts",
 				status: "warn",
-				summary: `일부 육안 검수 PNG 생성 실패: ${generated.failedNames.join(", ")}`,
+				summary: `일부 육안 검수 이미지 생성 실패: ${generated.failedNames.join(", ")}`,
 				fixHint: "ffmpeg 디코딩 오류나 출력 폴더 권한을 확인한 뒤 qc를 다시 실행하세요",
 			});
 		}

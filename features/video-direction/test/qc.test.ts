@@ -13,10 +13,10 @@ function makeTempDir(): string {
 	return dir;
 }
 
-function isPngFile(filePath: string): boolean {
+function isJpegFile(filePath: string): boolean {
 	if (!existsSync(filePath)) return false;
-	const head = readFileSync(filePath).subarray(0, 4);
-	return head.length === 4 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+	const head = readFileSync(filePath).subarray(0, 3);
+	return head.length === 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
 }
 
 function runFfmpeg(args: string[]): void {
@@ -163,10 +163,10 @@ test("실제 ffmpeg E2E: 정상 16:9 통과, 없는 --bible 거부, 플랫폼 �
 	expect(report.ok).toBe(true);
 	expect(report.status).toBe("pass");
 	expect(report.checks.every(c => c.status === "pass")).toBe(true);
-	expect(report.artifacts?.contactSheet && isPngFile(report.artifacts.contactSheet)).toBe(true);
-	expect(report.artifacts?.startFrame && isPngFile(report.artifacts.startFrame)).toBe(true);
-	expect(report.artifacts?.midFrame && isPngFile(report.artifacts.midFrame)).toBe(true);
-	expect(report.artifacts?.endFrame && isPngFile(report.artifacts.endFrame)).toBe(true);
+	expect(report.artifacts?.contactSheet && isJpegFile(report.artifacts.contactSheet)).toBe(true);
+	expect(report.artifacts?.startFrame && isJpegFile(report.artifacts.startFrame)).toBe(true);
+	expect(report.artifacts?.midFrame && isJpegFile(report.artifacts.midFrame)).toBe(true);
+	expect(report.artifacts?.endFrame && isJpegFile(report.artifacts.endFrame)).toBe(true);
 
 	const missingBible = await runVideoQc(goodVideo, { platform: "youtube", bibleSlug: "nope", dataDir, skipStrip: true });
 	expect(missingBible.ok).toBe(false);
@@ -243,10 +243,10 @@ test("실제 ffmpeg 회귀: 회전 메타데이터(rotation=90) 세로 쇼츠 ·
 	const shortReport = await runVideoQc(ultraShort, { platform: "shorts" });
 	expect(shortReport.ok).toBe(true);
 	expect(shortReport.checks.find(c => c.id === "audio_loudness")?.status).toBe("warn");
-	expect(shortReport.artifacts?.contactSheet && isPngFile(shortReport.artifacts.contactSheet)).toBe(true);
-	expect(shortReport.artifacts?.startFrame && isPngFile(shortReport.artifacts.startFrame)).toBe(true);
-	expect(shortReport.artifacts?.midFrame && isPngFile(shortReport.artifacts.midFrame)).toBe(true);
-	expect(shortReport.artifacts?.endFrame && isPngFile(shortReport.artifacts.endFrame)).toBe(true);
+	expect(shortReport.artifacts?.contactSheet && isJpegFile(shortReport.artifacts.contactSheet)).toBe(true);
+	expect(shortReport.artifacts?.startFrame && isJpegFile(shortReport.artifacts.startFrame)).toBe(true);
+	expect(shortReport.artifacts?.midFrame && isJpegFile(shortReport.artifacts.midFrame)).toBe(true);
+	expect(shortReport.artifacts?.endFrame && isJpegFile(shortReport.artifacts.endFrame)).toBe(true);
 
 	const silentTrack = join(dir, "silent-track.mp4");
 	runFfmpeg([
