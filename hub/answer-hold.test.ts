@@ -9,7 +9,7 @@ import { paths } from "./config.ts";
 import type { Interaction } from "./discord.ts";
 import { createEscalations, escalations, setEscalationsForTest } from "./escalate.ts";
 import { emit, onBroadcast } from "./events.ts";
-import { answerDecision, needsAnswer, resetNoticesForTest, unreadCount } from "./notices.ts";
+import { answerDecision, laterNotice, needsAnswer, resetNoticesForTest, unreadCount } from "./notices.ts";
 import { ANSWER_HOLD_MS, SessionEnded, sendHeldNow, unholdDecision, type DecisionSend } from "./notices-answers.ts";
 import { listNotices } from "./notices-bell.ts";
 import { flushNotices, items } from "./notices-store.ts";
@@ -277,4 +277,71 @@ test("while an answer is held, unreadCount excludes that card immediately and re
 	expect(unreadCount()).toBe(3);
 
 	expect(needsAnswer({ ...a!, read: false, tone: "ask", decision: { ...a!.decision!, state: "answered" } })).toBe(false);
+});
+
+test("answering a snoozed card with hold delivers and settles both option picks and own-words answers", async () => {
+	const [a, b] = cards();
+	expect(laterNotice(a!.id, { for: "hour" }).status).toBe(200);
+	expect(laterNotice(b!.id, { for: "hour" }).status).toBe(200);
+	expect(a!.decision!.later_until).toBeDefined();
+	expect(b!.decision!.later_until).toBeDefined();
+	expect(unreadCount()).toBe(1);
+
+	const r1 = await answerDecision(a!.id, { n: 1, hold: true }, ok);
+	const r2 = await answerDecision(b!.id, { note: "항목A로 진행해 주세요", hold: true }, ok);
+	expect(r1.status).toBe(200);
+	expect(r2.status).toBe(200);
+	expect(a!.decision!.later_until).toBeUndefined();
+	expect(b!.decision!.later_until).toBeUndefined();
+	expect(unreadCount()).toBe(1);
+
+	await advance(ANSWER_HOLD_MS);
+	expect(sent.map(s => s.notice)).toEqual([a!.id, b!.id]);
+	expect(a!.decision).toMatchObject({ state: "answered", answer: "1) 찾아봐요" });
+	expect(b!.decision).toMatchObject({ state: "answered", answer: "항목A로 진행해 주세요" });
+	expect(a!.decision!.later_until).toBeUndefined();
+	expect(b!.decision!.later_until).toBeUndefined();
+	expect(a!.decision!.hold).toBeUndefined();
+	expect(b!.decision!.hold).toBeUndefined();
+});
+
+test("unhold on a previously-snoozed card restores later_until while delivery failure surfaces the card unread and unsnoozed", async () => {
+	const [a, b] = cards();
+	expect(laterNotice(a!.id, { for: "hour" }).status).toBe(200);
+	expect(laterNotice(b!.id, { for: "hour" }).status).toBe(200);
+	const untilA = a!.decision!.later_until!;
+
+	await answerDecision(a!.id, { n: 1, hold: true }, ok);
+	expect(unholdDecision(a!.id).status).toBe(200);
+	expect(a!.decision!.state).toBe("open");
+	expect(a!.decision!.later_until).toBe(untilA);
+	expect(a!.read).toBe(true);
+	await advance(ANSWER_HOLD_MS * 2);
+	expect(sent).toEqual([]);
+
+	await answerDecision(b!.id, { n: 2, hold: true }, async () => {
+		throw new Error("socket closed");
+	});
+	await advance(ANSWER_HOLD_MS);
+	expect(b!.decision).toMatchObject({ state: "open", hold: { state: "failed", n: 2 } });
+	expect(b!.decision!.later_until).toBeUndefined();
+	expect(b!.read).toBe(false);
+	expect(needsAnswer(b!)).toBe(true);
+});
+
+test("laterNotice during the hold window cancels pending delivery, while sendHeldNow delivers a held answer for a previously-snoozed card", async () => {
+	const [a, b] = cards();
+	await answerDecision(a!.id, { n: 1, hold: true }, ok);
+	expect(laterNotice(a!.id, { for: "hour" }).status).toBe(200);
+	await advance(ANSWER_HOLD_MS * 2);
+	expect(sent).toEqual([]);
+	expect(a!.decision!.state).toBe("open");
+	expect(a!.decision!.later_until).toBeDefined();
+
+	expect(laterNotice(b!.id, { for: "hour" }).status).toBe(200);
+	await answerDecision(b!.id, { n: 2, hold: true }, ok);
+	await sendHeldNow();
+	expect(sent.map(s => s.notice)).toEqual([b!.id]);
+	expect(b!.decision).toMatchObject({ state: "answered", answer: "2) 이번엔 둬요" });
+	expect(b!.decision!.later_until).toBeUndefined();
 });
