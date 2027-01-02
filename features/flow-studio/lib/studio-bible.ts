@@ -2,9 +2,24 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { VoiceProfile } from "./audio-studio.ts";
 import { flowRoot, loadJsonFile, writeAtomic } from "./store.ts";
+import { getUnslopNegativeTerms, mergeNegativeTerms } from "./unslop.ts";
 import { isVideoStylePreset, type VideoStylePreset } from "./video-styles.ts";
 
-export type FlowRefSlot = "heroPortrait" | "turnaround" | "expressions";
+import {
+	buildOnModelExpressionGuardrail,
+	isCharacterExpressionRange,
+	isOnModelExpressionPresetId,
+	ON_MODEL_EXPRESSION_BANS,
+	ON_MODEL_EXPRESSION_PRESETS,
+	type CharacterDetailSpec,
+	type CharacterExpressionRange,
+	type FlowRefSlot,
+	type OnModelExpressionPreset,
+	type OnModelExpressionPresetId,
+} from "./studio-expressions.ts";
+
+export { buildOnModelExpressionGuardrail, isCharacterExpressionRange, isOnModelExpressionPresetId, ON_MODEL_EXPRESSION_BANS, ON_MODEL_EXPRESSION_PRESETS };
+export type { CharacterDetailSpec, CharacterExpressionRange, FlowRefSlot, OnModelExpressionPreset, OnModelExpressionPresetId };
 
 export type FlowRefAssetLink = {
 	projectId: string;
@@ -21,6 +36,8 @@ export type FlowCharacterSheet = {
 	role?: string;
 	summary: string;
 	visualLock: string;
+	detailSpec?: CharacterDetailSpec;
+	expressionRange?: CharacterExpressionRange;
 	defaultOutfit: string;
 	outfits: Record<string, string>;
 	voiceAndTone?: string;
@@ -147,6 +164,52 @@ export function listCharacters(dataDir: string): FlowCharacterSheet[] {
 	return list.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
 }
 
+function sanitizeDetailSpec(spec?: CharacterDetailSpec): CharacterDetailSpec | undefined {
+	if (!spec) return undefined;
+	const clean: CharacterDetailSpec = {};
+	const keys: Array<keyof CharacterDetailSpec> = [
+		"proportions",
+		"hair",
+		"eyes",
+		"skinOrSurface",
+		"outfitDetails",
+		"signatureProps",
+		"lineworkOrRender",
+	];
+	for (const k of keys) {
+		const v = spec[k]?.trim();
+		if (v) clean[k] = v;
+	}
+	return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+export function buildCharacterLockPrompt(
+	char: FlowCharacterSheet,
+	opts?: { outfitKey?: string; includeExpressionGuardrail?: boolean },
+): string {
+	const outfitText = (opts?.outfitKey && char.outfits[opts.outfitKey]) || char.defaultOutfit;
+	const parts: string[] = [`- ${char.name}: ${char.visualLock}.`];
+	const ds = char.detailSpec;
+	if (ds) {
+		const tokens: string[] = [];
+		if (ds.proportions) tokens.push(`Proportions: ${ds.proportions}`);
+		if (ds.hair) tokens.push(`Hair: ${ds.hair}`);
+		if (ds.eyes) tokens.push(`Eyes: ${ds.eyes}`);
+		if (ds.skinOrSurface) tokens.push(`Skin/Surface: ${ds.skinOrSurface}`);
+		if (ds.outfitDetails) tokens.push(`Outfit Palette & Details: ${ds.outfitDetails}`);
+		if (ds.signatureProps) tokens.push(`Signature Props: ${ds.signatureProps}`);
+		if (ds.lineworkOrRender) tokens.push(`Linework/Render: ${ds.lineworkOrRender}`);
+		if (tokens.length > 0) parts.push(`Immutable Detail Tokens (${tokens.join("; ")}).`);
+	}
+	parts.push(`Wearing ${outfitText}.`);
+	if (char.voiceAndTone) parts.push(`Voice/Manner: ${char.voiceAndTone}.`);
+	if (char.rules.length) parts.push(`Must keep: ${char.rules.join(", ")}.`);
+	if (opts?.includeExpressionGuardrail !== false) {
+		parts.push(buildOnModelExpressionGuardrail(char.expressionRange ?? "natural"));
+	}
+	return parts.join(" ");
+}
+
 export function createCharacter(
 	dataDir: string,
 	spec: {
@@ -155,6 +218,8 @@ export function createCharacter(
 		role?: string;
 		summary?: string;
 		visualLock: string;
+		detailSpec?: CharacterDetailSpec;
+		expressionRange?: CharacterExpressionRange;
 		defaultOutfit?: string;
 		outfits?: Record<string, string>;
 		voiceAndTone?: string;
@@ -179,12 +244,16 @@ export function createCharacter(
 	const worldId = spec.worldId ? normalizeStudioId(spec.worldId, "world id") : undefined;
 	const defaultOutfit = (spec.defaultOutfit ?? "").trim() || "signature everyday outfit matching the character concept";
 	const outfits: Record<string, string> = { default: defaultOutfit, ...(spec.outfits ?? {}) };
+	const cleanDetail = sanitizeDetailSpec(spec.detailSpec);
+	const expressionRange = isCharacterExpressionRange(spec.expressionRange) ? spec.expressionRange : undefined;
 	const sheet: FlowCharacterSheet = {
 		id,
 		name,
 		...(spec.role?.trim() ? { role: spec.role.trim() } : {}),
 		summary: (spec.summary ?? "").trim() || `${name} 캐릭터 설정시트`,
 		visualLock,
+		...(cleanDetail ? { detailSpec: cleanDetail } : {}),
+		...(expressionRange ? { expressionRange } : {}),
 		defaultOutfit,
 		outfits,
 		...(spec.voiceAndTone?.trim() ? { voiceAndTone: spec.voiceAndTone.trim() } : {}),
@@ -219,12 +288,20 @@ export function updateCharacter(
 ): FlowCharacterSheet {
 	const current = getCharacter(dataDir, id);
 	if (!current) throw new Error(`Character not found: ${id}`);
+	const mergedDetail =
+		patch.detailSpec !== undefined
+			? sanitizeDetailSpec({ ...(current.detailSpec ?? {}), ...patch.detailSpec })
+			: current.detailSpec;
 	const next: FlowCharacterSheet = {
 		...current,
 		...(patch.name !== undefined ? { name: patch.name.trim() || current.name } : {}),
 		...(patch.role !== undefined ? { role: patch.role.trim() } : {}),
 		...(patch.summary !== undefined ? { summary: patch.summary.trim() } : {}),
 		...(patch.visualLock !== undefined ? { visualLock: patch.visualLock.trim() || current.visualLock } : {}),
+		...(mergedDetail ? { detailSpec: mergedDetail } : {}),
+		...(patch.expressionRange !== undefined && isCharacterExpressionRange(patch.expressionRange)
+			? { expressionRange: patch.expressionRange }
+			: {}),
 		...(patch.defaultOutfit !== undefined ? { defaultOutfit: patch.defaultOutfit.trim() || current.defaultOutfit } : {}),
 		...(patch.outfits !== undefined ? { outfits: { ...current.outfits, ...patch.outfits } } : {}),
 		...(patch.voiceAndTone !== undefined ? { voiceAndTone: patch.voiceAndTone.trim() } : {}),
@@ -412,27 +489,35 @@ export function compileCharacterSheetPrompt(
 	world: FlowWorldSheet | null,
 	variant: "turnaround" | "portrait" | "expressions" = "turnaround",
 	outfitKey?: string,
+	opts?: { expressionRange?: CharacterExpressionRange; expressionPresets?: OnModelExpressionPresetId[] },
 ): { prompt: string; koSummary: string; aspect: "16:9" | "1:1" | "3:4" } {
 	const outfit = (outfitKey && char.outfits[outfitKey]) || char.defaultOutfit;
+	const range = opts?.expressionRange ?? char.expressionRange ?? "natural";
+	const lockLine = buildCharacterLockPrompt(char, { outfitKey, includeExpressionGuardrail: false });
 	const styleLine = world
 		? `${world.styleGuide}${world.palette ? `. Palette: ${world.palette}` : ""}`
 		: "Clean consistent studio character art with crisp anatomy, accurate proportions, and repeatable design details";
-	const avoidList = dedupeStrings([
-		"text labels",
-		"watermarks",
-		"inconsistent facial features",
-		"cropped head or limbs",
-		...char.avoid,
-		...(world?.avoid ?? []),
-	]);
+	const avoidList = mergeNegativeTerms(
+		[
+			"text labels",
+			"watermarks",
+			"inconsistent facial features",
+			"cropped head or limbs",
+		],
+		getUnslopNegativeTerms(world?.stylePreset),
+		variant === "expressions" ? ON_MODEL_EXPRESSION_BANS : undefined,
+		char.avoid,
+		world?.avoid,
+	);
 
 	if (variant === "portrait") {
 		const prompt = [
 			`Character Hero Portrait Reference (${char.name}): Front-facing medium close-up portrait showing exact facial structure, eyes, hair silhouette, and upper outfit clearly.`,
-			`Identity Lock: ${char.visualLock}.`,
+			`Identity Lock: ${lockLine}`,
 			`Outfit: ${outfit}.`,
 			`Visual Style: ${styleLine}.`,
-			"Lighting & Backdrop: Neutral soft studio key light, clean solid pale backdrop, zero harsh shadows obscuring facial features, centered head-and-shoulders framing.",
+			"Head Anchor & Lighting: Neutral soft studio key light, solid flat pale backdrop, identical centered eye-line framing, zero harsh shadows obscuring facial features.",
+			buildOnModelExpressionGuardrail(range),
 			...(char.rules.length ? [`Design Rules: ${char.rules.join("; ")}.`] : []),
 			`Constraints: Avoid ${avoidList.join(", ")}.`,
 		].join("\n");
@@ -444,27 +529,37 @@ export function compileCharacterSheetPrompt(
 	}
 
 	if (variant === "expressions") {
+		const presetIds: OnModelExpressionPresetId[] =
+			opts?.expressionPresets && opts.expressionPresets.length > 0
+				? opts.expressionPresets.slice(0, 6)
+				: ["neutral", "warm_smile", "gentle_laugh", "curious_focus", "soft_surprise", "eyes_closed_blink"];
+		const panelLines = presetIds.map((pid, idx) => {
+			const p = ON_MODEL_EXPRESSION_PRESETS[pid];
+			return `${idx + 1}) ${p.id}: ${p.facialCueEn} (${p.allowedMotionEn})`;
+		});
 		const prompt = [
-			`Character Expression Sheet (${char.name}): Clean 3x2 grid of 6 matching head-and-shoulders portraits of the exact same character showing neutral, joyful smile, curious, surprised, determined, and gentle calm expressions.`,
-			`Identity Lock: ${char.visualLock}.`,
+			`Character On-Model Expression Sheet (${char.name}): Clean 3x2 grid of 6 matching head-and-shoulders portraits of the exact same character.`,
+			`Identity Lock: ${lockLine}`,
 			`Outfit Collar/Upper Detail: ${outfit}.`,
 			`Visual Style: ${styleLine}.`,
-			"Consistency Lock: Identical face geometry, eye shape, hair strands, and proportions across all 6 panels on a clean light studio background.",
+			`Structured On-Model Expressions (${range}): ${panelLines.join("; ")}.`,
+			buildOnModelExpressionGuardrail(range),
+			"Head Anchor Alignment for Swap Assets: Identical skull ratio, locked horizontal eye-line height, identical front/three-quarter head angle and framing, uniform shadowless neutral studio lighting, and flat solid pale backdrop across all 6 panels so frame swaps never pop or drift in scale.",
 			`Constraints: Avoid ${avoidList.join(", ")}.`,
 		].join("\n");
 		return {
 			prompt,
-			koSummary: `${char.name} 6종 표정 설정시트 (16:9)`,
+			koSummary: `${char.name} 6종 On-Model 표정 설정시트 (${range}, 16:9)`,
 			aspect: "16:9",
 		};
 	}
 
 	const prompt = [
 		`Character Turnaround Model Sheet (${char.name}): Clean 4-view full-body character reference sheet arranged side by side horizontally — front view, 3/4 view, side profile view, and back view — of the exact same character in a relaxed A-pose.`,
-		`Identity Lock: ${char.visualLock}.`,
+		`Identity Lock: ${lockLine}`,
 		`Signature Outfit: ${outfit}.`,
 		`Visual Style: ${styleLine}.`,
-		"Sheet Layout & Lighting: Even neutral studio lighting, solid light neutral backdrop, identical head height and proportions aligned across all four views, crisp costume details.",
+		"Sheet Layout & Lighting: Even neutral studio lighting, solid light neutral backdrop, identical head height, eye-line, and proportions aligned across all four views, crisp repeatable costume details.",
 		...(char.rules.length ? [`Design Rules: ${char.rules.join("; ")}.`] : []),
 		`Constraints: Avoid ${avoidList.join(", ")}.`,
 	].join("\n");
@@ -472,6 +567,48 @@ export function compileCharacterSheetPrompt(
 		prompt,
 		koSummary: `${char.name} 4면 턴어라운드 캐릭터 설정시트 (16:9)`,
 		aspect: "16:9",
+	};
+}
+
+export function compileCharacterExpressionAssetPrompt(
+	char: FlowCharacterSheet,
+	world: FlowWorldSheet | null,
+	presetId: OnModelExpressionPresetId,
+	opts?: { outfitKey?: string; expressionRange?: CharacterExpressionRange; transparent?: boolean },
+): { prompt: string; koSummary: string; aspect: "1:1" } {
+	const preset = ON_MODEL_EXPRESSION_PRESETS[presetId];
+	const range = opts?.expressionRange ?? char.expressionRange ?? "natural";
+	const outfit = (opts?.outfitKey && char.outfits[opts.outfitKey]) || char.defaultOutfit;
+	const lockLine = buildCharacterLockPrompt(char, { outfitKey: opts?.outfitKey, includeExpressionGuardrail: false });
+	const styleLine = world
+		? `${world.styleGuide}${world.palette ? `. Palette: ${world.palette}` : ""}`
+		: "Clean consistent studio character art with uniform linework and repeatable design details";
+	const avoidList = mergeNegativeTerms(
+		["text labels", "watermarks", "cast shadows", "background props", "cropped head"],
+		getUnslopNegativeTerms(world?.stylePreset),
+		ON_MODEL_EXPRESSION_BANS,
+		char.avoid,
+		world?.avoid,
+	);
+	const bgRule = opts?.transparent
+		? "completely flat uniform solid pale background (#FFFFFF) with zero cast shadows, zero props, and clean alpha cutout edges"
+		: "clean flat uniform solid pale studio backdrop with zero background props";
+
+	const prompt = [
+		`Single On-Model Expression Swap Asset (${char.name} — ${preset.id}): Front/three-quarter head-and-shoulders character portrait ready for frame-aligned expression swap.`,
+		`Identity Lock: ${lockLine}`,
+		`Outfit Collar/Upper Detail: ${outfit}.`,
+		`Target Expression (${preset.id}): ${preset.facialCueEn}. ${preset.allowedMotionEn}.`,
+		buildOnModelExpressionGuardrail(range),
+		`Head Anchor & Cutout Lock: Identical skull proportion, fixed horizontal eye-line alignment, consistent camera angle and framing, uniform even studio lighting, on a ${bgRule}.`,
+		`Visual Style: ${styleLine}.`,
+		`Constraints: Avoid ${avoidList.join(", ")}.`,
+	].join("\n");
+
+	return {
+		prompt,
+		koSummary: `${char.name} On-Model 표정 애셋 (${preset.labelKo}, ${range}, 1:1)`,
+		aspect: "1:1",
 	};
 }
 
@@ -506,11 +643,7 @@ export function resolveContinuityBundle(
 	if (characters.length > 0) {
 		lines.push("Character Continuity Lock (maintain exact likeness, proportions, hair, and outfit):");
 		for (const c of characters) {
-			const outfitText = (opts.outfit && c.outfits[opts.outfit]) || c.defaultOutfit;
-			const parts = [`- ${c.name}: ${c.visualLock}. Wearing ${outfitText}.`];
-			if (c.voiceAndTone) parts.push(`Voice/Manner: ${c.voiceAndTone}.`);
-			if (c.rules.length) parts.push(`Must keep: ${c.rules.join(", ")}.`);
-			lines.push(parts.join(" "));
+			lines.push(buildCharacterLockPrompt(c, { outfitKey: opts.outfit }));
 		}
 	}
 	if (world) {

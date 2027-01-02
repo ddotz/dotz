@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { flowRoot, writeAtomic } from "./store.ts";
+import { buildUnslopNegativeBlock, getUnslopNegativeTerms, mergeNegativeTerms } from "./unslop.ts";
 
 export type MediaKind = "image" | "video";
 export type AspectRatio = "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
@@ -95,31 +96,31 @@ const AUDIO_RULES: [AudioMode, RegExp][] = [
 
 const MOOD_RULES: [string, RegExp][] = [
 	["warm golden hour", /노을|해질녘|따뜻|포근|cozy|warm|golden\s*hour|sunset/i],
-	["moody nocturnal neon", /네온|사이버펑크|야경|어두운|느와르|neon|moody|noir|night|rainy|비\s*오는/i],
+	["moody nocturnal practical light", /네온|사이버펑크|야경|어두운|느와르|neon|moody|noir|night|rainy|비\s*오는/i],
 	["bright airy daylight", /밝은|화사|자연광|햇살|청량|bright|airy|daylight|pastel|morning/i],
-	["dramatic cinematic contrast", /시네마틱|극적|드라마틱|빈티지|cinematic|dramatic|vintage|film/i],
+	["high-contrast motivated directional light", /시네마틱|극적|드라마틱|빈티지|cinematic|dramatic|vintage|film/i],
 	["clean modern studio", /모던|깔끔|스튜디오|차분|modern|clean|calm|minimalist/i],
 ];
 
 const STYLE_DIRECTIONS: Record<ImageStyle, { en: string; ko: string }> = {
 	photoreal: {
-		en: "Authentic candid photograph shot on a full-frame 50mm lens, natural skin and material textures, subtle optical depth of field",
+		en: "Authentic candid photograph shot on a full-frame 50mm f/2.0 lens, natural skin pores, tactile fabric weave, subtle optical depth of field, honest micro-imperfections",
 		ko: "실사 사진 스타일",
 	},
 	editorial: {
-		en: "High-fashion magazine editorial photography, deliberate art direction, refined color grading, crisp studio and environmental interplay",
+		en: "Magazine editorial photography shot on an 85mm f/2.2 prime, motivated studio softbox and window light interplay, calibrated filmic tonal balance, natural surface grain",
 		ko: "에디토리얼 화보 스타일",
 	},
 	illustration: {
-		en: "Refined hand-crafted digital illustration, cohesive linework and painterly shading, expressive color harmony",
+		en: "Hand-crafted 2D digital illustration, uniform ink line weight, deliberate matte cel or gouache shadow planes, restrained cohesive color palette",
 		ko: "일러스트 스타일",
 	},
 	"3d": {
-		en: "Physically based 3D CGI render, soft global illumination, tactile subsurface materials, clean studio silhouettes",
+		en: "Physically based 3D render with distinct roughness contrast across matte clay, woven fabric, and brushed metal, soft bounce lighting, grounded studio silhouettes",
 		ko: "3D 렌더 스타일",
 	},
 	minimal: {
-		en: "Clean minimalist visual design, generous negative space, geometric balance, restrained modern palette",
+		en: "Clean minimalist visual design, generous uncluttered negative space, honest matte surface texture, restrained geometric balance",
 		ko: "미니멀 스타일",
 	},
 };
@@ -314,12 +315,14 @@ export function compileImagePrompt(spec: {
 		(transparent
 			? "Even, shadowless soft studio lighting with clean subject contours and crisp edge contrast"
 			: "Soft directional natural light with gentle shadow falloff and rich tonal range");
-	const avoidList = [
-		"garbled or misspelled text",
-		"extra limbs or distorted anatomy",
-		"unintended background clutter",
-		"oversaturated plastic artifacts",
-		...(transparent
+	const avoidList = mergeNegativeTerms(
+		[
+			"garbled or misspelled text",
+			"extra limbs or distorted anatomy",
+			"unintended background clutter",
+		],
+		getUnslopNegativeTerms(style),
+		transparent
 			? [
 				"cast shadows",
 				"drop shadows",
@@ -328,9 +331,9 @@ export function compileImagePrompt(spec: {
 				"background gradients or vignettes",
 				"cropped subject edges",
 			]
-			: []),
-		...(spec.avoid ?? []).map(v => v.trim()).filter(Boolean),
-	];
+			: undefined,
+		spec.avoid,
+	);
 
 	const hasLightSubject = /(흰|백색|하얀|아이보리|크림|은색|화이트|순백|\bwhite\b|\bivory\b|\bcream\b|\bsnow\b|\bsilver\b|\bpearl\b|\balabaster\b|\bporcelain\b)/i.test(
 		spec.subject,
@@ -349,7 +352,7 @@ export function compileImagePrompt(spec: {
 			: []),
 		`Visual Style: ${styleInfo.en}.`,
 		`Lighting & Palette: ${lighting}.`,
-		"Materials & Detail: Crisp micro-textures, physically believable reflections, coherent depth of field.",
+		"Materials & Detail: Tactile surface micro-textures, subtle natural wear and realistic roughness contrast, coherent optical depth of field.",
 		`Constraints: Avoid ${avoidList.join(", ")}.`,
 	];
 	const prompt = promptLines.join("\n");
@@ -379,22 +382,22 @@ export function compileVideoPrompt(spec: {
 	const b2 = Math.max(b1 + 1, Math.round(durationSec * 0.75));
 	const cameraInfo = CAMERA_DIRECTIONS[camera];
 	const audioInfo = AUDIO_DIRECTIONS[audio];
-	const mood = spec.mood?.trim() || "Cinematic natural lighting with realistic atmospheric depth";
+	const mood = spec.mood?.trim() || "Motivated directional daylight with natural shadow falloff and consistent exposure";
 	const audioLine =
 		audio === "dialogue" && spec.dialogue?.trim()
 			? `${audioInfo.en}. Spoken line: "${spec.dialogue.trim()}".`
 			: audioInfo.en;
 
 	const prompt = [
-		`Opening Frame (${aspect}, ${durationSec}s): ${spec.subject.trim()}, grounded in a cohesive real-world environment.`,
+		`Opening Frame (${aspect}, ${durationSec}s): ${spec.subject.trim()}, grounded in a cohesive real-world environment with tactile surface detail.`,
 		"Motion Timeline:",
-		`- 0-${b1}s: Establish the scene and primary subject posture with crisp environmental detail.`,
+		`- 0-${b1}s: Establish the scene and primary subject posture with honest environmental texture and stable lens framing.`,
 		`- ${b1}-${b2}s: Primary motion unfolds smoothly with natural physics, subtle secondary motion in clothing, air, and light.`,
 		`- ${b2}-${durationSec}s: Settle on a clean visual payoff while maintaining uninterrupted subject identity and momentum.`,
 		`Camera Direction: ${cameraInfo.en}.`,
 		`Lighting & Atmosphere: ${mood}.`,
 		`Native Audio: ${audioLine}.`,
-		"Continuity: Consistent subject features, realistic motion blur, no sudden morphing or visual glitches.",
+		`Continuity: Consistent subject features, natural motion blur, zero sudden morphing. ${buildUnslopNegativeBlock("photoreal")}`,
 	].join("\n");
 
 	const koSummary = [

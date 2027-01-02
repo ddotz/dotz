@@ -1,29 +1,43 @@
 import { existsSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import type { WordTiming } from "./audio-studio.ts";
+import { join, resolve } from "node:path";
 import {
 	auditStoryPlan,
 	compileCommercialKeyframePrompt,
 	compileCommercialVideoPrompt,
+	type AuditableCharacterStatus,
 	type CameraAngle,
 	type CameraLens,
 	type CinemaCameraMove,
-	type ClipSpeedEffect,
 	type ColorGradePreset,
 	type CommercialFormat,
 	type CommercialTransition,
 	type InFrameTextPolicy,
 	type PacingStyle,
-	type SceneContinuityAnchor,
-	type SceneMicroBeats,
-	type SceneOverlaySpec,
 	type ShotSize,
 	type StoryAuditReport,
 } from "./cinema-spec.ts";
 import type { AudioMode, ImageStyle } from "./meta-prompt.ts";
 import { loadJsonFile, writeAtomic } from "./store.ts";
-import { normalizeStudioId, resolveContinuityBundle, studioRoot } from "./studio-bible.ts";
-import type { SceneSubtitleCue, SubtitleStylePreset } from "./subtitle-engine.ts";
+import type {
+	ClipQualityMetrics,
+	FlowStory,
+	FlowStoryScene,
+	SceneInputSpec,
+	SceneRenderMode,
+	SceneVoiceoverState,
+	StoryBeat,
+	StoryClipState,
+	StoryKeyframeState,
+} from "./storyboard-types.ts";
+import {
+	getCharacter,
+	normalizeStudioId,
+	resolveContinuityBundle,
+	studioRoot,
+	type FlowCharacterSheet,
+	type FlowWorldSheet,
+} from "./studio-bible.ts";
+import type { SubtitleStylePreset } from "./subtitle-engine.ts";
 import {
 	buildStyleConsistencyLock,
 	getVideoStyleBlueprint,
@@ -32,146 +46,7 @@ import {
 	type VideoStylePreset,
 } from "./video-styles.ts";
 
-export type StoryBeat = "setup" | "build" | "climax" | "payoff";
-export type SceneRenderMode = "keyframe_i2v" | "ingredients_t2v" | "chain_last_frame" | "bridge_keyframes";
-
-export type StoryKeyframeState = {
-	projectId: string;
-	assetId: string;
-	editUrl: string;
-	localPath: string;
-	deliveredPath?: string;
-	approved: boolean;
-	updatedAt: string;
-};
-
-export type ClipQualityMetrics = {
-	passed: boolean;
-	durationSec: number;
-	blackSec: number;
-	frozenSec: number;
-	consistencyScore?: number;
-	keyframeMatchScore?: number | null;
-	internalStabilityScore?: number;
-	contactSheetPath?: string;
-	warnings: string[];
-};
-
-export type SceneVoiceoverState = {
-	provider: string;
-	audioPath: string;
-	durationSec: number;
-	wordTimings: WordTiming[];
-	updatedAt: string;
-};
-
-export type StoryClipState = {
-	projectId?: string;
-	assetId?: string;
-	editUrl?: string;
-	localPath?: string;
-	deliveredPath?: string;
-	jobId?: string;
-	status: "pending" | "done" | "failed";
-	quality?: ClipQualityMetrics;
-	error?: string;
-	updatedAt: string;
-};
-
-export type FlowStoryScene = {
-	sceneNumber: number;
-	title: string;
-	beat: StoryBeat;
-	durationSec: number;
-	characterIds: string[];
-	outfit?: string;
-	location?: string;
-	visualDescription: string;
-	action: string;
-	shotSize: ShotSize;
-	lens: CameraLens;
-	cameraAngle: CameraAngle;
-	camera: CinemaCameraMove;
-	lighting?: string;
-	audio: AudioMode;
-	dialogue?: string;
-	sfx?: string;
-	mood?: string;
-	beats?: SceneMicroBeats;
-	continuityAnchor?: SceneContinuityAnchor;
-	overlay?: SceneOverlaySpec;
-	subtitles?: SceneSubtitleCue[];
-	transition: CommercialTransition;
-	speedEffect?: ClipSpeedEffect;
-	endFramePath?: string;
-	renderMode: SceneRenderMode;
-	keyframe?: StoryKeyframeState;
-	voiceover?: SceneVoiceoverState;
-	clip?: StoryClipState;
-};
-
-export type FlowStory = {
-	id: string;
-	title: string;
-	premise: string;
-	worldId?: string;
-	characterIds: string[];
-	aspect: "16:9" | "9:16";
-	targetDurationSec: number;
-	stylePreset?: VideoStylePreset;
-	format: CommercialFormat;
-	colorGrade: ColorGradePreset;
-	pacing: PacingStyle;
-	inFrameTextPolicy: InFrameTextPolicy;
-	subtitleStyle: SubtitleStylePreset;
-	hookStrategy?: string;
-	cinemaBars?: boolean;
-	trimHeadSec?: number;
-	trimTailSec?: number;
-	defaultRenderMode: "keyframe_i2v" | "ingredients_t2v";
-	videoModel?: string;
-	imageStyle?: ImageStyle;
-	acts: {
-		act1: string;
-		act2: string;
-		act3: string;
-	};
-	scenes: FlowStoryScene[];
-	flowProjectId?: string;
-	flowProjectUrl?: string;
-	assembledPath?: string;
-	srtPath?: string;
-	createdAt: string;
-	updatedAt: string;
-};
-
-export type SceneInputSpec = {
-	title?: string;
-	beat?: StoryBeat;
-	durationSec?: number;
-	characterIds?: string[];
-	outfit?: string;
-	location?: string;
-	visualDescription: string;
-	action?: string;
-	shotSize?: ShotSize;
-	lens?: CameraLens;
-	cameraAngle?: CameraAngle;
-	camera?: CinemaCameraMove;
-	lighting?: string;
-	audio?: AudioMode;
-	dialogue?: string;
-	sfx?: string;
-	mood?: string;
-	beats?: SceneMicroBeats;
-	continuityAnchor?: SceneContinuityAnchor;
-	overlay?: SceneOverlaySpec;
-	subtitles?: SceneSubtitleCue[];
-	transition?: CommercialTransition;
-	speedEffect?: ClipSpeedEffect;
-	endFramePath?: string;
-	renderMode?: SceneRenderMode;
-};
+export type { ClipQualityMetrics, FlowStory, FlowStoryScene, SceneInputSpec, SceneRenderMode, SceneVoiceoverState, StoryBeat, StoryClipState, StoryKeyframeState };
 
 function storyDir(dataDir: string, id: string): string {
 	return join(studioRoot(dataDir), "stories", normalizeStudioId(id, "story id"));
@@ -228,11 +103,11 @@ const COMMERCIAL_SHOT_PATTERN: Array<{
 	transition: CommercialTransition;
 }> = [
 	{ shotSize: "mcu", lens: "35mm_doc", angle: "eye_level", camera: "dolly_in", transition: "cut" },
-	{ shotSize: "ws", lens: "24mm_wide", angle: "low_angle", camera: "tracking", transition: "smooth_left" },
-	{ shotSize: "insert", lens: "macro", angle: "top_down", camera: "slow_zoom", transition: "cut" },
+	{ shotSize: "ws", lens: "24mm_wide", angle: "low_angle", camera: "tracking", transition: "cut" },
+	{ shotSize: "insert", lens: "macro", angle: "top_down", camera: "slow_zoom", transition: "match_frame" },
 	{ shotSize: "cu", lens: "85mm_portrait", angle: "eye_level", camera: "orbit", transition: "dissolve" },
 	{ shotSize: "ms", lens: "50mm_natural", angle: "over_shoulder", camera: "pan", transition: "cut" },
-	{ shotSize: "ecu", lens: "85mm_portrait", angle: "eye_level", camera: "dolly_out", transition: "dip_black" },
+	{ shotSize: "ecu", lens: "85mm_portrait", angle: "eye_level", camera: "dolly_out", transition: "cut" },
 ];
 
 function scaffoldCommercialScenes(opts: {
@@ -312,7 +187,7 @@ function scaffoldCommercialScenes(opts: {
 				: isLast
 					? { overlay: { headline: opts.title, position: "center", style: "cinema_title", startSec: Math.max(0.6, dur - 2.2), endSec: dur - 0.2 } }
 					: {}),
-			transition: idx === 0 ? "cut" : isLast ? "dissolve" : spec.transition,
+			transition: idx === 0 ? "cut" : opts.sceneCount <= 3 ? "cut" : isLast ? "dissolve" : spec.transition,
 			renderMode: opts.defaultRenderMode,
 			clip: { status: "pending", updatedAt: now },
 		};
@@ -526,15 +401,57 @@ export function deleteStory(dataDir: string, storyId: string): boolean {
 	return true;
 }
 
-export function runStoryAudit(story: FlowStory): StoryAuditReport {
+export function runStoryAudit(story: FlowStory, dataDir?: string): StoryAuditReport {
+	let characterStatuses: AuditableCharacterStatus[] | undefined;
+	if (dataDir) {
+		const idSet = new Set<string>(story.characterIds);
+		for (const s of story.scenes) {
+			for (const cid of s.characterIds) idSet.add(cid);
+		}
+		if (idSet.size > 0) {
+			characterStatuses = [...idSet].map(cid => {
+				const ch = getCharacter(dataDir, cid);
+				if (!ch) {
+					return {
+						id: cid,
+						name: cid,
+						exists: false,
+						locked: false,
+						hasPortrait: false,
+						hasTurnaround: false,
+						hasExpressions: false,
+						hasDetailSpec: false,
+					};
+				}
+				return {
+					id: ch.id,
+					name: ch.name,
+					exists: true,
+					locked: Boolean(ch.locked),
+					hasPortrait: Boolean(ch.refs.heroPortrait && existsSync(ch.refs.heroPortrait)),
+					hasTurnaround: Boolean(ch.refs.turnaround && existsSync(ch.refs.turnaround)),
+					hasExpressions: Boolean(ch.refs.expressions && existsSync(ch.refs.expressions)),
+					hasDetailSpec: Boolean(ch.detailSpec && Object.keys(ch.detailSpec).length > 0),
+				};
+			});
+		}
+	}
+
 	return auditStoryPlan({
+		title: story.title,
 		aspect: story.aspect,
 		format: story.format ?? "commercial",
 		inFrameTextPolicy: story.inFrameTextPolicy ?? "forbid",
+		characterIds: story.characterIds,
+		...(characterStatuses ? { characterStatuses } : {}),
 		scenes: story.scenes.map(s => ({
 			sceneNumber: s.sceneNumber,
 			title: s.title,
 			durationSec: s.durationSec,
+			characterIds: s.characterIds,
+			outfit: s.outfit,
+			location: s.location,
+			lighting: s.lighting,
 			visualDescription: s.visualDescription,
 			action: s.action,
 			shotSize: s.shotSize ?? "ms",
@@ -543,9 +460,11 @@ export function runStoryAudit(story: FlowStory): StoryAuditReport {
 			dialogue: s.dialogue,
 			transition: s.transition ?? "cut",
 			renderMode: s.renderMode ?? story.defaultRenderMode,
+			endFramePath: s.endFramePath,
 			beats: s.beats,
 			continuityAnchor: s.continuityAnchor,
 			overlay: s.overlay,
+			subtitles: s.subtitles,
 		})),
 	});
 }
@@ -563,15 +482,71 @@ function buildPrevSceneHandoff(story: FlowStory, scene: FlowStoryScene): string 
 	return bits.join(" ");
 }
 
-function collectStyleAnchorRefs(story: FlowStory, scene: FlowStoryScene): string[] {
-	const anchors: string[] = [];
+function resolveWorldLocationRef(world: FlowWorldSheet | null, location?: string): string | undefined {
+	if (!world || !location?.trim()) return undefined;
+	const locKey = normalizeStudioId(location, "location");
+	const matched =
+		world.locations[locKey] ??
+		Object.values(world.locations).find(l => l.name.toLowerCase() === location.trim().toLowerCase());
+	return matched?.refPath;
+}
+
+export function assembleSceneReferenceSlots(opts: {
+	characters: FlowCharacterSheet[];
+	world: FlowWorldSheet | null;
+	location?: string;
+	prevLastFramePath?: string;
+	prevKeyframePath?: string;
+	masterKeyframePath?: string;
+	maxSlots?: number;
+}): string[] {
+	const maxSlots = Math.max(1, Math.min(8, opts.maxSlots ?? 4));
+	const ordered: Array<string | undefined> = [];
+	for (const c of opts.characters) ordered.push(c.refs.turnaround);
+	for (const c of opts.characters) ordered.push(c.refs.heroPortrait);
+	for (const c of opts.characters) ordered.push(c.refs.expressions);
+	ordered.push(opts.prevLastFramePath, opts.prevKeyframePath);
+	ordered.push(resolveWorldLocationRef(opts.world, opts.location));
+	ordered.push(opts.masterKeyframePath);
+	if (opts.world) {
+		ordered.push(opts.world.refs.styleBoard);
+		if (opts.world.refs.extra) ordered.push(...opts.world.refs.extra);
+	}
+	for (const c of opts.characters) {
+		if (c.refs.extra) ordered.push(...c.refs.extra);
+	}
+
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const raw of ordered) {
+		if (!raw?.trim()) continue;
+		const abs = resolve(raw.trim());
+		if (seen.has(abs) || !existsSync(abs)) continue;
+		seen.add(abs);
+		out.push(abs);
+		if (out.length >= maxSlots) break;
+	}
+	return out;
+}
+
+function collectSceneAnchorPaths(dataDir: string, story: FlowStory, scene: FlowStoryScene): {
+	prevLastFramePath?: string;
+	prevKeyframePath?: string;
+	masterKeyframePath?: string;
+} {
 	const prev = story.scenes.find(s => s.sceneNumber === scene.sceneNumber - 1);
+	const chainPng =
+		scene.sceneNumber > 1 ? join(storyWorkspaceDir(dataDir, story.id), `chain-from-s${scene.sceneNumber - 1}.png`) : undefined;
+	const prevLastFramePath = chainPng && existsSync(chainPng) ? chainPng : undefined;
 	const prevKf = prev?.keyframe?.deliveredPath ?? prev?.keyframe?.localPath;
-	if (prevKf && existsSync(prevKf)) anchors.push(prevKf);
+	const prevKeyframePath = prevKf && existsSync(prevKf) ? prevKf : undefined;
 	const master = story.scenes[0];
-	const masterKf = master && master.sceneNumber !== scene.sceneNumber ? master.keyframe?.deliveredPath ?? master.keyframe?.localPath : undefined;
-	if (masterKf && existsSync(masterKf) && !anchors.includes(masterKf)) anchors.push(masterKf);
-	return anchors;
+	const masterKf =
+		master && master.sceneNumber !== scene.sceneNumber
+			? master.keyframe?.deliveredPath ?? master.keyframe?.localPath
+			: undefined;
+	const masterKeyframePath = masterKf && existsSync(masterKf) ? masterKf : undefined;
+	return { prevLastFramePath, prevKeyframePath, masterKeyframePath };
 }
 
 export function compileSceneKeyframePrompt(
@@ -579,13 +554,20 @@ export function compileSceneKeyframePrompt(
 	story: FlowStory,
 	scene: FlowStoryScene,
 ): { prompt: string; koSummary: string; ingredientPaths: string[]; aspect: "16:9" | "9:16" } {
-	const anchorRefs = collectStyleAnchorRefs(story, scene);
 	const bundle = resolveContinuityBundle(dataDir, {
 		characterIds: scene.characterIds.length > 0 ? scene.characterIds : story.characterIds,
 		worldId: story.worldId,
 		outfit: scene.outfit,
 		location: scene.location,
-		extraIngredients: anchorRefs,
+	});
+	const anchors = collectSceneAnchorPaths(dataDir, story, scene);
+	const ingredientPaths = assembleSceneReferenceSlots({
+		characters: bundle.characters,
+		world: bundle.world,
+		location: scene.location,
+		prevLastFramePath: anchors.prevLastFramePath,
+		prevKeyframePath: anchors.prevKeyframePath,
+		masterKeyframePath: anchors.masterKeyframePath,
 	});
 	const activeStyle = story.stylePreset ?? bundle.world?.stylePreset;
 	const styleLock = activeStyle ? buildStyleConsistencyLock(activeStyle, bundle.world?.styleGuide) : null;
@@ -602,6 +584,7 @@ export function compileSceneKeyframePrompt(
 		lens: scene.lens ?? "35mm_doc",
 		cameraAngle: scene.cameraAngle ?? "eye_level",
 		colorGrade: story.colorGrade ?? "cinematic_film",
+		stylePreset: activeStyle,
 		lighting: scene.lighting,
 		mood: scene.mood,
 		inFrameTextPolicy: story.inFrameTextPolicy ?? "forbid",
@@ -616,7 +599,7 @@ export function compileSceneKeyframePrompt(
 	return {
 		prompt: compiled.prompt,
 		koSummary,
-		ingredientPaths: bundle.ingredientPaths,
+		ingredientPaths,
 		aspect: story.aspect,
 	};
 }
@@ -627,13 +610,20 @@ export function compileSceneVideoPrompt(
 	scene: FlowStoryScene,
 	effectiveMode: SceneRenderMode,
 ): { prompt: string; koSummary: string; ingredientPaths: string[]; aspect: "16:9" | "9:16" } {
-	const anchorRefs = effectiveMode === "ingredients_t2v" ? collectStyleAnchorRefs(story, scene) : [];
 	const bundle = resolveContinuityBundle(dataDir, {
 		characterIds: scene.characterIds.length > 0 ? scene.characterIds : story.characterIds,
 		worldId: story.worldId,
 		outfit: scene.outfit,
 		location: scene.location,
-		extraIngredients: anchorRefs,
+	});
+	const anchors = effectiveMode === "ingredients_t2v" ? collectSceneAnchorPaths(dataDir, story, scene) : {};
+	const ingredientPaths = assembleSceneReferenceSlots({
+		characters: bundle.characters,
+		world: bundle.world,
+		location: scene.location,
+		prevLastFramePath: anchors.prevLastFramePath,
+		prevKeyframePath: anchors.prevKeyframePath,
+		masterKeyframePath: anchors.masterKeyframePath,
 	});
 	const activeStyle = story.stylePreset ?? bundle.world?.stylePreset;
 	const styleLock = activeStyle ? buildStyleConsistencyLock(activeStyle, bundle.world?.styleGuide) : null;
@@ -657,6 +647,7 @@ export function compileSceneVideoPrompt(
 		cameraAngle: scene.cameraAngle ?? "eye_level",
 		camera: scene.camera ?? "dolly_in",
 		colorGrade: story.colorGrade ?? "cinematic_film",
+		stylePreset: activeStyle,
 		audio: scene.audio ?? "ambient_sfx",
 		dialogue: scene.dialogue,
 		sfx: scene.sfx,
@@ -675,13 +666,13 @@ export function compileSceneVideoPrompt(
 	return {
 		prompt: compiled.prompt,
 		koSummary,
-		ingredientPaths: bundle.ingredientPaths,
+		ingredientPaths,
 		aspect: story.aspect,
 	};
 }
 
-export function formatStoryCard(story: FlowStory): string {
-	const audit = runStoryAudit(story);
+export function formatStoryCard(story: FlowStory, dataDir?: string): string {
+	const audit = runStoryAudit(story, dataDir);
 	const styleName = story.stylePreset ? `${getVideoStyleBlueprint(story.stylePreset).nameKo} (${story.stylePreset})` : "커스텀";
 	const lines = [
 		`스토리: ${story.title} (${story.id})`,

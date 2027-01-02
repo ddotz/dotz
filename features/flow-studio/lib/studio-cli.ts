@@ -18,6 +18,7 @@ import {
 import { flowRoot, loadJsonFile } from "./store.ts";
 import {
 	attachCharacterRef,
+	compileCharacterExpressionAssetPrompt,
 	compileCharacterSheetPrompt,
 	createCharacter,
 	createWorld,
@@ -25,12 +26,16 @@ import {
 	deleteWorld,
 	getCharacter,
 	getWorld,
+	isCharacterExpressionRange,
+	isOnModelExpressionPresetId,
 	listCharacters,
 	listWorlds,
 	lockCharacter,
 	setWorldLocation,
 	updateCharacter,
 	updateWorld,
+	type CharacterDetailSpec,
+	type CharacterExpressionRange,
 	type FlowRefSlot,
 } from "./studio-bible.ts";
 import type { VideoStylePreset } from "./video-styles.ts";
@@ -65,6 +70,27 @@ function parseJsonObjectFlag(raw: string | undefined, label: string): Record<str
 		if (typeof v === "string" && v.trim()) out[k] = v.trim();
 	}
 	return out;
+}
+
+function parseDetailSpecFlags(flags: Record<string, string | boolean>): CharacterDetailSpec | undefined {
+	const fromJson = parseJsonObjectFlag(strFlag(flags, "detail-json"), "--detail-json");
+	const spec: CharacterDetailSpec = {
+		...(fromJson?.proportions ? { proportions: fromJson.proportions } : {}),
+		...(fromJson?.hair ? { hair: fromJson.hair } : {}),
+		...(fromJson?.eyes ? { eyes: fromJson.eyes } : {}),
+		...(fromJson?.skinOrSurface ? { skinOrSurface: fromJson.skinOrSurface } : {}),
+		...(fromJson?.outfitDetails ? { outfitDetails: fromJson.outfitDetails } : {}),
+		...(fromJson?.signatureProps ? { signatureProps: fromJson.signatureProps } : {}),
+		...(fromJson?.lineworkOrRender ? { lineworkOrRender: fromJson.lineworkOrRender } : {}),
+		...(strFlag(flags, "proportions") ? { proportions: strFlag(flags, "proportions") } : {}),
+		...(strFlag(flags, "hair") ? { hair: strFlag(flags, "hair") } : {}),
+		...(strFlag(flags, "eyes") ? { eyes: strFlag(flags, "eyes") } : {}),
+		...(strFlag(flags, "skin") ? { skinOrSurface: strFlag(flags, "skin") } : {}),
+		...(strFlag(flags, "outfit-details") ? { outfitDetails: strFlag(flags, "outfit-details") } : {}),
+		...(strFlag(flags, "props") ? { signatureProps: strFlag(flags, "props") } : {}),
+		...(strFlag(flags, "linework") ? { lineworkOrRender: strFlag(flags, "linework") } : {}),
+	};
+	return Object.keys(spec).length > 0 ? spec : undefined;
 }
 
 export function handleResume(flags: Record<string, string | boolean>, dataDir: string): void {
@@ -149,12 +175,17 @@ export function handleCharacter(positionals: string[], flags: Record<string, str
 						...(vpStyle ? { styleInstructions: vpStyle } : {}),
 					}
 					: undefined;
+			const detailSpec = parseDetailSpecFlags(flags);
+			const rawRange = strFlag(flags, "expression-range");
+			const expressionRange: CharacterExpressionRange | undefined = isCharacterExpressionRange(rawRange) ? rawRange : undefined;
 			const sheet = createCharacter(dataDir, {
 				id,
 				name: strFlag(flags, "name") ?? "",
 				role: strFlag(flags, "role"),
 				summary: strFlag(flags, "summary"),
 				visualLock: strFlag(flags, "visual-lock") ?? strFlag(flags, "visual") ?? "",
+				...(detailSpec ? { detailSpec } : {}),
+				...(expressionRange ? { expressionRange } : {}),
 				defaultOutfit: strFlag(flags, "outfit") ?? strFlag(flags, "default-outfit"),
 				outfits: parseJsonObjectFlag(strFlag(flags, "outfits-json"), "--outfits-json"),
 				voiceAndTone: strFlag(flags, "voice") ?? strFlag(flags, "voice-and-tone"),
@@ -200,11 +231,16 @@ export function handleCharacter(positionals: string[], flags: Record<string, str
 			const vpStyle = strFlag(flags, "voice-style");
 			const hasVoiceProfilePatch = Boolean(vpProvider || vpId || vpSpeed || vpStyle);
 			const existingChar = hasVoiceProfilePatch ? getCharacter(dataDir, id) : null;
+			const detailSpecPatch = parseDetailSpecFlags(flags);
+			const rawRangePatch = strFlag(flags, "expression-range");
+			const expressionRangePatch: CharacterExpressionRange | undefined = isCharacterExpressionRange(rawRangePatch) ? rawRangePatch : undefined;
 			const character = updateCharacter(dataDir, id, {
 				...(strFlag(flags, "name") ? { name: strFlag(flags, "name") } : {}),
 				...(strFlag(flags, "role") ? { role: strFlag(flags, "role") } : {}),
 				...(strFlag(flags, "summary") ? { summary: strFlag(flags, "summary") } : {}),
 				...(strFlag(flags, "visual-lock") ? { visualLock: strFlag(flags, "visual-lock") } : {}),
+				...(detailSpecPatch ? { detailSpec: detailSpecPatch } : {}),
+				...(expressionRangePatch ? { expressionRange: expressionRangePatch } : {}),
 				...(strFlag(flags, "outfit") ? { defaultOutfit: strFlag(flags, "outfit") } : {}),
 				...(Object.keys(mergedOutfits).length ? { outfits: mergedOutfits } : {}),
 				...(strFlag(flags, "voice") ? { voiceAndTone: strFlag(flags, "voice") } : {}),
@@ -243,7 +279,17 @@ export function handleCharacter(positionals: string[], flags: Record<string, str
 			const variantRaw = strFlag(flags, "variant") ?? "turnaround";
 			const variant: "turnaround" | "portrait" | "expressions" =
 				variantRaw === "portrait" || variantRaw === "expressions" ? variantRaw : "turnaround";
-			const compiled = compileCharacterSheetPrompt(char, world, variant, strFlag(flags, "outfit"));
+			const exprPresetRaw = strFlag(flags, "expression-preset");
+			const rawExprRange = strFlag(flags, "expression-range");
+			const expressionRange = isCharacterExpressionRange(rawExprRange) ? rawExprRange : undefined;
+			const compiled =
+				variant === "expressions" && isOnModelExpressionPresetId(exprPresetRaw)
+					? compileCharacterExpressionAssetPrompt(char, world, exprPresetRaw, {
+						outfitKey: strFlag(flags, "outfit"),
+						expressionRange,
+						transparent: boolFlag(flags, "transparent"),
+					})
+					: compileCharacterSheetPrompt(char, world, variant, strFlag(flags, "outfit"), { expressionRange });
 			const stagingPath = join(flowRoot(dataDir), "inbox", `char-${char.id}-${variant}-${Date.now()}.png`);
 			const rawRefList =
 				variant === "portrait"

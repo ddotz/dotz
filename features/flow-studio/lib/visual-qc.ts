@@ -3,15 +3,61 @@ import { dirname, join, resolve } from "node:path";
 import { probeVideoStream } from "./video-assemble.ts";
 import { verifyRenderedClip } from "./video-fx.ts";
 
+export type SlopSheenRisk = "low" | "medium" | "high";
+
+export type ClipSignalStats = {
+	sampleCount: number;
+	meanLuma: number;
+	highLuma: number;
+	meanU: number;
+	meanV: number;
+	colorTempDelta: number;
+	meanSat: number;
+	highSat: number;
+	slopSheenScore: number;
+	slopSheenRisk: SlopSheenRisk;
+};
+
 export type VisualQcResult = {
 	passed: boolean;
 	consistencyScore: number;
 	keyframeMatchScore: number | null;
 	internalStabilityScore: number;
+	slopSheenRisk: SlopSheenRisk;
+	slopSheenScore: number;
+	signalStats?: ClipSignalStats;
 	durationSec: number;
 	blackSec: number;
 	frozenSec: number;
 	contactSheetPath?: string;
+	warnings: string[];
+};
+
+export type SceneContinuityTransitionDrift = {
+	fromScene: number;
+	toScene: number;
+	lumaDelta: number;
+	satDelta: number;
+	colorTempShift: number;
+	drifted: boolean;
+	reason: string;
+};
+
+export type StoryVisualContinuityQcResult = {
+	passed: boolean;
+	continuityScore: number;
+	slopSheenRisk: SlopSheenRisk;
+	driftedScenes: number[];
+	rerenderCommands: string[];
+	sceneMetrics: Array<{
+		sceneNumber: number;
+		stats: ClipSignalStats | null;
+		slopSheenRisk: SlopSheenRisk;
+		slopSheenScore: number;
+		drifted: boolean;
+		driftReasons: string[];
+	}>;
+	transitions: SceneContinuityTransitionDrift[];
 	warnings: string[];
 };
 
@@ -131,6 +177,86 @@ export function buildSceneQcContactSheet(opts: {
 	return absOut;
 }
 
+function classifySlopSheen(meanSat: number, highSat: number, highLuma: number): { score: number; risk: SlopSheenRisk } {
+	const satComponent = Math.max(0, Math.min(70, ((meanSat - 28) / 58) * 70));
+	const highSatBoost = highSat >= 82 ? Math.min(20, ((highSat - 82) / 35) * 20) : 0;
+	const specularBoost = highLuma >= 205 && meanSat >= 48 ? Math.min(20, ((highLuma - 205) / 40) * 20) : 0;
+	const score = Math.max(0, Math.min(100, Math.round(satComponent + highSatBoost + specularBoost)));
+	const risk: SlopSheenRisk =
+		meanSat >= 72 || (highSat >= 95 && highLuma >= 210) || (meanSat >= 58 && highLuma >= 225) || score >= 65
+			? "high"
+			: meanSat >= 55 || (highSat >= 82 && highLuma >= 200) || score >= 40
+				? "medium"
+				: "low";
+	return { score, risk };
+}
+
+export function measureClipSignalStats(videoPath: string, sampleFps = 2): ClipSignalStats | null {
+	const abs = resolve(videoPath);
+	if (!existsSync(abs)) return null;
+	const fps = Math.max(0.5, Math.min(4, sampleFps));
+	const res = runQcCmd(
+		[
+			"ffmpeg",
+			"-v",
+			"error",
+			"-i",
+			abs,
+			"-vf",
+			`fps=${fps},scale=160:-2:flags=bilinear,signalstats,metadata=print:file=-`,
+			"-f",
+			"null",
+			"-",
+		],
+		25_000,
+	);
+	if (!res.ok) return null;
+	const raw = res.stdout.toString("utf8");
+	const readAll = (key: string): number[] => {
+		const re = new RegExp(`lavfi\\.signalstats\\.${key}=([0-9.+-]+)`, "g");
+		const vals: number[] = [];
+		let m: RegExpExecArray | null;
+		while ((m = re.exec(raw)) !== null) {
+			const n = Number(m[1]);
+			if (Number.isFinite(n)) vals.push(n);
+		}
+		return vals;
+	};
+
+	const yAvg = readAll("YAVG");
+	const yHigh = readAll("YHIGH");
+	const uAvg = readAll("UAVG");
+	const vAvg = readAll("VAVG");
+	const satAvg = readAll("SATAVG");
+	const satHigh = readAll("SATHIGH");
+	if (yAvg.length === 0 || satAvg.length === 0) return null;
+
+	const avg = (arr: number[], fallback: number): number =>
+		arr.length > 0 ? arr.reduce((s, v) => s + v, 0) / arr.length : fallback;
+
+	const meanLuma = Number(avg(yAvg, 128).toFixed(1));
+	const highLuma = Number(avg(yHigh, meanLuma).toFixed(1));
+	const meanU = Number(avg(uAvg, 128).toFixed(1));
+	const meanV = Number(avg(vAvg, 128).toFixed(1));
+	const colorTempDelta = Number((meanV - meanU).toFixed(1));
+	const meanSat = Number(avg(satAvg, 0).toFixed(1));
+	const highSat = Number(avg(satHigh, meanSat).toFixed(1));
+	const sheen = classifySlopSheen(meanSat, highSat, highLuma);
+
+	return {
+		sampleCount: yAvg.length,
+		meanLuma,
+		highLuma,
+		meanU,
+		meanV,
+		colorTempDelta,
+		meanSat,
+		highSat,
+		slopSheenScore: sheen.score,
+		slopSheenRisk: sheen.risk,
+	};
+}
+
 export function runSceneVisualQc(opts: {
 	clipPath: string;
 	qcDir: string;
@@ -145,6 +271,8 @@ export function runSceneVisualQc(opts: {
 			consistencyScore: 0,
 			keyframeMatchScore: null,
 			internalStabilityScore: 0,
+			slopSheenRisk: "low",
+			slopSheenScore: 0,
 			durationSec: basic.durationSec,
 			blackSec: basic.blackSec,
 			frozenSec: basic.frozenSec,
@@ -170,6 +298,9 @@ export function runSceneVisualQc(opts: {
 			: null;
 	const internalStabilityScore =
 		openStill && endStill ? (computeVisualSimilarityScore(openStill, endStill) ?? 80) : 80;
+	const signalStats = measureClipSignalStats(opts.clipPath) ?? undefined;
+	const slopSheenRisk: SlopSheenRisk = signalStats?.slopSheenRisk ?? "low";
+	const slopSheenScore = signalStats?.slopSheenScore ?? 0;
 
 	const warnings = [...basic.warnings];
 	if (keyframeMatchScore !== null && keyframeMatchScore < 58) {
@@ -177,6 +308,11 @@ export function runSceneVisualQc(opts: {
 	}
 	if (internalStabilityScore < 52) {
 		warnings.push(`씬 시작↔종료 간 톤/구도 급변 감지 (${internalStabilityScore}/100)`);
+	}
+	if (slopSheenRisk === "high" && signalStats) {
+		warnings.push(
+			`과포화 AI 광택(slop sheen) 위험 높음 (SATAVG=${signalStats.meanSat}, YHIGH=${signalStats.highLuma}, 점수 ${slopSheenScore}/100)`,
+		);
 	}
 
 	const refs = [opts.characterRefPath, opts.keyframePath].filter((p): p is string => Boolean(p && existsSync(p)));
@@ -198,10 +334,119 @@ export function runSceneVisualQc(opts: {
 		consistencyScore,
 		keyframeMatchScore,
 		internalStabilityScore,
+		slopSheenRisk,
+		slopSheenScore,
+		...(signalStats ? { signalStats } : {}),
 		durationSec: basic.durationSec,
 		blackSec: basic.blackSec,
 		frozenSec: basic.frozenSec,
 		...(contactSheetPath ? { contactSheetPath } : {}),
+		warnings,
+	};
+}
+
+export function runStoryVisualContinuityQc(opts: {
+	storySlug: string;
+	scenes: Array<{ sceneNumber: number; clipPath: string }>;
+	lumaDriftThreshold?: number;
+	satDriftThreshold?: number;
+	tempDriftThreshold?: number;
+}): StoryVisualContinuityQcResult {
+	const lumaThresh = opts.lumaDriftThreshold ?? 42;
+	const satThresh = opts.satDriftThreshold ?? 28;
+	const tempThresh = opts.tempDriftThreshold ?? 34;
+
+	const sorted = [...opts.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber);
+	const sceneMetrics = sorted.map(item => {
+		const stats = measureClipSignalStats(item.clipPath);
+		const risk: SlopSheenRisk = stats?.slopSheenRisk ?? "low";
+		const score = stats?.slopSheenScore ?? 0;
+		const driftReasons: string[] = [];
+		if (risk === "high" && stats) {
+			driftReasons.push(`과포화 AI 광택 위험 (SATAVG=${stats.meanSat}, YHIGH=${stats.highLuma})`);
+		}
+		return {
+			sceneNumber: item.sceneNumber,
+			stats,
+			slopSheenRisk: risk,
+			slopSheenScore: score,
+			drifted: risk === "high",
+			driftReasons,
+		};
+	});
+
+	const transitions: SceneContinuityTransitionDrift[] = [];
+	const warnings: string[] = [];
+	let continuityScore = 100;
+
+	for (const m of sceneMetrics) {
+		if (m.slopSheenRisk === "high") {
+			continuityScore -= 14;
+			warnings.push(`씬 ${m.sceneNumber}: ${m.driftReasons[0]}`);
+		} else if (m.slopSheenRisk === "medium") {
+			continuityScore -= 5;
+		}
+	}
+
+	for (let i = 0; i < sceneMetrics.length - 1; i++) {
+		const prev = sceneMetrics[i]!;
+		const curr = sceneMetrics[i + 1]!;
+		if (!prev.stats || !curr.stats) continue;
+
+		const lumaDelta = Number(Math.abs(prev.stats.meanLuma - curr.stats.meanLuma).toFixed(1));
+		const satDelta = Number(Math.abs(prev.stats.meanSat - curr.stats.meanSat).toFixed(1));
+		const colorTempShift = Number(Math.abs(prev.stats.colorTempDelta - curr.stats.colorTempDelta).toFixed(1));
+
+		const reasons: string[] = [];
+		if (lumaDelta >= lumaThresh) {
+			reasons.push(`휘도 급변 ΔY=${lumaDelta}`);
+			continuityScore -= 16;
+		}
+		if (satDelta >= satThresh) {
+			reasons.push(`채도 급변 ΔSAT=${satDelta}`);
+			continuityScore -= 12;
+		}
+		if (colorTempShift >= tempThresh) {
+			reasons.push(`색온도 드리프트 Δ(V-U)=${colorTempShift}`);
+			continuityScore -= 14;
+		}
+
+		const drifted = reasons.length > 0;
+		const reason = drifted ? reasons.join(" · ") : "노출·채도·색온도 연속성 양호";
+		transitions.push({
+			fromScene: prev.sceneNumber,
+			toScene: curr.sceneNumber,
+			lumaDelta,
+			satDelta,
+			colorTempShift,
+			drifted,
+			reason,
+		});
+
+		if (drifted) {
+			curr.drifted = true;
+			curr.driftReasons.push(`씬 ${prev.sceneNumber}→${curr.sceneNumber} ${reason}`);
+			warnings.push(`씬 ${prev.sceneNumber}→${curr.sceneNumber} 드리프트 감지: ${reason}`);
+		}
+	}
+
+	const driftedScenes = sceneMetrics.filter(m => m.drifted).map(m => m.sceneNumber);
+	const rerenderCommands = driftedScenes.map(n => `story render ${opts.storySlug} --scene ${n} --force`);
+	const worstSheen: SlopSheenRisk = sceneMetrics.some(m => m.slopSheenRisk === "high")
+		? "high"
+		: sceneMetrics.some(m => m.slopSheenRisk === "medium")
+			? "medium"
+			: "low";
+	const finalScore = Math.max(0, Math.min(100, continuityScore));
+
+	return {
+		passed: driftedScenes.length === 0 && finalScore >= 70,
+		continuityScore: finalScore,
+		slopSheenRisk: worstSheen,
+		driftedScenes,
+		rerenderCommands,
+		sceneMetrics,
+		transitions,
 		warnings,
 	};
 }

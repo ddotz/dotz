@@ -169,7 +169,7 @@ function runStoryKeyframes(story: FlowStory, flags: Record<string, string | bool
 
 function runStoryRender(story: FlowStory, flags: Record<string, string | boolean>, dataDir: string, asJson: boolean): void {
 	const force = boolFlag(flags, "force");
-	const audit = runStoryAudit(story);
+	const audit = runStoryAudit(story, dataDir);
 	if (!audit.ready && !force) {
 		const errSummary = audit.issues
 			.filter(i => i.severity === "error")
@@ -559,9 +559,9 @@ export async function handleStory(positionals: string[], flags: Record<string, s
 				scenes: loadScenesFromFlags(flags),
 				overwrite: boolFlag(flags, "overwrite"),
 			});
-			const audit = runStoryAudit(story);
-			if (asJson) console.log(JSON.stringify({ ok: true, story, audit, card: formatStoryCard(story) }, null, 2));
-			else console.log(formatStoryCard(story));
+			const audit = runStoryAudit(story, dataDir);
+			if (asJson) console.log(JSON.stringify({ ok: true, story, audit, card: formatStoryCard(story, dataDir) }, null, 2));
+			else console.log(formatStoryCard(story, dataDir));
 			return;
 		}
 		const id = positionals[1] ?? strFlag(flags, "id");
@@ -570,13 +570,13 @@ export async function handleStory(positionals: string[], flags: Record<string, s
 		if (!story) failStudioCli(`Story not found: ${id}`, asJson);
 
 		if (sub === "get") {
-			const audit = runStoryAudit(story);
-			if (asJson) console.log(JSON.stringify({ ok: true, story, audit, card: formatStoryCard(story) }, null, 2));
-			else console.log(formatStoryCard(story));
+			const audit = runStoryAudit(story, dataDir);
+			if (asJson) console.log(JSON.stringify({ ok: true, story, audit, card: formatStoryCard(story, dataDir) }, null, 2));
+			else console.log(formatStoryCard(story, dataDir));
 			return;
 		}
 		if (sub === "audit") {
-			const audit = runStoryAudit(story);
+			const audit = runStoryAudit(story, dataDir);
 			if (asJson) console.log(JSON.stringify({ ok: true, storyId: story.id, audit }, null, 2));
 			else {
 				console.log(audit.summary);
@@ -635,7 +635,7 @@ export async function handleStory(positionals: string[], flags: Record<string, s
 				...(strFlag(flags, "end-frame") ? { endFramePath: resolve(strFlag(flags, "end-frame")!) } : {}),
 				...(strFlag(flags, "mode") ? { renderMode: strFlag(flags, "mode") as SceneRenderMode } : {}),
 			});
-			console.log(JSON.stringify({ ok: true, story: updated, audit: runStoryAudit(updated) }, null, 2));
+			console.log(JSON.stringify({ ok: true, story: updated, audit: runStoryAudit(updated, dataDir) }, null, 2));
 			return;
 		}
 		if (sub === "approve") {

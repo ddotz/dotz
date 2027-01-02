@@ -118,7 +118,8 @@ bun {repo}/features/flow-studio/bin/flow.ts character generate-sheet shiba-milo 
 bun {repo}/features/flow-studio/bin/flow.ts character lock shiba-milo --json
 ```
 
-- 확정된 캐릭터·세계관은 `generate --character <id> --world <id>` 및 `story` 파이프라인에서 텍스트 불변 토큰과 레퍼런스 이미지(최대 4장)가 자동 주입돼요.
+- 확정된 캐릭터·세계관은 `generate --character <id> --world <id>` 및 `story` 파이프라인에서 텍스트 불변 토큰(`--detail-json`/`--proportions`/`--hair`/`--eyes`/`--skin`/`--outfit-details`/`--props`/`--linework`)과 레퍼런스 이미지(우선순위: `turnaround` → `portrait` → `expressions` → 직전 씬 프레임/로케이션, 최대 4장)가 자동 주입돼요.
+- 표정 애셋은 `--expression-range subtle|natural|expressive`(기본 `natural`) 및 `generate-sheet --variant expressions --expression-preset <neutral|warm_smile|gentle_laugh|singing_open|curious_focus|soft_surprise|eyes_closed_blink>`로 두상·눈높이·실루엣을 고정한 on-model 표정만 생성해요.
 
 ## 1-3. 상업용 스타일 10종 · 스토리라인 → 사전 QA → 교차 앵커 키프레임 → 멀티씬 렌더 & 합본 (`styles`, `story`, `fonts`)
 
@@ -145,7 +146,7 @@ bun {repo}/features/flow-studio/bin/flow.ts story update-scene cookie-morning \
   --scene 2 --shot-size mcu --lens 85mm_portrait --camera dolly_in --transition smooth_left \
   --subtitles-json '[{"text":"오븐이 열리는 **바로 그 순간**","intensity":"emphasis","role":"caption"},{"text":"갓 구운 쿠키 **완성!**","intensity":"punch","role":"hook"}]' --json
 
-# 3) 렌더링 전 상업용 QA 게이트 실행 (텍스트 깨짐 위험·단조로운 샷 반복·원거리 립싱크 어색함 사전 차단)
+# 3) 렌더링 전 상업용 QA + AI Unslop 게이트 실행 (텍스트 깨짐·슬롭 버즈워드/카피·전환 남발·과장 표정 붕괴·캐릭터 시트 잠금·6초 초과 앵커 누락 차단/경고)
 bun {repo}/features/flow-studio/bin/flow.ts story audit cookie-morning --json
 
 # 4) 씬별 오프닝 키프레임 이미지 생성 (화면 내 텍스트 금지 + 캐릭터·세계관 레퍼런스 자동 첨부)
@@ -160,7 +161,7 @@ bun {repo}/features/flow-studio/bin/flow.ts story render cookie-morning --json
 # 7) (선택) 캐릭터 고정 성우 TTS 음성 합성 & 실제 발화 워드 타임스탬프 정렬 (ElevenLabs · OpenAI · macOS say 자동 선택)
 bun {repo}/features/flow-studio/bin/flow.ts story voiceover cookie-morning --json
 
-# 8) (선택) 전체 씬 2x2 Visual QC 컨택트시트 일괄 생성·검수 (드리프트 의심 씬만 --scene N --force 재렌더)
+# 8) (선택) 전체 씬 Visual QC 컨택트시트 + ffmpeg signalstats 기반 컷 간 색온도/휘도/채도 연속성·과포화 광택(slopSheenRisk) 실측 (driftedScenes 재렌더 명령 자동 제시)
 bun {repo}/features/flow-studio/bin/flow.ts story qc cookie-morning --json
 
 # 9) 4버스 오디오(성우+전환 SFX+BGM 오토덕킹+-14 LUFS) + 컷 노출 매칭 + 20fps 발화 싱크 이중외곽선/형광펜 키네틱 자막 완편 합본

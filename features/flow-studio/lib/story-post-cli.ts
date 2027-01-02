@@ -14,7 +14,7 @@ import { storyWorkspaceDir, updateStoryScene, type FlowStory, type FlowStoryScen
 import { getCharacter } from "./studio-bible.ts";
 import { failStudioCli } from "./studio-cli.ts";
 import type { ComputedClipTiming } from "./video-assemble.ts";
-import { runSceneVisualQc } from "./visual-qc.ts";
+import { runSceneVisualQc, runStoryVisualContinuityQc } from "./visual-qc.ts";
 
 function parseNumberList(raw: string | undefined): number[] {
 	if (!raw) return [];
@@ -100,11 +100,21 @@ export function runStoryQc(
 	const targets = story.scenes.filter(s => (wantedNums.size === 0 || wantedNums.has(s.sceneNumber)) && (s.clip?.deliveredPath || s.clip?.localPath));
 	const qcDir = join(storyWorkspaceDir(dataDir, story.id), "qc");
 	let current = story;
-	const reports: Array<{ sceneNumber: number; passed: boolean; consistencyScore: number; keyframeMatchScore: number | null; contactSheetPath?: string; warnings: string[] }> = [];
+	const reports: Array<{
+		sceneNumber: number;
+		passed: boolean;
+		consistencyScore: number;
+		keyframeMatchScore: number | null;
+		slopSheenRisk: string;
+		contactSheetPath?: string;
+		warnings: string[];
+	}> = [];
+	const sceneClipsForContinuity: Array<{ sceneNumber: number; clipPath: string }> = [];
 
 	for (const scene of targets) {
 		const clipPath = scene.clip?.deliveredPath ?? scene.clip?.localPath ?? "";
 		if (!clipPath || !existsSync(clipPath)) continue;
+		sceneClipsForContinuity.push({ sceneNumber: scene.sceneNumber, clipPath });
 		const charId = scene.characterIds[0] ?? story.characterIds[0];
 		const char = charId ? getCharacter(dataDir, charId) : null;
 		const qc = runSceneVisualQc({
@@ -137,12 +147,34 @@ export function runStoryQc(
 			passed: qc.passed,
 			consistencyScore: qc.consistencyScore,
 			keyframeMatchScore: qc.keyframeMatchScore,
+			slopSheenRisk: qc.slopSheenRisk,
 			...(qc.contactSheetPath ? { contactSheetPath: qc.contactSheetPath } : {}),
 			warnings: qc.warnings,
 		});
 	}
-	const failedScenes = reports.filter(r => !r.passed).map(r => r.sceneNumber);
-	console.log(JSON.stringify({ ok: true, storyId: current.id, allPassed: failedScenes.length === 0, failedScenes, reports }, null, 2));
+	const continuity = runStoryVisualContinuityQc({
+		storySlug: current.id,
+		scenes: sceneClipsForContinuity,
+	});
+	const failedScenes = [...new Set([...reports.filter(r => !r.passed).map(r => r.sceneNumber), ...continuity.driftedScenes])].sort((a, b) => a - b);
+	console.log(
+		JSON.stringify(
+			{
+				ok: true,
+				storyId: current.id,
+				allPassed: failedScenes.length === 0 && continuity.passed,
+				failedScenes,
+				continuityScore: continuity.continuityScore,
+				slopSheenRisk: continuity.slopSheenRisk,
+				driftedScenes: continuity.driftedScenes,
+				rerenderCommands: continuity.rerenderCommands,
+				continuity,
+				reports,
+			},
+			null,
+			2,
+		),
+	);
 }
 
 export function collectStoryVoiceTracks(
