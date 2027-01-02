@@ -213,7 +213,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 		since: (orch.status === "stopped" ? orch.stoppedAt || orch.startedAt : turnStart("orchestrator", orch.startedAt)) || undefined,
 		intent: runIntent(mainItems),
 		rateLimitedUntil: orch.rateLimitedUntil,
-		pauseKind: orch.pauseKind,
+		pauseKind: orch.pauseKind, pauseCause: orch.pauseCause, pauseProvider: orch.pauseProvider,
 		stoppedBy: orch.stoppedBy || undefined,
 		error: orch.error ? { text: orch.error.text, since: orch.error.since } : undefined,
 		ask: askFor("main"),
@@ -267,7 +267,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 			since: (c.o.orch.status === "stopped" ? c.o.orch.stoppedAt || c.o.orch.startedAt : turnStart(source, c.o.orch.startedAt)) || undefined,
 			intent: runIntent(items),
 			rateLimitedUntil: c.o.orch.rateLimitedUntil,
-			pauseKind: c.o.orch.pauseKind,
+			pauseKind: c.o.orch.pauseKind, pauseCause: c.o.orch.pauseCause, pauseProvider: c.o.orch.pauseProvider,
 			stoppedBy: c.o.orch.stoppedBy || undefined,
 			error: c.o.orch.error ? { text: c.o.orch.error.text, since: c.o.orch.error.since } : undefined,
 			ask: askFor(c.primary),
@@ -793,7 +793,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 	};
 	// A body that is not JSON is refused here, whichever route read it (hub/routes-util.ts body).
 	const route = (req: Request, srv?: Server<unknown>): Promise<Response> => handle(req, srv).catch(error => { if (error instanceof BodyError) return json({ error: error.message }, 400); throw error; });
-	const peers = createPeerMonitor({ launch: fleetLaunch, name: () => resolveName(cfg.web?.machine_name, machineHost()), bot: () => NAME, local: route, localHeaders: { "x-dotz-token": HUB_TOKEN }, orchestrator: () => ({ status: orch.status, pauseKind: orch.pauseKind }), runs: () => stateRuns() });
+	const peers = createPeerMonitor({ launch: fleetLaunch, name: () => resolveName(cfg.web?.machine_name, machineHost()), bot: () => NAME, local: route, localHeaders: { "x-dotz-token": HUB_TOKEN }, orchestrator: () => ({ status: orch.status, pauseKind: orch.pauseKind, ...(orch.pauseCause ? { pauseCause: orch.pauseCause } : {}), ...(orch.pauseProvider ? { pauseProvider: orch.pauseProvider } : {}) }), runs: () => stateRuns() });
 	activatePeerMonitor(peers);
 	return route;
 }

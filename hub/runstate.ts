@@ -8,7 +8,7 @@ export type RunKind = "working" | "waiting" | "idle" | "limited" | "error" | "st
 export type RunReason = "ask" | "standby" | "work" | "recover" | "child" | "later" | "capacity" | "resume" | "unfinished" | "interrupted" | "unknown" | "rate" | "owner";
 // work: the background worker the line is about (중단 while it runs, 다시 맡기기 after it failed); cancelled: the owner stopped it.
 // queued: every worker the line could name is still waiting to start, so nothing runs for this conversation yet.
-export type RunState = { kind: RunKind; reason?: RunReason; since?: string; detail?: string; todos?: number; work?: string; cancelled?: boolean; queued?: boolean; acted?: boolean };
+export type RunState = { kind: RunKind; reason?: RunReason; pauseCause?: "auth" | "billing"; pauseProvider?: string; since?: string; detail?: string; todos?: number; work?: string; cancelled?: boolean; queued?: boolean; acted?: boolean };
 
 export type RunInput = {
 	status: string;
@@ -16,6 +16,8 @@ export type RunInput = {
 	intent?: string;
 	rateLimitedUntil?: string;
 	pauseKind?: "rate" | "owner";
+	pauseCause?: "auth" | "billing";
+	pauseProvider?: string;
 	stoppedBy?: "owner";
 	error?: { text?: string; since?: string };
 	ask?: { text?: string; at?: string };
@@ -57,7 +59,10 @@ const iso = (ms: number | undefined): string | undefined => (ms ? new Date(ms).t
 /** A pause or a failure explains everything, so it comes first; a running turn needs no reason; an idle one names what it waits for before it says the plan was left unfinished. */
 export function runState(i: RunInput): RunState {
 	const open = Math.max(0, Math.floor(i.todos?.open || 0)), todos = open ? { todos: open } : {};
-	if (i.status === "rate-limited") return { kind: "limited", reason: i.pauseKind === "owner" ? "owner" : "rate", since: i.since, detail: i.rateLimitedUntil, ...todos };
+	if (i.status === "rate-limited") {
+		const owner = i.pauseKind === "owner";
+		return { kind: "limited", reason: owner ? "owner" : "rate", ...(owner && i.pauseCause ? { pauseCause: i.pauseCause } : {}), ...(owner && i.pauseProvider ? { pauseProvider: i.pauseProvider } : {}), since: i.since, detail: i.rateLimitedUntil, ...todos };
+	}
 	// what it is doing now: its latest tool-call intent, else the plan task it is on (owner 2026-10-29: "상태표시줄에서 지금 뭘 하고있는지")
 	if (i.status === "working" || i.status === "starting") return { kind: "working", since: i.since, ...(short(i.intent) || short(i.todos?.current) ? { detail: short(i.intent) || short(i.todos?.current) } : {}), ...todos };
 	if (i.error) return { kind: "error", since: i.error.since, detail: short(i.error.text || "모델 오류"), ...todos };

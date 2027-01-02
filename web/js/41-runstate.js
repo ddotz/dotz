@@ -32,7 +32,7 @@ function runStatus(t, status, ask) {
   if (r && r.kind === "working") return [RUN_LABEL.working, "pri"];
   if (runQueued(r)) return [TX("home.todo.queued"), ""];
   if (runBusy(t)) return [TX("home.sys.running"), "pri"];
-  if (status === "rate-limited" || (r && r.kind === "limited")) return [statusKo("rate-limited"), "warn"];
+  if (status === "rate-limited" || (r && r.kind === "limited")) return [r && r.kind === "limited" && r.reason === "owner" ? (r.pauseCause === "billing" ? TX("misc.oe.why_billing") : TX("misc.oe.why_login")) : statusKo("rate-limited"), "warn"];
   if (r && r.kind === "error" && !r.cancelled) return [TX("misc.run.error"), "err"];
   if (r && r.kind === "done") return [TX("home.sys.done"), "ok"];
   return [statusKo(status), statusTone(status)];
@@ -67,7 +67,10 @@ function runText(r) {
       const why = r.reason === "unfinished" ? TX("misc.run.unfinished") : r.reason === "interrupted" || r.reason === "unknown" ? TX("misc.run.interrupted") : "";
       return [label, left, why].filter(Boolean).join(" · ");
     }
-    case "limited": return [label, pauseUntilText(r.detail) || TX("misc.run.resting")].join(" · ");
+    case "limited":
+      if (r.reason === "owner" && r.pauseCause === "auth") return [TX("misc.oe.why_login"), TX("misc.run.login_needed")].join(" · ");
+      if (r.reason === "owner") return [r.pauseCause === "billing" ? TX("misc.oe.why_billing") : TX("misc.oe.why_login"), pauseUntilText(r.detail) || TX("misc.run.resting")].join(" · ");
+      return [label, pauseUntilText(r.detail) || TX("misc.run.resting")].join(" · ");
     case "error": return [r.reason === "work" ? (r.cancelled ? TX("home.sys.stopped") : TX("home.sys.failed")) : label, r.detail].filter(Boolean).join(" · ");
     case "stopped": return [label, r.reason === "owner" ? TX("misc.run.by_owner") : "", left].filter(Boolean).join(" · ");
     case "done": return [label, r.detail, r.since ? kstHM(r.since) : ""].filter(Boolean).join(" · ");
@@ -90,6 +93,7 @@ function runAction(r, t = target) {
   // idle with tasks left only says why; no 계속하기 button (owner 2026-10-28: "계속하기 버튼 너무 거슬린다") - a message continues it.
   if (isLaneT(t)) return r.kind === "error" || r.kind === "stopped" ? { label: TX("misc.run.restart"), run: ev => runLaneRestart(laneOf(t), ev.currentTarget) } : null;
   if ((isMailT(t) || isQuickT(t)) && r.kind !== "limited" && !(S && Array.isArray(S.convs) && S.convs.some(c => c.target === t))) return null;
+  if (r.kind === "limited" && r.reason === "owner" && r.pauseCause === "auth") return peer ? null : { label: TX("conv.nt.login_open"), run: ev => busy(ev.currentTarget, () => orchAuthOpen(r.pauseProvider || "")) };
   if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget, t) };
   if (isMailT(t) || isQuickT(t)) return null;
   if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget, t) };

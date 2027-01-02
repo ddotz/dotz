@@ -9,7 +9,7 @@ import { msg } from "./i18n.ts";
 import { lanes } from "./lanes.ts";
 import { checkNow as checkAccountNow } from "./account-rules.ts";
 import { accountsRoute } from "./accounts-api.ts";
-import { applyModelChange, cancelByOwner, orch, orchestratorPid, restart as restartOrchestrator, resumeNow } from "./orchestrator.ts";
+import { applyModelChange, cancelByOwner, main as mainOrch, orch, orchestratorPid, restart as restartOrchestrator, resumeNow } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { stopAnswer } from "./ownerstop.ts";
 import { anthropicUsage, cancelLogin, completeLogin, forgetAccountUsage, LoginBusy, loginStatus, logoutProvider, quota, refreshQuota, saveProviderKey, startLogin } from "./providers.ts";
@@ -342,15 +342,23 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 	}
 	if (req.method === "POST" && parts[0] === "api" && parts[1] === "orchestrator" && (parts[2] === "restart" || parts[2] === "abort" || parts[2] === "resume")) {
 		try {
-			const t = String(((await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; })) as { target?: unknown }).target ?? "").trim();
+			const payload = (await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; })) as { target?: unknown; force?: unknown };
+			const t = String(payload.target ?? "").trim();
+			const force = payload.force === true;
 			const conv = t && t !== "main" && t !== "web" && t !== "chat" ? convs.forTarget(t) : undefined;
+			const needsLogin = (o: { orch?: { status?: string; pauseKind?: string; pauseCause?: string }; authUnchanged?: () => boolean }) =>
+				!force && o.orch?.status === "rate-limited" && o.orch.pauseKind === "owner" && o.orch.pauseCause === "auth" && (o.authUnchanged?.() ?? true);
 			if (parts[2] === "resume") {
-				await checkUsageLimit(false).catch(() => false);
-				const why = "web 재개 (POST /api/orchestrator/resume)";
-				if (conv) conv.o.resumeNow(why);
-				else {
+				if (conv) {
+					if (needsLogin(conv.o)) return json({ ok: true, needs_login: true, provider: conv.o.orch?.pauseProvider ?? "" });
+					await checkUsageLimit(false).catch(() => false);
+					conv.o.resumeNow("web 재개 (POST /api/orchestrator/resume)");
+				} else {
+					if (needsLogin(mainOrch)) return json({ ok: true, needs_login: true, provider: orch.pauseProvider ?? "" });
+					await checkUsageLimit(false).catch(() => false);
+					const why = "web 재개 (POST /api/orchestrator/resume)";
 					resumeNow(why);
-					for (const c of convs.conversations()) if (c.o.orch.status === "rate-limited" || c.o.orch.error) c.o.resumeNow(why);
+					for (const c of convs.conversations()) if ((c.o.orch.status === "rate-limited" || c.o.orch.error) && !needsLogin(c.o)) c.o.resumeNow(why);
 				}
 			} else if (parts[2] === "restart") {
 				const why = "web restart (POST /api/orchestrator/restart)";

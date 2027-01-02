@@ -21,7 +21,7 @@ import type { RunState } from "./runstate.ts";
 export type Computer = { name: string; url: string; self: boolean };
 // `orchestrator`: that gateway's bot status ("rate-limited" = paused; pauseKind "owner" = login/billing), for the composer's status line.
 // It is part of the rev, so a change of pause reaches a peer holding the older snapshot.
-export type OrchestratorPause = { status: string; pauseKind: string };
+export type OrchestratorPause = { status: string; pauseKind: string; pauseCause?: "auth" | "billing"; pauseProvider?: string };
 // `runs`: the run state of that gateway's mail conversations (`mail:<key>`), so a mail opened here shows what its bot is doing there.
 // `reply`: that gateway's one reply queue (GET /api/reply/queue items); an older peer leaves it out.
 // `bot`: that gateway's own bot name, so its items name their main chat after it on the computer that shows them (never that computer's bot).

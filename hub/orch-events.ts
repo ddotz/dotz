@@ -205,6 +205,7 @@ export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Pro
 					if (ev.stop !== "error") {
 						if (recovery.hasResumeTimer() || orch.status === "rate-limited") {
 							recovery.clearResume();
+							s.pausedAuth = undefined;
 							stalePauseEnded({ who, orch, lp: recovery.lp, save });
 						}
 						recovery.resetErrorState();

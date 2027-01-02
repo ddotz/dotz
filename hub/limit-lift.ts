@@ -94,7 +94,7 @@ function clearSavedPauses(): number {
 		try {
 			const s = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
 			if (typeof s.pausedUntil !== "string" || s.pausedKind === "owner") continue;
-			const { pausedUntil: _u, pausedKind: _k, pausedAuth: _a, ...rest } = s;
+			const { pausedUntil: _u, pausedKind: _k, pausedCause: _c, pausedProvider: _p, pausedAuth: _a, ...rest } = s;
 			writeAtomic(file, `${JSON.stringify(rest, null, 2)}\n`);
 			cleared++;
 		} catch (e) {

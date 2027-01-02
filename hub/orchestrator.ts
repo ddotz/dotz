@@ -8,6 +8,7 @@ import { abortAhead, type Compaction, flushCompact, requestAhead, requestCompact
 import { markDeep } from "./deepmark.ts";
 import { msg } from "./i18n.ts";
 import { workersOf } from "./lanegates.ts";
+import { authStamp } from "./limit-alert.ts";
 import { createNightly } from "./nightly-fresh.ts";
 import { createCompaction } from "./orch-compaction.ts";
 import { createOrchControl } from "./orch-control.ts";
@@ -240,11 +241,15 @@ export function createOrchestrator(opts: OrchOpts) {
 		restartWhenFree("automatic resume after an error");
 	}
 	const canResume = (): boolean => (orch.status === "idle" || orch.status === "stopped") && orch.stoppedBy !== "owner";
+	const authUnchanged = (): boolean => s.pausedAuth === undefined || authStamp() === s.pausedAuth;
 	function resumeNow(why = "owner resume"): "resumed" {
 		recovery.clearResume();
 		if (orch.status === "rate-limited") {
-			save({ pausedUntil: undefined, pausedKind: undefined, pausedAuth: undefined });
+			save({ pausedUntil: undefined, pausedKind: undefined, pausedCause: undefined, pausedProvider: undefined, pausedAuth: undefined });
 			orch.status = "idle";
+			orch.pauseCause = undefined;
+			orch.pauseProvider = undefined;
+			s.pausedAuth = undefined;
 			orch.rateLimitedUntil = "";
 		}
 		if (orch.error) orch.error.waiting = false;
@@ -321,7 +326,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		s.onWorkersSteered = steered;
 	};
 
-	return { key: opts.key, source: opts.source, orch, orchestratorPid, setTurnHeader, setResumeExtra, setWorkerHandlers, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, setStuckHandler: stuck.setHandler, setStuckGuard: stuck.setGuard, resumeAfterError, canResume, resumeNow, liftLimit, limitPaused, limitModel, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, park, restart, restartSafe, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, lastTurnEndAt: () => s.lastTurnEnd, inKeepalive: () => s.inKeepalive, heldCount: () => s.held.length + s.unstarted.length, turnFailed: () => s.turnFailed, turnFacts: () => ({ ...s.turn, tools: [...s.turn.tools] }), liveWorkers, cancelWorker: (id: string) => s.proc?.cancelWorker?.(id), tell, ompWorkers };
+	return { key: opts.key, source: opts.source, orch, orchestratorPid, setTurnHeader, setResumeExtra, setWorkerHandlers, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, setStuckHandler: stuck.setHandler, setStuckGuard: stuck.setGuard, resumeAfterError, canResume, authUnchanged, resumeNow, liftLimit, limitPaused, limitModel, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, park, restart, restartSafe, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, lastTurnEndAt: () => s.lastTurnEnd, inKeepalive: () => s.inKeepalive, heldCount: () => s.held.length + s.unstarted.length, turnFailed: () => s.turnFailed, turnFacts: () => ({ ...s.turn, tools: [...s.turn.tools] }), liveWorkers, cancelWorker: (id: string) => s.proc?.cancelWorker?.(id), tell, ompWorkers };
 }
 export type Orchestrator = ReturnType<typeof createOrchestrator>;
 

@@ -208,23 +208,38 @@ export function handover(runtime: RuntimeAdapter, previous: string): string {
  */
 export const startedIndex = (unstarted: { text: string }[], seen: string): number => unstarted.findIndex(u => u.text.trim() !== "" && seen.includes(u.text.trim()));
 
-export const newOrchState = () => ({
-	status: "stopped" as "stopped" | "starting" | "idle" | "working" | "rate-limited",
-	// Why a "rate-limited" pause is on: a usage limit, or a billing/auth problem only the owner can fix.
-	pauseKind: "rate" as "rate" | "owner",
-	// Who stopped it (the run state line says "주인님이 멈추게 했어요" for the owner's own stop, hub/runstate.ts).
-	stoppedBy: "" as "" | "owner",
+type OrchView = {
+	status: "stopped" | "starting" | "idle" | "working" | "rate-limited";
+	pauseKind: "rate" | "owner";
+	pauseCause?: "auth" | "billing";
+	pauseProvider?: string;
+	stoppedBy: "" | "owner";
+	stoppedAt: string;
+	sessionFile: string;
+	activeModel: string;
+	startedAt: string;
+	lastText: string;
+	rateLimitedUntil: string;
+	resuming: boolean;
+	restarts: number[];
+	error: OrchError | undefined;
+	ctx: ReturnType<typeof newCtx>;
+};
+
+export const newOrchState = (): OrchView => ({
+	status: "stopped",
+	pauseKind: "rate",
+	pauseCause: undefined,
+	pauseProvider: undefined,
+	stoppedBy: "",
 	stoppedAt: "",
 	sessionFile: "",
-	// The model the running process answers on now: the configured one, or the fallback it switched to (reset at every start).
 	activeModel: "",
 	startedAt: "",
 	lastText: "",
 	rateLimitedUntil: "",
-	// The limit lifted and the held work went back in: true until a turn starts on it (the web line says so) or the session pauses again.
 	resuming: false,
-	restarts: [] as number[],
-	// Set when the automatic retries gave up (markError); cleared by the next successful turn. The web banner reads it.
-	error: undefined as OrchError | undefined,
+	restarts: [],
+	error: undefined,
 	ctx: newCtx(),
 });

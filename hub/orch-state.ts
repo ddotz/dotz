@@ -31,6 +31,8 @@ export type Saved = {
 	runtime?: string;
 	pausedUntil?: string;
 	pausedKind?: "owner";
+	pausedCause?: "auth" | "billing";
+	pausedProvider?: string;
 	pausedAuth?: number;
 	activeModel?: string;
 	apiSince?: string;
@@ -86,6 +88,7 @@ export type OrchState = {
 	freshSwitch: { again: boolean } | undefined;
 	usable: boolean | undefined;
 	reverter: Reverter;
+	pausedAuth: number | undefined;
 	startedModel: string;
 	spawnWorkers: string;
 	retainNext: boolean;
@@ -148,6 +151,7 @@ export function createOrchState(): OrchState {
 		freshSwitch: undefined,
 		usable: undefined,
 		reverter: new Reverter(),
+		pausedAuth: undefined,
 		startedModel: "",
 		spawnWorkers: "",
 		retainNext: false,

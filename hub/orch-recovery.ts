@@ -122,6 +122,9 @@ export function createOrchRecovery(deps: OrchRecoveryDeps) {
 	function pauseExhausted(c: Chain, until: number): void {
 		orch.status = "rate-limited";
 		orch.pauseKind = "rate";
+		orch.pauseCause = undefined;
+		orch.pauseProvider = undefined;
+		s.pausedAuth = undefined;
 		orch.rateLimitedUntil = new Date(until).toISOString();
 		const at = new Date(until).toLocaleString("ko-KR", { timeZone: TZ, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
 		const line = msg().fallbackExhausted(c.label(c.active), at);
@@ -161,8 +164,13 @@ export function createOrchRecovery(deps: OrchRecoveryDeps) {
 			orch.rateLimitedUntil = until.toISOString();
 			const at = until.toLocaleString("ko-KR", { timeZone: TZ, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
 			orch.pauseKind = owner ? "owner" : "rate";
+			const cause = owner ? (lk === "billing" ? "billing" : "auth") : undefined;
+			const pauseProvider = owner && provider && provider !== "unknown" ? provider : undefined;
+			orch.pauseCause = cause;
+			orch.pauseProvider = pauseProvider;
 			const authSince = authStamp();
-			save({ pausedUntil: orch.rateLimitedUntil, pausedKind: owner ? "owner" : undefined, pausedAuth: owner ? authSince : undefined });
+			s.pausedAuth = owner ? authSince : undefined;
+			save({ pausedUntil: orch.rateLimitedUntil, pausedKind: owner ? "owner" : undefined, pausedCause: cause, pausedProvider: pauseProvider, pausedAuth: owner ? authSince : undefined });
 			if (note.alert) {
 				if (owner) s.onAlert(blockText(lk as "auth" | "billing", account, provider, retry));
 				else {
@@ -186,7 +194,10 @@ export function createOrchRecovery(deps: OrchRecoveryDeps) {
 
 	function resumeHold(owner: boolean, restartWhy?: string): void {
 		clearResume();
-		save({ pausedUntil: undefined, pausedKind: undefined, pausedAuth: undefined });
+		orch.pauseCause = undefined;
+		orch.pauseProvider = undefined;
+		s.pausedAuth = undefined;
+		save({ pausedUntil: undefined, pausedKind: undefined, pausedCause: undefined, pausedProvider: undefined, pausedAuth: undefined });
 		noteResuming();
 		if (restartWhy && s.proc) return restart(restartWhy);
 		settleRevert(false);

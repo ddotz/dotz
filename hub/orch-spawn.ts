@@ -100,6 +100,9 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 		promptSync.plan({ runtime, contract, imageNote, resume: Boolean(resume), prior: priorPromptSync, light: Boolean(opts.light), env });
 		s.proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: s.spawnWorkers } : {}), fallback: s.chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(s.chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${contract}` : "") + imageNote + multiRuntimeNote(Boolean(opts.light)) }), steer);
 		orch.status = "starting";
+		orch.pauseCause = undefined;
+		orch.pauseProvider = undefined;
+		s.pausedAuth = undefined;
 		orch.stoppedBy = "";
 		orch.stoppedAt = "";
 		orch.startedAt = now();
@@ -107,13 +110,18 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 		const pausedUntil = Date.parse(state.pausedUntil ?? "");
 		const ownerPause = state.pausedKind === "owner";
 		if (pausedUntil > Date.now() && !(ownerPause && authStamp() !== state.pausedAuth)) {
+			const restoredCause = ownerPause && (state.pausedCause === "auth" || state.pausedCause === "billing") ? state.pausedCause : undefined;
+			const restoredProvider = ownerPause && typeof state.pausedProvider === "string" && state.pausedProvider && state.pausedProvider !== "unknown" ? state.pausedProvider : undefined;
 			orch.status = "rate-limited";
 			orch.pauseKind = ownerPause ? "owner" : "rate";
+			orch.pauseCause = restoredCause;
+			orch.pauseProvider = restoredProvider;
+			s.pausedAuth = ownerPause ? state.pausedAuth : undefined;
 			orch.rateLimitedUntil = new Date(pausedUntil).toISOString();
 			recovery.setPauseAlerted(true);
 			recovery.clearResume();
 			recovery.armResume(pausedUntil - Date.now(), ownerPause, state.pausedAuth ?? 0);
-			log(`${who} still paused on ${ownerPause ? "a billing/auth block" : "a usage limit"} until ${orch.rateLimitedUntil}; messages are held`);
+			log(`${who} still paused on ${ownerPause ? (restoredCause === "auth" ? "an auth block" : restoredCause === "billing" ? "a billing block" : "a billing/auth block") : "a usage limit"} until ${orch.rateLimitedUntil}; messages are held`);
 			if (!ownerPause) limitWatchNow();
 		}
 		clearInterval(s.ticker);

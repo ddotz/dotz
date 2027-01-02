@@ -1,6 +1,6 @@
 // Outbound path of the hub: the owner's messages out (out, progress, alert), the send ledger, the prompt queue and the shared delivery state.
 // Split out of main.ts; it owns the one instance of that state and the other hub modules import it.
-import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts"; import { openRefsOf, useReplies } from "./reply-actions.ts"; import { existsSync } from "node:fs"; import { randomUUID } from "node:crypto";
+import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts"; import { openRefsOf, useReplies } from "./reply-actions.ts"; import { providerLabel } from "./accounts-providers.ts"; import { existsSync } from "node:fs"; import { randomUUID } from "node:crypto";
 import { homedir } from "node:os"; import { dirname, join } from "node:path";
 import { createLedger } from "./open-ledger.ts";
 import { ledgerIn } from "./recall-parts.ts";
@@ -682,16 +682,16 @@ export function rateLimitNotice(target: string, replyTo?: string): void {
 		pauseToldFor = "";
 		return;
 	}
-	const episode = orch.pauseKind ?? "";
+	const episode = `${orch.pauseKind ?? ""}:${orch.pauseCause ?? ""}:${orch.pauseProvider ?? ""}`;
 	if (episode !== pauseToldFor) {
 		pauseToldIn.clear();
 		pauseToldFor = episode;
 	}
 	if (pauseToldIn.has(target)) return;
 	pauseToldIn.add(target);
-	const until = new Date(orch.rateLimitedUntil);
-	const at = Number.isNaN(until.getTime()) ? "한도가 풀리면" : `${until.toLocaleString("ko-KR", { timeZone: TZ, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" })}쯤`;
-	const text = orch.pauseKind === "owner" ? "지금 모델 제공자 결제/인증 문제로 멈춰 있어요. 해결되면 받은 메시지부터 이어서 처리할게요." : `지금 사용량 한도로 멈춰 있어요. ${at} 이어서 처리할게요.`;
+	const until = new Date(orch.rateLimitedUntil), at = Number.isNaN(until.getTime()) ? "한도가 풀리면" : `${until.toLocaleString("ko-KR", { timeZone: TZ, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" })}쯤`;
+	const who = orch.pauseProvider && orch.pauseProvider !== "unknown" ? providerLabel(orch.pauseProvider) : "모델 제공자";
+	const text = orch.pauseKind !== "owner" ? `지금 사용량 한도로 멈춰 있어요. ${at} 이어서 처리할게요.` : orch.pauseCause === "auth" ? `지금 ${who} 로그인이 끝나서 멈춰 있어요. 설정 > 계정에서 다시 로그인해 주시면 받은 메시지부터 이어서 처리할게요.` : orch.pauseCause === "billing" ? `지금 ${who} 결제(크레딧) 문제로 멈춰 있어요. 해결되면 받은 메시지부터 이어서 처리할게요.` : "지금 모델 제공자 결제/인증 문제로 멈춰 있어요. 해결되면 받은 메시지부터 이어서 처리할게요.";
 	void out(target, text, replyTo, { source: "gateway", nk: "usage-stop" }).catch(e => log(`rate-limit notice to ${target} failed: ${e}`));
 }
 

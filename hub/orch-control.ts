@@ -81,7 +81,10 @@ export function createOrchControl(deps: OrchControlDeps) {
 			if (next && orch.pauseKind === "rate" && until > Date.now() && !next.down(0)) next.fail("quota", until);
 			recovery().clearResume();
 			recovery().setPauseAlerted(false);
-			save({ pausedUntil: undefined });
+			orch.pauseCause = undefined;
+			orch.pauseProvider = undefined;
+			s.pausedAuth = undefined;
+			save({ pausedUntil: undefined, pausedKind: undefined, pausedCause: undefined, pausedProvider: undefined, pausedAuth: undefined });
 			s.continueAfterSwitch = Boolean(s.proc);
 			return restartWhenFree("model chain changed") ? "restarted" : "after-turn";
 		}
@@ -109,7 +112,10 @@ export function createOrchControl(deps: OrchControlDeps) {
 		}
 		if (orch.status === "rate-limited") {
 			recovery().clearResume();
-			save({ pausedUntil: undefined, pausedKind: undefined, pausedAuth: undefined });
+			orch.pauseCause = undefined;
+			orch.pauseProvider = undefined;
+			s.pausedAuth = undefined;
+			save({ pausedUntil: undefined, pausedKind: undefined, pausedCause: undefined, pausedProvider: undefined, pausedAuth: undefined });
 			orch.status = "idle";
 		}
 		return restartWhenFree("account pin changed") ? "restarted" : "after-turn";

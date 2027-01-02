@@ -4,10 +4,12 @@
 import { log } from "./config.ts";
 import type { limitPauseState } from "./limit-watch.ts";
 
-export function stalePauseEnded(d: { who: string; orch: { status: string; rateLimitedUntil?: string }; lp: ReturnType<typeof limitPauseState>; save: (s: { pausedUntil: undefined; pausedKind: undefined; pausedAuth: undefined }) => void }): void {
+export function stalePauseEnded(d: { who: string; orch: { status: string; rateLimitedUntil?: string; pauseCause?: "auth" | "billing"; pauseProvider?: string }; lp: ReturnType<typeof limitPauseState>; save: (s: { pausedUntil: undefined; pausedKind: undefined; pausedCause: undefined; pausedProvider: undefined; pausedAuth: undefined }) => void }): void {
 	log(`${d.who} a turn ran while a pause was recorded; the pause is over`);
-	d.save({ pausedUntil: undefined, pausedKind: undefined, pausedAuth: undefined });
+	d.save({ pausedUntil: undefined, pausedKind: undefined, pausedCause: undefined, pausedProvider: undefined, pausedAuth: undefined });
 	d.lp.clear();
 	d.orch.rateLimitedUntil = "";
+	d.orch.pauseCause = undefined;
+	d.orch.pauseProvider = undefined;
 	if (d.orch.status === "rate-limited") d.orch.status = "working";
 }

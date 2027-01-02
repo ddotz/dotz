@@ -5,26 +5,38 @@ function paintPause() {
   const box = $("#pausenote");
   if (!box) return;
   let o = null, name = "";
+  const pc = isLaneT(target) ? null : pqPc(target);
   if (!isLaneT(target)) {
-    const pc = pqPc(target), v = pc && PQ.list.find(x => x.url === pc.url);
+    const v = pc && PQ.list.find(x => x.url === pc.url);
     if (pc) { o = v && v.items && v.items.orchestrator; name = pc.name; }
     else { o = S && S.orchestrator; name = pqSelf(); }
   }
-  const convLimited = !isLaneT(target) && !pqPc(target) && typeof runOf === "function" && (runOf(target) || {}).kind === "limited";
+  const cr = !isLaneT(target) && !pc && typeof runOf === "function" ? runOf(target) : null;
+  const convLimited = !!cr && cr.kind === "limited";
   const paused = (!!o && o.status === "rate-limited") || convLimited;
   box.hidden = !paused;
   if (!paused) { box.dataset.sig = ""; return; }
-  const pk = o && o.status === "rate-limited" ? o.pauseKind : "";
-  const sig = `${target}|${name}|${pk}|${!!pqPc(target)}`;
+  const pk = !pc && convLimited ? (cr.reason === "owner" ? "owner" : "rate") : (o && o.status === "rate-limited" ? o.pauseKind : "");
+  const cause = !pc && convLimited ? (cr.pauseCause || "") : (o && o.status === "rate-limited" ? o.pauseCause || "" : "");
+  const prov = !pc && convLimited ? (cr.pauseProvider || "") : (o && o.status === "rate-limited" ? o.pauseProvider || "" : "");
+  const sig = `${target}|${name}|${pk}|${cause}|${prov}|${!!pc}`;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
-  // 지금 다시 시도: this computer's bot only (a peer's is resumed on that computer); the pause ends and the held messages go in now.
-  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why: TX(pk === "owner" ? "misc.oe.why_login" : "misc.oe.why_limit") }) }),
-    pqPc(target) ? null : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget, target) }, TX("misc.retry_now")));
+  const isAuth = pk === "owner" && cause === "auth";
+  const why = pk === "owner" && cause === "billing" ? TX("misc.oe.why_billing") : pk === "owner" ? TX("misc.oe.why_login") : TX("misc.oe.why_limit");
+  const btn = pc ? null : isAuth
+    ? el("button", { class: "btn text pn-go", type: "button", onclick: ev => busy(ev.currentTarget, () => orchAuthOpen(prov)) }, TX("conv.nt.login_open"))
+    : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget, target) }, TX("misc.retry_now"));
+  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why }) }), btn);
 }
-// 재개 (POST /api/orchestrator/resume, hub/orchestrator.ts resumeNow): the same for the paused line and the stopped banner.
+async function orchAuthOpen(prov) {
+  if (prov && typeof ntLoginOpen === "function") await ntLoginOpen(prov);
+  else go("accounts", prov || "");
+  toast(TX("misc.oe.login_required"));
+}
 const orchResume = (btn, t = "") => busy(btn, async () => {
-  await api("/api/orchestrator/resume", "POST", t ? { target: t } : {});
+  const r = await api("/api/orchestrator/resume", "POST", t ? { target: t } : {});
+  if (r && r.needs_login) return orchAuthOpen(r.provider || "");
   toast(TX("misc.oe.resuming"));
   refreshState();
 });

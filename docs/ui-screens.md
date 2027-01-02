@@ -23,7 +23,7 @@ flowchart LR
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (4)"]
     o_chat_select["select (2)"]
-    o_chat_toast["toast (92)"]
+    o_chat_toast["toast (93)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -186,6 +186,7 @@ flowchart LR
   c_boot -->|"go (1)"| s_home
   c_boot -->|"go (1)"| s_usage
   c_chat -->|"go (5)"| s_any
+  c_chat -->|"go (1)"| s_accounts
   c_chat -->|"go (10)"| s_chat
   c_chat -->|"go (1)"| s_context
   c_chat -->|"go (2)"| s_home
