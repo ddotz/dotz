@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "79ce0db9a011";
+const WEB_BUILD = "f6dbc276599f";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2911,9 +2911,10 @@ function notify(e) {
     ntfDone.add(key);
     lsSet(NTF_KEY, JSON.stringify([...ntfDone].slice(-300)));
     n.classList.add("out");
-    setTimeout(() => n.remove(), M_MS.fast);
+    setTimeout(() => { n.remove(); if (typeof cdkNtfSyncOverflow === "function") cdkNtfSyncOverflow(box); }, M_MS.fast);
   }
   n.append(el("button", { type: "button", class: "x", "aria-label": TX("common.close"), text: "×", onclick: ev => { ev.stopPropagation(); close(); } }));
+  if (typeof cdkAttachDismiss === "function") cdkAttachDismiss(n, close);
   // A tap opens the item by its kind, like every other notice entry point (30-notices.js noticeOpen).
   n.addEventListener("click", () => { close(); noticeOpen(ntOfEvent(e)); });
   n.addEventListener("pointerenter", () => { hover = true; t.sync(); });
@@ -2922,9 +2923,12 @@ function notify(e) {
   box.prepend(n);
   ntfLive.add(t);
   if (e.kind === "needs" && e.target) NTF_BY.set(e.target, close);
-  // Over the cap the oldest card leaves; it was on screen, so it counts as dismissed.
+  // Over the cap the oldest card folds into the overflow badge so nothing disappears unseen.
   const cards = [...box.querySelectorAll(".ntf:not(.out)")];
-  for (const c of cards.slice(NTF_MAX)) c.querySelector(".x").click();
+  for (const c of cards.slice(NTF_MAX)) {
+    if (typeof cdkNtfOverflow === "function") cdkNtfOverflow(box, 1);
+    c.querySelector(".x").click();
+  }
   t.sync();
 }
 
@@ -4749,7 +4753,7 @@ function hubQuestionFromNotice(n, subkind = "decision") {
   return {
     id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n, isAuth,
     target: (d && d.to) || n.src || n.open || "", at: ntAt(n), title, rowTitle: title,
-    rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
+    rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx, options.length ? TX("decision.deck.opts_n", { n: options.length }) : ""].filter(Boolean).join(" · "),
     meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: rawBody.trim(),
     options, files: allFiles, spaces: Array.isArray(fl.spaces) ? fl.spaces : [], loginId,
   };
@@ -5403,11 +5407,11 @@ function hubTabsNode(q) {
 function hubListNode(q, list, active) {
   const showQuiet = HUB.filter === "all" && q.primary.length > 0 && q.alerts.length > 0;
   const rows = list.map(e => {
-    const on = !!active && active.id === e.id, isEdit = HUB.editingId === e.id, timeText = hubTimeText(e.at);
+    const on = !!active && active.id === e.id, isEdit = HUB.editingId === e.id, timeText = hubTimeText(e.at), subPri = isEdit || e.kind === "question", timeWarn = on && e.kind === "approval" && timeText === TX("home.ago.now");
     const subText = isEdit ? [TX("home.hub.editing_sub"), e.atts && e.atts.length ? TX("decision.attach.count", { n: e.atts.length }) : ""].filter(Boolean).join(" · ") : e.rowSub;
-    const subPri = isEdit || e.kind === "question", timeWarn = on && e.kind === "approval" && timeText === TX("home.ago.now");
+    const dotTone = e.sendSt === "failed" || e.tone === "fail" ? "err" : e.kind === "approval" || e.tone === "warn" ? "warn" : e.kind === "question" ? "pri" : "";
     return el("button", { type: "button", class: `hub-row tap-btn${on ? " on" : ""}`, "data-kind": e.kind, "data-id": e.id, "aria-current": on ? "true" : null, onclick: () => hubSelect(e.id) },
-      el("span", { class: "hub-row-tx" }, el("span", { class: "hub-row-t", text: e.rowTitle }), subText ? el("span", { class: `hub-row-s${subPri ? " pri" : ""}`, text: subText }) : null),
+      el("span", { class: `hub-row-dot${dotTone ? ` ${dotTone}` : ""}`, "aria-hidden": "true" }), el("span", { class: "hub-row-tx" }, el("span", { class: "hub-row-t", text: e.rowTitle }), subText ? el("span", { class: `hub-row-s${subPri ? " pri" : ""}`, text: subText }) : null),
       el("span", { class: "hub-row-end" }, timeText ? el("span", { class: `hub-time${timeWarn ? " warn" : ""}`, text: timeText }) : null, el("span", { class: "hub-chev", "aria-hidden": "true" }, icon("chev"))));
   });
   if (showQuiet) {
@@ -5438,7 +5442,7 @@ function hubExtrasNode(netPend, followups) {
 }
 function hubComputeSig(q, v, undos, netPend, followups) {
   const rowSig = e => `${e.id}:${e.at}:${e.rowTitle}:${e.rowSub}:${e.sendSt || ""}:${(e.atts || []).length}:${(e.spaces || []).join(",")}:${e.notice && typeof ledgerSig === "function" ? ledgerSig(e.notice.ledger) : ""}:${e.item && e.item.draft ? e.item.draft.hash || (e.item.draft.text || "").length : (e.body || "").length}`;
-  return JSON.stringify([HUB.filter, HUB.selectedId, HUB.editingId, HUB.busyId, HUB.toastMsg, HUB.pickedOpt, HUB.removedAtts.size, HUB.moreOpen.size, typeof dcGoneKey === "function" ? dcGoneKey() : "", netPend, followups.map(f => `${f.key || f.spaceId}:${f.title || ""}`), undos.map(u => `${u.ref}:${u.send && u.send.state}`), q.approvals.length, q.questions.length, q.alerts.length, v.list.map(rowSig)]);
+  return JSON.stringify([HUB.filter, HUB.selectedId, HUB.editingId, HUB.busyId, HUB.toastMsg, HUB.pickedOpt, HUB.removedAtts.size, HUB.moreOpen.size, typeof CDK !== "undefined" && CDK.openAll.has("hub"), typeof dcGoneKey === "function" ? dcGoneKey() : "", netPend, followups.map(f => `${f.key || f.spaceId}:${f.title || ""}`), undos.map(u => `${u.ref}:${u.send && u.send.state}`), q.approvals.length, q.questions.length, q.alerts.length, v.list.map(rowSig)]);
 }
 function hubBuildChildren() {
   const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
@@ -5447,8 +5451,9 @@ function hubBuildChildren() {
   const followups = typeof spFollowupsGet === "function" && !relayCur() ? spFollowupsGet() : [];
   const sig = hubComputeSig(q, v, undos, netPend, followups);
   const undoBar = typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "hub-undo") : null;
-  const nav = { pos: v.active ? Math.max(0, v.list.findIndex(e => e.id === v.active.id)) + 1 : 0, total: v.list.length };
+  const posIdx = v.active ? Math.max(0, v.list.findIndex(e => e.id === v.active.id)) : 0, nav = { pos: v.active ? posIdx + 1 : 0, total: v.list.length };
   const detail = !v.active ? hubEmptyDetail() : v.active.kind === "approval" ? hubDetailApproval(v.active, v.idx, v.total, nav) : v.active.kind === "question" ? hubDetailQuestion(v.active, v.idx, v.total, nav) : hubDetailAlert(v.active, v.idx, v.total, nav);
+  if (v.active && v.list.length >= 2 && typeof cdkWireHub === "function") cdkWireHub(detail, v.list, posIdx, hubStep, hubSelect, () => hubRepaint(true));
   const extras = hubExtrasNode(netPend, followups);
   return { kids: [undoBar, tabs, listNode, detail, extras].filter(Boolean), hasRows: listNode.childElementCount > 0, hasUndo: !!undoBar, hasExtras: !!extras, sig };
 }
@@ -5462,8 +5467,7 @@ function hubRepaint(force = true) {
   const { kids, hasRows, hasUndo, hasExtras, sig } = hubBuildChildren();
   if (!force && host.dataset.hubSig === sig) return;
   HUB.sig = sig; host.dataset.hubSig = sig;
-  host.classList.toggle("hub-single", !hasRows); host.classList.toggle("has-undo", hasUndo); host.classList.toggle("has-extras", hasExtras);
-  clear(host).append(...kids);
+  host.classList.toggle("hub-single", !hasRows); host.classList.toggle("has-undo", hasUndo); host.classList.toggle("has-extras", hasExtras); clear(host).append(...kids);
 }
 function homeHubNode() {
   const { kids, hasRows, hasUndo, hasExtras, sig } = hubBuildChildren();
@@ -6793,6 +6797,457 @@ const convLastSet = (t, last) => { CONV.set(t, last); };
 const convDrop = t => { CONV.delete(t); };
 let convRaf = 0, convSig = "", convHeadSig = "", convRetry = 0, convReadT = 0, convPendT = 0, convReadF = 0;
 
+/* ---------- card deck & swipe slide engine: unified multi-card exposure, diegetic counters, dots, progressive overview, touch swipe ---------- */
+// Shared across Home Hub (.hub-detail), Chat Dock (#dcard), Decision Sheet (.fs-card), Notices Screen (.nsc-deck),
+// Chat Review (.crv-sheet/.crv-pane), Reply Queue (.rq-deck), Fast Triage (.tq-body), and Floating Notices (.ntf).
+const CDK = { openAll: new Set(), nscFold: false, ntfOverflow: 0, dcAt: {} };
+const CDK_EDGE_PX = 20;
+const CDK_LOCK_PX = 14;
+const CDK_TRIGGER_PX = 48;
+const CDK_FLICK_V = 0.45;
+const CDK_FLICK_PX = 24;
+const CDK_SKIP_SEL = "input, textarea, select, [contenteditable='true'], [data-no-swipe]";
+
+function cdkScrollableX(node, stopAt) {
+  for (let n = node; n && n !== stopAt && n instanceof Element; n = n.parentElement) {
+    if (n.matches("pre, table, .nsc-f, .hub-tabs, .cdk-strip, .cdk-dots-wrap")) return true;
+    const cs = getComputedStyle(n);
+    if ((cs.overflowX === "auto" || cs.overflowX === "scroll") && n.scrollWidth > n.clientWidth + 2) return true;
+  }
+  return false;
+}
+
+// Subtle directional enter glide on compositor-only transform/opacity (--m-fast, --m-ease); instant under prefers-reduced-motion.
+function cdkSlideIn(node, dir) {
+  if (!node || !node.animate || reducedMotion() || !dir) return;
+  const dx = dir > 0 ? 18 : -18;
+  node.animate([{ opacity: 0.55, transform: `translate3d(${dx}px,0,0)` }, { opacity: 1, transform: "none" }], { duration: M_MS.fast, easing: M_EASE });
+}
+
+// Horizontal swipe recognizer with vertical-scroll protection, iOS edge-gesture guard, live rubber-band feedback, and snap.
+function cdkAttachSwipe(host, o) {
+  if (!host || host.dataset.cdkSwipe) return;
+  host.dataset.cdkSwipe = "1";
+  let x0 = 0, y0 = 0, t0 = 0, dx = 0, locked = false, ignored = false, active = false;
+  const reset = snap => {
+    if (snap && host.style.transform && host.animate && !reducedMotion()) {
+      const cur = host.style.transform;
+      host.style.transform = "";
+      host.animate([{ transform: cur }, { transform: "none" }], { duration: M_MS.fast, easing: M_EASE });
+    } else host.style.transform = "";
+    delete host.dataset.swiping;
+    active = false; locked = false; ignored = false; dx = 0;
+  };
+  host.addEventListener("touchstart", ev => {
+    if (ev.touches.length !== 1) { ignored = true; return; }
+    const t = ev.touches[0], tgt = ev.target;
+    if (t.clientX < CDK_EDGE_PX || t.clientX > innerWidth - CDK_EDGE_PX) { ignored = true; return; }
+    if (tgt instanceof Element && (tgt.closest(CDK_SKIP_SEL) || cdkScrollableX(tgt, host))) { ignored = true; return; }
+    x0 = t.clientX; y0 = t.clientY; t0 = performance.now(); dx = 0; locked = false; ignored = false; active = true;
+  }, { passive: true });
+  host.addEventListener("touchmove", ev => {
+    if (!active || ignored || ev.touches.length !== 1) return;
+    const t = ev.touches[0], curDx = t.clientX - x0, curDy = t.clientY - y0;
+    if (!locked) {
+      if (Math.abs(curDy) > CDK_LOCK_PX && Math.abs(curDy) >= Math.abs(curDx)) { ignored = true; return; }
+      if (Math.abs(curDx) < CDK_LOCK_PX || Math.abs(curDx) <= Math.abs(curDy) * 1.45) return;
+      locked = true;
+      host.dataset.swiping = "1";
+    }
+    if (ev.cancelable) ev.preventDefault();
+    dx = curDx;
+    if (!reducedMotion()) {
+      const can = dx < 0 ? (o.canNext ? o.canNext() : true) : (o.canPrev ? o.canPrev() : true);
+      const damp = can ? 0.42 : 0.16;
+      const clamped = Math.max(-72, Math.min(72, dx * damp));
+      host.style.transform = `translate3d(${clamped.toFixed(1)}px,0,0)`;
+    }
+  }, { passive: false });
+  host.addEventListener("touchend", () => {
+    if (!active || ignored || !locked) { reset(false); return; }
+    const dt = Math.max(16, performance.now() - t0), vx = Math.abs(dx) / dt;
+    const pass = Math.abs(dx) >= CDK_TRIGGER_PX || (vx >= CDK_FLICK_V && Math.abs(dx) >= CDK_FLICK_PX);
+    const dir = dx < 0 ? 1 : -1;
+    const can = dir > 0 ? (o.canNext ? o.canNext() : true) : (o.canPrev ? o.canPrev() : true);
+    reset(!pass || !can);
+    if (!pass || !can) return;
+    if (dir > 0 && o.onNext) o.onNext(dir);
+    else if (dir < 0 && o.onPrev) o.onPrev(dir);
+  }, { passive: true });
+  host.addEventListener("touchcancel", () => reset(true), { passive: true });
+}
+
+// Swipe-right-to-dismiss on floating notification cards (.ntf).
+function cdkAttachDismiss(card, onDismiss) {
+  if (!card || card.dataset.cdkDismiss) return;
+  card.dataset.cdkDismiss = "1";
+  let x0 = 0, y0 = 0, dx = 0, locked = false, active = false;
+  card.addEventListener("touchstart", ev => {
+    if (ev.touches.length !== 1) return;
+    x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; dx = 0; locked = false; active = true;
+  }, { passive: true });
+  card.addEventListener("touchmove", ev => {
+    if (!active || ev.touches.length !== 1) return;
+    const curDx = ev.touches[0].clientX - x0, curDy = ev.touches[0].clientY - y0;
+    if (!locked) {
+      if (Math.abs(curDy) > CDK_LOCK_PX && Math.abs(curDy) >= Math.abs(curDx)) { active = false; return; }
+      if (curDx < CDK_LOCK_PX || curDx <= Math.abs(curDy) * 1.3) return;
+      locked = true;
+    }
+    if (ev.cancelable) ev.preventDefault();
+    dx = Math.max(0, curDx);
+    if (!reducedMotion()) {
+      card.style.transform = `translate3d(${dx.toFixed(1)}px,0,0)`;
+      card.style.opacity = String(Math.max(0.25, 1 - dx / 180));
+    }
+  }, { passive: false });
+  const end = cancel => {
+    if (!active) return;
+    active = false;
+    if (!cancel && locked && dx >= 64) { onDismiss(); return; }
+    card.style.transform = ""; card.style.opacity = "";
+    locked = false; dx = 0;
+  };
+  card.addEventListener("touchend", () => end(false), { passive: true });
+  card.addEventListener("touchcancel", () => end(true), { passive: true });
+}
+
+// Sliding window of up to 7 clickable dot indicators for N cards.
+function cdkDotsNode(items, idx, onJump) {
+  const n = items.length;
+  if (n < 2) return null;
+  const max = 7;
+  let start = 0;
+  if (n > max) start = Math.max(0, Math.min(n - max, idx - Math.floor(max / 2)));
+  const slice = items.slice(start, start + Math.min(n, max));
+  return el("div", { class: "cdk-dots", role: "tablist", "aria-label": TX("decision.deck.aria") },
+    ...slice.map((it, offset) => {
+      const i = start + offset, on = i === idx, tone = it && it.tone ? ` ${it.tone}` : "";
+      return el("button", {
+        type: "button",
+        role: "tab",
+        class: `cdk-dot-btn${on ? " on" : ""}${tone}`,
+        "aria-selected": String(on),
+        "aria-label": `${TX("decision.deck.pos", { i: i + 1, n })}${it && it.title ? ` · ${it.title}` : ""}`,
+        "data-idx": String(i),
+        onclick: ev => { ev.stopPropagation(); if (i !== idx && onJump) onJump(i, i > idx ? 1 : -1); },
+      }, el("span", { class: `cdk-dot-pip${on ? " on" : ""}${tone}`, "aria-hidden": "true" }));
+    }));
+}
+
+// Compact diegetic deck bar: < 1 / N > + dot indicators + progressive-disclosure overview drawer listing every stacked card.
+function cdkBarNode(o) {
+  const items = o.items || [], n = items.length;
+  if (n < 2) return null;
+  const idx = Math.max(0, Math.min(n - 1, o.index || 0));
+  const key = o.key || "default", allOpen = CDK.openAll.has(key);
+  const loop = o.loop !== false;
+  const prevOff = !loop && idx <= 0, nextOff = !loop && idx >= n - 1;
+  const dots = cdkDotsNode(items, idx, o.onJump);
+  const toggleAll = () => {
+    if (CDK.openAll.has(key)) CDK.openAll.delete(key); else CDK.openAll.add(key);
+    if (o.onToggleAll) o.onToggleAll(CDK.openAll.has(key));
+  };
+  const bar = el("div", { class: `cdk-bar${o.compact ? " compact" : ""}`, "data-cdk-key": key },
+    el("div", { class: "cdk-nav" },
+      el("button", { type: "button", class: "cdk-btn", "data-k": "cdk-prev", disabled: prevOff, "aria-label": TX("decision.deck.prev"), onclick: ev => { ev.stopPropagation(); if (o.onStep) o.onStep(-1); } }, icon("back")),
+      el("span", { class: "cdk-pos", "data-k": "cdk-pos", text: TX("decision.deck.pos", { i: idx + 1, n }) }),
+      el("button", { type: "button", class: "cdk-btn", "data-k": "cdk-next", disabled: nextOff, "aria-label": TX("decision.deck.next"), onclick: ev => { ev.stopPropagation(); if (o.onStep) o.onStep(1); } }, icon("chev"))),
+    dots,
+    o.noOverview ? null : el("button", { type: "button", class: `cdk-all${allOpen ? " on" : ""}`, "data-k": "cdk-all", "aria-expanded": String(allOpen), onclick: ev => { ev.stopPropagation(); toggleAll(); }, text: allOpen ? TX("decision.deck.all_close") : TX("decision.deck.all", { n }) }));
+  if (!allOpen || o.noOverview) return bar;
+  const overview = el("div", { class: "cdk-ov", role: "listbox", "aria-label": TX("decision.deck.all", { n }) },
+    ...items.map((it, i) => el("button", {
+      type: "button",
+      role: "option",
+      class: `cdk-ov-row${i === idx ? " on" : ""}`,
+      "aria-selected": String(i === idx),
+      "data-idx": String(i),
+      onclick: ev => {
+        ev.stopPropagation();
+        CDK.openAll.delete(key);
+        if (o.onJump) o.onJump(i, i > idx ? 1 : -1);
+      },
+    },
+      el("span", { class: `cdk-ov-dot${it.tone ? ` ${it.tone}` : ""}`, "aria-hidden": "true" }),
+      el("span", { class: "cdk-ov-tx" },
+        el("span", { class: "cdk-ov-t", text: it.title || TX("decision.n", { n: i + 1 }) }),
+        it.meta ? el("span", { class: "cdk-ov-m", text: it.meta }) : null),
+      it.badge ? el("span", { class: "cdk-ov-b", text: it.badge }) : null,
+      el("span", { class: "cdk-ov-n", text: `${i + 1}/${n}` }))));
+  return el("div", { class: "cdk-wrap", "data-cdk-key": key }, bar, overview);
+}
+
+// Chat Dock (#dcard) multi-decision helpers: collect every open non-draft decision group in conversation `t` so older open cards are never hidden.
+function cdkDockGroups(t) {
+  if (typeof NT === "undefined" || !Array.isArray(NT.items)) return [];
+  const open = NT.items.filter(n => ntOpenDec(n) && !n.pc && !n.decision.draft && !n.decision.assumed && n.decision.options.length && n.decision.to === t && n.decision.reply_to);
+  if (!open.length) return [];
+  const byAt = new Map();
+  for (const n of open) {
+    const at = String(n.decision.reply_to);
+    if (!byAt.has(at)) byAt.set(at, []);
+    byAt.get(at).push(n);
+  }
+  return [...byAt.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([at, list]) => ({
+    at,
+    list,
+    title: list.length === 1 ? ntPlain(list[0].title) : `${ntPlain(list[0].title)} (+${list.length - 1})`,
+    meta: list.length === 1 ? TX("decision.deck.opts_n", { n: list[0].decision.options.length }) : TX("decision.q_left", { n: list.length }),
+    tone: "warn",
+  }));
+}
+function cdkDockActiveAt(t) {
+  const groups = cdkDockGroups(t);
+  if (!groups.length) { delete CDK.dcAt[t]; return ""; }
+  const cur = CDK.dcAt[t];
+  if (cur && groups.some(g => g.at === cur)) return cur;
+  CDK.dcAt[t] = groups[0].at;
+  return groups[0].at;
+}
+function cdkDockSelectAt(t, at, dir) {
+  if (!at) return;
+  CDK.dcAt[t] = at;
+  if (typeof paintDecision === "function") paintDecision();
+  const box = $("#dcard");
+  if (box && !box.hidden && dir) cdkSlideIn(box, dir);
+}
+function cdkDockBarNode(t) {
+  const groups = cdkDockGroups(t);
+  if (groups.length < 2) return null;
+  const curAt = cdkDockActiveAt(t), idx = Math.max(0, groups.findIndex(g => g.at === curAt));
+  return cdkBarNode({
+    key: `dock:${t}`,
+    items: groups,
+    index: idx,
+    compact: true,
+    onStep: d => cdkDockSelectAt(t, groups[(idx + d + groups.length) % groups.length].at, d),
+    onJump: (i, dir) => cdkDockSelectAt(t, groups[i].at, dir),
+    onToggleAll: () => { if (typeof paintDecision === "function") paintDecision(); },
+  });
+}
+function cdkWireDock(box, t) {
+  cdkAttachSwipe(box, {
+    canPrev: () => cdkDockGroups(t).length > 1,
+    canNext: () => cdkDockGroups(t).length > 1,
+    onPrev: dir => { const gs = cdkDockGroups(t); if (gs.length > 1) { const i = Math.max(0, gs.findIndex(g => g.at === cdkDockActiveAt(t))); cdkDockSelectAt(t, gs[(i - 1 + gs.length) % gs.length].at, dir); } },
+    onNext: dir => { const gs = cdkDockGroups(t); if (gs.length > 1) { const i = Math.max(0, gs.findIndex(g => g.at === cdkDockActiveAt(t))); cdkDockSelectAt(t, gs[(i + 1) % gs.length].at, dir); } },
+  });
+}
+function cdkWireHub(detail, list, posIdx, onStep, onJump, onToggle) {
+  if (!detail || !list || list.length < 2) return;
+  const dkItems = list.map(e => ({ id: e.id, title: e.rowTitle || e.title, meta: e.rowSub || e.meta, badge: hubTimeText(e.at), tone: e.sendSt === "failed" || e.tone === "fail" ? "err" : e.kind === "approval" || e.tone === "warn" ? "warn" : e.kind === "question" ? "pri" : "" }));
+  const bar = cdkBarNode({ key: "hub", items: dkItems, index: posIdx, onStep: d => { onStep(d); cdkSlideIn($("#home-hub .hub-detail"), d); }, onJump: (i, d) => { if (list[i]) { onJump(list[i].id); cdkSlideIn($("#home-hub .hub-detail"), d); } }, onToggleAll: onToggle });
+  const hd = detail.querySelector(".hub-head");
+  if (bar && hd) hd.after(bar);
+  cdkAttachSwipe(detail, { canPrev: () => list.length > 1, canNext: () => list.length > 1, onPrev: d => { onStep(-1); cdkSlideIn($("#home-hub .hub-detail"), d); }, onNext: d => { onStep(1); cdkSlideIn($("#home-hub .hub-detail"), d); } });
+}
+function cdkWireSheet(bodyEl, list, curId, onJumpId) {
+  if (!bodyEl || !list || list.length < 2) return;
+  const idx = Math.max(0, list.findIndex(x => String(x.id) === String(curId)));
+  const goDir = dir => { const nx = list[(idx + dir + list.length) % list.length]; if (nx) onJumpId(nx.id, dir); };
+  cdkAttachSwipe(bodyEl, { canPrev: () => list.length > 1, canNext: () => list.length > 1, onPrev: goDir, onNext: goDir });
+}
+
+// Decision Sheet multi-card queue: siblings in the same message first, else all open non-draft local decisions.
+function cdkSheetQueue(n) {
+  if (!n || !ntIsDec(n) || n.pc || n.decision.draft) return [];
+  const sibs = ntSibs(n);
+  if (sibs.length > 1) return sibs;
+  const all = ntDecisions().filter(x => !x.pc && !x.decision.draft);
+  return all.length > 1 && all.some(x => String(x.id) === String(n.id)) ? all : [];
+}
+function cdkSheetBarNode(n, onJumpId, onToggleAll) {
+  const list = cdkSheetQueue(n);
+  if (list.length < 2) return null;
+  const idx = Math.max(0, list.findIndex(x => String(x.id) === String(n.id)));
+  const items = list.map(x => ({
+    id: String(x.id),
+    title: ntPlain(x.title) || TX("decision.needs_reply"),
+    meta: [ntDecCtx(x), x.decision && x.decision.options ? TX("decision.deck.opts_n", { n: x.decision.options.length }) : ""].filter(Boolean).join(" · "),
+    tone: ntOpenDec(x) ? "warn" : "ok",
+  }));
+  return cdkBarNode({
+    key: "sheet",
+    items,
+    index: idx,
+    onStep: d => { const nx = list[(idx + d + list.length) % list.length]; if (nx) onJumpId(nx.id, d); },
+    onJump: (i, dir) => { const nx = list[i]; if (nx) onJumpId(nx.id, dir); },
+    onToggleAll,
+  });
+}
+
+// Notices Screen (#v-notices) horizontal snap card deck for >=2 "처리할 것" items: maximizes information exposure without hiding rows.
+function cdkNeedDeckNode(items, onTap, onQuickAnswer, onDismiss) {
+  if (!items || items.length < 2) return null;
+  const n = items.length;
+  const toggleBtn = el("button", {
+    type: "button",
+    class: "btn text sm cdk-deck-tog",
+    "data-k": "nsc-deck-tog",
+    "aria-expanded": String(!CDK.nscFold),
+    text: CDK.nscFold ? TX("decision.deck.show_cards") : TX("decision.deck.hide_cards"),
+    onclick: () => { CDK.nscFold = !CDK.nscFold; if (typeof nscPaint === "function") nscPaint(true); },
+  });
+  const head = el("div", { class: "nsc-deck-hd" },
+    el("span", { class: "nsc-deck-meta" },
+      el("span", { class: "cdk-ov-dot warn", "aria-hidden": "true" }),
+      el("span", { class: "nsc-deck-cnt", "data-k": "nsc-deck-pos", text: TX("decision.deck.pos", { i: 1, n }) }),
+      el("span", { class: "nsc-deck-hint", text: TX("decision.deck.swipe_hint") })),
+    el("div", { class: "nsc-deck-ctl" },
+      CDK.nscFold ? null : el("button", { type: "button", class: "cdk-btn", "data-k": "nsc-prev", "aria-label": TX("decision.deck.prev"), onclick: () => step(-1) }, icon("back")),
+      CDK.nscFold ? null : el("button", { type: "button", class: "cdk-btn", "data-k": "nsc-next", "aria-label": TX("decision.deck.next"), onclick: () => step(1) }, icon("chev")),
+      toggleBtn));
+  if (CDK.nscFold) return el("div", { class: "nsc-deck folded", "data-k": "nsc-deck" }, head);
+  const track = el("div", { class: "nsc-deck-track", role: "region", "aria-label": TX("decision.deck.aria"), tabindex: "0" });
+  const cards = items.map((it, i) => {
+    const tone = nscTone(it) || "warn";
+    const title = ntPlain(hcLine(it)) || TX("misc.nsc.one");
+    const d = ntOpenDec(it) && !it.decision.draft && !it.decision.assumed ? it.decision : null;
+    const evLine = d && Array.isArray(d.evidence) && d.evidence.length ? ntPlain(String(d.evidence[0])) : "";
+    const bodyLine = d ? String(it.text || "").split("\n").map(ntPlain).find(l => l && l !== title && !/^\d+\)/.test(l)) || "" : "";
+    const sum = evLine || bodyLine || nscSummary(it);
+    const quickOpts = d && Array.isArray(d.options) ? d.options.filter(o => o.action !== "form" && !(typeof detailOf === "function" && detailOf(o))).slice(0, 2) : [];
+    const actions = [];
+    for (const o of quickOpts) {
+      actions.push(el("button", {
+        type: "button",
+        class: "btn tonal sm nsc-dc-act",
+        "data-k": `quick-${o.n}`,
+        text: unnumbered(o.label),
+        onclick: ev => { ev.stopPropagation(); onQuickAnswer(it, o, ev.currentTarget); },
+      }));
+    }
+    actions.push(el("button", {
+      type: "button",
+      class: `btn ${actions.length === 0 ? "tonal sm" : "text sm"} nsc-dc-open`,
+      "data-k": "open",
+      text: TX("decision.deck.quick_open"),
+      onclick: ev => { ev.stopPropagation(); onTap(it); },
+    }));
+    if (it.waits === "fail" && onDismiss) {
+      actions.push(el("button", {
+        type: "button",
+        class: "btn text sm",
+        "data-k": "done",
+        text: TX("misc.nsc.x_done"),
+        onclick: ev => { ev.stopPropagation(); onDismiss(it, ev.currentTarget); },
+      }));
+    }
+    const card = el("article", { class: "nsc-dcard", "data-nid": String(it.id), "data-idx": String(i), onclick: () => onTap(it) },
+      el("div", { class: "nsc-dc-top" },
+        el("span", { class: `cdk-ov-dot ${tone}`, "aria-hidden": "true" }),
+        el("span", { class: "tag", text: nscTag(it) }),
+        el("span", { class: "nsc-dc-tm", text: nscWhen(it.updated || it.ts) }),
+        el("span", { class: "nsc-dc-idx", text: `${i + 1}/${n}` })),
+      el("h3", { class: "nsc-dc-t", text: title }),
+      el("div", { class: "nsc-dc-s" }, sum),
+      el("div", { class: "nsc-dc-ft" }, ...actions));
+    return card;
+  });
+  track.append(...cards);
+  let cur = 0;
+  const dots = el("div", { class: "cdk-dots nsc-deck-dots", role: "tablist", "aria-label": TX("decision.deck.aria") },
+    ...items.slice(0, 7).map((it, i) => el("button", {
+      type: "button",
+      role: "tab",
+      class: `cdk-dot-btn${i === 0 ? " on" : ""}`,
+      "aria-selected": String(i === 0),
+      "aria-label": TX("decision.deck.pos", { i: i + 1, n }),
+      onclick: () => scrollToIdx(i),
+    }, el("span", { class: `cdk-dot-pip${i === 0 ? " on" : ""} ${nscTone(it) || "warn"}`, "aria-hidden": "true" }))));
+  const posEl = head.querySelector("[data-k='nsc-deck-pos']");
+  const syncIdx = next => {
+    cur = Math.max(0, Math.min(n - 1, next));
+    if (posEl) posEl.textContent = TX("decision.deck.pos", { i: cur + 1, n });
+    const btns = dots.children;
+    for (let i = 0; i < btns.length; i++) {
+      const on = i === Math.min(cur, btns.length - 1);
+      btns[i].classList.toggle("on", on);
+      btns[i].setAttribute("aria-selected", String(on));
+      if (btns[i].firstChild) btns[i].firstChild.classList.toggle("on", on);
+    }
+  };
+  const scrollToIdx = idx => {
+    const c = cards[Math.max(0, Math.min(n - 1, idx))];
+    if (!c) return;
+    track.scrollTo({ left: c.offsetLeft - track.offsetLeft, behavior: reducedMotion() ? "auto" : "smooth" });
+    syncIdx(idx);
+  };
+  const step = d => scrollToIdx((cur + d + n) % n);
+  let scrollRaf = 0;
+  track.addEventListener("scroll", () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      const w = cards[0] ? cards[0].offsetWidth + 12 : 1;
+      syncIdx(Math.round(track.scrollLeft / Math.max(1, w)));
+    });
+  }, { passive: true });
+  track.addEventListener("keydown", ev => {
+    if (ev.key === "ArrowRight") { ev.preventDefault(); step(1); }
+    else if (ev.key === "ArrowLeft") { ev.preventDefault(); step(-1); }
+  });
+  return el("div", { class: "nsc-deck", "data-k": "nsc-deck" }, head, track, dots);
+}
+
+// Floating notification overflow pill: when >NTF_MAX notices burst, keep visibility instead of silently dropping older notices.
+function cdkNtfOverflow(box, delta) {
+  if (!box) return;
+  CDK.ntfOverflow = Math.max(0, CDK.ntfOverflow + delta);
+  let pill = box.querySelector(".ntf-more");
+  if (!CDK.ntfOverflow) { if (pill) pill.remove(); return; }
+  if (!pill) {
+    pill = el("button", {
+      type: "button",
+      class: "ntf-more",
+      onclick: () => {
+        CDK.ntfOverflow = 0;
+        pill.remove();
+        if (typeof nscGo === "function") nscGo();
+      },
+    });
+    box.append(pill);
+  }
+  pill.textContent = TX("decision.deck.need_more", { n: CDK.ntfOverflow });
+}
+function cdkNtfSyncOverflow(box) {
+  if (!box) return;
+  if (!box.querySelector(".ntf:not(.out)")) {
+    CDK.ntfOverflow = 0;
+    const pill = box.querySelector(".ntf-more");
+    if (pill) pill.remove();
+  }
+}
+
+// Global keyboard slide (← / →) for Home Hub and open Decision Sheet when not typing in an input/textarea.
+document.addEventListener("keydown", ev => {
+  if (ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+  if (typeof typingIn === "function" && typingIn()) return;
+  if (document.querySelector("dialog[open]:not([data-leaving])")) return;
+  const dir = ev.key === "ArrowRight" ? 1 : -1;
+  if (typeof NS !== "undefined" && NS && NS.node && NS.h && !NS.det && typeof FS !== "undefined" && FS[FS.length - 1] === NS.h) {
+    const n = NS.pn ? pqNoticeNow(NS.pn) : ntById(NS.id);
+    const list = cdkSheetQueue(n);
+    if (list.length >= 2) {
+      ev.preventDefault();
+      const idx = Math.max(0, list.findIndex(x => String(x.id) === String(n.id)));
+      const nx = list[(idx + dir + list.length) % list.length];
+      if (nx) { ntSheetGo(nx.id); cdkSlideIn($(".fs-body", NS.h.box), dir); }
+    }
+    return;
+  }
+  if (typeof current !== "undefined" && current === "home" && !(typeof FS !== "undefined" && FS.length)) {
+    const host = $("#home-hub");
+    if (host && typeof hubStep === "function" && host.querySelector(".cdk-bar")) {
+      ev.preventDefault();
+      hubStep(dir);
+      cdkSlideIn($("#home-hub .hub-detail"), dir);
+    }
+  }
+});
+
 const chEvidence = l => !!l.trim() && !CH_CLOSE.test(l) && !/^\s*\[file\]\s+\S/.test(l) && !CH_SPACE.test(l) && !CH_OPT.test(l) && !CH_HEAD.test(l);
 function chOpens(lines, i) {
   const rest = lines.slice(i + 1), stop = rest.findIndex(l => CH_HEAD.test(l) || CH_FENCE.test(l)), own = stop < 0 ? rest : rest.slice(0, stop), first = own.findIndex(l => CH_OPT.test(l));
@@ -6937,27 +7392,23 @@ const DRAFT_EDIT = "고치기", DRAFT_OWN = "어떻게 보낼지 직접 입력";
 // The draft options that carry the owner's text: 고치기 (what to change) and the send mode 직접 입력 (how to send). Mirrors hub draftNeedsText.
 const draftAsksText = o => o.label === DRAFT_EDIT || o.label === DRAFT_OWN;
 const hashOf = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
-// What the target waits on: a session's pendingAsk, else its last bot message when that is an [ask] with a choice block and no
-// owner message came after it. Null when nothing waits (so the card goes away once the answer lands).
-// Several decisions of one message are answered one by one (owner 2026-11-04): each open notice of the group is a block, a pick answers that
-// notice at once and the block leaves the card; the rest wait. A newer question of the conversation takes the dock first.
-// An open question with buttons stays here too once later messages pushed it up (decisionOne reads only the newest), until the owner answers its notice.
-const dcGone = t => isLaneT(t) && (i => i.known && !i.alive && !i.resumable)(targetInfo(t));   // a session that ended takes no answer
+// Several open decisions are navigable as a deck; each notice answers individually while the rest wait.
+const dcGone = t => isLaneT(t) && (i => i.known && !i.alive && !i.resumable)(targetInfo(t));
 const DC_GONE = TX("decision.gone");
 function decisionGroup(t) {
   if (dcGone(t)) return null;
   const open = NT.items.filter(n => ntOpenDec(n) && !n.pc && !n.decision.draft && !n.decision.assumed && n.decision.options.length && n.decision.to === t && n.decision.reply_to);
   if (!open.length) return null;
-  const at = open.map(n => n.decision.reply_to).sort().pop(), mine = open.filter(n => n.decision.reply_to === at), lone = mine.every(n => n.decision.group === 1);
-  // A lone question keeps the key its message gave it (decisionOne): a later message hands the card over to here, and the reason being typed
-  // (DC.edit/note, per key) stays, so its field is not rebuilt and the phone keyboard does not go down.
+  const at = typeof cdkDockActiveAt === "function" ? cdkDockActiveAt(t) : open.map(n => n.decision.reply_to).sort().pop();
+  const mine = open.filter(n => n.decision.reply_to === at), lone = mine.every(n => n.decision.group === 1);
   const m = lone && ts(t).msgs.find(e => e.ts === at && !e.update_key);
   return { key: m ? `${t}|${hashOf(parseTone(noHandoff(String(m.text ?? ""))).text.trim())}` : `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone, question: mine.length === 1 ? ntPlain(mine[0].title) : "", blocks: mine.map(n => ({ title: ntPlain(n.title), ...(n.decision.evidence ? { evidence: n.decision.evidence } : {}), options: n.decision.options, nd: n })) };
 }
 function decisionOf(t) {
-  if (isRelayT(t)) return typeof rvlDecision === "function" ? rvlDecision(t) : null;   // only a card that computer says is open, never one read out of its text
+  if (isRelayT(t)) return typeof rvlDecision === "function" ? rvlDecision(t) : null;
   const one = decisionOne(t), grp = decisionGroup(t);
   if (!grp || !one) return grp || one;
+  if (typeof cdkDockGroups === "function" && cdkDockGroups(t).length > 1 && grp.at !== one.at) return grp;
   return grp.lone || msOf(one.at) > msOf(grp.at) ? one : grp;
 }
 // A peer gateway's line (dotz_peer send, a handoff) sits in the conversation as a message, but the owner did not say it. Mirrors hub ownerReplied.
@@ -7052,11 +7503,11 @@ function dcSendAll(dc) {
   if (DC.st[dc.key] || dc.blocks.some((_, i) => !p[i])) return;
   answerDecision(dc, `결정 답: ${dc.blocks.map((_, i) => pickSay(p[i])).join(" · ")}`);
 }
-// Every decision of a several-decision card at once, each with its title and options, then one 보내기 that is on once each has a pick.
 function multiNodes(dc, picks, st) {
   const got = dc.blocks.filter((_, i) => picks[i]).length, all = got === dc.blocks.length;
-  return [...dc.blocks.flatMap((b, i) => [el("div", { class: "dc-sub", text: `${picks[i] ? "✓ " : ""}${b.title || TX("decision.n", { n: i + 1 })}` }), dcEvNode(b), ...b.options.map(o => choiceRow(dc, i, o, picks, st))]),
-    dc.each ? null : el("button", { class: "btn dc-send", type: "button", disabled: !!st || !all, onclick: () => dcSendAll(dc) }, all ? TX("common.send") : TX("decision.send_progress", { got, total: dc.blocks.length }))].filter(Boolean);
+  const blks = dc.blocks.map((b, i) => el("div", { class: "dc-blk" }, el("div", { class: "dc-sub", text: `${picks[i] ? "✓ " : ""}${b.title || TX("decision.n", { n: i + 1 })}` }), dcEvNode(b), ...b.options.map(o => choiceRow(dc, i, o, picks, st))));
+  const deck = dc.blocks.length > 1 ? el("div", { class: "dc-multi-deck" }, ...blks) : blks[0];
+  return [deck, dc.each ? null : el("button", { class: "btn dc-send", type: "button", disabled: !!st || !all, onclick: () => dcSendAll(dc) }, all ? TX("common.send") : TX("decision.send_progress", { got, total: dc.blocks.length }))].filter(Boolean);
 }
 // The files a draft sends along (hub/draft-approval.ts `> 첨부:` lines): one row per file, the row opens the file that will go out
 // (GET /api/drafts/<ref>/files/<n>, hub/draft-files.ts; through the peer proxy for a peer's draft). `첨부 없음` = the draft carries no file, said on
@@ -7410,7 +7861,8 @@ function renderDecision(box, dc, picks, step) {
     qText ? mdNode(qText, "md dc-q") : null, fold ? el("span", { class: "dc-sum", text: dcFoldSum(dc) }) : null, decideNode(dc.draft)),
     el("div", { class: "dc-hb" },
       el("button", { class: "dc-fold", type: "button", "aria-expanded": String(!fold), "aria-label": fold ? TX("decision.more") : TX("decision.less"), onclick: () => { DC.fold[dc.t] = !fold; paintDecision(); } }, icon("drop"))));
-  const kids = [head];
+  const dkBar = !st && typeof cdkDockBarNode === "function" ? cdkDockBarNode(dc.t) : null;
+  const kids = [dkBar, head].filter(Boolean);
   if (!fold) {
     const body = el("div", { class: "dc-body" }), ed = DC.edit[dc.key] && !st.startsWith("sent") ? DC.edit[dc.key] : null;
     if (dc.draft && !(ed && ed.opt.label === DRAFT_EDIT && raDraftEditable(dc.draft))) body.append(draftNode(dc.draft, { t: dc.t, edit: !st }));
@@ -7424,6 +7876,7 @@ function renderDecision(box, dc, picks, step) {
   }
   const goneN = dcGoneNotice(dc), sn = dcStNode(dc, st), ax = fold || st ? null : askCardNode(dc); if (ax) kids.push(ax); if (goneN) kids.push(el("div", { class: "dc-gonebox" }, ...dcGoneNodes(goneN, true))); if (sn) kids.push(sn);
   if (!paintKeep(box, kids, dcAgain(box))) return;
+  if (typeof cdkWireDock === "function") cdkWireDock(box, dc.t);
   box.classList.toggle("fold", fold);
   const nb = $(".dc-body", box); if (nb) nb.scrollTop = top;
   const nn = $(".dc-note", box); if (nn && DC.fresh === dc.key) { DC.fresh = ""; nn.focus({ preventScroll: true }); }   // the field a tap just opened takes the focus
@@ -7631,8 +8084,8 @@ function dcPointer(box, n) {
 // What a decision card shows; the card (docked or in the sheet) is redrawn only when this changes. A redraw replaces the reason field, and on
 // a phone the keyboard closes and reopens while the owner types (owner 2026-10-22), so a live update that changes none of it leaves the card alone.
 function dcSig(dc, picks, step) {
-  const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0;
-  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, DC.fold[dc.t] === true || (dcFolded(dc.t) && !DC.edit[dc.key]), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
+  const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0, dq = typeof cdkDockGroups === "function" ? [cdkDockGroups(dc.t).length, CDK.openAll.has(`dock:${dc.t}`)] : 0;
+  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, DC.fold[dc.t] === true || (dcFolded(dc.t) && !DC.edit[dc.key]), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dq, dcGoneKey(), askSig(dc)]);
 }
 // What was decided stays in the conversation once the card is gone (owner 2026-11-03): the owner's answer message already carries the
 // question and the chosen option (hub/intake.ts decisionLines, `picks`), so the record is drawn from it here and from history after a
@@ -31267,20 +31720,14 @@ function ntSheetPaint() {
   if (!n || !ntIsDec(n)) { ntSheetClose(false); return; }
   const d = n.decision, open = d.state === "open", ignd = d.state === "ignored", parts = ntParts(n), sibs = ntSibs(n), left = sibs.filter(ntOpenDec).length, keep = NS.node.contains(document.activeElement) ? document.activeElement.dataset.k : "";
   const fold = d.draft ? { head: parts.rest, rest: "" } : (d.options.length && ntEvFold(n, parts.rest)) || ntFold(d.options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest);
-  const kids = [
-    fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)],
-      { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }),
-    el("div", { class: "fs-body" },
-      el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }),
-      el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }),
-      ...ntBody(n, fold.head),
-      fold.rest ? el("details", { class: "ds-more", open: ntMoreOpen.has(String(n.id)), ontoggle: ev => { if (ev.currentTarget.open) ntMoreOpen.add(String(n.id)); else ntMoreOpen.delete(String(n.id)); } }, el("summary", { text: TX("conv.nt.more") }), ...ntBody(n, fold.rest)) : null),
-    el("button", { type: "button", class: "ds-hint", hidden: true }, TX("conv.nt.more_below"))];
+  const sheetJump = (id, dir) => { ntSheetGo(id); cdkSlideIn($(".fs-body", NS.h.box), dir); }, sheetQueue = typeof cdkSheetQueue === "function" ? cdkSheetQueue(n) : [];
+  const sheetBar = open && !d.draft && typeof cdkSheetBarNode === "function" ? cdkSheetBarNode(n, sheetJump, () => { NS.h.box.dataset.sig = ""; ntSheetPaint(); }) : null;
+  const bodyEl = el("div", { class: "fs-body" }, el("h2", { class: "ds-t", id: "ds-t", text: parts.title || TX("decision.needs_reply") }), el("div", { class: "ds-m", text: [ntWhen(n), open ? askLeft(n) : ""].filter(Boolean).join(" · ") }), ...ntBody(n, fold.head), fold.rest ? el("details", { class: "ds-more", open: ntMoreOpen.has(String(n.id)), ontoggle: ev => { if (ev.currentTarget.open) ntMoreOpen.add(String(n.id)); else ntMoreOpen.delete(String(n.id)); } }, el("summary", { text: TX("conv.nt.more") }), ...ntBody(n, fold.rest)) : null);
+  if (typeof cdkWireSheet === "function") cdkWireSheet(bodyEl, sheetQueue, n.id, sheetJump);
+  const kids = [fsHead([el("span", { class: `fs-ey ${open ? "warn" : ignd ? "ign" : "done"}`, text: `${ntDecCtx(n)} · ${open ? TX("common.needs_reply") : ignd ? TX("mon.dr.st.ignored") : d.expired ? TX("misc.nsc.d_expired") : d.resolved ? TX("conv.nt.resolved") : TX("conv.nt.answered")}` }, left ? el("span", { class: "fs-left", "data-k": "count", text: ` · ${TX("decision.q_left", { n: left })}` }) : null)], { ignore: open && !ntLoginCard(n) && !d.here ? () => ntIgnore(n) : null, ignoreOff: NS.busy, close: () => ntSheetClose() }), sheetBar, bodyEl, el("button", { type: "button", class: "ds-hint", hidden: true }, TX("conv.nt.more_below"))].filter(Boolean);
   dlMarks(kids, { ...n, ts: n.at });
   const foot = el("div", { class: "fs-ft" }), ed = open && NS.edit && NS.edit.id === String(n.id) ? NS.edit : null;
-  // Every notice event repaints the open sheet; one that changes nothing it shows leaves it alone, so the reason field being typed in is not
-  // replaced (a new field takes the focus and a phone closes and reopens its keyboard).
-  const sig = JSON.stringify([ntDecCtx(n), n.title, n.text, d, ntWhen(n), NS.busy, ed ? (ed.opt ? ed.opt.n : -1) : 0, sibs.map(x => [x.id, x.decision.state]), DCG.get(String(n.id)) || 0, ASK.later === String(n.id), ASK.busy === String(n.id), askLeft(n)]);
+  const sig = JSON.stringify([ntDecCtx(n), n.title, n.text, d, ntWhen(n), NS.busy, ed ? (ed.opt ? ed.opt.n : -1) : 0, sibs.map(x => [x.id, x.decision.state]), sheetQueue.length, typeof CDK !== "undefined" && CDK.openAll.has("sheet"), DCG.get(String(n.id)) || 0, ASK.later === String(n.id), ASK.busy === String(n.id), askLeft(n)]);
   if (NS.h.box.dataset.sig === sig) return;
   NS.h.box.dataset.sig = sig;
   const hadNote = !!NS.node.querySelector(".dc-note:focus");
@@ -32014,17 +32461,27 @@ function rqDescs(shown, allMine) {
       out.push({
         key: "deck",
         sig: JSON.stringify([RQ.idx, cards.length, r.key, r.state, tagText, r.it, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || "", RA.linking.has(r.it.ref), typeof raChecking === "function" && raChecking(r.it.ref), RA.fix.has(r.it.ref)]),
-        make: () => el("div", { class: "rq-deck", role: "region", "aria-label": TX("triage.deck.aria") },
-          el("div", { class: "rq-deck-bar" },
-            el("div", { class: "rq-deck-nav" },
-              el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-prev", disabled: RQ.idx <= 0, onclick: () => rqDeckStep(-1, cards.length) }, icon("back"), el("span", { text: TX("triage.deck.prev") })),
-              el("div", { class: "rq-deck-info" },
-                el("span", { class: "rq-deck-pos", text: TX("triage.deck.pos", { i: RQ.idx + 1, n: cards.length }) }),
-                el("span", { class: `tag${r.state === "fail" ? " err" : " warn"}`, text: statusText }),
-                tagText ? el("span", { class: "rq-deck-app", text: tagText }) : null),
-              el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-next", disabled: RQ.idx >= cards.length - 1, onclick: () => rqDeckStep(1, cards.length) }, el("span", { text: TX("triage.deck.next") }), icon("chev"))),
-            el("button", { class: "btn text sm rq-deck-mode", type: "button", "data-k": "rq-mode", text: TX("triage.tog.list"), onclick: () => rqToggleMode() })),
-          el("div", { class: "rq-c rq-deck-card", "data-qr": r.key }, rqItemCard(r.it, RQ_SPLIT_OPTS))),
+        make: () => {
+          const deck = el("div", { class: "rq-deck", role: "region", "aria-label": TX("triage.deck.aria") },
+            el("div", { class: "rq-deck-bar" },
+              el("div", { class: "rq-deck-nav" },
+                el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-prev", disabled: RQ.idx <= 0, onclick: () => rqDeckStep(-1, cards.length) }, icon("back"), el("span", { text: TX("triage.deck.prev") })),
+                el("div", { class: "rq-deck-info" },
+                  el("span", { class: "rq-deck-pos", text: TX("triage.deck.pos", { i: RQ.idx + 1, n: cards.length }) }),
+                  el("span", { class: `tag${r.state === "fail" ? " err" : " warn"}`, text: statusText }),
+                  tagText ? el("span", { class: "rq-deck-app", text: tagText }) : null),
+                el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-next", disabled: RQ.idx >= cards.length - 1, onclick: () => rqDeckStep(1, cards.length) }, el("span", { text: TX("triage.deck.next") }), icon("chev"))),
+              cards.length >= 2 && typeof cdkDotsNode === "function" ? cdkDotsNode(cards.map(c => ({ title: c.who || c.app, tone: c.state === "fail" ? "err" : "warn" })), RQ.idx, (i, dir) => { RQ.idx = i; RQ.now = true; monRenderNow(); cdkSlideIn($(".rq-deck-card"), dir); }) : null,
+              el("button", { class: "btn text sm rq-deck-mode", type: "button", "data-k": "rq-mode", text: TX("triage.tog.list"), onclick: () => rqToggleMode() })),
+            el("div", { class: "rq-c rq-deck-card", "data-qr": r.key }, rqItemCard(r.it, RQ_SPLIT_OPTS)));
+          if (cards.length >= 2 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(deck, {
+            canPrev: () => RQ.idx > 0,
+            canNext: () => RQ.idx < cards.length - 1,
+            onPrev: dir => { rqDeckStep(-1, cards.length); cdkSlideIn($(".rq-deck-card"), dir); },
+            onNext: dir => { rqDeckStep(1, cards.length); cdkSlideIn($(".rq-deck-card"), dir); },
+          });
+          return deck;
+        },
       });
     } else if (!sent.length && !undoPart.length) {
       const text = RQ.loaded || NT.loaded ? RQ_EMPTY[RQ.tab] : TX("common.loading");
@@ -35221,6 +35678,12 @@ function tqPaint() {
   // The body scrolls under the fixed head; a repaint (a pick, a live send state) keeps the place in a long list, a new card starts at its top.
   const was = TQ.h.box.querySelector(".tq-body"), top = was && was.dataset.at === String(TQ.list ? "list" : TQ.i) ? was.scrollTop : 0;
   const nb = el("div", { class: "tq-body", "data-at": TQ.list ? "list" : String(TQ.i) }, ...body);
+  if (!TQ.list && n > 1 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(nb, {
+    canPrev: () => TQ.i > 0,
+    canNext: () => TQ.i < n,
+    onPrev: dir => { tqStep(-1); cdkSlideIn(TQ.h && TQ.h.box.querySelector(".tq-body"), dir); },
+    onNext: dir => { tqStep(1); cdkSlideIn(TQ.h && TQ.h.box.querySelector(".tq-body"), dir); },
+  });
   clear(TQ.h.box).append(head, nb);
   nb.scrollTop = top;
 }
@@ -35698,6 +36161,7 @@ function crvDesktopPaint(item, idx, items, undos) {
           chan ? el("span", { class: "crv-chan", title: chan, text: chan }) : null,
           crvNavNode(items))),
       el("h2", { class: "crv-title", text: crvTitle(item) }),
+      items.length >= 2 && typeof cdkDotsNode === "function" ? cdkDotsNode(items.map(it => ({ title: crvTitle(it), tone: it.send && (it.send.state === "failed" || it.send.state === "unsure") ? "err" : "warn" })), idx, (i, dir) => { if (items[i]) { CRV.ref = items[i].ref; CRV.tab = "draft"; CRV.sig = ""; crvSync(true); cdkSlideIn(CRV.pane, dir); } }) : null,
       el("div", { class: "crv-both" },
         el("div", { class: "crv-sec crv-sec-orig" },
           el("span", { class: "crv-sec-lbl", text: TX("chat.crv.orig_label") }),
@@ -35708,6 +36172,12 @@ function crvDesktopPaint(item, idx, items, undos) {
           el("div", { class: "crv-body-wrap" }, ...bodyNodes))),
       CRV.toast ? el("div", { class: "crv-toast", role: "status", "aria-live": "polite", text: CRV.toast }) : null),
     fx ? fx.foot : crvActionsNode(item, items));
+  if (items.length >= 2 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(CRV.pane, {
+    canPrev: () => crvItems().length > 1,
+    canNext: () => crvItems().length > 1,
+    onPrev: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, -1); cdkSlideIn(CRV.pane, dir); } },
+    onNext: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, 1); cdkSlideIn(CRV.pane, dir); } },
+  });
 }
 
 function crvMetaRow(label, value) {
@@ -35771,6 +36241,7 @@ function crvMobilePaint(item, idx, items, undos) {
       el("div", { class: "crv-hd-end" },
         crvNavNode(items),
         el("button", { class: "ib tap-btn crv-tog", type: "button", "aria-label": TX("chat.crv.collapse"), "aria-expanded": "true", onclick: () => setCollapsed(true) }, icon("drop")))),
+    items.length >= 2 && typeof cdkDotsNode === "function" ? cdkDotsNode(items.map(it => ({ title: crvTitle(it), tone: it.send && (it.send.state === "failed" || it.send.state === "unsure") ? "err" : "warn" })), idx, (i, dir) => { if (items[i]) { CRV.ref = items[i].ref; CRV.tab = "draft"; CRV.sig = ""; crvSync(true); cdkSlideIn(expanded, dir); } }) : null,
     crvTabsNode(isDraft, setTab),
     el("div", { class: "crv-panel", hidden: !isDraft }, ...draftPanelKids),
     el("div", { class: "crv-panel", hidden: isDraft },
@@ -35788,6 +36259,12 @@ function crvMobilePaint(item, idx, items, undos) {
       el("span", { text: TX("chat.crv.expand") }),
       icon("up")));
 
+  if (items.length >= 2 && typeof cdkAttachSwipe === "function") cdkAttachSwipe(expanded, {
+    canPrev: () => crvItems().length > 1,
+    canNext: () => crvItems().length > 1,
+    onPrev: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, -1); cdkSlideIn($(".crv-sheet", CRV.sheet), dir); } },
+    onNext: dir => { const cur = crvItems(); if (cur.length > 1) { crvStep(cur, 1); cdkSlideIn($(".crv-sheet", CRV.sheet), dir); } },
+  });
   clear(CRV.sheet).append(...[
     crvUndoNode(undos),
     CRV.toast ? el("div", { class: "crv-m-toast", role: "status", "aria-live": "polite" },
@@ -36741,7 +37218,8 @@ function nscList(rows, defer = false) {
     room -= head.length;
     const list = el("div", { class: "list", "data-g": g }, ...head.flatMap(n => nscRows(n, g)), tail.length ? null : more);
     if (tail.length) nscTodo.push({ list, tail, g, more });
-    out.push(el("div", { class: "sec", text: label }), list);
+    const deck = g === "need" && all.length >= 2 && typeof cdkNeedDeckNode === "function" ? cdkNeedDeckNode(all, nscTap, nscQuickAnswer, (it, btn) => nscX(it, "need", btn)) : null;
+    out.push(el("div", { class: "sec", text: label }), ...(deck ? [deck] : []), list);
   }
   return out;
 }
@@ -36782,7 +37260,7 @@ function nscPaint(force, fresh = false) {
     if (el0.dataset.c !== String(c)) { el0.dataset.c = String(c); rollCount(el0, c ? String(c) : ""); }
   }
   nscBox.all.hidden = !(NT.loaded && readable);   // the unread count is the tabs' own
-  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
+  const sig = JSON.stringify([NSC.f, NT.loaded, NT.failed, NT.lanes || "", NSC.lim, [...NSC.open], typeof CDK !== "undefined" && CDK.nscFold, rows.map(n => [n.id, n.read ? 1 : 0, n.tone, n.updated || n.ts, n.waits || "", n.decision ? n.decision.state : "", n.order ? n.order.status : "", typeof ledgerSig === "function" ? ledgerSig(n.ledger) : "", (n.repeats || []).length])]);
   if (!force && sig === NSC.sig) return;
   NSC.sig = sig;
   const first = !nscBox.list.firstChild, arrived = NT.loaded ? freshKeys(NSC.seen, rows.map(n => n.id)) : new Set();
@@ -36860,14 +37338,33 @@ function nscNav(n) {
   noticeOpen(n);
 }
 
-// The x: the hub answers first (`post` sends and returns what to change here once it said yes, or shows the failure and returns null). Only then the
-// local data changes and the row folds away (motionGone); the one that stays comes in at the top of its new group. On a failure the row stays and the button comes back.
+// Quick 1-tap answer from the "처리할 것" horizontal card deck with optimistic pending state and automatic rollback on failure.
+async function nscQuickAnswer(n, opt, btn) {
+  if (NSC.busy.has(n.id)) return;
+  NSC.busy.add(n.id);
+  const undo = pressWait(btn), card = btn && btn.closest ? btn.closest(".nsc-dcard") : null;
+  if (card) card.classList.add("nsc-opt");
+  try {
+    const held = await ntPost(n, opt.n, undefined, undefined, opt.label);
+    if (typeof dcHeldToast === "function") dcHeldToast(n, held, false);
+    ntPaint(); homeSoon();
+  } catch (err) {
+    if (card) card.classList.remove("nsc-opt");
+    undo();
+    if (!(typeof dcGoneFail === "function" && dcGoneFail(n, err, opt))) toast((err && err.message) || TX("decision.fail.act"), true);
+  } finally {
+    NSC.busy.delete(n.id);
+  }
+}
+
+// Optimistic perceived-latency feedback on ✕: immediately dims the row so the tap feels instant, rolls back cleanly if the hub rejects.
 async function nscLeave(n, btn, post) {
   if (NSC.busy.has(n.id)) return;
   NSC.busy.add(n.id);
-  const undo = pressWait(btn), apply = await post();
-  if (!apply) { undo(); NSC.busy.delete(n.id); return; }
-  const row = nscRowOf(n.id);
+  const undo = pressWait(btn), row = nscRowOf(n.id);
+  if (row) row.classList.add("nsc-opt");
+  const apply = await post();
+  if (!apply) { if (row) row.classList.remove("nsc-opt"); undo(); NSC.busy.delete(n.id); return; }
   apply();
   const gone = motionGone(row);   // started before the redraw is asked for, so the redraw waits for it
   ntPaint(); homeSoon();
@@ -39583,26 +40080,38 @@ function paintPause() {
   const box = $("#pausenote");
   if (!box) return;
   let o = null, name = "";
+  const pc = isLaneT(target) ? null : pqPc(target);
   if (!isLaneT(target)) {
-    const pc = pqPc(target), v = pc && PQ.list.find(x => x.url === pc.url);
+    const v = pc && PQ.list.find(x => x.url === pc.url);
     if (pc) { o = v && v.items && v.items.orchestrator; name = pc.name; }
     else { o = S && S.orchestrator; name = pqSelf(); }
   }
-  const convLimited = !isLaneT(target) && !pqPc(target) && typeof runOf === "function" && (runOf(target) || {}).kind === "limited";
+  const cr = !isLaneT(target) && !pc && typeof runOf === "function" ? runOf(target) : null;
+  const convLimited = !!cr && cr.kind === "limited";
   const paused = (!!o && o.status === "rate-limited") || convLimited;
   box.hidden = !paused;
   if (!paused) { box.dataset.sig = ""; return; }
-  const pk = o && o.status === "rate-limited" ? o.pauseKind : "";
-  const sig = `${target}|${name}|${pk}|${!!pqPc(target)}`;
+  const pk = !pc && convLimited ? (cr.reason === "owner" ? "owner" : "rate") : (o && o.status === "rate-limited" ? o.pauseKind : "");
+  const cause = !pc && convLimited ? (cr.pauseCause || "") : (o && o.status === "rate-limited" ? o.pauseCause || "" : "");
+  const prov = !pc && convLimited ? (cr.pauseProvider || "") : (o && o.status === "rate-limited" ? o.pauseProvider || "" : "");
+  const sig = `${target}|${name}|${pk}|${cause}|${prov}|${!!pc}`;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
-  // 지금 다시 시도: this computer's bot only (a peer's is resumed on that computer); the pause ends and the held messages go in now.
-  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why: TX(pk === "owner" ? "misc.oe.why_login" : "misc.oe.why_limit") }) }),
-    pqPc(target) ? null : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget, target) }, TX("misc.retry_now")));
+  const isAuth = pk === "owner" && cause === "auth";
+  const why = pk === "owner" && cause === "billing" ? TX("misc.oe.why_billing") : pk === "owner" ? TX("misc.oe.why_login") : TX("misc.oe.why_limit");
+  const btn = pc ? null : isAuth
+    ? el("button", { class: "btn text pn-go", type: "button", onclick: ev => busy(ev.currentTarget, () => orchAuthOpen(prov)) }, TX("conv.nt.login_open"))
+    : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget, target) }, TX("misc.retry_now"));
+  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why }) }), btn);
 }
-// 재개 (POST /api/orchestrator/resume, hub/orchestrator.ts resumeNow): the same for the paused line and the stopped banner.
+async function orchAuthOpen(prov) {
+  if (prov && typeof ntLoginOpen === "function") await ntLoginOpen(prov);
+  else go("accounts", prov || "");
+  toast(TX("misc.oe.login_required"));
+}
 const orchResume = (btn, t = "") => busy(btn, async () => {
-  await api("/api/orchestrator/resume", "POST", t ? { target: t } : {});
+  const r = await api("/api/orchestrator/resume", "POST", t ? { target: t } : {});
+  if (r && r.needs_login) return orchAuthOpen(r.provider || "");
   toast(TX("misc.oe.resuming"));
   refreshState();
 });
@@ -39653,7 +40162,7 @@ function runStatus(t, status, ask) {
   if (r && r.kind === "working") return [RUN_LABEL.working, "pri"];
   if (runQueued(r)) return [TX("home.todo.queued"), ""];
   if (runBusy(t)) return [TX("home.sys.running"), "pri"];
-  if (status === "rate-limited" || (r && r.kind === "limited")) return [statusKo("rate-limited"), "warn"];
+  if (status === "rate-limited" || (r && r.kind === "limited")) return [r && r.kind === "limited" && r.reason === "owner" ? (r.pauseCause === "billing" ? TX("misc.oe.why_billing") : TX("misc.oe.why_login")) : statusKo("rate-limited"), "warn"];
   if (r && r.kind === "error" && !r.cancelled) return [TX("misc.run.error"), "err"];
   if (r && r.kind === "done") return [TX("home.sys.done"), "ok"];
   return [statusKo(status), statusTone(status)];
@@ -39688,7 +40197,10 @@ function runText(r) {
       const why = r.reason === "unfinished" ? TX("misc.run.unfinished") : r.reason === "interrupted" || r.reason === "unknown" ? TX("misc.run.interrupted") : "";
       return [label, left, why].filter(Boolean).join(" · ");
     }
-    case "limited": return [label, pauseUntilText(r.detail) || TX("misc.run.resting")].join(" · ");
+    case "limited":
+      if (r.reason === "owner" && r.pauseCause === "auth") return [TX("misc.oe.why_login"), TX("misc.run.login_needed")].join(" · ");
+      if (r.reason === "owner") return [r.pauseCause === "billing" ? TX("misc.oe.why_billing") : TX("misc.oe.why_login"), pauseUntilText(r.detail) || TX("misc.run.resting")].join(" · ");
+      return [label, pauseUntilText(r.detail) || TX("misc.run.resting")].join(" · ");
     case "error": return [r.reason === "work" ? (r.cancelled ? TX("home.sys.stopped") : TX("home.sys.failed")) : label, r.detail].filter(Boolean).join(" · ");
     case "stopped": return [label, r.reason === "owner" ? TX("misc.run.by_owner") : "", left].filter(Boolean).join(" · ");
     case "done": return [label, r.detail, r.since ? kstHM(r.since) : ""].filter(Boolean).join(" · ");
@@ -39711,6 +40223,7 @@ function runAction(r, t = target) {
   // idle with tasks left only says why; no 계속하기 button (owner 2026-10-28: "계속하기 버튼 너무 거슬린다") - a message continues it.
   if (isLaneT(t)) return r.kind === "error" || r.kind === "stopped" ? { label: TX("misc.run.restart"), run: ev => runLaneRestart(laneOf(t), ev.currentTarget) } : null;
   if ((isMailT(t) || isQuickT(t)) && r.kind !== "limited" && !(S && Array.isArray(S.convs) && S.convs.some(c => c.target === t))) return null;
+  if (r.kind === "limited" && r.reason === "owner" && r.pauseCause === "auth") return peer ? null : { label: TX("conv.nt.login_open"), run: ev => busy(ev.currentTarget, () => orchAuthOpen(r.pauseProvider || "")) };
   if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget, t) };
   if (isMailT(t) || isQuickT(t)) return null;
   if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget, t) };
@@ -39818,11 +40331,6 @@ const introStops = () => {
   ];
   return introTouch() ? stops : [...stops, { keys: true, t: TX("misc.intro.keys_t") }];
 };
-// The keys come from the code that handles them: the palette button, MOD_KEYS and the tab numbers (04-state.js), the pane keys (43-panes-keys.js).
-const introKeys = () => {
-  const mod = isMac ? "⌘" : "Ctrl+", tabs = NAV;
-  return [[$("#cmdk kbd").textContent, TX("misc.intro.key_cmdk")], ...MOD_KEYS.filter(modKeyWide).map(k => [mod + k.key, k.label]), [`${navKeyHint(tabs[0][0])} ~ ${navKeyHint(tabs.at(-1)[0])}`, TX("misc.intro.key_tabs")], ...paneTourKeys()];
-};
 let introEl = null, introAt = 0, introFrom = null;
 
 function introDraw() {
@@ -39860,7 +40368,7 @@ function introKey(ev) {
   } else if (!ev.metaKey && !ev.ctrlKey) return;   // Enter and Space press the focused button
   ev.preventDefault(); ev.stopPropagation();
 }
-function introOpen() {
+function introShow() {
   if (introEl) return;
   introAt = 0; introFrom = document.activeElement;
   introEl = el("div", { class: "intro", role: "dialog", "aria-modal": "true", "aria-labelledby": "intro-h" });
@@ -39877,13 +40385,6 @@ function introDone() {
   api("/api/intro", "POST", { intro: "seen" }).catch(() => { /* the session flag already hides it here; the next visit asks the gateway again */ });
   go("home");
   if (introFrom?.isConnected) introFrom.focus();
-}
-function introStart() {
-  try { if (sessionStorage.getItem(INTRO_SEEN)) return; } catch { /* storage blocked: ask */ }
-  setTimeout(() => api("/api/intro").then(r => {
-    if (r.intro === "pending") { if (!document.querySelector("dialog[open]")) introOpen(); return; }
-    try { sessionStorage.setItem(INTRO_SEEN, "1"); } catch { /* ask again next time */ }
-  }, () => {}), 1500);
 }
 
 /* ---------- a relayed computer's chat: the normal chat view over a messenger (hub/messenger.ts relay, docs/messengers/jandi.ko.md) ---------- */
@@ -41633,7 +42134,7 @@ function rvMonitors(s) {
     pushLand(PUSH_ADDR, { cold: true });
   }
   else if (!PUSH_FOLLOW) pushTapCold();
-  introStart();   // the screen tour (42-intro.js) asks the gateway after a pause; nothing here waits for it
+  introStart();
   loadModels(true);
   loadProviderData().then(() => { if (current === "home") renderHome(); }, () => {});
   loadSubs(); loadQueue(); loadContext(true).then(renderCtxRing);
@@ -41672,3 +42173,19 @@ function rvMonitors(s) {
   addEventListener("focus", wake);
   setInterval(unlessHidden("models", () => loadModels(true)), 60000);
 })();
+// The keys come from the code that handles them: the palette button, MOD_KEYS and the tab numbers (04-state.js), the pane keys (43-panes-keys.js).
+const introKeys = () => {
+  const mod = isMac ? "⌘" : "Ctrl+", tabs = NAV;
+  return [[$("#cmdk kbd").textContent, TX("misc.intro.key_cmdk")], ...MOD_KEYS.filter(modKeyWide).map(k => [mod + k.key, k.label]), [`${navKeyHint(tabs[0][0])} ~ ${navKeyHint(tabs.at(-1)[0])}`, TX("misc.intro.key_tabs")], ...paneTourKeys()];
+};
+function introOpen() {
+  if (typeof introShow === "function") { introShow(); return Promise.resolve(); }
+  return loadChunk("intro").then(() => { if (typeof introShow === "function") introShow(); }, e => console.warn(e));
+}
+function introStart() {
+  try { if (sessionStorage.getItem("dotz-intro-seen")) return; } catch { /* storage blocked */ }
+  setTimeout(() => api("/api/intro").then(r => {
+    if (r.intro === "pending") { if (!document.querySelector("dialog[open]")) introOpen(); return; }
+    try { sessionStorage.setItem("dotz-intro-seen", "1"); } catch { /* ask again */ }
+  }, () => {}), 1500);
+}

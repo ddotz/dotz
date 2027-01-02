@@ -7710,6 +7710,299 @@ dialog.lbox.lb-pro::backdrop { background: #000; }
   body.rv-printing .dk-print-notes { width: 100%; padding: var(--sp-3) 0 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); white-space: pre-wrap; }
 }
 
+/* ---------- Card Deck, Slide UX & Multi-Card Exposure (Home Hub, Chat Dock, Decision Sheet, Notices Screen, Floating Alerts) ---------- */
+.cdk-wrap { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.cdk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-15) var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+  min-width: 0;
+}
+.cdk-bar.compact { padding: var(--sp-1) var(--sp-2); border-radius: var(--r-seg); }
+.cdk-nav { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
+.cdk-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-seg);
+  background: transparent;
+  color: var(--fg-2);
+  flex: none;
+}
+.cdk-btn .ic { width: 16px; height: 16px; }
+.cdk-btn:disabled { opacity: .35; pointer-events: none; }
+@media (hover: hover) { .cdk-btn:hover { background: var(--hover); color: var(--fg); } }
+.cdk-pos {
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Clickable sliding dot indicators */
+.cdk-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  flex: 1;
+  min-width: 0;
+}
+.cdk-dot-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.cdk-dot-pip {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--line-2);
+  transition: transform var(--m-fast) var(--m-ease), opacity var(--m-fast) var(--m-ease);
+}
+.cdk-dot-pip.on { width: 16px; background: var(--accent); }
+.cdk-dot-pip.warn.on { background: var(--warn); }
+.cdk-dot-pip.err.on { background: var(--err); }
+.cdk-dot-pip.ok.on { background: var(--ok); }
+@media (hover: hover) { .cdk-dot-btn:hover .cdk-dot-pip { transform: scale(1.25); } }
+
+/* Progressive disclosure overview toggle & high-density jump drawer */
+.cdk-all {
+  position: relative;
+  flex: none;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-seg);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cdk-all.on { background: var(--accent-bg); }
+@media (hover: hover) { .cdk-all:hover { background: var(--accent-bg); } }
+
+.cdk-ov {
+  display: flex;
+  flex-direction: column;
+  max-height: 272px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--card);
+  overscroll-behavior: contain;
+}
+.cdk-ov-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  min-width: 0;
+}
+.cdk-ov-row + .cdk-ov-row { border-top: 1px solid var(--line); }
+.cdk-ov-row.on { background: var(--row-sel); }
+@media (hover: hover) { .cdk-ov-row:hover { background: var(--hover); } .cdk-ov-row.on:hover { background: var(--row-sel); } }
+.cdk-ov-dot { flex: none; width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--fg-3); }
+.cdk-ov-dot.warn { background: var(--warn); }
+.cdk-ov-dot.err { background: var(--err); }
+.cdk-ov-dot.ok { background: var(--ok); }
+.cdk-ov-dot.pri { background: var(--accent); }
+.cdk-ov-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-05); }
+.cdk-ov-t { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdk-ov-m { font-size: var(--fs-tag); line-height: var(--lh-tag); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdk-ov-b { flex: none; font-size: var(--fs-tag); line-height: var(--lh-tag); color: var(--fg-2); font-weight: 500; white-space: nowrap; }
+.cdk-ov-n { flex: none; font-size: var(--fs-tag); line-height: var(--lh-tag); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+
+/* Swipeable surface touch-action & rubber-band hygiene */
+.hub-detail[data-cdk-swipe],
+.dcard[data-cdk-swipe],
+.rq-deck[data-cdk-swipe],
+.crv-sheet[data-cdk-swipe],
+.crv-pane[data-cdk-swipe],
+.fs-body[data-cdk-swipe] {
+  touch-action: pan-y;
+  overscroll-behavior-x: contain;
+}
+
+/* Home Hub density enhancements: status dot on left queue rows & integrated deck bar */
+.hub-detail:has(.cdk-bar) .hub-nav-mob { display: none; }
+.hub-row-dot { flex: none; width: 6px; height: 6px; margin-top: var(--sp-2); border-radius: var(--r-pill); background: var(--fg-3); }
+.hub-row-dot.warn { background: var(--warn); }
+.hub-row-dot.err { background: var(--err); }
+.hub-row-dot.ok { background: var(--ok); }
+.hub-row-dot.pri { background: var(--accent); }
+@media (min-width: 1024px) {
+  .hub-detail > .cdk-wrap > .cdk-bar,
+  .hub-detail > .cdk-bar { background: var(--layer); }
+}
+
+/* Chat Dock (#dcard): adaptive height under mobile virtual keyboard (keeps 35% viewport contract) + horizontal snap blocks when 2+ blocks stack */
+#composer > .dcard { max-height: min(35dvh, calc(var(--vvh, 100dvh) * 0.35)); }
+.dcard > .cdk-wrap,
+.dcard > .cdk-bar { margin: var(--sp-2) var(--sp-3) 0; }
+.dc-multi-deck {
+  display: flex;
+  gap: var(--sp-3);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-bottom: var(--sp-1);
+}
+.dc-multi-deck::-webkit-scrollbar { display: none; }
+.dc-blk {
+  flex: 0 0 100%;
+  min-width: 0;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+}
+
+/* Decision Sheet multi-card bar */
+.fs-card > .cdk-wrap,
+.fs-card > .cdk-bar { margin: var(--sp-2) var(--sp-4) 0; }
+
+/* Notices Screen (#v-notices): horizontal snap card deck for stacked "처리할 것" items */
+.nsc-deck {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+  margin: 0 0 var(--sp-2);
+  min-width: 0;
+}
+.nsc-deck.folded { margin-bottom: var(--sp-15); }
+.nsc-deck-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-1);
+}
+.nsc-deck-meta { display: inline-flex; align-items: center; gap: var(--sp-15); min-width: 0; }
+.nsc-deck-cnt { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
+.nsc-deck-hint { font-size: var(--fs-tag); line-height: var(--lh-tag); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nsc-deck-ctl { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
+.nsc-deck-track {
+  display: flex;
+  gap: var(--sp-25);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: var(--sp-05) var(--sp-05) 0;
+}
+.nsc-deck-track::-webkit-scrollbar { display: none; }
+.nsc-dcard {
+  flex: 0 0 min(320px, calc(100% - 20px));
+  min-width: 0;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-15);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--card);
+  cursor: pointer;
+}
+@media (hover: hover) { .nsc-dcard:hover { background: var(--card-hover); } }
+.nsc-dc-top { display: flex; align-items: center; gap: var(--sp-15); min-width: 0; }
+.nsc-dc-tm { font-size: var(--fs-tag); line-height: var(--lh-tag); color: var(--fg-3); margin-left: auto; font-variant-numeric: tabular-nums; }
+.nsc-dc-idx { font-size: var(--fs-tag); line-height: var(--lh-tag); color: var(--fg-3); font-weight: 600; font-variant-numeric: tabular-nums; }
+.nsc-dc-t {
+  margin: 0;
+  font-size: var(--fs-row);
+  line-height: var(--lh-row);
+  font-weight: 600;
+  color: var(--fg);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.nsc-dc-s {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--fg-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.nsc-dc-ft { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); margin-top: auto; padding-top: var(--sp-1); border-top: 1px solid var(--line); }
+.nsc-dc-act { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nsc-dc-open { margin-left: auto; }
+.nsc-deck-dots { padding: 0; }
+
+/* Optimistic row feedback in notices list */
+.nsc-r.nsc-opt { opacity: .45; pointer-events: none; transition: opacity var(--m-fast) var(--m-ease); }
+
+/* Floating notification overflow badge & safe-area polish */
+.ntf-more {
+  pointer-events: auto;
+  align-self: flex-end;
+  padding: var(--sp-15) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--accent);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 600;
+  box-shadow: var(--sh-sm);
+}
+@media (hover: hover) { .ntf-more:hover { background: var(--card-hover); } }
+
+/* Mobile touch target reach (>=44px) & safe-area refinement */
+@media (pointer: coarse), (max-width: 639px) {
+  .cdk-btn::after,
+  .cdk-all::after,
+  .cdk-dot-btn::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--btn-hit));
+    height: max(100%, var(--btn-hit));
+    transform: translate(-50%, -50%);
+  }
+  .cdk-ov-row { min-height: var(--btn-hit); }
+  .nsc-dcard { flex: 0 0 calc(100% - 28px); }
+  .ntf-box {
+    left: max(var(--sp-2), env(safe-area-inset-left));
+    right: max(var(--sp-2), env(safe-area-inset-right));
+    width: auto;
+  }
+}
+
 #v-network { max-width: var(--view-w); width: 100%; margin: 0 auto; padding: var(--sp-4) var(--sp-6) var(--sp-10); }
 #v-network .sec { margin-inline: 0; }
 
