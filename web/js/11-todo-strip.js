@@ -191,7 +191,7 @@ function humanAlert(text) {
 const STREAMED = new Set();
 function streamIn(root, key, ts) {
   if (STREAMED.has(key) || Date.now() - Date.parse(ts) > 15000) return;
-  STREAMED.add(key);
+  capAdd(STREAMED, key);
   motionIn(root, "fade", 300);
 }
 // Delivery state of an owner message (hub/events.ts emitDelivery), shown in its meta line: received (steered into the running step /

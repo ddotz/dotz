@@ -35,6 +35,7 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	"flow-director": { js: ["30-flow-director-obj.js", "30-flow-director.js"], css: ["20-flow-director.css"] },
 	orders: { js: ["30-order-card.js"], css: ["27-order-card.css"] },
 	models: { js: ["22-settings.js"], css: [] },
+	accounts: { js: ["25-settings-accounts.js"], css: [] },
 	intro: { js: ["42-intro.js"], css: [] },
 };
 const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
@@ -60,6 +61,7 @@ const CHUNK_I18N_PREFIX: Readonly<Record<string, string>> = {
 	"new-project": "conv.np.",
 	"flow-director": "chat.fd.",
 	models: "settings.fb.",
+	accounts: "connect.acc.",
 	intro: "misc.intro.",
 };
 const LAZY_PREFIX_RE = new RegExp(`(?:${Object.values(CHUNK_I18N_PREFIX).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[A-Za-z0-9_.-]*`, "g");

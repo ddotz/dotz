@@ -152,10 +152,14 @@ async function relaySend(text, att = []) {
   catch (e) {
     s.rpend = s.rpend.filter(p => !mine.includes(p)); s.serr = TX("misc.rl.failed", { why: e.message });
     if (t === target) {
-      if (!ta.value) { ta.value = text; autosize(); }
-      if (att.length && !ATT.length) { putAtt(att); renderAtt(); atkStore(t, att); }
-      renderAll(); scrollChat(true);
-    } else if (att.length) { s.att = att.concat(s.att || []); atkStore(t, s.att); }
+      const merged = ta.value ? (text ? `${text}\n${ta.value}` : ta.value) : text;
+      if (merged !== ta.value) { ta.value = merged; s.draft = merged; if (merged) lsSet(DRAFT_KEY(t), merged); autosize(); }
+      if (att.length) { const nextAtt = att.concat(ATT); putAtt(nextAtt); renderAtt(); atkStore(t, nextAtt); }
+      renderAll();
+    } else {
+      if (text) { const merged = s.draft ? `${text}\n${s.draft}` : text; s.draft = merged; lsSet(DRAFT_KEY(t), merged); }
+      if (att.length) { s.att = att.concat(s.att || []); atkStore(t, s.att); }
+    }
     return;
   }
   await relayLoad(t, true);

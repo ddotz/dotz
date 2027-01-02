@@ -41,7 +41,6 @@ let SL = { items: [], idx: -1, hide: "" };
 // live sessions). A pick writes "@<title> " and is kept in MENTIONS; the message sends {kind, id, label} for every token still in the text
 // (hub/mentions.ts turns them into [지칭] lines), so "이거 멈춰" names one id.
 let MENTIONS = [];
-let sendCid = null;   // {text, id}: the id of the send in flight or failed, see sendChat
 function addMentionRef(ref) {
   if (!ref || !ref.kind || !ref.id) return;
   const item = { kind: ref.kind, id: ref.id, label: ref.label || ref.id };
@@ -268,6 +267,9 @@ function autosize() {
   paintUlw(ulw);
   atkPaint();
 }
+let taComposing = false, imeClearAt = 0, imeLastText = "";
+ta.addEventListener("compositionstart", () => { taComposing = true; });
+ta.addEventListener("compositionend", () => { taComposing = false; if (imeClearAt && Date.now() - imeClearAt < 80 && ta.value && imeLastText.endsWith(ta.value)) { ta.value = ""; imeClearAt = 0; autosize(); } });
 ta.addEventListener("input", ev => { atkSync(ev); autosize(); saveDraftSoon(); updateHints(); });
 ta.addEventListener("focus", () => updateHints());
 ta.addEventListener("blur", () => { const box = $("#hints"); box.hidden = true; flushDraft(); });
@@ -360,9 +362,11 @@ async function sendChat(how) {
   const isCommand = isSlashCommand(text);
   if (files.length && isCommand) { toast(TX("chat.send.cmd_no_files"), true); return; }
   if (picks.length && isCommand) { toast(TX("chat.send.cmd_no_picks"), true); return; }
+  const wasComposing = taComposing;
   const refs = isCommand ? [] : mnRefs(text), sentMentions = MENTIONS;
   const sentAtt = ATT, sentPicks = PICK; putAtt([]); atkForget(); renderAtt(); pkClear(); MENTIONS = [];
   const t = target, lane = isLaneT(t) ? laneOf(t) : "";
+  if (wasComposing) { imeLastText = text; imeClearAt = Date.now(); ta.blur(); taComposing = false; }
   ta.value = ""; ts(t).draft = ""; clearDraftPending(t); try { localStorage.removeItem(DRAFT_KEY(t)); } catch {} autosize(); updateHints(); renderWorking();
   if (typeof asTplEnd === "function") asTplEnd();
   putChatStick(true); putTermStick(true);
@@ -389,29 +393,28 @@ async function sendChat(how) {
     const ctxFields = !activeCtx ? {}
       : activeCtx.kind === "space" ? { activeSpace: { id: activeCtx.id, title: activeCtx.title, ...(activeCtx.subContext ? { subContext: activeCtx.subContext } : {}) } }
       : { visualContext: { kind: activeCtx.kind, path: activeCtx.path, title: activeCtx.title, ...(activeCtx.slide ? { slide: activeCtx.slide } : {}), ...(activeCtx.section ? { section: activeCtx.section } : {}) } };
-    if (!sendCid || sendCid.text !== sendText) sendCid = { text: sendText, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10) };
-    const cid = sentCid = sendCid.id;
+    const cid = sentCid = newCid();
     const { decision, ...quote } = reply || {};
     const body = { text: sendText, cid, ...ctxFields, ...(reply ? { reply: quote } : {}), ...(decision ? { decision } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isSettingsT(t) ? { settings: settingsApp(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(mode ? { mode } : {}), ...(files.length ? { files } : {}), ...(picks.length ? { elements: picks } : {}), ...(refs.length ? { refs } : {}), ...cpcTake() };
     const owner = pqAct("/api/message", body);
-    if (mode !== "queue" && sendText) optSendShow(t, cid, sendText);
+    if (mode !== "queue" && (sendText || files.length || picks.length)) { optSendShow(t, cid, sendText, { files, reply: reply ? quote : null, picks }); if (typeof optRunStart === "function") optRunStart(t); } else scrollChat(true);
+    scrollTerm(true);
     if (owner && owner.pc && files.length) body.files = (await pqUpload(owner.pc, sentAtt)).map((f, i) => ({ ...f, label: sentAtt[i].no }));
     const r = await sendMsgOut(t, sendText, body, owner && owner.pc);
-    sendCid = null;
-    if (body.computer) cpcPick("");   // the pick was for this one message
-    if (r === null || (r && r.queued)) optSendDrop(cid);
-    if (owner && owner.pc) loadTarget(t, true).finally(() => optSendDrop(cid));
+    optSendAck(cid);
+    if (body.computer) cpcPick("");
+    if (r === null || (r && r.queued)) { optSendDrop(cid); if (typeof optRunClear === "function") optRunClear(t); }
+    if (owner && owner.pc) loadTarget(t, true, true).finally(() => optSendDrop(cid));
     else if (r && !r.queued) scheduleState(150);
-    scrollChat(true); scrollTerm(true);
     if (r && r.queued) { putQueue(QUEUE.filter(i => i.id !== r.queued.id).concat(r.queued)); renderQueue(); toast(TX("chat.send.queued")); }
-    // Steering is the default for a message sent mid-turn, so it gets no toast (owner 2026-10-20); interrupting still does.
   else if (mode === "interrupt" && r !== null) toast(TX("chat.send.interrupted"));
   }
   catch (e) {
     if (sentCid) optSendDrop(sentCid);
-    // a failed send goes back to the conversation it came from, even when the owner has moved to another one meanwhile
-    if (t !== target) { ts(t).draft = text; ts(t).att = sentAtt.concat(ts(t).att || []); ts(t).pick = sentPicks.concat(ts(t).pick || []); lsSet(DRAFT_KEY(t), text); atkStore(t, ts(t).att); toast(TX("chat.send.kept", { message: e.message }), true); return; }
-    toast(e.message, true); ta.value = text; MENTIONS = sentMentions.concat(MENTIONS); autosize(); putAtt(sentAtt.concat(ATT)); renderAtt(); pkRestore(sentPicks); rpRestore(reply);
+    if (typeof optRunClear === "function") optRunClear(t);
+    const merge = c => (c ? (text ? `${text}\n${c}` : c) : text);
+    if (t !== target) { const m = merge(ts(t).draft || ""); ts(t).draft = m; ts(t).att = sentAtt.concat(ts(t).att || []); ts(t).pick = sentPicks.concat(ts(t).pick || []); lsSet(DRAFT_KEY(t), m); atkStore(t, ts(t).att); toast(TX("chat.send.kept", { message: e.message }), true); return; }
+    const m = merge(ta.value); toast(e.message, true); ta.value = m; ts(t).draft = m; if (m) lsSet(DRAFT_KEY(t), m); MENTIONS = sentMentions.concat(MENTIONS); autosize(); putAtt(sentAtt.concat(ATT)); renderAtt(); pkRestore(sentPicks); rpRestore(reply);
   }
 }
 // The hint in the message box of conversation t. Only the open composer (open) has a pending decision card (DC.cur) or the activity view's term mode;
@@ -455,13 +458,17 @@ function tickWorking() {
 setInterval(() => { if (!document.hidden) tickWorking(); }, 1000);
 // What the bottom line says about conversation t (the open one's runline, or an inactive pane's): running, its words, background work left.
 function runLineOf(t) {
-  const info = targetInfo(t), st = info.alive ? info.status : "";
-  const on = st === "working" || st === "starting" || st === "rate-limited";
-  // A request answered with [later] has no running turn, but its background work is still going: the line stays with that work.
+  const info = targetInfo(t);
+  let st = info.alive ? info.status : "";
+  const hint = typeof liveHintOf === "function" ? liveHintOf(t) : "";
+  if (hint === "working" && st !== "rate-limited") st = "working";
+  else if (hint === "idle" && (st === "working" || st === "starting")) st = "idle";
+  const realOn = st === "working" || st === "starting" || st === "rate-limited";
+  const sending = !realOn && typeof optRunActive === "function" && !!optRunActive(t);
+  const on = realOn || sending;
   const bg = on ? [] : workOfTarget(t), subs = runningSubs(subsSourceOf(t)).length, has = on || bg.length > 0;
-  const text = bg.length ? workLine(bg) : has ? (st === "rate-limited" ? TX("chat.run.limit") : TX("chat.run.working")) : "";
-  // has: something is working (the left text); show: the line is there at all, which subagents alone also make (only their count then).
-  return { st, on, bg, text, subs, has, show: has || subs > 0 };
+  const text = bg.length ? workLine(bg) : sending ? TX("decision.pending.send") : has ? (st === "rate-limited" ? TX("chat.run.limit") : TX("chat.run.working")) : "";
+  return { st, on, realOn, sending, bg, text, subs, has, show: has || subs > 0 };
 }
 // The right end of the one status line: the subagent count, which opens the sheet. With no status text it is the whole line.
 function paintSubsBtn(b, src, n, lead) {
@@ -471,13 +478,10 @@ function paintSubsBtn(b, src, n, lead) {
   b.onclick = () => openSubs([src]);
 }
 function renderWorking() {
-  const box = $("#working"), { st, on, bg, has, subs, show } = runLineOf(target);
+  const box = $("#working"), { st, on, realOn, sending, bg, has, subs, show } = runLineOf(target);
   workingBg = bg;
   box.hidden = !has;
-  // Only while the gateway reports this target running: status line, and stop in place of send
-  // (with text typed the button sends it into the running turn instead).
-  // The send button is the one stop control (owner 2026-10-28): it stops the running turn, or, with no turn running, this conversation's background worker.
-  workingCanStop = (on && st !== "rate-limited") || bg.length > 0;
+  workingCanStop = (realOn && st !== "rate-limited") || bg.length > 0;
   const line = $("#runline"), stopMode = workingCanStop && !ta.value.trim() && !ATT.length && !pkCount();
   line.hidden = !show; line.classList.toggle("warn", st === "rate-limited"); line.classList.toggle("only-subs", !has);
   paintSubsBtn($("#runline-subs"), subsSourceOf(target), subs, has); paintSubsBtn($("#runstate-subs"), subsSourceOf(target), subs, true);
@@ -485,7 +489,7 @@ function renderWorking() {
   const sb = $("#send-btn"); sb.classList.toggle("stop", stopMode); sb.setAttribute("aria-label", stopMode ? TX("common.stop") : TX("common.send")); sb.title = stopMode ? TX("chat.run.stop_title") : "";
   if (on) {
     $(".dot", box).className = `dot ${st === "rate-limited" ? "warn" : "pri"}`;
-    workingLabel = st === "rate-limited" ? TX("chat.run.limit") : TX("chat.run.working");
+    workingLabel = sending ? TX("decision.pending.send") : st === "rate-limited" ? TX("chat.run.limit") : TX("chat.run.working");
     tickWorking();
     $("#working-stop").hidden = true;
   } else if (bg.length) {
@@ -493,47 +497,48 @@ function renderWorking() {
     $("#working-stop").hidden = true;
     tickWorking();
   }
-  renderQueue(); renderCtxRing();
+  renderQueue(true); renderCtxRing();
   markLive();
 }
 
-/* ---------- queued messages (server queue, sent when the target's turn ends) + context ring ---------- */
 let QUEUE = [];
 const putQueue = v => { QUEUE = v; };
 async function loadQueue() {
   try { QUEUE = (await api("/api/queue")).items || []; } catch { return; }
   renderQueue();
 }
-function renderQueue() { if (paintQueue(tl, target)) scrollChat(false); paneStrips(); }
-// A queued message is a dimmed bubble of the owner's at the end of the conversation, with its two ways out under it; it goes when the server delivers it, and
-// the delivered message is then the ordinary bubble. The last child of a timeline that is not one of these is tlTail.
+function renderQueue(skipPanes = false) { if (paintQueue(tl, target)) scrollChat(false); if (!skipPanes) paneStrips(); }
 const OPT_SEND = new Map();
-function optSendBubble(o) {
-  return el("div", { class: "um opt-send", "data-cid": o.cid }, el("div", { class: "ub", text: o.text }), el("div", { class: "mt", text: o.hm }));
+function optSendCont(list) {
+  let n = list.lastElementChild; while (n && n.classList.contains("qd")) n = n.previousElementSibling;
+  if (!n || !n.classList.contains("um")) return false;
+  if (n.classList.contains("opt-send")) return true;
+  const at = Date.parse(n.dataset.ts || "") || CS.whoT || 0; return !at || Date.now() - at < 600000;
 }
-function optSendInsert(list, node) {
-  const firstQd = list.querySelector(":scope > .qd");
-  if (firstQd) list.insertBefore(node, firstQd);
-  else list.append(node);
+function optSendBubble(o, cont = false) {
+  const f = Array.isArray(o.files) && o.files.length ? filesNode(o.files, true) : null, q = o.reply ? rpQuote({ kind: "message", reply: o.reply }) : null;
+  const ht = !!o.text && !atkOnly(o.text, o.files), pk = !ht && !f && Array.isArray(o.picks) && o.picks.length ? o.picks.map(p => p.label || p.tag || "").filter(Boolean).join(", ") : "";
+  const ub = ht ? (f ? el("div", { class: "ub" }, ...atkParts(o.text, o.files, { kind: "message", target: o.t, channel: o.t })) : el("div", { class: "ub", text: o.text })) : pk ? el("div", { class: "ub", text: pk }) : null;
+  return el("div", { class: `um opt-send${cont ? " cont" : ""}`, "data-cid": o.cid }, f, q, ub, el("div", { class: "mt", text: [o.hm, TX("decision.pending.send")].filter(Boolean).join(" · ") }));
 }
-function optSendShow(t, cid, text) {
-  const item = { t, cid, text, hm: kstHM(new Date().toISOString()) };
-  if (OPT_SEND.size >= 20) OPT_SEND.delete(OPT_SEND.keys().next().value);
+function optSendInsert(list, node) { const firstQd = list.querySelector(":scope > .qd"); if (firstQd) list.insertBefore(node, firstQd); else list.append(node); }
+function optSendShow(t, cid, text, extra = {}) {
+  const old = OPT_SEND.get(cid); if (old) clearTimeout(old.timer);
+  const item = { t, cid, text, files: extra.files || null, reply: extra.reply || null, picks: extra.picks || null, hm: kstHM(new Date().toISOString()), at: Date.now(), acked: false, timer: setTimeout(() => optSendDrop(cid), 20000) };
+  if (OPT_SEND.size >= 20) { const fk = OPT_SEND.keys().next().value, fv = OPT_SEND.get(fk); if (fv) clearTimeout(fv.timer); OPT_SEND.delete(fk); }
   OPT_SEND.set(cid, item);
   if (t !== target || current !== "chat" || !ts(t).hLoaded || !CV.full) return;
   csEmptyDrop();
-  const prev = [...tl.querySelectorAll(":scope > .opt-send")].find(n => n.dataset.cid === cid);
-  if (prev) prev.remove();
-  optSendInsert(tl, optSendBubble(item));
-  scrollChat(true);
+  const prev = [...tl.querySelectorAll(":scope > .opt-send")].find(n => n.dataset.cid === cid); if (prev) prev.remove();
+  optSendInsert(tl, optSendBubble(item, optSendCont(tl))); scrollChat(true);
 }
+function optSendAck(cid) { const it = OPT_SEND.get(cid); if (it) it.acked = true; }
+function optSendReconcile(t) { const now = Date.now(); for (const [cid, item] of [...OPT_SEND]) if (item.t === t && (item.acked || now - item.at >= 20000)) optSendDrop(cid); }
 function optSendDrop(cid) {
   if (!cid) return false;
-  const had = OPT_SEND.delete(cid);
-  let removed = false;
-  for (const n of [...tl.querySelectorAll(":scope > .opt-send")]) {
-    if (n.dataset.cid === cid) { n.remove(); removed = true; }
-  }
+  const item = OPT_SEND.get(cid); if (item) clearTimeout(item.timer);
+  const had = OPT_SEND.delete(cid); let removed = false;
+  for (const n of [...tl.querySelectorAll(":scope > .opt-send")]) if (n.dataset.cid === cid) { n.remove(); removed = true; }
   return had || removed;
 }
 function optSendPaint(list, t) {
@@ -543,7 +548,7 @@ function optSendPaint(list, t) {
   const expectedTail = firstQd ? firstQd.previousElementSibling : list.lastElementChild;
   if (found.length === mine.length && found.every((n, k) => n.dataset.cid === mine[k].cid) && (!found.length || expectedTail === found[found.length - 1])) return;
   for (const n of found) n.remove();
-  for (const item of mine) optSendInsert(list, optSendBubble(item));
+  for (const item of mine) optSendInsert(list, optSendBubble(item, optSendCont(list)));
 }
 const QD = new WeakMap();
 const tlTail = () => { let n = tl.lastElementChild; while (n && (n.classList.contains("qd") || n.classList.contains("opt-send"))) n = n.previousElementSibling; return n; };
@@ -571,8 +576,9 @@ function paintQueue(list, t) {
 async function takeBack(i, node) {
   if (ta.value.trim()) { toast(TX("chat.queue.clear_first"), true); return; }
   const r = await api(`/api/queue/${enc(i.id)}`, "DELETE");
+  ta.value = r.text; autosize();
   QUEUE = QUEUE.filter(x => x.id !== i.id); await motionGone(node); renderQueue();
-  ta.value = r.text; autosize(); renderWorking(); ta.focus();
+  renderWorking(); ta.focus();
 }
 const kfmt = n => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n);
 // A model id as the composer chip shows it (owner 2026-11-03: a long id was cut in the bar on a phone): the vendor word is dropped
@@ -672,7 +678,7 @@ const chipValue = (T, v) => T.own === false ? INHERIT : v;
 // The first click used to wait for that response (owner 2026-10-22: first click on the model/effort chip felt slow).
 const TV = new Map(), TV_BUSY = new Set();
 // A mail with a default model has no entry in the model list until its session exists (20-models.js liveModel reads this view), so its chip is drawn again.
-async function fetchTV(k) { const T = await api(`/api/target?target=${enc(k)}`); TV.set(k, T); if ((isMailT(k) || isQuickT(k)) && T.inherited_kind) renderCtxRing(); return T; }
+async function fetchTV(k) { const T = await api(`/api/target?target=${enc(k)}`); capSet(TV, k, T); if ((isMailT(k) || isQuickT(k)) && T.inherited_kind) renderCtxRing(); return T; }
 // Fills the cache at idle once the chips render, so even the first click finds it.
 function prefetchTV() {
   const k = targetParam();

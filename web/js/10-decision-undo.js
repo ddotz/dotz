@@ -28,7 +28,7 @@ function ntHoldStart(n, held) {
 function dcHoldFailed(n, h) {
   const told = `${n.id}|${h.until}`;
   if (NT_HOLD_TOLD.has(told)) return;
-  NT_HOLD_TOLD.add(told);
+  capAdd(NT_HOLD_TOLD, told);
   const opt = h.n === undefined ? null : (n.decision.options || []).find(o => o.n === h.n) || null;
   dcForget(n.decision.to, n.id);
   if (h.note) ntGiveBack(n, h);

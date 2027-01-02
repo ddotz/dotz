@@ -90,27 +90,27 @@ function stateRenderErr(e) {
   fetch("/api/input-diag", { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true, body: JSON.stringify({ app: typeof WEB_BUILD === "string" ? WEB_BUILD : "", entries: [entry] }) })
     .catch(err => console.warn("state-err report", err));
 }
-let stateEtag = "", stateInflight = null, stateCtxTimer = 0;
+let stateEtag = "", stateInflight = null, stateAgain = false, ctxLastAt = 0, ctxModelSig = "", ctxRunSig = "", ctxDue = false;
+const noteContextDue = () => { ctxDue = true; };
 function stateSet(next) { S = next; stateEtag = ""; }
 function stateMerge(part) { if (S) Object.assign(S, part); }
-function refreshState() {
-  if (stateInflight) return stateInflight;
-  if (stateTimer) { clearTimeout(stateTimer); stateTimer = 0; stateDue = 0; }
+function refreshState(fromPoll = false, keepLater = false) {
+  if (stateInflight) { stateAgain = true; return stateInflight; }
+  if (stateTimer && !keepLater) { clearTimeout(stateTimer); stateTimer = 0; stateDue = 0; }
+  const fetchAt = Date.now(); let netFailed = false;
   const run = (async () => {
     let meta;
     try {
       const slow = setTimeout(() => setConn(false), STATE_WAIT_MS - 2000);
       try { meta = await api("/api/state?limit=0", "GET", undefined, 0, false, { etag: stateEtag, withMeta: true }); } finally { clearTimeout(slow); }
-    } catch (e) { reachNote("state", e instanceof TypeError); setConn(false); return; }
+    } catch (e) { netFailed = true; reachNote("state", e instanceof TypeError); setConn(false); return; }
     reachNote("state", false);
-    if (meta && meta.notModified) {
-      if (meta.etag) stateEtag = meta.etag;
-      setConn(true);
-      return;
-    }
+    if (meta && meta.notModified) { if (meta.etag) stateEtag = meta.etag; if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt); setConn(true); return; }
     const next = meta && "data" in meta ? meta.data : meta;
     if (meta && meta.etag) stateEtag = meta.etag;
+    const prevWorking = !!(S && S.orchestrator && S.orchestrator.status === "working");
     S = next;
+    if (typeof liveHintReconcile === "function") liveHintReconcile(fetchAt);
     try {
       S.work_skew = (S.work_now || Date.now()) - Date.now();
       setConn(true);
@@ -123,14 +123,15 @@ function refreshState() {
       if (pmShown()) pmPaint();
       if (current === "home") renderHome();
       if (current === "settings") renderSettings();
-      if (!C || current === "context" || !stateCtxTimer) {
-        clearTimeout(stateCtxTimer);
-        stateCtxTimer = setTimeout(() => { stateCtxTimer = 0; }, 3000);
-        loadContext(true);
-      }
+      const modelSig = JSON.stringify([S.orchestrator?.model, S.orchestrator?.runtime, S.orchestrator?.compact, (S.lanes || []).map(l => [l.name, l.model, l.status === "exited"])]);
+      const runSig = JSON.stringify([S.orchestrator?.status, (S.lanes || []).map(l => [l.name, l.status]), Object.entries(S.runs || {}).map(([k, r]) => [k, r && r.kind])]);
+      const now = Date.now(), turnEnded = ctxDue || (prevWorking && S.orchestrator?.status !== "working");
+      const modelChanged = !!ctxModelSig && modelSig !== ctxModelSig, statusChanged = !!ctxRunSig && runSig !== ctxRunSig;
+      ctxModelSig = modelSig; ctxRunSig = runSig;
+      if (!C || current === "context" || fromPoll || turnEnded || modelChanged || (statusChanged && now - ctxLastAt >= 15000)) { ctxDue = false; ctxLastAt = now; loadContext(true); }
       snapHomeSoon();
     } catch (e) { stateRenderErr(e); }
-  })().finally(() => { if (stateInflight === run) stateInflight = null; });
+  })().finally(() => { if (stateInflight === run) stateInflight = null; if (stateAgain) { stateAgain = false; if (!netFailed) refreshState(false, true); } });
   stateInflight = run;
   return run;
 }

@@ -35,7 +35,7 @@ function ntClean(n) {
     const m = NM.items.find(x => monNames(x).includes(n.title));
     n.title = m ? monTitle(m) : monClean(n.title) || TX("mon.kind.schedule");
   }
-  if (ntQuotes(n)) NT_QUOTED.add(n.title);
+  if (ntQuotes(n)) capAdd(NT_QUOTED, n.title);
   return ntHoldView(n);
 }
 let ntLoads = 0, ntWant = null, ntOther = false;   // reads on their way; the unread count /api/state gave while one was out (ntSync)
@@ -224,7 +224,7 @@ const NT_SEEN_SENT = new Set();
 function ntSeen(n, t) {
   const k = `${n.id}|${n.at}`;
   if (NT_SEEN_SENT.has(k)) return;
-  NT_SEEN_SENT.add(k);
+  capAdd(NT_SEEN_SENT, k);
   n.read = true; ntReadDown(1); ntPaint(); homeSoon();
   ntCall("seen", { target: t, ts: n.at }).then(r => { ntUnreadSet(r && r.unread); if (!r || !r.read) loadNotices(); }, () => loadNotices());
 }
@@ -307,7 +307,10 @@ function ntAlertMarks() {
     if (NT.gone.has(row.dataset.ts)) { row.hidden = true; continue; }
   }
 }
-new MutationObserver(() => { ntAlertMarks(); askNotes(); }).observe(tl, { childList: true });
+new MutationObserver(() => {
+  if (target === "alert" || NT_SEEN.size) ntAlertMarks();
+  if (isFixedT(target) || NT.items.some(n => n.decision && (n.decision.to === target || n.decision.judging || n.decision.kept_open))) askNotes();
+}).observe(tl, { childList: true });
 
 /* ---- decision sheet: the docked decision card (10-decision-card.js) over the current screen ---- */
 // Same card and same answer path as the one above the composer, for the conversation the notice came from; no navigation, no scroll.
@@ -448,6 +451,7 @@ function ntDecCtx(n) {
   return [proj, d.to.startsWith("schedule:") ? pcTargetName(ntWhere(n), n.pc) : ntDecWhere(d, n.pc)].filter(Boolean).join(" · ");
 }
 function ntApply(item, unread) {
+  NT.mut++;
   if (item) { item = ntClean(item); const i = NT.items.findIndex(x => x.id === item.id); if (i >= 0 && !item.cls && NT.items[i].cls) item = { ...item, cls: NT.items[i].cls }; if (i >= 0) NT.items[i] = item; else NT.items.push(item); }
   if (typeof unread === "number") NT.unread = unread;
   ntPaint();
@@ -463,6 +467,7 @@ function ntApply(item, unread) {
 // and the list is read again so the new options show (the error is thrown to the caller's toast like any other). `hash`: the draft version this card shows; a send of another (or of none) is refused `changed` and the list read again.
 const NT_STALE = "카드 선택지가 바뀌었어요. 다시 확인하고 골라 주세요";
 async function ntPost(n, num, note, files, label) {
+  NT.mut++;
   const o = (n.decision && n.decision.options || []).find(x => x.n === num) || {}, seen = label || o.label, hash = n.decision && n.decision.hash ? { hash: n.decision.hash } : {};
   try {
     if (n.relay) return await rvlAnswer(n, num, seen, note);

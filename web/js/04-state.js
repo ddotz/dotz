@@ -210,7 +210,7 @@ const MOD_KEYS = [
 ];
 const modKeyWide = k => !k.wide || matchMedia("(min-width: 1024px)").matches;
 document.addEventListener("keydown", ev => {
-  if (ev.isComposing || ev.altKey || ev.shiftKey || !(isMac ? ev.metaKey : ev.ctrlKey) || document.querySelector("dialog[open]:not([data-leaving])")) return;
+  if ((typeof imeKey === "function" ? imeKey(ev) : !!ev.isComposing || ev.keyCode === 229) || ev.altKey || ev.shiftKey || !(isMac ? ev.metaKey : ev.ctrlKey) || document.querySelector("dialog[open]:not([data-leaving])")) return;
   const mk = MOD_KEYS.find(k => ev.code === k.code || ev.key === k.key);
   if (mk) {
     if (modKeyWide(mk)) { ev.preventDefault(); mk.run(); }

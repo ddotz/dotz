@@ -71,13 +71,43 @@ function harnessHead(h) {
   return el("div", { class: "list acc-hn", "data-harness": h.id }, el("div", { class: "li prow" }, el("span", { class: "lead" }, icon(RT_ICON[h.id] || "harness")),
     el("div", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd", text: h.name }), tag), el("div", { class: "sup", text: sub })), liEnd(...acts)), l ? accLimRow({ id: HARNESS_USAGE[h.id] || h.id }) : null);
 }
-function accountsEnter() { renderAccounts(); loadProviders(); loadAccounts(); if (!SQ) api("/api/quota").then(q => { noteQuota(q); if (current === "accounts") renderAccounts(); }, () => {}); }
+let ACC = null, accFocus = "";
+const accSet = next => { ACC = next; };
+const accPaint = () => { if (current === "accounts") renderAccounts(); else if (current === "settings") renderSettings(); };
+async function loadAccounts() {
+  try { ACC = await api("/api/accounts"); } catch { ACC = null; }
+  accPaint();
+}
+const accName = n => (n === "default" ? TX("connect.acc.default") : n);
+const accGroup = id => ((ACC && ACC.providers) || []).find(x => x.id === id);
+const accLabel = id => {
+  const a = ACC && (ACC.accounts.find(x => x.name === id || x.alias === id) || (ACC.providers || []).flatMap(g => g.accounts || []).find(x => x.name === id || x.label === id));
+  return a ? accName(a.label || a.alias || a.name) : id;
+};
+const accLimRow = p => { const ls = provLimits(p); return ls.length ? el("div", { class: "li prow" }, el("div", { class: "tx" }, ...ls.map(l => el("div", { class: "prow-lim" }, el("span", { class: "k", text: limitShort(l) }), bar(l), el("span", { class: "v", text: pctText(l) }))))) : null; };
+function acGap(list) {
+  const k = list.findLastIndex(a => a.kind === "danger");
+  return k < 0 ? list : list.map((a, i) => (i === k ? { ...a, kind: "danger ac-gap" } : a));
+}
+const accDialogStub = a => loadChunk("accounts").then(() => typeof accDialog === "function" && accDialog !== accDialogStub ? accDialog(a) : undefined);
+if (typeof accDialog !== "function") window.accDialog = accDialogStub;
+const accProviderDialogStub = (g, a) => loadChunk("accounts").then(() => typeof accProviderDialog === "function" && accProviderDialog !== accProviderDialogStub ? accProviderDialog(g, a) : undefined);
+if (typeof accProviderDialog !== "function") window.accProviderDialog = accProviderDialogStub;
+function accountsEnter() {
+  if (typeof accSection !== "function" && typeof loadChunk === "function") loadChunk("accounts").then(() => current === "accounts" && renderAccounts(), () => {});
+  renderAccounts(); loadProviders(); loadAccounts(); if (!SQ) api("/api/quota").then(q => { noteQuota(q); if (current === "accounts") renderAccounts(); }, () => {});
+}
 screenHooks("accounts", { enter: accountsEnter, aim: accFocusAsk });
 // 계정: one screen for what used to be 공급자, each provider's screen and the accounts block. OmO keeps a pool per provider, so the
 // provider is the group: a login provider has its own section with its accounts, and the rest (keys, not set up) share one list.
 function renderAccounts() {
   const box = $("#accounts");
   if (!P) { clear(box).append(emptyNode(provFail ? TX("settings.prov.load_failed") : TX("common.loading"), provFail ? () => loadProviders() : null)); return; }
+  if (typeof accSection !== "function") {
+    clear(box).append(emptyNode(TX("common.loading")));
+    if (typeof loadChunk === "function") loadChunk("accounts").then(() => current === "accounts" && renderAccounts(), () => {});
+    return;
+  }
   const groupOf = p => ((ACC && ACC.providers) || []).find(x => x.id === p.id);
   const own = p => p.auth === "oauth" || (p.id === "anthropic" && ACC && ACC.accounts.length > 0) || (groupOf(p) || {}).multi;
   const harnesses = (P.harnesses || []).length ? P.harnesses : [{ kind: "store" }];

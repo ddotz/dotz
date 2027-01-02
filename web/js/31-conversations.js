@@ -209,7 +209,7 @@ const convDivider = () => el("div", { class: "cv-new", role: "separator", "aria-
 // first. A slow answer cannot hold it forever: the plan gives up after 0.7 s, the read position after 3 s (no divider then).
 function chatReady() {
   if (!CV.key || CV.jump || CV.seeded) return true;   // a jump lands on its message and a stored copy (13-snapshot.js) shows at once: the plan's strip re-places them (chatPlace), a divider re-opens it (convCapture)
-  const age = performance.now() - CV.openAt, convOk = CV.loaded || CV.failed || age > 3000, todoOk = TD.by[target] !== undefined || age > 700;
+  const age = performance.now() - CV.openAt, convOk = CV.loaded || CV.failed || age > 3000, todoOk = TD.by[target] !== undefined || ts(target).hLoaded || age > 700;
   if (convOk && todoOk) return true;
   clearTimeout(CV.gateT);
   CV.gateT = setTimeout(() => { if (CV.key && !CV.placed) renderAll(); }, Math.max(30, (todoOk ? 3000 : 700) - age));
@@ -346,7 +346,7 @@ function convFlush() {
   for (const [t, at] of convPend) api("/api/read", "POST", { target: t, ts: at }).then(() => { if (isMailT(t)) mailReadSynced(t); }, () => { if (READ[t] === at) READ[t] = null; convLoad(); });
   convPend.clear();
 }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { convMaybeRead(); convLoad(); } });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") convMaybeRead(); });
 // The newest drawn message whose bottom edge is inside the timeline's visible box (never past `newest`), "" when none is. Walks from the end, so
 // it measures only the few messages at the bottom of the view.
 function convSeenTs(newest) {
@@ -385,7 +385,7 @@ function viewReport(unload) {
 }
 document.addEventListener("visibilitychange", () => viewReport());
 addEventListener("pagehide", () => viewReport(true));
-setInterval(() => { if (!document.hidden) viewReport(); }, 2000);
+setInterval(() => { if (!document.hidden) viewReport(); }, 20000);
 
 /* ---- the list ---- */
 function convRows() {

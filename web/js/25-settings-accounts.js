@@ -1,37 +1,22 @@
 /* ---------- settings: 계정 (/api/accounts: aliases, current account and why, switch rules, script) ---------- */
-let ACC = null;
 const ACC_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((d, i) => [d, new Intl.DateTimeFormat(TX_LOCALE, { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, 1 + i)))]);
 // A condition's state (hub/account-rules.ts Cond): exactly one per row, about the account that row names.
 const ACC_STATE = [["five_hour_left_below", TX("connect.cond.five_hour")], ["seven_day_left_below", TX("connect.cond.week")], ["rate_limited", TX("common.status.rate_limited")], ["auth_error", TX("connect.cond.auth")], ["blocked", TX("connect.cond.blocked")]];
 const ACC_DO = [["pin", TX("connect.do.pin")], ["prefer", TX("connect.do.prefer")], ["auto", TX("connect.do.auto")]];
 const accTx = (hd, ...sup) => el("span", { class: "tx" }, hd ? el("div", { class: "hd", text: hd }) : null, sup.length ? el("div", { class: "sup" }, ...sup) : null);
-async function loadAccounts() {
-  try { ACC = await api("/api/accounts"); } catch { ACC = null; }
-  accPaint();
-}
-let accFocus = "";   // the provider an old address or a home card asked for (21-providers.js renderAccounts)
-const accPaint = () => { if (current === "accounts") renderAccounts(); else if (current === "settings") renderSettings(); };
-const accName = n => (n === "default" ? TX("connect.acc.default") : n);   // the stored name stays "default"; the screen says 기본
 // A provider's section head on the 계정 screen: its name, 사용 중 on the right while requests go through it, and (a provider with no account yet) `add` for its first login.
 const accHead = (p, g, add) => el("div", { class: "sec sec-act", "data-prov": p.id }, (g || p).name || p.id, p.in_use ? el("span", { class: "tag pri acc-use", text: TX("settings.fb.in_use") }) : null, add ? el("button", { class: "btn tonal sm", type: "button", "data-acc-add": "", onclick: () => startLogin({ id: p.id, name: (g || p).name || p.id, add_account: true }) }, icon("add"), TX("settings.prov.add_account")) : null);
-// The rows of a card that holds accounts: the usage windows on top (none for a provider that reports none), a small section name, and 계정 추가 at the foot of the accounts.
-const accLimRow = p => { const ls = provLimits(p); return ls.length ? el("div", { class: "li prow" }, el("div", { class: "tx" }, ...ls.map(l => el("div", { class: "prow-lim" }, el("span", { class: "k", text: limitShort(l) }), bar(l), el("span", { class: "v", text: pctText(l) }))))) : null; };
 const accLbl = text => el("div", { class: "li acc-lbl" }, el("span", { class: "lbl", text }));
 const accAddRow = (p, g) => el("button", { class: "li tap acc-add", type: "button", "data-acc-add": "", onclick: () => startLogin({ id: p.id, name: (g || p).name || p.id, add_account: true }) }, icon("add"), el("span", { class: "tx", text: TX("settings.prov.add_account") }));
 // Only an account whose login ran out gets this; the row itself still opens its window.
 const accRelogin = p => el("button", { class: "btn text inrow", type: "button", "data-acc-relogin": p.id, onclick: () => startLogin(p) }, TX("settings.prov.relogin"));
 const accSection = (p, g, conn) => (p.id === "anthropic" ? accountSection(p, g, conn) : accProviderSection(p, g, conn));
-const accGroup = id => ((ACC && ACC.providers) || []).find(x => x.id === id);
 // A provider's 전환 규칙 row: the first rule's sentence (and how many more) with 편집. In 고정 it stays, and says the rules rest until 자동 전환.
 const accRulesRow = (pid, lines, resting) => el("div", { class: "li", "data-acc-rules": pid }, accTx(TX("connect.rules.title"), [lines.length ? lines[0].text : TX("connect.rules.none"), lines.length > 1 ? TX("settings.upd.more_n", { n: lines.length - 1 }) : "", resting ? TX("connect.rules.resting") : ""].filter(Boolean).join(" · ")),
   liEnd(el("button", { class: "btn tonal inrow", type: "button", onclick: () => rulesDialog(pid) }, TX("connect.edit"))));
-const accLabel = id => {
-  const a = ACC && (ACC.accounts.find(x => x.name === id || x.alias === id) || (ACC.providers || []).flatMap(g => g.accounts || []).find(x => x.name === id || x.label === id));
-  return a ? accName(a.label || a.alias || a.name) : id;
-};
 // `err` (a dialog's usErr note): a failure stays in that dialog; without it a failure is a toast
 const accMut = (btn, call, msg, close, err) => {
-  const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
+  const run = async () => { accSet(await call()); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
   return err ? usRun(btn, err, run) : busy(btn, run);
 };
 async function accCopy(text) { const ok = await copyText(text); toast(ok ? TX("connect.copied") : TX("chat.att.copy_failed"), !ok); }
@@ -181,11 +166,6 @@ function accProviderSection(p, g, conn) {
   return [accHead(p, g), el("div", { class: "list", "data-prov-conn": p.id }, ...[accLimRow(p), accLbl(TX("common.accounts")), ...rows, add ? accAddRow(p, g) : null].filter(Boolean))];
 }
 // One account of another provider: its alias (kept per provider so two pools can hold the same account name), OmO's pin, deletion.
-// The delete actions stand together on the left of the button row; the rest (pin, save) stay on the right.
-function acGap(list) {
-  const k = list.findLastIndex(a => a.kind === "danger");
-  return k < 0 ? list : list.map((a, i) => (i === k ? { ...a, kind: "danger ac-gap" } : a));
-}
 function accProviderDialog(g, a) {
   const label = accName(a.label || a.name);
   const key = `${g.id}:${a.name}`;

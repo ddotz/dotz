@@ -16,7 +16,37 @@ const waitsOnOwner = r => r.kind === "waiting" && (r.reason === "ask" || r.reaso
 // A conversation waiting on work it handed off is progressing: blue on every row that shows it, like this line. One whose turn or whose
 // only worker is still queued has not started, so it is gray and counts as running nowhere; a session held by the limits is the same (S.lanes waiting).
 // A session is keyed by its primary target in /api/state runs (hub/convsessions.ts primaryTarget): the quick chat's is web:quick.
-const runOf = t => isRelayT(t) ? relayRun(t) : (S && S.runs && S.runs[t === MAIN ? "main" : isQuickT(t) ? "web:quick" : t]) || null;
+const OPT_RUN = new Map(), LIVE_HINT = new Map(), optRunKey = t => (t === MAIN ? "main" : isQuickT(t) ? "web:quick" : t);
+const optRunActive = t => { const k = optRunKey(t), e = OPT_RUN.get(k); if (!e) return null; if (Date.now() - e.at >= 8000) { clearTimeout(e.timer); OPT_RUN.delete(k); return null; } return e; };
+function optRunStart(t) {
+  if (!t || isFixedT(t) || isRelayT(t)) return;
+  const k = optRunKey(t), prev = OPT_RUN.get(k); if (prev) clearTimeout(prev.timer);
+  OPT_RUN.set(k, { at: Date.now(), timer: setTimeout(() => optRunClear(t), 8000) });
+  if (typeof renderWorking === "function") renderWorking(); paintRunState();
+}
+function optRunClear(t, quiet = false) {
+  if (!t) return;
+  const k = optRunKey(t), prev = OPT_RUN.get(k); if (!prev) return;
+  clearTimeout(prev.timer); OPT_RUN.delete(k);
+  if (!quiet) { if (typeof renderWorking === "function") renderWorking(); paintRunState(); }
+}
+const liveHintOf = t => { const k = optRunKey(t), e = LIVE_HINT.get(k); if (!e) return ""; if (Date.now() - e.at >= 10000) { clearTimeout(e.timer); LIVE_HINT.delete(k); return ""; } return e.kind; };
+function liveHintSet(t, kind) {
+  if (!t || isFixedT(t) || isRelayT(t)) return;
+  const k = optRunKey(t), prev = LIVE_HINT.get(k); if (prev) clearTimeout(prev.timer);
+  LIVE_HINT.set(k, { kind, at: Date.now(), timer: setTimeout(() => { LIVE_HINT.delete(k); if (typeof renderWorking === "function") renderWorking(); paintRunState(); }, 10000) });
+}
+const liveHintReconcile = fetchAt => { for (const [k, e] of LIVE_HINT) if (e.at <= fetchAt) { clearTimeout(e.timer); LIVE_HINT.delete(k); } };
+function applyLiveRun(k, base) {
+  const h = LIVE_HINT.get(k);
+  if (h && Date.now() - h.at < 10000) {
+    if (h.kind === "working" && (!base || base.kind !== "working")) return { ...(base || {}), kind: "working", detail: "", since: new Date(h.at).toISOString(), _opt: "live" };
+    if (h.kind === "idle" && base && base.kind === "working") return { ...base, kind: "idle", reason: "", detail: "", _opt: "live" };
+  }
+  const o = OPT_RUN.get(k);
+  return o && Date.now() - o.at < 8000 && (!base || (base.kind !== "working" && base.kind !== "limited")) ? { ...(base || {}), kind: "working", detail: TX("decision.pending.send"), since: "", _opt: "send" } : base;
+}
+const runOf = t => (isRelayT(t) ? relayRun(t) : applyLiveRun(optRunKey(t), (S && S.runs && S.runs[optRunKey(t)]) || null));
 const runQueued = r => !!r && r.kind === "waiting" && (!!r.queued || r.reason === "capacity");
 const laneQueued = t => ((S && S.lanes) || []).some(l => l.waiting && `lane:${l.name}` === t);
 const runBusy = t => { const r = runOf(t); return !!r && r.kind === "waiting" && !waitsOnOwner(r) && !runQueued(r); };
@@ -44,11 +74,11 @@ const runStateOf = () => {
   if (isFixedT(target) || isSettingsT(target)) return null;
   const runs = (S && S.runs) || {};
   if (isQuickT(target)) return runOf(target);
-  // A mail conversation's run state is the background worker its request was deferred to (hub/routes.ts stateRuns): this
-  // computer's under /api/state `runs`, the other computer's in its monitoring snapshot (34-peer-monitoring.js pqRuns).
-  if (isMailT(target)) return (typeof pqRuns === "function" && pqRuns(target)) || runs[target] || null;
-  // A project channel or thread with a session of its own (hub/convsessions.ts) has its own line: main's work is not its work.
-  return runs[target] || (isLaneT(target) || (isProjT(target) && !projOnMain(target)) ? null : runs.main) || null;
+  if (isMailT(target)) return applyLiveRun(target, (typeof pqRuns === "function" && pqRuns(target)) || runs[target] || null);
+  const useMain = !isLaneT(target) && (!isProjT(target) || projOnMain(target));
+  const key = useMain && !runs[target] ? "main" : target;
+  const base = runs[target] || (useMain ? runs.main : null) || null;
+  return applyLiveRun(key, base);
 };
 // The only project that runs on main: one whose kind has no sessions of its own, known once GET /api/context is in.
 const projOnMain = t => isProjT(t) && !!C && !(C.conversation_kinds || []).includes("ch");
@@ -59,6 +89,7 @@ function runSince(iso) {
   return !(d >= 0) ? "" : d < 60000 ? TX("home.ago.now") : d < 3600000 ? TX("home.dur.m", { n: Math.floor(d / 60000) }) : TX("home.dur.hm", { h: Math.floor(d / 3600000), m: Math.floor((d % 3600000) / 60000) });
 }
 function runText(r) {
+  if (r._opt === "send") return TX("decision.pending.send");
   const label = RUN_LABEL[r.kind] || TX("settings.unknown"), left = r.todos ? TX("misc.run.todos_left", { n: r.todos }) : "";
   switch (r.kind) {
     case "working": return [label, r.detail, r.since ? runSince(r.since) : ""].filter(Boolean).join(" · ");
@@ -151,7 +182,7 @@ function paintRunState(fromTick = false) {
     RUN_MEMO.tx = nextText;
     $("#runstate-tx").textContent = nextText;
   }
-  if (r.kind === "limited" && Date.parse(r.detail) <= runClock() && Date.now() - (RUN_MEMO.asked || 0) > 5000) { RUN_MEMO.asked = Date.now(); scheduleState(); }
+  if (r.kind === "limited" && Date.parse(r.detail) <= runClock() && Date.now() - (RUN_MEMO.asked || 0) >= 4500) { RUN_MEMO.asked = Date.now(); scheduleState(); }
 }
 setInterval(() => { if (!document.hidden) paintRunState(true); }, 5000);
 

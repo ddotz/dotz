@@ -146,16 +146,26 @@ function spMentionCatalog(fetchIfNeeded) {
   }
   return list.sort((a, b) => b.title.length - a.title.length);
 }
+let spMnCache = { sig: "" };
+function spMentionCompiled(fetchIfNeeded) {
+  const list = spMentionCatalog(fetchIfNeeded);
+  if (!list.length) return null;
+  const sig = list.map(sp => `${sp.id}\t${sp.title}`).join("\n");
+  if (spMnCache.sig !== sig) {
+    const byKey = new Map(list.map(sp => [esc(sp.title), sp])), byTitle = new Map(list.map(sp => [sp.title, sp]));
+    spMnCache = { sig, byKey, byTitle, htmlRe: new RegExp(`${SP_MN_LEAD}#(${[...byKey.keys()].map(escRe).join("|")})${SP_MN_HTML_TAIL}`, "g"), textRe: new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g") };
+  }
+  return spMnCache;
+}
 function spMentionHtml(html) {
   if (!html || !html.includes("#")) return html;
-  const list = spMentionCatalog(true);
-  if (!list.length) return html;
-  const byKey = new Map(list.map(sp => [esc(sp.title), sp]));
-  const re = new RegExp(`${SP_MN_LEAD}#(${[...byKey.keys()].map(escRe).join("|")})${SP_MN_HTML_TAIL}`, "g");
+  const c = spMentionCompiled(true);
+  if (!c) return html;
   return html.split(/(<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|\0\d+\0)/gi).map((part, i) => {
     if (i % 2 === 1 || !part.includes("#")) return part;
-    return part.replace(re, (m, lead, key) => {
-      const sp = byKey.get(key);
+    c.htmlRe.lastIndex = 0;
+    return part.replace(c.htmlRe, (m, lead, key) => {
+      const sp = c.byKey.get(key);
       return sp ? `${lead}<a class="sp-mn" href="#space/${encodeURIComponent(sp.id)}" data-space-mn="${esc(sp.id)}">#${key}</a>` : m;
     });
   }).join("");
@@ -178,24 +188,21 @@ function spMentionSplit(text, re, byTitle) {
 }
 function spMentionNodes(parts) {
   if (!Array.isArray(parts) || !parts.some(p => typeof p === "string" && p.includes("#"))) return parts;
-  const list = spMentionCatalog(true);
-  if (!list.length) return parts;
-  const byTitle = new Map(list.map(sp => [sp.title, sp]));
-  const re = new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g");
+  const c = spMentionCompiled(true);
+  if (!c) return parts;
   const out = [];
   for (const p of parts) {
     if (typeof p !== "string" || !p.includes("#")) { out.push(p); continue; }
-    const segs = spMentionSplit(p, re, byTitle);
+    const segs = spMentionSplit(p, c.textRe, c.byTitle);
     if (segs) out.push(...segs);
     else out.push(p);
   }
   return out;
 }
 function spMentionRefresh() {
-  const list = spMentionCatalog(false);
-  if (!list.length) return;
-  const byTitle = new Map(list.map(sp => [sp.title, sp]));
-  const re = new RegExp(`${SP_MN_LEAD}#(${list.map(sp => escRe(sp.title)).join("|")})${SP_MN_TAIL}`, "g");
+  const c = spMentionCompiled(false);
+  if (!c) return;
+  const byTitle = c.byTitle, re = c.textRe;
   for (const root of document.querySelectorAll(".timeline .ub, .timeline .bm .md")) {
     if (!root.textContent || !root.textContent.includes("#")) continue;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -640,7 +647,7 @@ function notify(e) {
   const key = `${e.ts}|${e.kind}|${e.target || e.lane || ""}|${text.slice(0, 80)}`;
   if (!text || ntfDone.has(key) || ntfShown.has(key)) return;
   if (paneNotify(e)) return;
-  ntfShown.add(key);
+  capAdd(ntfShown, key);
   const alertish = e.kind === "out" && e.target === "alert";
   const box = document.querySelector(".ntf-box") || document.body.appendChild(el("div", { class: "ntf-box", "aria-live": "polite" }));
   const lane = e.kind === "lane_report" ? String(e.lane || "") : "";
@@ -664,7 +671,7 @@ function notify(e) {
     if (gone) return;
     gone = true; clearTimeout(timer); ntfLive.delete(t);
     if (NTF_BY.get(e.target) === close) NTF_BY.delete(e.target);
-    ntfDone.add(key);
+    capAdd(ntfDone, key);
     lsSet(NTF_KEY, JSON.stringify([...ntfDone].slice(-300)));
     n.classList.add("out");
     setTimeout(() => { n.remove(); if (typeof cdkNtfSyncOverflow === "function") cdkNtfSyncOverflow(box); }, M_MS.fast);

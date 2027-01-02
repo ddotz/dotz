@@ -50,8 +50,18 @@
     raLoad();   // the one reply queue (10-reply-actions.js): what waits may have changed while the stream was away
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
     const reread = opened || ts(target).hLoaded;
-    if (opened) { refreshState(); loadNotices(); loadUpdate(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); if (typeof spListLoad === "function" && current === "spaces") spListLoad(); if (typeof netLoadAll === "function" && current === "network") netLoadAll(true); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
-    if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
+    const recent = opened && typeof resyncRecent === "function" && resyncRecent(400);
+    if (opened) {
+      loadNotices(); loadUpdate(); laneTailsStale();
+      if (typeof kkResync === "function") kkResync();
+      if (RT && RT.restart_needed) loadRuntimes();
+      if (!recent) {
+        refreshState(); tsStale(); loadSubs(); loadQueue();
+        if (typeof spListLoad === "function" && current === "spaces") spListLoad();
+        if (typeof netLoadAll === "function" && current === "network") netLoadAll(true);
+      }
+    }
+    if (reread && !recent) { loadTarget(target, hasCached(ts(target)), true); convLoad(); }
     opened = true;
   });
   // A stream the gateway closed (a cleanup, a slow reader) is attached again at once, not after the browser's wait, so the 2 s of setConn pass unseen. Behind a proxy that
@@ -132,28 +142,29 @@
   const missed = { state: false, models: false };
   const unlessHidden = (key, fn) => () => { if (document.hidden) missed[key] = true; else fn(); };
   // The page's one 15 s state read (refreshState then reads /api/context): it also takes finished background work off the status line and refreshes the context ring.
-  setInterval(unlessHidden("state", refreshState), 15000);
+  setInterval(unlessHidden("state", () => refreshState(true)), 15000);
   // The 새 버전 badge comes from /api/update: read it on open and again every few minutes.
   loadUpdate(); setInterval(() => { if (!document.hidden) loadUpdate(); }, 5 * 60000);
   // The plan normally refetches when a todo tool call ends; this is the fallback while the open target works.
   setInterval(() => { if (current === "chat" && !document.hidden && isWorking(target)) loadTodo(target); }, 20000);
   $("#ustrip").onclick = () => go("usage");
-  loadStrip(); setInterval(loadStrip, 60000);
-  // The stream stalls while the phone sleeps (a push can land before the message does): coming back after a few seconds away, refetch.
-  let hiddenAt = 0;
+  loadStrip(); setInterval(() => { if (!document.hidden) loadStrip(); }, 60000);
+  let hiddenAt = 0, lastWakeAt = 0;
   const wake = () => {
+    if (document.hidden) return;
+    const now = Date.now();
+    if (now - lastWakeAt < 400) return;
+    lastWakeAt = now;
     pushTapCheck();
-    const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0; if (es.readyState === 2) openStream(); setTimeout(() => { parkedAt = 0; }, 10_000);
+    const away = hiddenAt ? now - hiddenAt : 0; hiddenAt = 0; if (es.readyState === 2) openStream(); setTimeout(() => { parkedAt = 0; }, 10_000);
     if (away > 5000) { resync(); loadUpdate(); } else if (missed.state) refreshState();
     if (missed.models) loadModels(true);
     missed.state = missed.models = false;
   };
-  // A hidden page keeps its stream (the tab title count and the unread marks follow it) and vouches for it with the smallest answer the gateway has, once a minute
-  // (a visible page vouches with every request). A frozen page cannot: the gateway drops its stream after LIVE_MAX_MS and wake() attaches again with the frames it missed.
   setInterval(() => { if (document.hidden) api("/api/health").catch(() => { /* a down gateway is the stream's retry to handle */ }); }, 60000);
   document.addEventListener("visibilitychange", () => {
-    markSeen(); attnChanged(); loadStrip();
-    if (document.hidden) { hiddenAt = parkedAt = Date.now(); } else wake();
+    markSeen(); attnChanged();
+    if (document.hidden) { hiddenAt = parkedAt = Date.now(); } else { loadStrip(); wake(); }
   });
   addEventListener("focus", wake);
   setInterval(unlessHidden("models", () => loadModels(true)), 60000);

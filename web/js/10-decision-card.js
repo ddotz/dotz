@@ -152,11 +152,12 @@ async function answerDecision(dc, text, opt, note) {
     const held = nd ? await ntPost(nd, opt.n, note, undefined, opt.label) : null;
     // The agent gets the question with each chosen option and the asking message (hub/intake.ts decisionLines); the bubble stays short.
     const pk = DC.picks[dc.key] || [], picks = dc.blocks.flatMap((b, i) => (pk[i] ? [{ q: b.title || dc.question || "", n: pk[i].n, label: pk[i].label, ...(pk[i].note && !dc.draft ? { note: pk[i].note } : {}) }] : []));
-    const r = nd ? null : await sendMsgOut(t, text, { text, ...(picks.length ? { picks } : {}), ...(dc.at ? { reply_to: dc.at } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(isWorking(t) ? { mode: "steer" } : {}) });
+    const p = nd ? null : sendMsgOut(t, text, { text, ...(picks.length ? { picks } : {}), ...(dc.at ? { reply_to: dc.at } : {}), ...(lane ? { lane } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}), ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isRowT(t) ? { conv: t } : {}), ...(isWorking(t) ? { mode: "steer" } : {}) });
+    if (!nd && typeof optRunStart === "function") optRunStart(t); const r = p ? await p : null;
+    if (!nd && (r === null || (r && r.queued)) && typeof optRunClear === "function") optRunClear(t); else if (!nd && r && !r.queued) scheduleState(150);
     if (r && r.queued) { putQueue(QUEUE.filter(i => i.id !== r.queued.id).concat(r.queued)); renderQueue(); }
-    DC.st[dc.key] = "sent"; delete DC.edit[dc.key]; delete DC.note[dc.key]; delete DC.fv[dc.key]; dcHeldToast(nd, held, false);
-    if (t === target) { putChatStick(true); scrollChat(true); }
-  } catch (e) { delete DC.st[dc.key]; if (dc.blocks.length === 1) delete DC.picks[dc.key]; if (note) DC.edit[dc.key] = { bi: 0, opt }; if (!dcGoneFail(nd, e, opt, note)) toast(e.message, true); }
+    DC.st[dc.key] = "sent"; delete DC.edit[dc.key]; delete DC.note[dc.key]; delete DC.fv[dc.key]; dcHeldToast(nd, held, false); if (t === target) { putChatStick(true); scrollChat(true); }
+  } catch (e) { if (!nd && typeof optRunClear === "function") optRunClear(t); delete DC.st[dc.key]; if (dc.blocks.length === 1) delete DC.picks[dc.key]; if (note) DC.edit[dc.key] = { bi: 0, opt }; if (!dcGoneFail(nd, e, opt, note)) toast(e.message, true); }
   paintDecision();
 }
 const needsNote = (dc, opt) => (dc.draft ? draftAsksText(opt) : detailOf(opt));
@@ -222,7 +223,7 @@ const drfNone = { files: [], canAttach: false, library: false, editable: false, 
 function drfStale(ref) { DRF.gen[ref] = (DRF.gen[ref] || 0) + 1; delete DRF.st[ref]; delete DRF.wait[ref]; }
 function drfLoad(ref) {
   if (DRF.wait[ref]) return DRF.wait[ref];
-  const gen = DRF.gen[ref] || 0, keep = v => { if ((DRF.gen[ref] || 0) === gen) DRF.st[ref] = v; };
+  const gen = DRF.gen[ref] || 0, keep = v => { if ((DRF.gen[ref] || 0) === gen) { DRF.st[ref] = v; capObj(DRF.st); capObj(DRF.pc); capObj(DRF.hash); capObj(DRF.gen); } };
   const p = api(drfPath(ref, "files")).then(r => keep(r && Array.isArray(r.files) ? r : drfNone), () => keep(drfNone)).finally(() => { if (DRF.wait[ref] === p) delete DRF.wait[ref]; });
   return (DRF.wait[ref] = p);
 }
@@ -322,7 +323,7 @@ function drRowIdle(ref) { DRR.add[ref] = ""; DRR.edit[ref] = ""; DRF.menu[ref] =
 const DRR_NONE = { to: [], cc: [], mode: "reply", editable: false, reply: false, failed: true };
 const drrPath = ref => `/api/drafts/${enc(ref)}/recipients`;
 const drrSplit = s => String(s || "").split(/\s*,\s*/).map(a => a.trim()).filter(Boolean);
-async function drrLoad(ref) { try { const r = await api(drrPath(ref)); DRR.st[ref] = r && Array.isArray(r.to) ? r : DRR_NONE; } catch { DRR.st[ref] = DRR_NONE; } }
+async function drrLoad(ref) { try { const r = await api(drrPath(ref)); DRR.st[ref] = r && Array.isArray(r.to) ? r : DRR_NONE; } catch { DRR.st[ref] = DRR_NONE; } capObj(DRR.st); capObj(DRR.pc); }
 async function drrWrite(ref, body) {
   const r = await api(drrPath(ref), "POST", body, CARD_WAIT_MS).catch(async e => { if (e && e.status === 409) await drrLoad(ref); throw e; });
   DRR.st[ref] = { to: r.to || [], cc: r.cc || [], mode: r.mode || "reply", editable: !!r.editable, reply: !!r.reply, ...(r.account !== undefined ? { account: r.account } : body.account !== undefined ? { account: body.account } : {}), ...(r.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(r.accounts) ? { accounts: r.accounts } : {}) };
@@ -533,14 +534,14 @@ function choiceRow(dc, step, o, picks, st) {
     el("span", { class: "dc-tx" }, el("span", { class: "dc-lb", safeHtml: choiceInline(o.label) }), o.desc ? el("span", { class: "dc-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
 }
 const dcAgain = box => () => (box === DK.box ? dkPaint() : paintDecision());   // the paint that owns a decision box, for a held repaint (paintKeep)
-// From the tap until the card is gone it stays where it was, so the dock does not move under the thumb while the chosen row fades: its height is
-// kept, and whatever arrives below it meanwhile (the working line) is taken out of its bottom margin.
 function dcHold(box, on) {
-  if (!on) { delete box.dataset.hold; box.style.height = ""; box.style.marginBottom = ""; return; }
+  const prev = box._dcHoldRo;
+  if (!on) { if (prev) { prev.disconnect(); box._dcHoldRo = null; } delete box.dataset.hold; box.style.height = ""; box.style.marginBottom = ""; return; }
   if (box.dataset.hold || !box.offsetHeight) return;
-  box.dataset.hold = "1"; box.style.height = `${box.offsetHeight}px`;
-  const top0 = box.getBoundingClientRect().top, keep = () => { if (!box.dataset.hold) return; const d = box.getBoundingClientRect().top - top0; if (Math.abs(d) > 0.5) box.style.marginBottom = `${parseFloat(getComputedStyle(box).marginBottom) + d}px`; requestAnimationFrame(keep); };
-  requestAnimationFrame(keep);
+  box.dataset.hold = "1"; box.style.height = `${box.offsetHeight}px`; if (typeof ResizeObserver !== "function") return;
+  let mb = parseFloat(getComputedStyle(box).marginBottom) || 0; const top0 = box.getBoundingClientRect().top;
+  const ro = new ResizeObserver(() => { if (!box.dataset.hold || !box.isConnected) { ro.disconnect(); box._dcHoldRo = null; return; } const d = box.getBoundingClientRect().top - top0; if (Math.abs(d) > 0.5) { mb += d; box.style.marginBottom = `${mb}px`; } });
+  box._dcHoldRo = ro; ro.observe(box); if (box.parentElement) ro.observe(box.parentElement); for (let s = box.nextElementSibling; s; s = s.nextElementSibling) ro.observe(s);
 }
 function renderDecision(box, dc, picks, step) {
   if (dc.close) { renderSheet(box, dc, picks, step); return; }

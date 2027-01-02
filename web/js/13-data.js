@@ -24,23 +24,26 @@ function ingestMsg(e) {
   if (isRestart(e)) paintRestartBanner();
   convNote(e, t, was);
   if (e.cid && t !== target && typeof optSendDrop === "function") optSendDrop(e.cid);
+  if (e.kind === "delivery") {
+    if (e.state === "received" || e.state === "steered" || e.state === "resumed") {
+      if (typeof optRunClear === "function") optRunClear(t, true);
+      if (typeof liveHintSet === "function") liveHintSet(t, "working");
+      if (t === target) { if (typeof renderWorking === "function") renderWorking(); if (typeof paintRunState === "function") paintRunState(); }
+    } else if (typeof optRunClear === "function") optRunClear(t);
+  } else if (e.kind === "out" && !e.update_key && !e.system && typeof optRunClear === "function") optRunClear(t);
   if (t === target && s.hLoaded && CV.full) {
     chatPush({ m: e });
     if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e));
     if (TL_RENDER.ready && TL_RENDER.target === t) {
       if (was || (TL_RENDER.lastTs && e.ts < TL_RENDER.lastTs)) tlResetState();
       else {
-        if (dropped && TL_RENDER.msgObjs[0] === dropped) {
-          TL_RENDER.msgObjs.shift();
-          TL_RENDER.msgSigs.shift();
-        }
-        TL_RENDER.msgObjs.push(e);
-        TL_RENDER.msgSigs.push(tlMsgSig(e));
+        if (dropped && TL_RENDER.msgObjs[0] === dropped) { TL_RENDER.msgObjs.shift(); TL_RENDER.msgSigs.shift(); }
+        TL_RENDER.msgObjs.push(e); TL_RENDER.msgSigs.push(tlMsgSig(e));
         if (!TL_RENDER.lastTs || e.ts > TL_RENDER.lastTs) TL_RENDER.lastTs = e.ts;
       }
     }
   }
-  if (t === target) paintDecision();
+  if (t === target && e.kind !== "delivery") paintDecision();
   if (isLaneT(t) && isLaneReport(e) && LP[t.slice(5)]) laneRefresh(LP[t.slice(5)]);
   if (chatAnswer(t, e) && !quietReply(s, e)) noteDone(t, e.ts, true);
 }
@@ -96,44 +99,81 @@ const hasCached = s => s.msgs.length > 0 || s.acts.length > 0;
 const chatTail = s => `${s.msgs.filter(e => e.ts >= CV.low).length}|${s.acts.filter(a => a.ts >= CV.low).length}`;
 // One read of a conversation at a time (targetKey, 02-basic-markdown.js latest): a call while one is out reads again when it ends, so it sees what came before it.
 const targetKey = t => `target:${t}`;
-async function loadTarget(t, quiet) {
+async function loadTarget(t, quiet, incremental = false) {
   if (isRelayT(t)) return relayLoad(t, quiet);
-  const s = ts(t), before = chatTail(s), settles = s.settles;
-  await latest(targetKey(t), () => targetRead(t, s));
+  const s = ts(t), before = chatTail(s), beforeActs = s.acts.filter(a => a.ts >= CV.low).length, settles = s.settles;
+  const res = await latest(targetKey(t), () => targetRead(t, s, incremental));
   snapSoon(t);
   if (t !== target) return;
-  if (!quiet || !CV.placed || s.settles !== settles || chatTail(s) !== before) renderAll();
+  if (res && res.inc && quiet && CV.placed && CV.full && s.settles === settles && s.acts.filter(a => a.ts >= CV.low).length === beforeActs) {
+    for (const e of res.added) {
+      chatPush({ m: e }); if (LOG_VIEW && ownerish(e)) termPush(ownerAct(e));
+      if (TL_RENDER.ready && TL_RENDER.target === t) { TL_RENDER.msgObjs.push(e); TL_RENDER.msgSigs.push(tlMsgSig(e)); if (!TL_RENDER.lastTs || e.ts > TL_RENDER.lastTs) TL_RENDER.lastTs = e.ts; }
+    }
+    if (res.added.length) { paintDecision(); paintRunState(); }
+    if (s.msgs[0] && s.msgs[0].ts < CV.low) cvFrom(CV.low);
+    cvDrawn(chatSig(s));
+  } else if (!quiet || !CV.placed || s.settles !== settles || chatTail(s) !== before) renderAll();
   else if (CV.full) { if (s.msgs[0] && s.msgs[0].ts < CV.low) cvFrom(CV.low); cvDrawn(chatSig(s)); }
   if (current === "chat" && typeof spProactiveSoon === "function") spProactiveSoon(t);
 }
-// settles counts the reads that replaced a stored snapshot's rows (snapSettle): a quiet caller redraws after one.
-async function targetRead(t, s) {
+async function targetRead(t, s, incremental = false) {
   const settle = (kind, got) => { if (snapSettle(s, kind, got)) s.settles = (s.settles || 0) + 1; };
+  const canInc = incremental && s.hLoaded && s.msgs.length > 0 && !(s.seed && s.seed.msgs) && !isFixedT(t) && !s.gaps.size;
+  const lastTs = canInc ? s.msgs.at(-1).ts : "";
+  let inc = false, added = [];
+  const pushAll = (got, collect) => {
+    const cids = new Set(s.msgs.map(m => m.cid).filter(Boolean));
+    let ordered = true;
+    for (const e of got) {
+      if (e.cid && typeof optSendDrop === "function") optSendDrop(e.cid);
+      const k = msgKey(e);
+      if (s.mk.has(k) || (e.cid && cids.has(e.cid))) continue;
+      s.mk.add(k); if (e.cid) cids.add(e.cid); s.msgs.push(e);
+      if (collect) { added.push(e); if (e.ts < lastTs) ordered = false; }
+    }
+    return ordered;
+  };
+  const applyFull = r => {
+    const got = r.events || [], full = got.length >= 150;
+    workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = full;
+    const top = s.msgs.at(-1)?.ts;
+    if (full && top && got[0].ts > top) s.gaps.add(top);
+    pushAll(got, false); s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false;
+  };
+  const readHist = async () => {
+    if (canInc) {
+      const r = await api(`/api/history?target=${enc(t)}&limit=150&after=${enc(lastTs)}`), got = r.events || [];
+      if (r.next || got.length >= 150) return applyFull(await api(`/api/history?target=${enc(t)}&limit=150`));
+      workRowsOf(got);
+      if (pushAll(got, true)) inc = true; else { s.msgs.sort(byTs); added = []; }
+      s.herr = false; return;
+    }
+    applyFull(await api(`/api/history?target=${enc(t)}&limit=150`));
+  };
   await Promise.all([
-    api(`/api/history?target=${enc(t)}&limit=150`).then(r => {
-      const got = r.events || [], full = got.length >= 150;
-      workRowsOf(got); settle("msgs", got); if (!s.hLoaded || !s.msgs.length || !got.length || s.msgs[0].ts >= got[0].ts) s.hmore = full;
-      // A full page that starts after the newest stored row leaves the messages between unread: the stored stretch ends there (chatGapNode reads them on request).
-      const top = s.msgs.at(-1)?.ts;
-      if (full && top && got[0].ts > top) s.gaps.add(top);
-      for (const e of r.events || []) { if (e.cid && typeof optSendDrop === "function") optSendDrop(e.cid); const k = msgKey(e); if (!s.mk.has(k)) { s.mk.add(k); s.msgs.push(e); } } s.msgs.sort(byTs); if (isFixedT(t)) dedupKeyed(s); s.herr = false; }, () => { s.herr = true; }),
+    readHist().catch(() => { s.herr = true; }),
     isRowT(t) || isMailT(t) ? null : api(`/api/activity?source=${enc(sourceOf(t))}&limit=300`).then(r => { settle("acts", r.items || []); s.ahist = !!r.history; s.amore = !!r.more; for (const a of r.items || []) { const k = actKey(a); if (!s.ak.has(k) && !(a.type === "text" && isLaterText(a.text))) { s.ak.add(k); s.acts.push(a); } } s.acts.sort(byTs); }, () => {}),
   ]);
   s.hLoaded = s.aLoaded = true;
+  if (typeof optSendReconcile === "function") optSendReconcile(t);
   if (t === MAIN) paintRestartBanner();
   { const te = isLaneT(t) ? s.acts.findLast(a => a.type === "turn_end") : s.msgs.findLast(e => chatAnswer(t, e) && !quietReply(s, e)); if (te) noteDone(t, te.ts, false); }
+  return { inc, added };
 }
-// A tapped push or notice names a message the stream may not have delivered (it stalls while the phone sleeps): fetch the
-// history when that message is not in (loadTarget's read starts after this call, so it holds whatever the hub had by then).
 async function ensureMsg(t, at) {
   const s = ts(t);
   if (at && !s.msgs.some(e => e.ts === at) && (!s.msgs.length || at >= s.msgs[0].ts)) await loadTarget(t);
 }
-// The page is back after being away: whatever the stream missed is fetched now, before anyone taps a notification for it.
+let resyncAt = 0;
+const resyncRecent = (ms = 400) => Date.now() - resyncAt < ms;
 function resync() {
+  const now = Date.now();
+  if (now - resyncAt < 400) return;
+  resyncAt = now;
   refreshState();
   tsStale(target);
-  loadTarget(target, hasCached(ts(target))); loadSubs(); loadQueue(); convLoad();
+  loadTarget(target, hasCached(ts(target)), true); loadSubs(); loadQueue(); convLoad();
   if (typeof spListLoad === "function" && current === "spaces") spListLoad();
   if (typeof spDetailLoad === "function" && current === "space" && typeof SP !== "undefined" && SP && SP.cur) spDetailLoad(SP.cur);
   if (typeof spSideSyncChanged === "function" && current === "chat" && typeof SPS !== "undefined" && SPS && SPS.id && typeof canvasPane !== "undefined" && canvasPane && !canvasPane.hidden) spSideSyncChanged(SPS.id, false);
@@ -353,7 +393,7 @@ function tlPrefixMatch(prevObjs, prevSigs, cur, sigOf) {
   return true;
 }
 function tlCanInc(s, from) {
-  if (!TL_RENDER.ready || TL_RENDER.target !== target || isRelayT(target) || CS.empty) return false;
+  if (!TL_RENDER.ready || TL_RENDER.target !== target || isRelayT(target) || isSettingsT(target) || CS.empty) return false;
   const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
   const tailOnly = tl.querySelectorAll(":scope > .opt-send, :scope > .qd").length;
   if (tl.children.length - fixed - tailOnly <= 0) return false;
@@ -464,10 +504,23 @@ function chatReuse(s) {
   return true;
 }
 function onActivity(a) {
-  if (a.type === "turn_start" || a.type === "turn_end") scheduleState(150);
-  else if (a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
+  const t = targetOfSource(a.source);
+  if (a.type === "turn_start") {
+    if (typeof liveHintSet === "function") liveHintSet(t, "working");
+    if (typeof optRunClear === "function") optRunClear(t, true);
+    if (typeof renderWorking === "function") renderWorking();
+    if (typeof paintRunState === "function") paintRunState();
+    scheduleState(150);
+  } else if (a.type === "turn_end") {
+    if (typeof liveHintSet === "function") liveHintSet(t, "idle");
+    if (typeof optRunClear === "function") optRunClear(t, true);
+    if (typeof noteContextDue === "function") noteContextDue();
+    if (typeof renderWorking === "function") renderWorking();
+    if (typeof paintRunState === "function") paintRunState();
+    scheduleState(150);
+  } else if (a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
   ingestAct(a); todoActivity(a);
-  if (a.type === "turn_end" && isLaneT(targetOfSource(a.source))) noteDone(targetOfSource(a.source), a.ts, true);
+  if (a.type === "turn_end" && isLaneT(t)) noteDone(t, a.ts, true);
 }
 
 /* ---------- switching the target ---------- */

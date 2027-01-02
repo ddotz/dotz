@@ -477,15 +477,12 @@ if ("IntersectionObserver" in window && $("#tl-top"))
 let chatScrollRaf = 0, chatScrollForce = false, chatScrollTop = null;
 function scrollChat(force, top) {
   if (!force && !chatStick) return;
-  if (force) chatUnpin();
-  chatScrollForce = chatScrollForce || !!force;
-  if (top) chatScrollTop = top;
+  if (force) { chatUnpin(); chatScrollForce = true; chatScrollTop = null; }
+  else if (!chatScrollForce && top) chatScrollTop = top;
   if (chatScrollRaf) return;
   chatScrollRaf = requestAnimationFrame(() => {
     const f = chatScrollForce, t = chatScrollTop;
-    chatScrollRaf = 0;
-    chatScrollForce = false;
-    chatScrollTop = null;
+    chatScrollRaf = 0; chatScrollForce = false; chatScrollTop = null;
     if (CV.pin && CV.pin !== "bottom") return;
     if (!f && !chatStick) return;
     if (!f && t && t.isConnected && t.offsetHeight > timeline.clientHeight - 24) {

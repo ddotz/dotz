@@ -18,6 +18,8 @@ async function sendMsgOut(t, text, body, peer) {
   const b = body.cid ? body : { ...body, cid: newCid() };
   try { return await api("/api/message", "POST", b); } catch (e) {
     if (peer || !outboxDown(e)) throw e;
+    if (b.cid && typeof optSendDrop === "function") optSendDrop(b.cid);
+    if (typeof optRunClear === "function") optRunClear(t);
     OUTBOX.push({ t, text, body: b, at: Date.now() }); outboxSave(); renderQueue(); outboxLater();
     return null;
   }
@@ -48,7 +50,7 @@ async function outboxFlush() {
     while (OUTBOX.length) {
       const o = OUTBOX[0];
       try {
-        if (await outboxHas(o)) { if (o.body && o.body.mode === "queue") loadQueue(); loadTarget(o.t, true); } else await api("/api/message", "POST", o.body);
+        if (await outboxHas(o)) { if (o.body && o.body.mode === "queue") loadQueue(); loadTarget(o.t, true, true); } else await api("/api/message", "POST", o.body);
       } catch (e) {
         if (outboxDown(e)) { outboxLater(); return; }
         outboxKeep(o, e);

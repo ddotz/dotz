@@ -518,3 +518,6 @@ function takePendingInvite() {
   } catch (err) { void err; return ""; }
 }
 capturePendingInvite();
+const capAdd = (set, key, max = 500) => { set.add(key); while (set.size > max) set.delete(set.values().next().value); };
+const capSet = (map, key, val, max = 500) => { if (map.has(key)) map.delete(key); map.set(key, val); while (map.size > max) map.delete(map.keys().next().value); };
+const capObj = (obj, max = 500) => { const ks = Object.keys(obj); for (let i = 0; i < ks.length - max; i++) delete obj[ks[i]]; };
