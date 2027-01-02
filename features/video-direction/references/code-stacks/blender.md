@@ -1,12 +1,12 @@
-# Blender (`code-blender` — 에셋 임포트 · 2.5D 투영 전용)
+# Blender (`code-blender` — 에셋 임포트 · 2.5D 투영 권장 + 절차적 3D 가이드)
 
-> **엄격한 금지 (`VD-BLENDER-001` fail 차단)**:
-> LLM이 빈 Blender 씬에서 `bpy.ops.mesh.primitive_*_add`, 메타볼(metaball), 기본 도형 조합으로 캐릭터·배경·소품을 직접 모델링/스컬핑하는 워크플로는 **전면 금지**해요. 형상 품질이 현저히 낮고 수정 비용이 큽니다.
-> 일반 캐릭터 스토리·에세이·호스트 영상은 `hybrid-flow-remotion`(Flow 에셋 + `video.ts compose` 2.5D 엔진)을 기본으로 사용하고, `code-blender`는 아래 **3가지 승인된 에셋 워크플로** 중 하나가 `plan.json`의 `assetSource` + `assetPath`에 명시된 샷에서만 허용해요.
+> **권장 가이드 (`VD-BLENDER-001` warn)**:
+> 승인 에셋(`image-to-3d-glb`, `25d-projection`, `external-asset`) 기반 워크플로가 형상 일관성과 수정 효율 면에서 가장 안정적이에요.
+> 다만 Opus 등 코드 3D 역량이 충분한 모델의 절차적 Blender 씬 제작은 차단하지 않고 `warn`으로 안내해요. 일반 캐릭터 스토리·에세이·호스트 영상은 `hybrid-flow-remotion`(Flow 에셋 + `video.ts compose` 2.5D 깊이 패럴랙스 엔진)을 우선 검토하고, 절차적 Blender 씬을 진행할 때는 아래 50% 3프레임 사전 검수 체크리스트를 반드시 따르세요.
 
-## 1. 허용 워크플로 3종 & Shot IR 계약 (`VD-BLENDER-001`)
+## 1. 권장 에셋 워크플로 3종 & Shot IR 계약 (`VD-BLENDER-001`)
 
-`plan.json`의 `code-blender` 샷에는 반드시 `assetSource`와 `assetPath`를 명시해 `video.ts plan lint`를 통과시켜야 해요.
+`plan.json`의 `code-blender` 샷에 `assetSource`와 `assetPath`를 명시하면 `VD-BLENDER-001` 경고 없이 통과해요.
 
 | 워크플로 | `assetSource` 값 | 필수 `assetPath` 예시 | 용도 |
 |---|---|---|---|
@@ -54,7 +54,16 @@ Flow layers 출력({layersDir}: background.png + 투명 객체 PNG들)을 3D 공
 - 움직임: 8~10초 완만한 턴테이블 또는 히어로 앵글 2컷, 시작·끝 1초 정지 홀드.
 ```
 
-## 5. 움직임 · 싱크 · 마감 체크포인트
+## 5. 절차적 Blender 씬 제작 시 필수 체크 (Opus 등 고성능 모델)
+
+승인 에셋 없이 `bpy` 코드로 직접 씬·기하·재질을 생성할 때는 풀 렌더 전 아래 4항목을 반드시 점검해요.
+
+- **50% 해상도 3프레임 사전 육안 검수**: 시작·중간·끝 3프레임을 50% 해상도 PNG로 먼저 렌더하고 `read_file`로 구도·실루엣·클리핑·조명 결함을 직접 확인한 뒤 풀 렌더에 진입해요.
+- **버전별 EEVEE 분기**: `bpy.app.version` 기준으로 `4.2~4.5`는 `'BLENDER_EEVEE_NEXT'`, `5.0+`는 `'BLENDER_EEVEE'`를 자동 선택해 버전 오류를 방지해요.
+- **AgX 색관리 고정**: `scene.view_settings.view_transform = 'AgX'`(미지원 구버전만 Filmic 폴백)과 노출·룩을 명시해 하이라이트 클리핑과 플랫한 색감을 막아요.
+- **PBR 셰이더 · 라이팅 체크**: 기본 단색 재질 대신 Principled BSDF(`Roughness`, `Metallic`, 노이즈/범프 텍스처, 베벨 모디파이어) + 3점 Area 라이트/HDRI + 바닥 콘택트 섀도를 확인해요.
+
+## 6. 움직임 · 싱크 · 마감 체크포인트
 
 - **물리 · 광학 3요소**: `scene.render.use_motion_blur = True`(`motion_blur_shutter = 0.5`), 카메라 DOF(`use_dof = True`, `aperture_fstop = 2.8`), `AgX` 뷰 트랜스폼으로 CG 플랫함을 없애요.
 - **Audio-First 싱크 · 후반**: `video.ts sync`의 `beatsSec`/`onsetsSec` 프레임을 `bpy` 키프레임에 스냅하고, PNG 시퀀스 인코딩 후 `video.ts mix` + `fx finish --preset cinema_warm|clean_motion` + `video.ts qc --strip-fps 1`으로 상용 게이트(>=85)를 검증해요.

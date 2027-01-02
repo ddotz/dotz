@@ -337,5 +337,8 @@ test("CLI compose init(--from-layers) · lint · render(--pilot & mp4) · export
 	const expRes = exportCompose25dRemotion(spec, remotionDir);
 	expect(expRes.ok).toBe(true);
 	expect(existsSync(join(remotionDir, "Composition25D.tsx"))).toBe(true);
+	expect(existsSync(join(remotionDir, "DepthParallaxPlane.tsx"))).toBe(true);
+	expect(existsSync(join(remotionDir, "depth-shader.ts"))).toBe(true);
+	expect(existsSync(join(remotionDir, "preview-webgl2.html"))).toBe(true);
 	expect(existsSync(join(remotionDir, "scene25d.json"))).toBe(true);
 });

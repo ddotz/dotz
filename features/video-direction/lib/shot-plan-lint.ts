@@ -578,9 +578,9 @@ function lintBlenderAssetPolicy(plan: ShotPlan, bible: SeriesBible | null, issue
 			issues.push({
 				code: "VD-BLENDER-001",
 				shotId: shot.id,
-				severity: "fail",
-				message: "Blender 빈 씬 bpy 프리미티브 직접 모델링(메타볼·기본 도형 조형)은 금지돼 있어요",
-				fixHint: "Image-to-3D GLB(image-to-3d-glb)·외부 CAD/리그(external-asset)·Flow 레이어 2.5D 투영(25d-projection)으로 전환하고 assetSource와 assetPath를 지정하세요",
+				severity: "warn",
+				message: "Blender 빈 씬 bpy 프리미티브 직접 모델링(메타볼·기본 도형 조형)이 감지됐어요",
+				fixHint: "승인 에셋(image-to-3d-glb·external-asset·25d-projection) 사용 시 일관성이 높고, 절차적 Blender 씬은 50% 해상도 3프레임 사전 육안 검수를 권장해요",
 			});
 			continue;
 		}
@@ -596,9 +596,9 @@ function lintBlenderAssetPolicy(plan: ShotPlan, bible: SeriesBible | null, issue
 			issues.push({
 				code: "VD-BLENDER-001",
 				shotId: shot.id,
-				severity: "fail",
-				message: "code-blender 샷에 승인된 3D 에셋 소스(assetSource/assetPath)가 없어 빈 씬 프리미티브 모델링 위험으로 차단됐어요",
-				fixHint: "assetSource(image-to-3d-glb | external-asset | 25d-projection | glb | fbx | usd | external-rig | cad-mesh)와 assetPath(.glb/.fbx/.usd 또는 25d-projection 이미지)를 명시하거나 hybrid-flow-remotion 2.5D 스택을 사용하세요",
+				severity: "warn",
+				message: "code-blender 샷에 승인된 3D 에셋 소스(assetSource/assetPath)가 명시되지 않았어요",
+				fixHint: "승인 에셋(GLB/2.5D 투영/CAD) 사용 시 일관성이 높고, 절차적 Blender 씬은 50% 해상도 3프레임 사전 육안 검수를 권장해요",
 			});
 		}
 	}

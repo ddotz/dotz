@@ -889,7 +889,7 @@ test("VD-CHAR-001~003 & VD-UNSLOP-001~003 캐릭터 일관성·표정·AI Unslop
 	expect(green.issues).toEqual([]);
 });
 
-test("VD-BLENDER-001: 빈 씬 bpy 프리미티브 모델링·에셋 없는 code-blender 샷 차단(red) 및 승인 에셋(GLB/2.5D 투영/CAD) 통과(green)", () => {
+test("VD-BLENDER-001: 빈 씬 bpy 프리미티브·에셋 미명시 code-blender 샷 경고(warn) 및 승인 에셋(GLB/2.5D 투영/CAD) 경고 없음(pass)", () => {
 	const dir = makeTempDir();
 	const blenderBible = createBible(dir, {
 		slug: "blender-product",
@@ -900,8 +900,8 @@ test("VD-BLENDER-001: 빈 씬 bpy 프리미티브 모델링·에셋 없는 code-
 		stack: "code-blender",
 	});
 
-	const badEmptyScenePlan: ShotPlan = {
-		title: "빈 씬 모델링 금지 테스트",
+	const proceduralScenePlan: ShotPlan = {
+		title: "절차적 블렌더 경고 테스트",
 		platform: "youtube",
 		mode: "storyboard-first",
 		shots: [
@@ -929,11 +929,15 @@ test("VD-BLENDER-001: 빈 씬 bpy 프리미티브 모델링·에셋 없는 code-
 		],
 	};
 
-	const red = lintShotPlan(badEmptyScenePlan, { bible: blenderBible });
-	expect(red.ok).toBe(false);
-	const blenderIssues = red.issues.filter(i => i.code === "VD-BLENDER-001");
+	const warnReport = lintShotPlan(proceduralScenePlan, { bible: blenderBible });
+	expect(warnReport.ok).toBe(true);
+	expect(warnReport.status).toBe("warn");
+	expect(warnReport.failCount).toBe(0);
+	expect(warnReport.warnCount).toBeGreaterThanOrEqual(2);
+	const blenderIssues = warnReport.issues.filter(i => i.code === "VD-BLENDER-001");
 	expect(blenderIssues.length).toBe(2);
-	expect(blenderIssues.every(i => i.severity === "fail")).toBe(true);
+	expect(blenderIssues.every(i => i.severity === "warn")).toBe(true);
+	expect(blenderIssues.every(i => i.fixHint.includes("3프레임"))).toBe(true);
 
 	const approvedBlenderPlan: ShotPlan = {
 		title: "승인 에셋 기반 블렌더 플랜",

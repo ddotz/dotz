@@ -11,6 +11,8 @@ export type Compose25dCameraMove =
 	| "drift"
 	| "static";
 
+export type Compose25dRenderer = "auto" | "depth-parallax" | "svg";
+
 export type Compose25dPlaneRole = "bg" | "mid" | "fg" | "prop";
 
 export type Compose25dPlane = {
@@ -31,6 +33,10 @@ export type Compose25dPlane = {
 	pivotY?: number;
 	tintColor?: string;
 	tintOpacity?: number;
+	depthMap?: string;
+	depthStrength?: number;
+	focusDepth?: number;
+	bokehStrength?: number;
 };
 
 export type Compose25dCharacterVariants = {
@@ -103,6 +109,11 @@ export type Compose25dCamera = {
 	beatPunchDecaySec?: number;
 	focalZ?: number;
 	depthBlurMaxPx?: number;
+	fovDeg?: number;
+	yawDeg?: number;
+	pitchDeg?: number;
+	rollDeg?: number;
+	orbitDeg?: number;
 };
 
 export type Compose25dShotOverride = {
@@ -147,6 +158,7 @@ export type Compose25dSubtitleConfig = {
 export type Compose25dSpec = {
 	version?: 1;
 	title?: string;
+	renderer?: Compose25dRenderer;
 	platform: PlatformId;
 	width?: number;
 	height?: number;
@@ -190,6 +202,7 @@ const VALID_CAMERA_MOVES = new Set<Compose25dCameraMove>([
 ]);
 
 const VALID_ROLES = new Set<Compose25dPlaneRole>(["bg", "mid", "fg", "prop"]);
+const VALID_RENDERERS = new Set<Compose25dRenderer>(["auto", "depth-parallax", "svg"]);
 
 export function resolveSpecAssetPath(rawPath: string, baseDir: string): string {
 	return isAbsolute(rawPath) ? rawPath : resolve(baseDir, rawPath);
@@ -371,6 +384,15 @@ export function lintCompose25dSpec(
 		});
 	}
 
+	if (spec.renderer && !VALID_RENDERERS.has(spec.renderer)) {
+		issues.push({
+			code: "C25D-011",
+			severity: "fail",
+			message: `지원하지 않는 renderer 값이에요: "${String(spec.renderer)}"`,
+			fixHint: "renderer에 auto | depth-parallax | svg 중 하나를 지정하세요",
+		});
+	}
+
 	if (spec.camera?.move && !VALID_CAMERA_MOVES.has(spec.camera.move)) {
 		issues.push({
 			code: "C25D-004",
@@ -425,6 +447,25 @@ export function lintCompose25dSpec(
 						fixHint: "flow.ts generate / layers로 생성된 실제 PNG 경로를 지정하세요",
 					});
 				}
+				if (p.depthMap) {
+					const absDepth = resolveSpecAssetPath(p.depthMap, baseDir);
+					if (!existsSync(absDepth)) {
+						issues.push({
+							code: "C25D-006",
+							severity: "fail",
+							message: `plane(${p.id}) 깊이맵 파일을 찾을 수 없어요: ${absDepth}`,
+							fixHint: "depth-map 생성기 또는 유효한 8비트 그레이스케일 PNG 깊이맵 경로를 지정하세요",
+						});
+					}
+				}
+			}
+			if (p.depthStrength !== undefined && (!Number.isFinite(p.depthStrength) || p.depthStrength < 0 || p.depthStrength > 0.35)) {
+				issues.push({
+					code: "C25D-012",
+					severity: "warn",
+					message: `plane(${p.id})의 depthStrength(${String(p.depthStrength)})가 권장 범위(0~0.35)를 벗어났어요`,
+					fixHint: "자연스러운 2.5D 깊이 패럴랙스를 위해 depthStrength를 0.03~0.14 사이로 설정하세요",
+				});
 			}
 		}
 		const distinctZ = new Set(spec.planes.map(p => Math.round(p.z * 10)));

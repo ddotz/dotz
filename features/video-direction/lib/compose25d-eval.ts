@@ -23,6 +23,10 @@ export type EvaluatedPlaneState = {
 	pivotY: number;
 	tintColor?: string;
 	tintOpacity: number;
+	depthMap?: string;
+	depthStrength: number;
+	focusDepth: number;
+	bokehStrength: number;
 };
 
 export type EvaluatedCharacterState = {
@@ -65,6 +69,11 @@ export type EvaluatedFrameState = {
 	cameraZoom: number;
 	cameraPanX: number;
 	cameraPanY: number;
+	cameraFovDeg: number;
+	cameraYawDeg: number;
+	cameraPitchDeg: number;
+	cameraRollDeg: number;
+	focusDepth: number;
 	beatPunch: number;
 	energy: number;
 	planes: EvaluatedPlaneState[];
@@ -191,6 +200,11 @@ export function evaluateCompose25dFrame(
 		beatPunchDecaySec: activeShot?.camera?.beatPunchDecaySec ?? spec.camera?.beatPunchDecaySec ?? 0.22,
 		focalZ: activeShot?.camera?.focalZ ?? spec.camera?.focalZ ?? 1.0,
 		depthBlurMaxPx: activeShot?.camera?.depthBlurMaxPx ?? spec.camera?.depthBlurMaxPx ?? 4.5,
+		fovDeg: activeShot?.camera?.fovDeg ?? spec.camera?.fovDeg ?? 45,
+		yawDeg: activeShot?.camera?.yawDeg ?? spec.camera?.yawDeg ?? 0,
+		pitchDeg: activeShot?.camera?.pitchDeg ?? spec.camera?.pitchDeg ?? 0,
+		rollDeg: activeShot?.camera?.rollDeg ?? spec.camera?.rollDeg ?? 0,
+		orbitDeg: activeShot?.camera?.orbitDeg ?? spec.camera?.orbitDeg ?? 0,
 	};
 
 	const eased = easeInOutSine(shotNormT);
@@ -218,6 +232,11 @@ export function evaluateCompose25dFrame(
 	const beatPunch = computeBeatPunch(sync, t, cam.beatPunchStrength, cam.beatPunchDecaySec);
 	const energy = sampleSyncEnergy(sync, t);
 	const finalZoom = camZoom + breatheZoom + beatPunch;
+	const orbitYawDeg = cam.orbitDeg !== 0 ? (eased - 0.5) * cam.orbitDeg : 0;
+	const cameraYawDeg = cam.yawDeg * (eased - 0.5) * 2 + orbitYawDeg;
+	const cameraPitchDeg = cam.pitchDeg * (eased - 0.5) * 2;
+	const cameraRollDeg = cam.rollDeg * Math.sin(shotNormT * Math.PI);
+	const focusDepth = clampVal(0.65 / Math.max(0.4, cam.focalZ), 0.1, 0.95);
 
 	const planes: EvaluatedPlaneState[] = [...spec.planes]
 		.sort((a, b) => b.z - a.z)
@@ -247,6 +266,10 @@ export function evaluateCompose25dFrame(
 				pivotY: p.pivotY ?? 0.5,
 				tintColor: p.tintColor,
 				tintOpacity: clampVal(p.tintOpacity ?? 0, 0, 1),
+				depthMap: p.depthMap,
+				depthStrength: p.depthStrength !== undefined ? Math.max(0, p.depthStrength) : p.depthMap ? 0.06 : 0,
+				focusDepth: p.focusDepth !== undefined ? clampVal(p.focusDepth, 0, 1) : focusDepth,
+				bokehStrength: p.bokehStrength !== undefined ? Math.max(0, p.bokehStrength) : p.depthMap ? 0.2 : 0,
 			};
 		});
 
@@ -371,6 +394,11 @@ export function evaluateCompose25dFrame(
 		cameraZoom: finalZoom,
 		cameraPanX: camPanX,
 		cameraPanY: camPanY,
+		cameraFovDeg: cam.fovDeg,
+		cameraYawDeg,
+		cameraPitchDeg,
+		cameraRollDeg,
+		focusDepth,
 		beatPunch,
 		energy,
 		planes,
