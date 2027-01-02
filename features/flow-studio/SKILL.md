@@ -2,7 +2,7 @@
 
 Google Flow(Nano Banana 3 이미지 생성·객체 편집 / Omni·Veo 영상 생성·편집)를 `aside repl`로 제어하는 CLI 도구입니다.
 
-> **사전 디렉팅 연계**: 새 영상 시리즈·포맷의 디자인 형식·캐릭터 표현·기술스택 선정과 시리즈 바이블 고정은 `{repo}/features/video-direction/SKILL.md`를 먼저 거쳐요.
+> **사전 디렉팅·마감 검수 연계**: 새 영상 시리즈·포맷의 환경 확인(`env`)·디자인 형식·캐릭터·기술스택 선정, 시리즈 바이블 고정과 마감 실측 검수(`qc`)는 `{repo}/features/video-direction/SKILL.md`를 거쳐요.
 
 CLI 진입점:
 ```bash

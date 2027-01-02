@@ -16,7 +16,7 @@ import {
 	type PlatformId,
 	type StackId,
 } from "./catalog.ts";
-import { loadJson, normalizeSlug, videoDirectionRoot, writeAtomic } from "./store.ts";
+import { loadJson, normalizeSlug, shellQuote, videoDirectionRoot, writeAtomic } from "./store.ts";
 
 export type SeriesBible = {
 	slug: string;
@@ -27,6 +27,7 @@ export type SeriesBible = {
 	format: DesignFormatId;
 	characterMode: CharacterModeId;
 	stack: StackId;
+	codeStyle?: string;
 	flowCharacter?: string;
 	flowWorld?: string;
 	flowStyle?: FlowStyleId;
@@ -47,6 +48,7 @@ export type CreateBibleInput = {
 	format: string;
 	characterMode: string;
 	stack: string;
+	codeStyle?: string;
 	flowCharacter?: string;
 	flowWorld?: string;
 	flowStyle?: string;
@@ -67,9 +69,18 @@ export type EpisodeBrief = {
 	durationSec: number;
 	locked: boolean;
 	commandHints: string[];
+	qcCommand: string;
 	summaryLines: string[];
 	briefMarkdown: string;
 	bible: SeriesBible;
+};
+
+const CODE_STACK_REF_FILE: Partial<Record<StackId, string>> = {
+	"code-python": "python.md",
+	"code-motion-canvas": "motion-canvas.md",
+	"code-remotion": "remotion.md",
+	"code-threejs": "threejs.md",
+	"code-blender": "blender.md",
 };
 
 function biblesDir(dataDir: string): string {
@@ -144,6 +155,7 @@ export function createBible(dataDir: string, input: CreateBibleInput): SeriesBib
 		format: format.id,
 		characterMode: input.characterMode as CharacterModeId,
 		stack: input.stack as StackId,
+		...(input.codeStyle?.trim() ? { codeStyle: input.codeStyle.trim() } : {}),
 		...(input.flowCharacter?.trim() ? { flowCharacter: normalizeSlug(input.flowCharacter, "flow-character") } : {}),
 		...(input.flowWorld?.trim() ? { flowWorld: normalizeSlug(input.flowWorld, "flow-world") } : {}),
 		...(input.flowStyle?.trim() ? { flowStyle: input.flowStyle.trim() as FlowStyleId } : {}),
@@ -179,6 +191,7 @@ export function updateBible(dataDir: string, slug: string, patch: UpdateBiblePat
 		...(patch.format ? { format: patch.format as DesignFormatId } : {}),
 		...(patch.characterMode ? { characterMode: patch.characterMode as CharacterModeId } : {}),
 		...(patch.stack ? { stack: patch.stack as StackId } : {}),
+		...(patch.codeStyle !== undefined ? { codeStyle: patch.codeStyle.trim() || undefined } : {}),
 		...(patch.flowCharacter !== undefined ? { flowCharacter: patch.flowCharacter.trim() ? normalizeSlug(patch.flowCharacter, "flow-character") : undefined } : {}),
 		...(patch.flowWorld !== undefined ? { flowWorld: patch.flowWorld.trim() ? normalizeSlug(patch.flowWorld, "flow-world") : undefined } : {}),
 		...(patch.flowStyle !== undefined ? { flowStyle: patch.flowStyle.trim() ? (patch.flowStyle.trim() as FlowStyleId) : undefined } : {}),
@@ -200,53 +213,113 @@ export function lockBible(dataDir: string, slug: string, locked = true): SeriesB
 	return next;
 }
 
-export function deleteBible(dataDir: string, slug: string): boolean {
+export function deleteBible(dataDir: string, slug: string, opts: { force?: boolean } = {}): boolean {
+	const file = biblePath(dataDir, slug);
+	if (!existsSync(file)) return false;
 	const current = getBible(dataDir, slug);
-	if (!current) return false;
-	rmSync(biblePath(dataDir, current.slug), { force: true });
+	if (current && current.locked && !opts.force) {
+		throw new Error(`잠긴 바이블은 삭제할 수 없어요: ${current.slug} (lock --unlock 후 삭제하거나 --force 사용)`);
+	}
+	rmSync(file, { force: true });
 	return true;
 }
 
-function buildCommandHints(bible: SeriesBible, episode: string, durationSec: number): string[] {
+function shortEpisodeHash(text: string): string {
+	let hash = 2166136261;
+	for (let i = 0; i < text.length; i++) {
+		hash ^= text.charCodeAt(i);
+		hash = Math.imul(hash, 16777619);
+	}
+	return (hash >>> 0).toString(36).slice(0, 6);
+}
+
+function buildEpisodeStoryId(bibleSlug: string, episode: string): string {
+	const asciiPart = episode
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 12);
+	const suffix = asciiPart ? `${asciiPart}-${shortEpisodeHash(episode)}` : shortEpisodeHash(episode);
+	return `${bibleSlug.slice(0, 28)}-ep-${suffix}`;
+}
+
+function buildCommandHints(bible: SeriesBible, episode: string, durationSec: number, repo: string): string[] {
 	const hints: string[] = [];
+	const styleFlag = bible.flowStyle ? ` --video-style ${bible.flowStyle}` : "";
+	const charFlag = bible.flowCharacter ? ` --character ${bible.flowCharacter}` : "";
+	const worldFlag = bible.flowWorld ? ` --world ${bible.flowWorld}` : "";
+	const quotedEpisode = shellQuote(episode);
+
 	if (bible.stack === "flow-studio") {
-		const styleFlag = bible.flowStyle ? ` --video-style ${bible.flowStyle}` : "";
-		const charFlag = bible.flowCharacter ? ` --character ${bible.flowCharacter}` : "";
-		const worldFlag = bible.flowWorld ? ` --world ${bible.flowWorld}` : "";
-		hints.push(`bun {repo}/features/flow-studio/bin/flow.ts story plan ${bible.slug}-ep --title "${episode}" --aspect ${bible.aspect} --duration ${durationSec}${charFlag}${worldFlag}${styleFlag} --json`);
-		hints.push(`bun {repo}/features/flow-studio/bin/flow.ts story assemble ${bible.slug}-ep --subtitle-style ${bible.subtitleStyle} --json`);
-	} else if (bible.stack === "reelforge" || bible.stack === "hybrid-flow-reelforge") {
-		hints.push(`bun {repo}/features/reelforge/bin/reelforge.ts init <projectDir> --format ${bible.aspect}`);
-		if (bible.stack === "hybrid-flow-reelforge") {
-			hints.push("bun {repo}/features/reelforge/bin/reelforge.ts images <projectDir>");
+		const storyId = buildEpisodeStoryId(bible.slug, episode);
+		const storyAspect = bible.aspect === "1:1" ? "16:9" : bible.aspect;
+		if (bible.aspect === "1:1") {
+			hints.push("주의: flow.ts story plan은 16:9/9:16만 지원해요(square 1:1 미지원) — 16:9 또는 9:16으로 렌더 후 1:1 크롭/합성하거나 reelforge·code-remotion을 사용하세요");
 		}
-		hints.push("bun {repo}/features/reelforge/bin/reelforge.ts run <projectDir> --profile real && bun {repo}/features/reelforge/bin/reelforge.ts strip-qc <projectDir>");
+		hints.push(
+			`bun ${repo}/features/flow-studio/bin/flow.ts story plan ${storyId} --title ${quotedEpisode} --premise "<에피소드 1문장 줄거리>" --aspect ${storyAspect} --duration ${durationSec}${charFlag}${worldFlag}${styleFlag} --json`,
+		);
+		hints.push(
+			`bun ${repo}/features/flow-studio/bin/flow.ts story audit ${storyId} --json && bun ${repo}/features/flow-studio/bin/flow.ts story keyframes ${storyId} --json && bun ${repo}/features/flow-studio/bin/flow.ts story approve ${storyId} --json && bun ${repo}/features/flow-studio/bin/flow.ts story render ${storyId} --json`,
+		);
+		hints.push(
+			`bun ${repo}/features/flow-studio/bin/flow.ts story assemble ${storyId} --subtitle-style ${bible.subtitleStyle} --json`,
+		);
+	} else if (bible.stack === "reelforge" || bible.stack === "hybrid-flow-reelforge") {
+		hints.push(`bun ${repo}/features/reelforge/bin/reelforge.ts init <projectDir> --format ${bible.aspect}`);
+		hints.push(`bun ${repo}/features/reelforge/bin/reelforge.ts lint <projectDir>`);
+		if (bible.stack === "hybrid-flow-reelforge") {
+			hints.push(`bun ${repo}/features/reelforge/bin/reelforge.ts images <projectDir>`);
+		}
+		hints.push(
+			`bun ${repo}/features/reelforge/bin/reelforge.ts run <projectDir> --profile real && bun ${repo}/features/reelforge/bin/reelforge.ts strip-qc <projectDir>`,
+		);
 	} else if (bible.stack === "hybrid-flow-remotion") {
 		const transparentFlag = bible.characterMode === "mascot-overlay" ? " --transparent" : "";
-		hints.push(`bun {repo}/features/flow-studio/bin/flow.ts generate --kind image${transparentFlag} --title "${episode} 비주얼" --aspect ${bible.aspect} --text "..." --json`);
-		hints.push("Remotion Composition에서 useCurrentFrame()으로 가사·도표·자막·마스코트 합성 후 1fps 스트립 QC");
+		hints.push(
+			`bun ${repo}/features/flow-studio/bin/flow.ts generate --kind image${transparentFlag} --title ${shellQuote(`${episode} 비주얼`)} --aspect ${bible.aspect}${charFlag}${worldFlag}${styleFlag} --text "..." --json`,
+		);
+		hints.push("Remotion Composition에서 useCurrentFrame()으로 가사·도표·자막·마스코트 합성");
 	} else {
-		hints.push(`코드 스택(${bible.stack})으로 ${bible.resolution} 결정적 프레임 렌더 → 3프레임 PNG 확인 → ffmpeg -pix_fmt yuv420p`);
+		const refFile = CODE_STACK_REF_FILE[bible.stack];
+		const styleLabel = bible.codeStyle ? ` (${bible.codeStyle})` : "";
+		hints.push(
+			`코드 스택(${bible.stack}${styleLabel})으로 ${bible.resolution} 결정적 프레임 렌더 → 시작·중간·끝 3프레임 PNG 사전 확인 → ffmpeg -c:v libx264 -pix_fmt yuv420p`,
+		);
+		if (refFile) {
+			hints.push(`스택 레퍼런스 참조: ${repo}/features/video-direction/references/code-stacks/${refFile}`);
+		}
 	}
 	return hints;
 }
 
-export function compileEpisodeBrief(bible: SeriesBible, opts: { episode: string; durationSec?: number }): EpisodeBrief {
+export function compileEpisodeBrief(
+	bible: SeriesBible,
+	opts: { episode: string; durationSec?: number; repoRoot?: string },
+): EpisodeBrief {
 	const episode = opts.episode.trim();
 	if (!episode) throw new Error("bible brief requires --episode");
-	const durationSec = Number.isFinite(opts.durationSec) && (opts.durationSec ?? 0) > 0 ? Math.round(opts.durationSec!) : 60;
+	if (opts.durationSec !== undefined && (!Number.isFinite(opts.durationSec) || opts.durationSec <= 0)) {
+		throw new Error(`유효하지 않은 --duration 값이에요: ${opts.durationSec} (양의 숫자 초 단위 필요)`);
+	}
+	const durationSec = opts.durationSec !== undefined ? Math.round(opts.durationSec) : 60;
+	const repo = opts.repoRoot ?? "{repo}";
 	const fmt = getFormatSpec(bible.format);
 	const chr = getCharacterModeSpec(bible.characterMode);
 	const stk = getStackSpec(bible.stack);
 	const plat = getPlatformSpec(bible.platform);
-	const commandHints = buildCommandHints(bible, episode, durationSec);
+	const commandHints = buildCommandHints(bible, episode, durationSec, repo);
+	const qcCommand = `bun ${repo}/features/video-direction/bin/video.ts qc <out.mp4> --platform ${bible.platform} --bible ${bible.slug} --json`;
+	const codeRefFile = CODE_STACK_REF_FILE[bible.stack];
 
 	const summaryLines = [
 		`시리즈: ${bible.name} (${bible.slug}) ${bible.locked ? "[잠금]" : "[초안]"}`,
 		`에피소드: ${episode} · 목표 길이 ${durationSec}초`,
 		`규격: ${plat.nameKo} (${bible.resolution}) · 세이프존: ${bible.safeZone}`,
-		`디렉팅: ${fmt.nameKo} × ${chr.nameKo} → ${stk.nameKo}`,
+		`디렉팅: ${fmt.nameKo} × ${chr.nameKo} → ${stk.nameKo}${bible.codeStyle ? ` [${bible.codeStyle}]` : ""}`,
 		`자막: ${bible.subtitleStyle} (keep-all · 대비 >= 4.5:1 · 행당 <= ${plat.maxCharsPerLine}자)`,
+		...(bible.codeStyle ? [`코드 세부 스타일: ${bible.codeStyle}`] : []),
+		...(codeRefFile ? [`코드 스택 레퍼런스: ${repo}/features/video-direction/references/code-stacks/${codeRefFile}`] : []),
 		...(bible.flowCharacter || bible.flowWorld || bible.flowStyle
 			? [`Flow 연결: ${[bible.flowWorld ? `world=${bible.flowWorld}` : "", bible.flowCharacter ? `character=${bible.flowCharacter}` : "", bible.flowStyle ? `style=${bible.flowStyle}` : ""].filter(Boolean).join(", ")}`]
 			: []),
@@ -262,9 +335,10 @@ export function compileEpisodeBrief(bible: SeriesBible, opts: { episode: string;
 		...commandHints.map(cmd => `- \`${cmd}\``),
 		"",
 		"### 마감 QC",
-		`- 시각: ${stk.verifyHint} (시작·중간·끝 3프레임 PNG 육안 점검 포함)`,
+		`- 실측 검수(필수): \`${qcCommand}\``,
+		`- 육안 검수: 생성된 \`<stem>.qc/qc-contact-sheet.png\`와 \`qc-start/mid/end.png\`를 \`read_file\`로 열어 세이프존·자막·화풍 확인 (${stk.verifyHint})`,
 		"- 오디오: 통합 음압 -14 LUFS (`loudnorm=I=-14:TP=-1.5:LRA=11`), 발화 구간 BGM 덕킹",
-		"- 참조: `{repo}/features/video-direction/SKILL.md`",
+		`- 참조: \`${repo}/features/video-direction/SKILL.md\``,
 	].join("\n");
 
 	return {
@@ -273,6 +347,7 @@ export function compileEpisodeBrief(bible: SeriesBible, opts: { episode: string;
 		durationSec,
 		locked: bible.locked,
 		commandHints,
+		qcCommand,
 		summaryLines,
 		briefMarkdown,
 		bible,

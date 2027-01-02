@@ -38,6 +38,13 @@ export type FlowStyleId =
 	| "editorial_docu"
 	| "viral_shorts_pop";
 
+export type SafeMargins = {
+	top: number;
+	bottom: number;
+	left: number;
+	right: number;
+};
+
 export type DesignFormatSpec = {
 	id: DesignFormatId;
 	nameKo: string;
@@ -47,7 +54,6 @@ export type DesignFormatSpec = {
 	defaultStack: StackId;
 	defaultFlowStyle: FlowStyleId;
 	subtitleStyle: string;
-	visualDirectionEn: string;
 };
 
 export type CharacterModeSpec = {
@@ -55,7 +61,6 @@ export type CharacterModeSpec = {
 	nameKo: string;
 	summary: string;
 	pipelineHint: string;
-	promptDirectiveEn: string;
 };
 
 export type StackSpec = {
@@ -74,7 +79,7 @@ export type PlatformSpec = {
 	width: number;
 	height: number;
 	safeZoneKo: string;
-	safeZoneEn: string;
+	safeMargins: SafeMargins;
 	maxCharsPerLine: number;
 };
 
@@ -88,7 +93,6 @@ export const DESIGN_FORMATS: readonly DesignFormatSpec[] = [
 		defaultStack: "flow-studio",
 		defaultFlowStyle: "anime_feature",
 		subtitleStyle: "variety_pop",
-		visualDirectionEn: "Expressive character-driven narrative music-video still frame with vibrant storytelling staging and generous lower breathing space for lyrics",
 	},
 	{
 		id: "host-explainer",
@@ -99,7 +103,6 @@ export const DESIGN_FORMATS: readonly DesignFormatSpec[] = [
 		defaultStack: "hybrid-flow-remotion",
 		defaultFlowStyle: "webtoon_motion",
 		subtitleStyle: "news_lower_third",
-		visualDirectionEn: "Clean educational explainer layout with a charming host character positioned on the lower corner and an uncluttered visual canvas reserved for diagrams or slides",
 	},
 	{
 		id: "kinetic-infographic",
@@ -110,7 +113,6 @@ export const DESIGN_FORMATS: readonly DesignFormatSpec[] = [
 		defaultStack: "reelforge",
 		defaultFlowStyle: "viral_shorts_pop",
 		subtitleStyle: "shorts_kinetic",
-		visualDirectionEn: "Bold editorial motion-graphic visual anchor with crisp geometric hierarchy, high contrast focal object, and clean negative space for kinetic typography",
 	},
 	{
 		id: "live-motion-overlay",
@@ -121,7 +123,6 @@ export const DESIGN_FORMATS: readonly DesignFormatSpec[] = [
 		defaultStack: "hybrid-flow-remotion",
 		defaultFlowStyle: "editorial_docu",
 		subtitleStyle: "editorial_bar",
-		visualDirectionEn: "Refined live-action editorial cinematography on 35mm cinema prime with natural window lighting and clean lower-third negative space for motion overlays",
 	},
 	{
 		id: "illustrated-essay",
@@ -132,7 +133,6 @@ export const DESIGN_FORMATS: readonly DesignFormatSpec[] = [
 		defaultStack: "flow-studio",
 		defaultFlowStyle: "vintage_analog",
 		subtitleStyle: "cinema_clean",
-		visualDirectionEn: "Poetic illustrated essay keyframe with cohesive painterly texture, warm atmospheric light, and calm framing suited for gentle parallax and clean subtitles",
 	},
 ];
 
@@ -142,42 +142,36 @@ export const CHARACTER_MODES: readonly CharacterModeSpec[] = [
 		nameKo: "2D PNG 컷아웃 마스코트",
 		summary: "Flow --transparent 표정·포즈 3~5장 투명 PNG + 코드 바운스·립싱크",
 		pipelineHint: "flow.ts generate --kind image --transparent 로 표정 3~5장 추출 후 코드 합성",
-		promptDirectiveEn: "Appealing 2D mascot character illustration with crisp silhouette and uniform lighting, clean framing ready for cutout overlay",
 	},
 	{
 		id: "svg-rig",
 		nameKo: "SVG/벡터 파츠 리깅",
 		summary: "머리·눈·입·팔 벡터 파츠를 Motion Canvas·Remotion·HTML로 직접 리깅",
 		pipelineHint: "외곽선 두께·팔레트를 theme 상수로 통일하고 파츠별 이징 제어",
-		promptDirectiveEn: "Flat vector cartoon character with uniform bold dark outlines, clean solid color fills, and crisp geometric shapes",
 	},
 	{
 		id: "ai-keyframe-i2v",
 		nameKo: "AI 키프레임 + I2V 멀티씬",
 		summary: "Flow character 턴어라운드·포트레이트 잠금 후 story 멀티씬 I2V 렌더",
 		pipelineHint: "flow.ts world/character 잠금 → story plan/audit/keyframes/render/assemble",
-		promptDirectiveEn: "Consistent theatrical animated character in mid-action pose, clear facial features and repeatable outfit silhouette across scenes",
 	},
 	{
 		id: "hybrid-ai-code",
 		nameKo: "하이브리드 AI 비주얼 + 코드 합성",
 		summary: "Flow 캐릭터·배경에 Remotion/ReelForge로 가사·도표·자막·박자 싱크 합성",
 		pipelineHint: "Flow 에셋 생성(화면 텍스트 금지) → 코드 스택에서 박자·자막·오버레이 합성",
-		promptDirectiveEn: "Vibrant AI-crafted character and scenic backdrop with intentional open margin reserved for code-rendered lyrics, diagrams, or captions",
 	},
 	{
 		id: "3d-cg",
 		nameKo: "3D 캐릭터 CG",
 		summary: "Three.js/R3F 실시간 3D 또는 Blender EEVEE 스타일라이즈드 3D 캐릭터",
 		pipelineHint: "저해상도 3프레임 사전 검증 후 프레임 번호 기반 결정적 PNG 시퀀스 렌더",
-		promptDirectiveEn: "Stylized toy-like 3D CGI character with soft subsurface shading, smooth matte materials, studio rim lighting, and clean depth separation",
 	},
 	{
 		id: "none",
 		nameKo: "캐릭터 없음",
 		summary: "타이포·도표·실사·오브젝트·풍경 중심으로 메시지를 직접 전달",
 		pipelineHint: "정적 슬라이드 금지 — 씬당 시각 이벤트 1개 이상 유지",
-		promptDirectiveEn: "No human or mascot character needed; focus on a single striking hero visual object, geometric composition, and clear hierarchy",
 	},
 ];
 
@@ -188,7 +182,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "ai-studio",
 		summary: "Google Flow 10종 상업 스타일 + 캐릭터·세계관 시트 + story 멀티씬 합본",
 		whenToUse: "캐릭터 연기·감정선·시네마틱 카메라워크가 핵심인 단편·뮤비·광고",
-		verifyHint: "flow.ts story audit + story qc 2x2 컨택트 시트 검수",
+		verifyHint: "flow.ts story audit + video.ts qc 컨택트 시트 검수",
 	},
 	{
 		id: "reelforge",
@@ -196,7 +190,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "html-motion",
 		summary: "브리프·대본 기반 HTML 모션그래픽 + edge-tts + 1fps Strip QC",
 		whenToUse: "지식 쇼츠·뉴스 요약·데이터/타이포 나레이션 영상",
-		verifyHint: "reelforge.ts lint + reelforge.ts strip-qc 13종 금지 심사",
+		verifyHint: "reelforge.ts lint + reelforge.ts strip-qc + video.ts qc",
 	},
 	{
 		id: "hybrid-flow-remotion",
@@ -204,7 +198,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "hybrid",
 		summary: "Flow 캐릭터·배경·투명 컷아웃 + Remotion 박자·가사·도표·자막·템플릿 합성",
 		whenToUse: "동요·뮤비 가사 싱크, 마스코트 강의, 실사+자막 오버레이, 시리즈 반복 제작",
-		verifyHint: "1fps ffmpeg 스트립 추출 + 시작·중간·끝 3프레임 육안 검수",
+		verifyHint: "video.ts qc 컨택트 시트·세이프존·-14 LUFS 실측 검수",
 	},
 	{
 		id: "hybrid-flow-reelforge",
@@ -212,7 +206,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "hybrid",
 		summary: "reelforge.ts images(Flow 어댑터) 삽화 공급 + HTML 모션·TTS·Strip QC",
 		whenToUse: "일러스트 에세이·마스코트 브리핑·삽화형 지식 쇼츠",
-		verifyHint: "reelforge.ts lint + images PNG 검증 + strip-qc",
+		verifyHint: "reelforge.ts lint + images PNG 검증 + video.ts qc",
 	},
 	{
 		id: "code-python",
@@ -220,7 +214,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "code",
 		summary: "칠판 수식 변환, CSV 차트 애니메이션, 페인터리 질감, 픽셀아트, 제너러티브",
 		whenToUse: "수학·알고리즘 증명, 데이터 차트, 그림책 질감, 레트로 도트",
-		verifyHint: "3프레임 PNG 사전 확인 + ffmpeg -pix_fmt yuv420p",
+		verifyHint: "3프레임 PNG 사전 확인 + video.ts qc (yuv420p/블랙/프리즈 검증)",
 	},
 	{
 		id: "code-motion-canvas",
@@ -228,7 +222,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "code",
 		summary: "TypeScript generator 기반 플랫 벡터·외곽선·코드 diff·선 draw-on·타임 이벤트",
 		whenToUse: "개발 코드 튜토리얼, 구조도·흐름도, 탄성 이징 만화풍 설명",
-		verifyHint: "yield* 누락 점검 + 시작·중간·끝 3프레임 확인",
+		verifyHint: "yield* 누락 점검 + 3프레임 사전 확인 + video.ts qc",
 	},
 	{
 		id: "code-remotion",
@@ -236,7 +230,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "code",
 		summary: "useCurrentFrame 기반 결정적 React 영상, Whisper 자막, zod 파라미터 대량 렌더",
 		whenToUse: "데이터 기반 반복 시리즈, 웹 모션그래픽, 오디오그램, 숏폼 자막",
-		verifyHint: "delayRender 폰트 로드 확인 + 1fps 스트립 검수",
+		verifyHint: "delayRender 폰트 로드 확인 + video.ts qc",
 	},
 	{
 		id: "code-threejs",
@@ -244,7 +238,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "code",
 		summary: "네온 bloom, 카툰 셀셰이딩, 로우폴리 디오라마, 파티클 셰이더, glTF 제품 뷰",
 		whenToUse: "빠른 3D 인트로, 빛/파티클 연출, 웹과 공유하는 3D 에셋 영상",
-		verifyHint: "frame/fps 결정적 타임스텝 + 3프레임 PNG 검수",
+		verifyHint: "frame/fps 결정적 타임스텝 + 3프레임 PNG 사전 확인 + video.ts qc",
 	},
 	{
 		id: "code-blender",
@@ -252,7 +246,7 @@ export const TECH_STACKS: readonly StackSpec[] = [
 		family: "code",
 		summary: "장난감 스타일라이즈드 CG, 실사 제품 턴테이블, NPR 툰, Geometry Nodes",
 		whenToUse: "고품질 3D 마스코트 단편, 실사 빛/재질 제품 광고, 3D 모션그래픽",
-		verifyHint: "blender --version API 확인 + 25~50% 해상도 3프레임 사전 렌더",
+		verifyHint: "blender --version API 확인 + 저해상도 3프레임 사전 렌더 + video.ts qc",
 	},
 ];
 
@@ -264,7 +258,7 @@ export const PLATFORMS: readonly PlatformSpec[] = [
 		width: 1920,
 		height: 1080,
 		safeZoneKo: "좌우 5% · 상단 5% · 하단 12% 플레이어/CC 자막 회피",
-		safeZoneEn: "Keep key subject and text clear of bottom 12% player bar and 5% outer edges",
+		safeMargins: { top: 0.05, bottom: 0.12, left: 0.05, right: 0.05 },
 		maxCharsPerLine: 22,
 	},
 	{
@@ -273,8 +267,8 @@ export const PLATFORMS: readonly PlatformSpec[] = [
 		aspect: "9:16",
 		width: 1080,
 		height: 1920,
-		safeZoneKo: "상단 14% · 우측 15%(액션 버튼) · 하단 22%(제목/오디오) 회피",
-		safeZoneEn: "Keep focal subject and captions inside vertical 14%-76% and clear of right 15% action buttons",
+		safeZoneKo: "상단 14% · 좌측 6% · 우측 15%(액션 버튼) · 하단 22%(제목/오디오) 회피",
+		safeMargins: { top: 0.14, bottom: 0.22, left: 0.06, right: 0.15 },
 		maxCharsPerLine: 12,
 	},
 	{
@@ -283,8 +277,8 @@ export const PLATFORMS: readonly PlatformSpec[] = [
 		aspect: "9:16",
 		width: 1080,
 		height: 1920,
-		safeZoneKo: "상단 14% · 우측 15%(아이콘) · 하단 24%(계정/캡션) 회피",
-		safeZoneEn: "Keep focal subject and captions inside vertical 14%-74% and clear of right 15% icons",
+		safeZoneKo: "상단 14% · 좌측 6% · 우측 15%(아이콘) · 하단 24%(계정/캡션) 회피",
+		safeMargins: { top: 0.14, bottom: 0.24, left: 0.06, right: 0.15 },
 		maxCharsPerLine: 12,
 	},
 	{
@@ -294,7 +288,7 @@ export const PLATFORMS: readonly PlatformSpec[] = [
 		width: 1080,
 		height: 1080,
 		safeZoneKo: "사방 8% · 하단 14% 자막 영역 확보",
-		safeZoneEn: "Keep focal subject centered with 8% outer margin and clean bottom 14% subtitle band",
+		safeMargins: { top: 0.08, bottom: 0.14, left: 0.08, right: 0.08 },
 		maxCharsPerLine: 16,
 	},
 ];

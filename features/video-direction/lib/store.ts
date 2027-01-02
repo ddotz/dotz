@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -12,6 +12,31 @@ export function resolveRepoRoot(fromMetaDir: string): string {
 
 export function videoDirectionRoot(dataDir: string): string {
 	return join(dataDir, "video-direction");
+}
+
+export function buildExtraPath(basePath = process.env.PATH ?? ""): string {
+	const home = homedir();
+	const extras = [
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		join(home, ".bun", "bin"),
+		join(home, ".local", "bin"),
+		join(home, "bin"),
+	];
+	const seen = new Set<string>();
+	const parts: string[] = [];
+	for (const entry of [...basePath.split(":"), ...extras]) {
+		const trimmed = entry.trim();
+		if (!trimmed || seen.has(trimmed)) continue;
+		seen.add(trimmed);
+		parts.push(trimmed);
+	}
+	return parts.join(":");
+}
+
+export function shellQuote(value: string): string {
+	return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 export function normalizeSlug(raw: string, label = "slug"): string {
@@ -30,8 +55,13 @@ export function normalizeSlug(raw: string, label = "slug"): string {
 export function writeAtomic(filePath: string, content: string): void {
 	mkdirSync(dirname(filePath), { recursive: true });
 	const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-	writeFileSync(tmp, content, "utf8");
-	renameSync(tmp, filePath);
+	try {
+		writeFileSync(tmp, content, "utf8");
+		renameSync(tmp, filePath);
+	} catch (err) {
+		rmSync(tmp, { force: true });
+		throw err;
+	}
 }
 
 export function loadJson<T>(filePath: string): T | null {
