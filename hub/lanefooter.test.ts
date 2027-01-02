@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { paths } from "./config.ts";
-import { footer } from "./lanefooter.ts";
+import { DOTZ_ENGINEERING_NOTE, footer } from "./lanefooter.ts";
 import type { Lane } from "./lanestate.ts";
 import { recordProjectInfo, removeProjectInfo } from "./projectinfo.ts";
 
@@ -57,4 +59,27 @@ test("project-homed lane context stays strictly bounded even with huge prefs, de
 	const plain = footer(makeLane());
 	const homed = footer(makeLane({ from: PROJECT_KEY }));
 	expect(homed.length - plain.length).toBeLessThanOrEqual(710);
+});
+
+test("dotz repo lane footer includes concise engineering principles while non-dotz repos add zero bytes", () => {
+	const root = mkdtempSync(join(tmpdir(), "lanefooter-dotz-"));
+	try {
+		const dotzDir = join(root, "dotz-repo");
+		const otherDir = join(root, "other-repo");
+		mkdirSync(join(dotzDir, "hub"), { recursive: true });
+		mkdirSync(otherDir, { recursive: true });
+		writeFileSync(join(dotzDir, "package.json"), JSON.stringify({ name: "dotz" }));
+		writeFileSync(join(dotzDir, "hub", "public-scrub.ts"), "export {};\n");
+		writeFileSync(join(otherDir, "package.json"), JSON.stringify({ name: "other" }));
+		execFileSync("git", ["init", "-q"], { cwd: dotzDir });
+		execFileSync("git", ["init", "-q"], { cwd: otherDir });
+
+		const otherFooter = footer(makeLane({ cwd: otherDir }));
+		const dotzFooter = footer(makeLane({ cwd: dotzDir }));
+		expect(otherFooter).not.toContain("docs/engineering-standards.md");
+		expect(dotzFooter).toContain(DOTZ_ENGINEERING_NOTE);
+		expect(Buffer.byteLength(dotzFooter) - Buffer.byteLength(otherFooter)).toBe(Buffer.byteLength(`\n\n${DOTZ_ENGINEERING_NOTE}`));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

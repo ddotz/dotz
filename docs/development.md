@@ -51,6 +51,7 @@ Check: `ps aux | grep hub/main.ts` shows `~/.local/share/dotz/hub/main.ts`, and 
 
 ## Tests and the update gate
 
+- Follow the three core principles in `docs/engineering-standards.md` (`핵심 설계 원칙`): fix root causes instead of adding crutches (caches, timeouts, limits, and caps are temporary—record the root cause and removal trigger when used, and delete them once fixed); on hot paths and large-scale work, calculate hardware limits first (bandwidth, CPU, cores, 60Hz 16.6ms / 120Hz 8.3ms frame budgets), iterate until close to them, and keep only measured memory, token-efficiency, and speed gains (compared against OmO); keep low-impact bug fixes simple.
 - Routine verification uses `bun run check && bun run test:affected` (or `bun run test:unit` for all fast unit tests excluding `scripts/slow-tests.txt`). Browser and E2E tiers run separately via `bun run test:web` (`--parallel=2`) and `bun run test:e2e` (`--parallel=2`). `bun run test` (`scripts/test-tier.ts all`) runs fast tests on 4 workers followed by browser/E2E tests on 2 workers to prevent WebView memory overload; reserve full runs for `release-gate` and the final pre-merge check.
 - Before every push, run the full gate on both the MacBook and the Mac mini: `bun test ./hub/update-gate-run.ts` (the whole suite in
   parallel, failed files retried alone). Both must exit 0. The machines differ in macOS and system SQLite (macOS 26 / SQLite 3.51 vs
