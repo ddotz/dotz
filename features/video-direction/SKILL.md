@@ -2,11 +2,11 @@
 
 - **범위**: 단발 AI 이미지는 `flow-studio` 직행; 새 시리즈·2.5D 합성·코드/하이브리드·QC는 `video-direction`.
 - **3축 파이프라인 (추가 구독 0원)**:
-  1. **Axis 1 (깊이맵 + 2.5D/WebGL2)**: Flow 에셋 → `depth estimate`(Depth Anything V2/layered) → `compose render --renderer depth-parallax`(무브라우저 깊이 릴리프) · `compose export-remotion`(WebGL2 GLSL).
-  2. **Axis 2 (로컬 표정·립싱크)**: `portrait animate`(로컬 FasterLivePortrait-MLX + JoyVASA, `engines setup portrait-mlx`).
-  3. **Axis 3 (Flow FLF2V 컷 잠금)**: `flf2v plan|render|verify|assemble`(시작·끝 키프레임 체인·단일 카메라 무브 가드·연속성 검증).
-- **Blender 완화 (`VD-BLENDER-001` warn)**: 승인 에셋(GLB/CAD/2.5D 투영/Poly Haven/GeoNodes)을 권장하되 절차적 3D도 차단 없이 `warn` 허용(50% 3프레임·4각도 컨택트 시트 검수 필수).
-- **렌더 예외 (`browser-aside-only`)**: `compose` 2.5D는 무브라우저. `code-remotion`·`code-threejs` 로컬 캡처만 headless Chromium 예외 허용(`Google Chrome.app`·웹 탐색 금지).
+  1. **Axis 1 (깊이·2.5D)**: Flow → `depth estimate` → `compose render --renderer depth-parallax` · `export-remotion`.
+  2. **Axis 2 (표정·립싱크)**: `portrait animate`(로컬 FasterLivePortrait-MLX + JoyVASA).
+  3. **Axis 3 (FLF2V 잠금)**: `flf2v plan|render|verify|assemble`(시작·끝 키프레임 체인).
+- **Blender (`VD-BLENDER-001` warn)**: 승인 에셋 권장, 절차적 3D도 `warn` 허용(3프레임·4각도 검수).
+- **렌더 예외 (`browser-aside-only`)**: `compose` 무브라우저. `code-remotion`·`code-threejs` 로컬 캡처만 headless Chromium 예외(`Google Chrome.app`·웹 탐색 금지).
 
 CLI (`V`): `bun {repo}/features/video-direction/bin/video.ts <command> [options]`
 
@@ -60,13 +60,14 @@ $V bible lock kids-song --json
 
 ## CLI 요약
 
-- `catalog` · `env` · `engines status|setup <depth|portrait-mlx>` · `stacks [--format] [--platform] [--max N]`
+- `catalog` · `env` · `engines status|setup <depth|portrait-mlx|rhythm-audio>` · `stacks [--format] [--platform] [--max N]`
 - `plan lint|derive-timing|pilot <plan.json>` · `motion curve <kind>` · `depth probe|estimate`
 - `compose init|lint|render|export-remotion <scene.json> [--renderer auto|depth-parallax|svg] [--pilot]`
-- `mc init <dir> [--preset comic-music|editorial-promo] [--platform youtube|reels|shorts]` (Aside 무인 하이브리드 2D)
+- `flat2d init <dir> [--preset flat-cel|doodle] [--mode explainer|story|music]` · `flat2d lint|qa <dir>` (보편 플랫 2D 엔진)
+- `sprite normalize <in> --out <dir> [--cols N] [--chroma-bg auto|#hex]` · `mc init <dir> [--preset] [--platform]`
 - `portrait backends|animate` · `flf2v plan|render|verify|assemble` · `critique contact-sheet|beat-check`
 - `lookbook create|get|render <slug>` · `bible create|update|get|list|brief|lock|delete <slug>`
-- `sync <media> [--spectral] [--subtitles]` · `sfx list|synth` · `mix --out <wav|m4a>` · `fx presets|finish|concat`
+- `sync <media> [--spectral] [--rhythm] [--subtitles]` · `sfx list|synth` · `mix --out <p>` · `fx presets|finish|concat`
 - `qc <video.mp4> [--strip-fps N]` · `qc compare <before> <after>`
 
 ## 온디맨드 레퍼런스

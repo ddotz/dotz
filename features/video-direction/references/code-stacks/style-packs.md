@@ -67,6 +67,16 @@
 
 ---
 
+## 팩 6. Flat 2D Limited Rhythm (보편적 플랫 2D 그래픽 모션 — 설명·브리핑·스토리·음악 MV)
+
+- **적합 스택**: `code-remotion` (`video.ts flat2d init|lint|qa` + `sprite normalize` + `sync --rhythm`)
+- **프리셋**: `flat-cel` (Warm Cream `#F6EFE2` + Cobalt `#2051B5` + Vermilion `#E34A2D` + Ink `#1E1D24`) · `doodle` (Sketch Cream `#FBF7EC` + Marker Blue `#2F66D0` + Red Pen `#DF473C` + Ink `#23222A`). 컴포넌트 내 원시 Hex 금지, `ColorToken`만 사용해요.
+- **타이포그래피**: `Pretendard Black` Z-depth 헤드라인, `tabular-nums` 수치 카운터, 잉크 외곽선+하드 오프셋 그림자 콜아웃(글라스모피즘·PPT 슬라이드 배제).
+- **이징·모션**: 캐릭터·그레인은 `stepFrame(..., 12)` 리미티드 스텝 + 2~4f follow-through, 카메라는 30/60fps 부드러운 2D 이동(킥/큐 줌 펀치·더치 틸트·휩 팬). 무음·보이스오버·음악 비트 모두 지원해요.
+- **카메라 문법**: 설명 씬(`host-left`/`host-right`/`none` + 포커스 줌), 스토리 씬(실루엣 전환), 음악 씬(`center` + 1→2→4 클론 스택 + 팔레트 플립). 상세 규격은 `references/code-stacks/flat2d-rhythm.md` 참고.
+
+---
+
 ## 씬 단위 Vision 자가비평 & 비트 적중 체크리스트
 
 풀 렌더 전 각 씬(또는 파일럿 샷)에서 2~9장의 대표 프레임(Blender 0°/90°/180°/270° 턴테이블, Manim `-ql` 키프레임, Remotion 스틸, 2.5D 시작/중간/끝)을 컨택트 시트로 묶어 `read_file` 1회로 검수해요.

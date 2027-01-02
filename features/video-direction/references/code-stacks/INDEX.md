@@ -7,6 +7,7 @@
 - `python.md` (`code-python`, 7종): Manim Community, ManimGL, Manim+VoiceOver, matplotlib 차트, 페인터리(numpy·Pillow·pycairo·skia), Pyxel/pygame 픽셀아트, py5/vsketch 제너러티브
 - `motion-canvas.md` (`code-motion-canvas`, 7종): 만화풍 플랫 벡터, 코드 블록 diff, LaTeX 수식, 레이아웃 인포그래픽, 나레이션 싱크, 다이어그램·선 그리기, 셰이더 배경
 - `remotion.md` (`code-remotion`, 7종): 웹 모션그래픽·타이포, TikTok 숏폼 자막, 데이터 템플릿 대량 생산, Lottie 합성, `@remotion/three` 3D 삽입, `@remotion/skia`, 오디오그램·파형
+- `flat2d-rhythm.md` (`code-remotion` 프리셋, `flat-cel` | `doodle`): **보편적 플랫 2D 그래픽 모션 엔진** — 설명·브리핑·스토리·쇼츠·음악 MV 공통 (`flat2d init|lint|qa`, `sprite normalize`, `sync --rhythm`, 5-Layer Z-depth)
 - `threejs.md` (`code-threejs`, 7종): 네온 bloom, 카툰 셀셰이딩, 로우폴리, 파티클·셰이더 아트, 실사 PBR 제품 뷰, 픽셀·하프톤 후처리, React Three Fiber
 - `blender.md` (`code-blender`, 에셋 임포트·2.5D 투영 권장 + 절차적 3D): Image-to-3D GLB 조명·카메라, Flow 레이어 2.5D 카메라 투영, 외부 CAD/리그 제품 턴테이블 (**승인 에셋 권장 · 미명시 절차적 씬은 `VD-BLENDER-001` warn 안내**)
 

@@ -489,6 +489,28 @@ export function getPlatformSpec(id: PlatformId): PlatformSpec {
 	return PLATFORMS.find(item => item.id === id)!;
 }
 
+export type CodeStylePresetId = "flat2d-rhythm";
+
+export type CodeStylePresetSpec = {
+	id: CodeStylePresetId;
+	nameKo: string;
+	stack: StackId;
+	presets: readonly string[];
+	modes: readonly string[];
+	summary: string;
+};
+
+export const CODE_STYLE_PRESETS: readonly CodeStylePresetSpec[] = [
+	{
+		id: "flat2d-rhythm",
+		nameKo: "플랫 2D 리미티드 모션 (설명·스토리·음악 공통)",
+		stack: "code-remotion",
+		presets: ["flat-cel", "doodle"],
+		modes: ["explainer", "story", "music"],
+		summary: "3~4색 ColorToken·12fps 스텝 캐릭터·5-Layer Z-depth·사전 베이크 종이 그레인·리듬/큐 반응형 보편 플랫 2D 엔진",
+	},
+];
+
 export function catalogSnapshot() {
 	return {
 		formats: DESIGN_FORMATS,
@@ -496,6 +518,7 @@ export function catalogSnapshot() {
 		stacks: TECH_STACKS,
 		platforms: PLATFORMS,
 		flowStyles: FLOW_STYLE_IDS,
+		codeStyles: CODE_STYLE_PRESETS,
 		motionPresets: MOTION_PRESETS,
 		audioPresets: AUDIO_PRESETS,
 		fxPresets: FX_PRESETS,

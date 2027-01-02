@@ -26,6 +26,7 @@ import {
 	handlePortrait,
 	type ThreeAxisCliDeps,
 } from "./cli-3axis.ts";
+import { handleFlat2d, handleSprite, type Flat2dCliDeps } from "./cli-flat2d.ts";
 import {
 	fail,
 	getBool,
@@ -67,11 +68,12 @@ import { writeAtomic } from "./store.ts";
 export { parseVideoArgs };
 export type { VideoCliOutcome };
 
-export type VideoCliDeps = ThreeAxisCliDeps & {
-	lookbookRunner?: LookbookRunner;
-	qcRunner?: QcRunner;
-	envProbeOpts?: ProbeEnvOptions;
-};
+export type VideoCliDeps = ThreeAxisCliDeps &
+	Flat2dCliDeps & {
+		lookbookRunner?: LookbookRunner;
+		qcRunner?: QcRunner;
+		envProbeOpts?: ProbeEnvOptions;
+	};
 
 function handleStacks(flags: FlagMap, deps: VideoCliDeps, asJson: boolean): VideoCliOutcome {
 	const rawFormat = getStr(flags, "format");
@@ -604,7 +606,11 @@ const USAGE = [
 	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--format <id>] [--character-mode <id>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
 	"  qc compare <before.json|mp4> <after.json|mp4> [--platform <p>] [--bible <slug>] [--json]",
 	"  catalog [--json]",
-	"  sync <inputAudioOrVideo> [--fps 30] [--spectral] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",
+	"  sync <inputAudioOrVideo> [--fps 30] [--spectral] [--rhythm] [--backend auto|builtin|demucs] [--rhythm-out <audio-sync.json>] [--stems-dir <dir>] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",
+	"  flat2d init <dir> [--mode explainer|story|music] [--preset flat-cel|doodle] [--platform youtube|shorts|reels|square] [--fps 30] [--duration N] [--bpm N] [--title <t>] [--sync <json>] [--sprite <manifest.json>] [--audio <p>] [--force] [--json]",
+	"  flat2d lint <dir> [--json]",
+	"  flat2d qa <dir> [--composition <id>] [--out <dir>] [--max-frames 9] [--timeout <ms>] [--json]",
+	"  sprite normalize <input.png|dir|a.png,b.png> --out <dir> [--cols N] [--rows M] [--size WxH] [--alpha-threshold 12] [--chroma-bg auto|#hex] [--pad-bottom 8] [--json]",
 	"  mc|motion-canvas init <outDir> [--preset comic-music|editorial-promo] [--platform youtube|reels|shorts] [--title <t>] [--audio <p>] [--fps 30] [--duration N] [--force] [--json]",
 	"  sfx list [--json]",
 	"  sfx synth <preset> --out <file.wav> [--duration N] [--pitch N] [--intensity 0..1] [--pan -1..1] [--seed N] [--json]",
@@ -614,7 +620,7 @@ const USAGE = [
 	"  fx concat <c1> <c2> [...] --out <out.mp4> [--transition <id>] [--transitions t1,t2] [--transition-dur 0.35] [--transition-durs d1,d2] [--plan <plan.json>] [--audio-fade 0.25] [--jcut N] [--lcut N] [--emit-sfx-cues <p>] [--crf 18] [--json]",
 	"  lookbook create|get|render <slug> ... [--decision-card [md]] [--json]",
 	"  bible create|get|list|update|lock|delete|brief ... [--expression-range subtle|natural|expressive] [--character-detail <summary>] [--motion-preset ...] [--audio-preset ...] [--fx-preset ...] [--json]",
-	"  engines status | setup <depth|portrait-mlx> [--with-joyvasa] [--dry-run] [--rebuild] [--json]",
+	"  engines status | setup <depth|portrait-mlx|rhythm-audio> [--with-joyvasa] [--dry-run] [--rebuild] [--json]",
 	"  portrait backends | animate --source <img.png> (--audio <wav> | --driving <mp4>) --out <out.mp4> [--profile quality|speed|turbo|ultra] [--backend <id>] [--animal] [--retarget-eyes] [--retarget-lip] [--dry-run] [--json]",
 	"  flf2v plan (--keyframes a.png,b.png,... | --plan plan.json) [--out <p>] [--aspect 16:9|9:16] [--json] | render <plan.json> [--dry-run] [--force] [--json] | verify <plan.json> [--max-mad 0.15] [--json] | assemble <segments.json> --out <out.mp4> [--json]",
 	"  critique contact-sheet --inputs <a.png,b.png,...> --out <sheet.png> [--cols N] [--width 480] [--height 270] [--json] | beat-check --sync <sync.json> --video <clip.mp4> [--tolerance-ms 120] [--threshold 8] [--json]",
@@ -645,7 +651,9 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 		if (cmd === "motion") return handleMotion(pos, flags, asJson);
 		if (cmd === "qc") return await handleQc(pos, flags, deps, asJson);
 		if (cmd === "catalog") return handleCatalog(asJson);
-		if (cmd === "sync") return await handleSync(pos, flags, asJson);
+		if (cmd === "sync") return await handleSync(pos, flags, asJson, deps);
+		if (cmd === "flat2d") return await handleFlat2d(pos, flags, deps, asJson);
+		if (cmd === "sprite") return handleSprite(pos, flags, asJson);
 		if (cmd === "mc" || cmd === "motion-canvas") return handleMotionCanvas(pos, flags, asJson);
 		if (cmd === "sfx") return handleSfx(pos, flags, asJson);
 		if (cmd === "mix") return await handleMix(flags, asJson);
