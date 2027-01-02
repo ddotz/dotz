@@ -23,6 +23,8 @@ async function rows(list: object[]): Promise<{ channels: string[]; monitors: str
 	const v = await hub.view({ width: 390, height: 844 });
 	await v.navigate(`${hub.origin}/`);
 	await waitFor(v, `S && NM.loaded && INTG.items.length`);
+	await run(v, `loadChunk("monitoring")`);
+	await waitFor(v, `APP_CHUNKS_READY.has("monitoring")`);
 	return ev<{ channels: string[]; monitors: string[] }>(v, `(() => {
 		const read = () => monRows(monItems(), null).map(r => r.header || (r.fold ? r.k : r.name));
 		monTabSet("channels");

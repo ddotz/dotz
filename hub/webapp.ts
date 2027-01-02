@@ -42,7 +42,7 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	"shell-remote": { js: ["36-shell.js", "37-remote-desktop.js"], css: [] },
 	panes: { js: ["43-panes-drag.js", "43-panes-keys.js", "43-panes-layouts.js", "43-panes-mirror.js", "43-panes-motion.js", "43-panes-view.js", "43-panes.js"], css: [] },
 	triage: { js: ["30-triage.js"], css: [] },
-	canvas: { js: ["30-canvas.js"], css: [] },
+	canvas: { js: ["30-canvas.js"], css: [], deps: ["panes"] },
 	"chat-review": { js: ["31-chat-review.js"], css: [] },
 	"settings-pages": { js: ["22-settings-v2.js", "22-settings-pages.js", "25-settings-messengers.js", "25-settings-onboarding.js", "26-settings-runtime.js", "37-api-budget.js"], css: [] },
 };

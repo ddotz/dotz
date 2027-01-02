@@ -44,6 +44,10 @@ function orgFill(pane, d, t, retry) {
   const m = s.data, pc = t ? pqPc(t) : null;
   if (m.kind === "comment") { orgComment(pane, m); return; }
   if (pc) pqBind(`mail:${m.key}`, pc, m.key);   // its body and files are read from the computer that owns the mail
+  if (typeof APP_CHUNKS_READY !== "undefined" && !APP_CHUNKS_READY.has("mail-views") && typeof loadChunk === "function") {
+    loadChunk("mail-views").then(() => { if (pane.isConnected && s.load === "ok") orgFill(pane, d, t, retry); }, e => console.warn(e));
+    return;
+  }
   const files = mailRealFiles(m.attachments);   // the body's own pictures are drawn in it, not listed as files
   // 보낸 사람 / 받는 사람 / 참조 come from the mail view's own header (30-mail-thread.js), so every place a mail is read names them the same way
   const pp = mailPeople(m, m.text, m.subject), blank = v => !String(v || "").replace(/[\s\-–—]+/g, "");   // a lone "-" names nobody

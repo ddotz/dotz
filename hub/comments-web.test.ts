@@ -97,6 +97,7 @@ const boot = async (v: View) => {
 	await opened;
 	await waitFor(v, `typeof NT !== "undefined" && NT.loaded && S`);
 	await run(v, `if (dotzTheme.get() === "dark") dotzTheme.toggle()`);
+	await run(v, `loadChunk("monitoring")`);
 	await waitFor(v, `typeof CM !== "undefined" && CM.apps.has("youtube")`);
 	await run(v, `go("monitoring", "i:youtube")`);
 	await waitFor(v, `!$("#cm").hidden && CM.loaded && document.querySelector("#cm .kk-row")`);

@@ -46,12 +46,13 @@
   put("monitoring", "monTab", () => "all");
   put("monitoring", "appsOrder", id);
   put("monitoring", "monRowNode", () => el("div"));
+  const reChat = () => { if (typeof tlResetState === "function") tlResetState(); if (typeof renderAll === "function") renderAll(true); };
   put("monitoring", "asProposalPending", t => {
-    if (/```dotz-settings\b/.test(String(t || ""))) loadChunk("monitoring").then(() => { if (typeof renderAll === "function") renderAll(true); }, e => console.warn(e));
+    if (/```dotz-settings\b/.test(String(t || ""))) loadChunk("monitoring").then(reChat, e => console.warn(e));
     return false;
   });
   put("monitoring", "settingsCardHtml", code => {
-    loadChunk("monitoring").then(() => { if (typeof renderAll === "function") renderAll(true); }, e => console.warn(e));
+    loadChunk("monitoring").then(reChat, e => console.warn(e));
     return `<pre>${esc(code)}</pre>`;
   });
   call("monitoring", "asScreen", () => asScreen);
@@ -70,16 +71,18 @@
   call("monitoring", "monRowGo", () => monRowGo);
   call("monitoring", "monTabSet", () => monTabSet);
 
-  const mailRe = () => loadChunk("mail-views").then(() => { if (typeof current !== "undefined" && current === "chat" && typeof isMailT === "function" && isMailT(target) && typeof renderAll === "function") renderAll(true); }, e => console.warn(e));
+  const mailRe = () => loadChunk("mail-views").then(() => { if (typeof current !== "undefined" && current === "chat" && typeof isMailT === "function" && isMailT(target)) reChat(); }, e => console.warn(e));
   put("mail-views", "MT_READY", false);
   put("mail-views", "MBOX", { items: [], loaded: false, sel: new Set(), del: new Set() });
   const mxState = { key: "", acct: "all", box: "all", scr: "", it: null, of: new Map(), nof: new Map(), accts: new Map(), pa: new Map(), _pend: null };
   put("mail-views", "MX", mxState);
   for (const k of ["mbUnselect", "mbRefresh", "mbSeenReset", "mbFresh", "mbObserve", "mxMerge", "mxPeerMerge", "mxPaint", "mailCmtSync", "mailThreadSync", "mailLand"]) put("mail-views", k, noop);
   for (const k of ["mbGone", "mbWriting", "mxsBack", "monMailList"]) put("mail-views", k, no);
-  for (const k of ["mxTwo", "mailHeadNode", "mailFilterBar", "monConvNode"]) put("mail-views", k, nil);
+  for (const k of ["mxTwo", "mailFilterBar", "monConvNode"]) put("mail-views", k, nil);
+  put("mail-views", "mailHeadNode", () => el("div", { class: "mhd", hidden: true }));
   put("mail-views", "mxsName", emp);
-  for (const k of ["mxPaneNodes", "mailPeople"]) put("mail-views", k, arr);
+  put("mail-views", "mxPaneNodes", arr);
+  put("mail-views", "mailPeople", m => ({ to: (m && m.to) || "", cc: (m && m.cc) || "" }));
   put("mail-views", "mxScope", id);
   put("mail-views", "mxPeerKeyOf", id);
   put("mail-views", "mxKeyOf", k => `i:${k}`);
@@ -89,7 +92,7 @@
   put("mail-views", "cntSpan", (c, n) => el("span", { class: c, text: String(n) }));
   put("mail-views", "mbReplyPaint", () => { if (typeof target === "string" && typeof isMailT === "function" && isMailT(target)) loadChunk("mail-views").then(() => { if (typeof mbReplyPaint === "function") mbReplyPaint(); }, e => console.warn(e)); });
   put("mail-views", "mailOpenBar", () => { mailRe(); return el("div", { class: "mb-bar", hidden: true }); });
-  put("mail-views", "mailMetaNode", () => { mailRe(); return null; });
+  put("mail-views", "mailMetaNode", () => { mailRe(); return el("div", { class: "mhd-wrap", hidden: true }); });
   put("mail-views", "mailFilesNode", () => { mailRe(); return null; });
   put("mail-views", "mailSize", b => (b >= 1048576 ? `${(b / 1048576).toFixed(1)}MB` : b >= 1024 ? `${Math.round(b / 1024)}KB` : b > 0 ? `${b}B` : ""));
   put("mail-views", "mailFileUrl", (k, i, dl) => pqLink(`/api/mail/${enc(k)}/files/${i}${dl ? "?dl=1" : ""}`));
@@ -115,18 +118,36 @@
   call("shell-remote", "openScreen", () => openScreen);
   call("shell-remote", "shLib", () => shLib);
   put("shell-remote", "dskPaint", () => { if (typeof S !== "undefined" && S && S.desk) loadChunk("shell-remote").then(() => { if (typeof dskPaint === "function") dskPaint(); }, e => console.warn(e)); });
-  put("shell-remote", "dskRowBtn", () => { if (typeof S !== "undefined" && S && S.desk) loadChunk("shell-remote").then(() => { if (typeof prPaint === "function") prPaint(); }, e => console.warn(e)); return null; });
+  put("shell-remote", "dskRowBtn", p => { if (p && !selfDown && !p.via && !p.public && (p.self ? S && S.desk : p.online)) loadChunk("shell-remote").then(() => { if (typeof PR !== "undefined" && PR.node && typeof prSheet === "function") prSheet(); }, e => console.warn(e)); return null; });
   put("shell-remote", "dskSettings", () => { if (typeof S !== "undefined" && S && S.desk) loadChunk("shell-remote").then(() => { if (typeof renderSettings === "function" && inSettings()) renderSettings(); }, e => console.warn(e)); return []; });
 
+  const paneNarrow0 = () => typeof matchMedia === "function" && matchMedia("(max-width: 1219px)").matches;
+  const paneOk0 = (k, t) => k === "chat" && typeof validTarget === "function" && validTarget(t) && !isMailT(t) && current === "chat" && !monCtx;
   put("panes", "PN", { root: null, active: "", seq: 0, going: false });
   put("panes", "paneCount", () => 0);
-  for (const k of ["paneList", "paneLeaves", "paneTourKeys", "paneLayoutItems"]) put("panes", k, arr);
+  for (const k of ["paneList", "paneLeaves", "paneTourKeys"]) put("panes", k, arr);
+  put("panes", "paneLayoutItems", v => {
+    if (paneNarrow0()) return [];
+    const d = lsJson("dotz-pane-layouts", null);
+    if (!d || typeof d !== "object" || Array.isArray(d)) return [];
+    const has = s => !v || s.toLowerCase().includes(v), row = (label, act) => ({ kind: "act", ic: "lanes", label, act });
+    return Object.keys(d).flatMap(n => [
+      ...(has(TX("misc.pl.open", { name: n })) ? [row(TX("misc.pl.open", { name: n }), () => loadChunk("panes").then(() => paneLayoutApply(n), e => console.warn(e)))] : []),
+      ...(has(TX("misc.pl.drop", { name: n })) ? [row(TX("misc.pl.drop", { name: n }), () => loadChunk("panes").then(() => { paneLayoutDrop(n); toast(TX("misc.pl.dropped", { name: n })); }, e => console.warn(e)))] : []),
+    ]);
+  });
   put("panes", "paneFind", nil);
   for (const k of ["paneKeeps", "paneReturn"]) put("panes", k, no);
   for (const k of ["paneSync", "paneStash", "paneStrips", "paneTodoTouch", "paneEvent", "paneNotify", "paneHeads"]) put("panes", k, noop);
   put("panes", "paneRestore", () => { if (lsJson("dotz-panes", null)) loadChunk("panes").then(() => { if (typeof paneRestore === "function") paneRestore(); }, e => console.warn(e)); });
-  call("panes", "paneSplit", () => paneSplit);
-  call("panes", "paneReplace", () => paneReplace);
+  put("panes", "paneSplit", (t, k, side, atId) => {
+    if (!paneOk0(k, t)) return "";
+    return loadChunk("panes").then(() => paneSplit(t, k, side, atId), e => { console.warn(e); return ""; });
+  });
+  put("panes", "paneReplace", (pId, t, k) => {
+    if (!paneOk0(k, t)) return false;
+    return loadChunk("panes").then(() => paneReplace(pId, t, k), e => { console.warn(e); return false; });
+  });
   call("panes", "paneFocus", () => paneFocus);
   call("panes", "paneClose", () => paneClose);
   call("panes", "paneLayoutAsk", () => paneLayoutAsk);
@@ -134,14 +155,57 @@
   call("panes", "paneLayoutSave", () => paneLayoutSave);
   call("panes", "paneShare", () => paneShare);
   if (typeof document !== "undefined") {
+    let pendDrag = false;
     const armPanes = ev => {
-      if (APP_CHUNKS_READY.has("panes") || (typeof matchMedia === "function" && matchMedia("(max-width: 1219px)").matches)) return;
-      if (ev.target && ev.target.closest && ev.target.closest(".cv-row")) {
+      if (APP_CHUNKS_READY.has("panes") || paneNarrow0()) { document.removeEventListener("pointerdown", armPanes, true); return; }
+      if (pendDrag || ev.button !== 0 || !(ev.target instanceof Element)) return;
+      const row = ev.target.closest(".pl-row[data-key], .cv-row, .hr[data-t], .mr[data-t]");
+      if (!row || row.closest("#tl, .pane-tl")) return;
+      pendDrag = true;
+      const srcEl = ev.target, x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
+      let mv = null, up = null, esc = false, cancel = false;
+      const onMove = e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) >= 6) mv = { x: e.clientX, y: e.clientY }; };
+      const onUp = e => { up = { x: e.clientX, y: e.clientY }; };
+      const onCancel = () => { cancel = true; };
+      const onKey = e => { if (e.key === "Escape") esc = true; };
+      document.addEventListener("pointermove", onMove, true);
+      document.addEventListener("pointerup", onUp, true);
+      document.addEventListener("pointercancel", onCancel, true);
+      document.addEventListener("keydown", onKey, true);
+      loadChunk("panes").then(() => {
         document.removeEventListener("pointerdown", armPanes, true);
-        loadChunk("panes").catch(e => console.warn(e));
-      }
+        document.removeEventListener("pointermove", onMove, true);
+        document.removeEventListener("pointerup", onUp, true);
+        document.removeEventListener("pointercancel", onCancel, true);
+        document.removeEventListener("keydown", onKey, true);
+        pendDrag = false;
+        if (cancel || !mv || !srcEl.isConnected) return;
+        const pe = (t, x, y) => new PointerEvent(t, { bubbles: true, clientX: x, clientY: y, pointerId: pid, button: 0 });
+        srcEl.dispatchEvent(pe("pointerdown", x0, y0));
+        document.dispatchEvent(pe("pointermove", mv.x, mv.y));
+        if (esc) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        if (up) document.dispatchEvent(pe("pointerup", up.x, up.y));
+      }, e => {
+        document.removeEventListener("pointermove", onMove, true);
+        document.removeEventListener("pointerup", onUp, true);
+        document.removeEventListener("pointercancel", onCancel, true);
+        document.removeEventListener("keydown", onKey, true);
+        pendDrag = false; console.warn(e);
+      });
+    };
+    const armPaneKeys = ev => {
+      if (APP_CHUNKS_READY.has("panes")) { document.removeEventListener("keydown", armPaneKeys); return; }
+      const mod = isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+      const shiftSplit = ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === "Backslash";
+      if (ev.isComposing || (!shiftSplit && (!ev.altKey || ev.shiftKey || !mod)) || paneNarrow0() || document.querySelector("dialog[open]:not([data-leaving])")) return;
+      if (!shiftSplit && ev.code !== "Backslash") return;
+      if (current !== "chat" || monCtx) return;
+      ev.preventDefault();
+      document.removeEventListener("keydown", armPaneKeys);
+      loadChunk("panes").then(() => { if (typeof paneKeySplit === "function") paneKeySplit("right"); }, e => console.warn(e));
     };
     document.addEventListener("pointerdown", armPanes, true);
+    document.addEventListener("keydown", armPaneKeys);
   }
 
   put("triage", "TQ", { open: false });

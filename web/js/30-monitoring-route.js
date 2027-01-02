@@ -10,9 +10,15 @@ function monChunkReady() {
     const pend = globalThis.__mxPend; delete globalThis.__mxPend;
     mxRouteSet(pend);
   }
+  if (MON.sel && typeof monNavSync === "function") monNavSync(MON.sel);
   monDirty(true);
   if (current === "monitoring") renderMonitoring();
-  else if (current === "chat" && typeof monCtx !== "undefined" && monCtx) { asSync(); asBarSync(); renderAll(true); }
+  else if (current === "chat" && typeof monCtx !== "undefined" && monCtx) {
+    if (typeof convChrome === "function") convChrome();
+    asSync(); asBarSync();
+    if (typeof tlResetState === "function") tlResetState();
+    renderAll(true);
+  }
 }
 function monEnsureChunks() {
   if (typeof APP_CHUNKS_READY === "undefined" || typeof loadChunk !== "function") return;

@@ -42,7 +42,9 @@ const openSheet = async (v: View) => {
 	const opened = hub.nextStream();
 	await v.navigate(`${hub.origin}/`);
 	await opened;
-	await waitFor(v, `typeof CM !== "undefined" && CM.apps.has("youtube") && INTG.loaded`);
+	await waitFor(v, `typeof loadChunk === "function" && INTG.loaded`);
+	await run(v, `loadChunk("monitoring")`);
+	await waitFor(v, `typeof CM !== "undefined" && CM.apps.has("youtube")`);
 	await run(v, `cmPickOpen("youtube")`);
 	await waitFor(v, `document.querySelector('#cm-pick[open] .kk-pick-src [data-k="mail"]')`);
 };

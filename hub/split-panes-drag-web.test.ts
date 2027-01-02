@@ -107,7 +107,7 @@ test("a menu tab is only pressed, never dragged; `앱 관리` says a pane cannot
 	await run(v, `go("chat", "lane:가나")`);
 	await waitFor(v, `target === "lane:가나" && CV.placed`);
 	await drag(v, `#nav .ni[data-view="home"]`, ONE, 0.95, 0.5, false);
-	expect(await ev(v, `[!!PD, !!document.querySelector(".pn-ghost, .pn-zone"), current]`)).toEqual([false, false, "chat"]);
+	expect(await ev(v, `[typeof PD !== "undefined" && !!PD, !!document.querySelector(".pn-ghost, .pn-zone"), current]`)).toEqual([false, false, "chat"]);
 	await run(v, `document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, button: 0 }))`);
 
 	// 앱 관리 (30-monitoring.js monRows add-app) opens a sheet. On the body, where no list repaint takes it away.

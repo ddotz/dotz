@@ -68,7 +68,7 @@ test("Chat Review renders full linked mail, cc/account/subject/recipientWarning,
 	};
 
 	items = [crvComment];
-	await view.evaluate(`(async () => { await raLoad(); go("chat", MAIN); $("#v-chat").classList.remove("mail-open", "canvas-open", "in-pane", "pv-on"); CRV.ref = "RCRV1"; CRV.sig = ""; crvSync(true); })()`);
+	await view.evaluate(`(async () => { await loadChunk("chat-review"); await raLoad(); go("chat", MAIN); $("#v-chat").classList.remove("mail-open", "canvas-open", "in-pane", "pv-on"); CRV.ref = "RCRV1"; CRV.sig = ""; crvSync(true); })()`);
 	await waitFor(`DRF.st.RCRV1 && DRF.st.RLM01`);
 	await run(`CRV.sig = ""; crvSync(true)`);
 
@@ -169,7 +169,7 @@ test("Chat Review mobile (390px) renders draft meta, empty [] staged files, and 
 	await vMob.navigate(`${hub.origin}/`);
 	await waitOn(vMob, `typeof crvSync === "function" && RA.loaded`);
 	const mOn = on(vMob);
-	await vMob.evaluate(`(async () => { await raLoad(); go("chat", MAIN); $("#v-chat").classList.remove("mail-open", "canvas-open", "in-pane", "pv-on"); CRV.ref = "RCRV1"; CRV.sig = ""; crvSync(true); })()`);
+	await vMob.evaluate(`(async () => { await loadChunk("chat-review"); await raLoad(); go("chat", MAIN); $("#v-chat").classList.remove("mail-open", "canvas-open", "in-pane", "pv-on"); CRV.ref = "RCRV1"; CRV.sig = ""; crvSync(true); })()`);
 	await mOn.waitFor(`DRF.st.RCRV1 && DRF.st.RLM01`);
 	await mOn.run(`CRV.sig = ""; crvSync(true)`);
 	const mob = await mOn.ev<any>(`(() => {

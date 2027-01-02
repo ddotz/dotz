@@ -58,7 +58,7 @@ async function page(ua: object | null, state?: Record<string, unknown>): Promise
 	const v = await hub.view({ width: 1280, height: 800 });
 	await v.navigate(`${hub.origin}/`);
 	await waitFor(v, "S && S.name");
-	if (state) await waitFor(v, "S.desk");
+	if (state) await waitFor(v, `S.desk && APP_CHUNKS_READY.has("shell-remote")`);
 	await run(v, `Object.defineProperty(navigator, "userAgentData", { value: ${ua ? JSON.stringify(ua) : "undefined"}, configurable: true });
 		window.__opens = []; window.__block = false;
 		window.open = (u, t) => { const tab = { u, t, closed: false, href: "", opener: 1, location: { set href(x) { tab.href = x; } }, close() { this.closed = true; } }; window.__opens.push(tab); return window.__block ? null : tab; };`);
@@ -75,19 +75,27 @@ describe("deskIsChrome: real desktop Chrome by its brand", () => {
 		["Android Chrome", androidUA, false],
 	] as const)("%s", async (_name, ua, want) => {
 		const v = await page(ua);
+		await run(v, `loadChunk("shell-remote")`);
+		await waitFor(v, `APP_CHUNKS_READY.has("shell-remote")`);
 		expect(await parse(v, `JSON.stringify(deskIsChrome())`)).toBe(want);
 	});
 
 	test("navigator.keyboard is not the test", async () => {
 		const v = await page(asideUA);
+		await run(v, `loadChunk("shell-remote")`);
+		await waitFor(v, `APP_CHUNKS_READY.has("shell-remote")`);
 		await run(v, `Object.defineProperty(navigator, "keyboard", { value: { lock() {} }, configurable: true });`);
 		expect(await parse(v, `JSON.stringify([deskIsChrome(), !!navigator.keyboard.lock])`)).toEqual([false, true]);
 	});
 
 	test("a phone is told apart by the mobile flag", async () => {
 		const v = await page(androidUA);
+		await run(v, `loadChunk("shell-remote")`);
+		await waitFor(v, `APP_CHUNKS_READY.has("shell-remote")`);
 		expect(await parse(v, `JSON.stringify([deskIsPhone(), deskIsChrome()])`)).toEqual([true, false]);
 		const d = await page(chromeUA);
+		await run(d, `loadChunk("shell-remote")`);
+		await waitFor(d, `APP_CHUNKS_READY.has("shell-remote")`);
 		expect(await parse(d, `JSON.stringify(deskIsPhone())`)).toBe(false);
 	});
 });
@@ -242,7 +250,7 @@ describe("entry points follow S.desk", () => {
 	const OFFLINE = { name: "서재", url: "https://den.test", self: false, online: false };
 	const JANDI = { name: "work", url: "/#chat/relay:jandi:work", self: false, online: true, via: "jandi" };
 	const sheet = async (v: View, list: object[]) => {
-		await run(v, `PR.list = ${JSON.stringify(list)}; prOpen(); prLoad = () => {};`);
+		await run(v, `prLoad = () => {}; PR.list = ${JSON.stringify(list)}; prOpen();`);
 		await waitFor(v, `document.querySelector(".pr-sheet .pr-list")`);
 	};
 	const buttons = (v: View) => parse<(string | null)[]>(v, `JSON.stringify([...document.querySelectorAll(".pr-desk")].map(b => b.getAttribute("aria-label")))`);
@@ -258,6 +266,7 @@ describe("entry points follow S.desk", () => {
 	test("a gateway without the feature still opens another computer's screen", async () => {
 		const v = await page(chromeUA);
 		await sheet(v, [SELF, OTHER]);
+		await waitFor(v, `document.querySelector(".pr-desk")`);
 		expect(await buttons(v)).toEqual(["맥북 화면 보기"]);
 	});
 
@@ -290,7 +299,7 @@ describe("entry points follow S.desk", () => {
 });
 
 describe("app-bar pill", () => {
-	const shown = (v: View) => parse<{ hidden: boolean; text: string }>(v, `JSON.stringify({ hidden: document.querySelector("#dsk-pill").hidden, text: document.querySelector("#dsk-pill").textContent })`);
+	const shown = (v: View) => parse<{ hidden: boolean; text: string }>(v, `(() => { const p = document.querySelector("#dsk-pill"); return JSON.stringify({ hidden: !p || p.hidden, text: p ? p.textContent : "" }); })()`);
 
 	test("absent without viewers, and without S.desk", async () => {
 		expect((await shown(await page(chromeUA, ON))).hidden).toBe(true);

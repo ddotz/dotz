@@ -69,7 +69,9 @@ let v: View;
 async function fresh(v: View, i: number) {
 	await run(v, `localStorage.clear(); sessionStorage.clear()`).catch(() => undefined);
 	await v.navigate(`${hub.origin}/?case=${i}`);
-	await waitFor(v, `NT.loaded && NM.loaded && APPS.loaded && INTG.items.length === 3 && CONV.has("mail:p-1")`);
+	await waitFor(v, `NT.loaded && NM.loaded && INTG.items.length === 3 && CONV.has("mail:p-1")`);
+	await run(v, `loadChunk("monitoring")`);
+	await waitFor(v, `APPS.loaded`);
 	await run(v, `go("monitoring")`);
 	await waitFor(v, `MX.key === "i:mail" && MX.accts.size === 2 && document.querySelector('#mon-side .cv-row[data-k="i:mail"]')`);
 }

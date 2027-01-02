@@ -112,6 +112,7 @@ function prPaint() {
   // The TLS handshake to the other computer is paid now, not when the owner taps it.
   for (const p of prOthers()) if (p.online && !p.via && !document.head.querySelector(`link[rel=preconnect][href="${p.url}"]`)) document.head.append(el("link", { rel: "preconnect", href: p.url }));
   const others = prOthers(), more = on && others.some(p => p.unread > 0 || p.need > 0), need = on && others.some(p => p.need > 0);
+  if (typeof APP_CHUNKS_READY !== "undefined" && !APP_CHUNKS_READY.has("shell-remote") && others.some(p => p.online && !p.via && !p.public)) loadChunk("shell-remote").catch(() => { /* optional prewarm */ });
   for (const n of names) { n.classList.toggle("pdot", more); n.classList.toggle("p-need", need); }
   prHomeDot(more, need);
   const label = TX(more ? "misc.pr.switch_more" : "misc.pr.switch", { name: relayCur() ? targetName(relayCur()) : me.name });

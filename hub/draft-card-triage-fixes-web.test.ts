@@ -177,7 +177,9 @@ test("30-triage.js shows cc, account, recipientWarning, and mail details in list
 		},
 	}];
 	const q2 = on(v2);
-	await q2.run(`RA.items = new Map(${JSON.stringify(items)}.map(i => [i.ref, i])); tqOpen(); TQ.list = true; tqPaint();`);
+	await q2.run(`RA.items = new Map(${JSON.stringify(items)}.map(i => [i.ref, i])); tqOpen();`);
+	await q2.waitFor(`APP_CHUNKS_READY.has("triage") && typeof tqPaint === "function"`);
+	await q2.run(`TQ.list = true; tqPaint();`);
 	await q2.waitFor(`document.querySelectorAll(".tq-row").length === 1`);
 	const info = await q2.ev<any>(`(() => {
 		const row = document.querySelector(".tq-row");

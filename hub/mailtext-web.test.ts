@@ -128,6 +128,8 @@ test("a body that only looks like that header keeps its text", async () => {
 
 test("the block's recipient stays in the header and the reply quote starts at the real body", async () => {
 	const v = await open(1440);
+	await v.evaluate(`loadChunk("mail-views")`);
+	await v.evaluate(`new Promise((res, rej) => { const t0 = Date.now(); const tick = () => { if (APP_CHUNKS_READY.has("mail-views")) res(true); else if (Date.now() - t0 > 5000) rej(new Error("mail-views not ready")); else requestAnimationFrame(tick); }; tick(); })`);
 	const got = JSON.parse(
 		(await v.evaluate(`JSON.stringify((() => {
 			const t = "mail:k", e = { kind: "mail", subject: ${JSON.stringify(SUBJECT)}, from: '"이서준" <gm.lee@corp.example>', to: '"홍길동" <owner@corp.example>', text: ${JSON.stringify(`"이서준" · ${SUBJECT}\n\n요약\n\n원문\n${HEAD}안녕하십니까`)} };

@@ -69,6 +69,7 @@ const boot = async (v: View, route: string) => {
 	await waitFor(v, `typeof NT !== "undefined" && NT.loaded && NM.loaded && S`);
 	await run(v, `if (dotzTheme.get() === "dark") dotzTheme.toggle()`);
 	await run(v, `go("monitoring", ${JSON.stringify(route)})`);
+	await waitFor(v, `APP_CHUNKS_READY.has("monitoring")`);
 };
 // The company webmail's login died long ago (hub/watch-status.ts): the row says so, not "확인할 것 없어요".
 let mailDown = false;

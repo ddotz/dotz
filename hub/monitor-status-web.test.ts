@@ -139,6 +139,8 @@ async function open() {
 describe("screens", () => {
 	test("a paused monitor reads 꺼짐 in the 모니터링 row, its state line and the settings status, never 정상, and is no row of the home card (S9)", async () => {
 		const v = await open();
+		await v.evaluate(`loadChunk("monitoring")`);
+		await v.evaluate(until(`APP_CHUNKS_READY.has("monitoring")`, "monitoring chunk not ready"));
 		const got = await q<Record<string, unknown>>(v, `const m = NM.items.find(x => x.name === "paused-ok"), it = monItems().find(i => i.key === "m:paused-ok");
 			const card = [...document.querySelectorAll("#home-cards .hc-mon")].find(r => r.textContent.includes("paused ok"));
 			return { card: !!card, badge: it.badge, state: monState(it), stat: monStatNode(m).textContent, row: asStatRow("w:paused-ok", m).textContent,
@@ -180,7 +182,7 @@ describe("screens", () => {
 	test("app rows leave every count to the row's number (idle connected apps and peer apps have an empty line) and say 연결 끊김 for a disconnected app; this computer's apps by name (S8), then the other computer's", async () => {
 		const v = await open();
 		await v.evaluate(`(go("monitoring"), 0)`);
-		await v.evaluate(until(`PQ.loaded && monItems().some(i => i.pc)`, "peer rows not merged"));
+		await v.evaluate(until(`PQ.loaded && monItems().some(i => i.pc) && APP_CHUNKS_READY.has("monitoring")`, "peer rows not merged"));
 		const rows = await q<[string, string][]>(v, `return monRows(monItems(), null).filter(r => r.k && /^(i:|p:.*[|]i:)/.test(r.k)).map(r => [r.k, r.hint]);`);
 		expect(rows).toEqual([["i:mail", ""], ["i:youtube", ""], ["i:kakao", "연결 끊김"], ["p:http://peer-b.invalid|i:mail", ""]]);
 	});

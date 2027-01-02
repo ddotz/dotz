@@ -116,7 +116,9 @@ afterAll(() => hub.stop());
 async function boot(width: number, height: number): Promise<View> {
 	const v = await hub.view({ width, height });
 	await v.navigate(`${hub.origin}/`);
-	await waitFor(v, `typeof go === "function" && INTG.loaded && CV.loaded && typeof CM !== "undefined" && CM.apps.has("youtube")`);
+	await waitFor(v, `typeof go === "function" && INTG.loaded && CV.loaded`);
+	await run(v, `loadChunk("monitoring")`);
+	await waitFor(v, `typeof CM !== "undefined" && CM.apps.has("youtube")`);
 	await run(v, `go("monitoring")`);
 	await waitFor(v, `document.querySelector('#mon-side [data-k="i:mail"]') && document.querySelector('#mon-side [data-k="i:youtube"]')`);
 	return v;
