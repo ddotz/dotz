@@ -4,11 +4,11 @@
 
 | ID | 이름 | 핵심 구성 | 적합 콘텐츠 | 기본 캐릭터 / 스택 |
 |---|---|---|---|---|
-| `character-story-mv` | 캐릭터 스토리·뮤비형 | 캐릭터 연기·리듬 씬 전환 중심 | 동요·뮤비, 캐릭터 단편, 스토리 쇼츠 | `ai-keyframe-i2v`·`hybrid-ai-code` / `flow-studio`·`hybrid-flow-remotion` |
+| `character-story-mv` | 캐릭터 스토리·뮤비형 | Flow 레이어·컷아웃 기반 2.5D 캐릭터 연기·리듬 씬 전환 중심 | 동요·뮤비, 캐릭터 단편, 스토리 쇼츠 | `hybrid-ai-code`·`mascot-overlay` / `hybrid-flow-remotion`(기본)·`flow-studio`(히어로 컷) |
 | `host-explainer` | 호스트·설명형 | 한쪽 진행자/마스코트 + 본 영역 자료·도표·코드 | 강의, 지식 해설, 뉴스·리뷰 브리핑 | `mascot-overlay`·`svg-rig` / `hybrid-flow-remotion`·`hybrid-flow-reelforge` |
 | `kinetic-infographic` | 키네틱 타이포·인포그래픽형 | 굵은 타이포, 숫자 카운트업, 도표·트랜지션 | 지식 쇼츠, 리포트, 수식·코드 설명, 기능 소개 | `none` / `reelforge`·`code-motion-canvas`·`code-remotion`·`code-python` |
-| `live-motion-overlay` | 실사+모션 오버레이형 | 실사/AI 컷 위 로워서드·콜아웃·단어 자막 | 브이로그, 제품 리뷰, 인터뷰, 다큐·브랜드 필름 | `none`·`mascot-overlay` / `hybrid-flow-remotion`·`flow-studio` |
-| `illustrated-essay` | 일러스트·에세이형 | 통일 화풍 삽화 + 패럴랙스·은은한 카메라·자막 | 오디오북, 에세이, 역사·인문, 동화 | `ai-keyframe-i2v`·`none` / `flow-studio`·`hybrid-flow-reelforge` |
+| `live-motion-overlay` | 실사+모션 오버레이형 | 실사/Flow 레이어 위 2.5D 모션·로워서드·콜아웃·단어 자막 | 브이로그, 제품 리뷰, 인터뷰, 다큐·브랜드 필름 | `none`·`mascot-overlay` / `hybrid-flow-remotion`·`code-remotion` |
+| `illustrated-essay` | 일러스트·에세이형 | Flow `layers` 통일 화풍 삽화 + 2.5D 패럴랙스 카메라·자막 | 오디오북, 에세이, 역사·인문, 동화 | `hybrid-ai-code`·`none` / `hybrid-flow-remotion`(기본)·`hybrid-flow-reelforge` |
 
 ## 2. 캐릭터 표현 5종 + 없음 (`characterMode`)
 

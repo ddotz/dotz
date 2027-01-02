@@ -888,3 +888,87 @@ test("VD-CHAR-001~003 & VD-UNSLOP-001~003 캐릭터 일관성·표정·AI Unslop
 	expect(green.status).toBe("pass");
 	expect(green.issues).toEqual([]);
 });
+
+test("VD-BLENDER-001: 빈 씬 bpy 프리미티브 모델링·에셋 없는 code-blender 샷 차단(red) 및 승인 에셋(GLB/2.5D 투영/CAD) 통과(green)", () => {
+	const dir = makeTempDir();
+	const blenderBible = createBible(dir, {
+		slug: "blender-product",
+		name: "블렌더 제품 턴테이블",
+		platform: "youtube",
+		format: "character-story-mv",
+		characterMode: "3d-cg",
+		stack: "code-blender",
+	});
+
+	const badEmptyScenePlan: ShotPlan = {
+		title: "빈 씬 모델링 금지 테스트",
+		platform: "youtube",
+		mode: "storyboard-first",
+		shots: [
+			{
+				id: "b01",
+				beat: "hook",
+				layerMode: "3d-cg",
+				stack: "code-blender",
+				durationSec: 2.5,
+				visualHook: "3D 캐릭터 등장",
+				cameraMove: "orbit",
+				audioRef: "v1.wav",
+				visualPrompt: "빈 장면에서 시작해 metaball 구름과 bpy.ops.mesh.primitive_uv_sphere_add로 캐릭터 생성",
+			},
+			{
+				id: "b02",
+				beat: "no-asset",
+				layerMode: "3d-cg",
+				stack: "code-blender",
+				durationSec: 3.5,
+				cameraMove: "push-in",
+				audioRef: "v2.wav",
+				visualPrompt: "Warm studio lighting, matte ceramic surface, 50mm shot",
+			},
+		],
+	};
+
+	const red = lintShotPlan(badEmptyScenePlan, { bible: blenderBible });
+	expect(red.ok).toBe(false);
+	const blenderIssues = red.issues.filter(i => i.code === "VD-BLENDER-001");
+	expect(blenderIssues.length).toBe(2);
+	expect(blenderIssues.every(i => i.severity === "fail")).toBe(true);
+
+	const approvedBlenderPlan: ShotPlan = {
+		title: "승인 에셋 기반 블렌더 플랜",
+		platform: "youtube",
+		mode: "storyboard-first",
+		shots: [
+			{
+				id: "g01",
+				beat: "glb-hero",
+				layerMode: "3d-cg",
+				stack: "code-blender",
+				assetSource: "image-to-3d-glb",
+				assetPath: "assets/hero-mascot.glb",
+				durationSec: 2.5,
+				visualHook: "GLB 턴테이블 림라이트 스윕",
+				cameraMove: "orbit",
+				audioRef: "v1.wav",
+				visualPrompt: "Soft 3-point studio area light on matte clay shader, 85mm lens",
+			},
+			{
+				id: "g02",
+				beat: "projection-bg",
+				layerMode: "3d-cg",
+				stack: "code-blender",
+				assetSource: "25d-projection",
+				assetPath: "assets/layers/background.png",
+				durationSec: 4.0,
+				cameraMove: "push-in",
+				audioRef: "v2.wav",
+				visualPrompt: "Afternoon sunlit room depth projection, 35mm dolly-in",
+			},
+		],
+	};
+
+	const green = lintShotPlan(approvedBlenderPlan, { bible: blenderBible });
+	expect(green.ok).toBe(true);
+	expect(green.issues.filter(i => i.code === "VD-BLENDER-001")).toEqual([]);
+});

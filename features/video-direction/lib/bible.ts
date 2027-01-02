@@ -339,7 +339,9 @@ function buildCommandHints(bible: SeriesBible, episode: string, durationSec: num
 		hints.push(
 			`bun ${repo}/features/flow-studio/bin/flow.ts generate --kind image${transparentFlag} --title ${shellQuote(`${episode} 비주얼`)} --aspect ${bible.aspect}${charFlag}${worldFlag}${styleFlag} --text "..." --json`,
 		);
-		hints.push("Remotion Composition에서 useCurrentFrame()으로 가사·도표·자막·마스코트 합성");
+		hints.push(
+			`bun ${repo}/features/video-direction/bin/video.ts compose init <scene25d.json> --platform ${bible.platform} --json && bun ${repo}/features/video-direction/bin/video.ts compose render <scene25d.json> --out <out.mp4> --json (또는 export-remotion으로 Remotion 병행)`,
+		);
 	} else {
 		const refFile = CODE_STACK_REF_FILE[bible.stack];
 		const styleLabel = bible.codeStyle ? ` (${bible.codeStyle})` : "";

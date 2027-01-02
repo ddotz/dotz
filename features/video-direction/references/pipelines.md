@@ -14,32 +14,32 @@ bun {repo}/features/video-direction/bin/video.ts stacks \
 
 | 형식 | 캐릭터 | 1순위 스택 | 대안 | 선택 이유 |
 |---|---|---|---|---|
-| `character-story-mv` | `ai-keyframe-i2v` | `flow-studio` | `hybrid-flow-remotion` | 10종 스타일 + 턴어라운드 + Frames I2V 일관성 |
-| `character-story-mv` | `hybrid-ai-code` | `hybrid-flow-remotion` | `hybrid-flow-reelforge` | AI 비주얼 + 가사·박자·자막 1프레임 정밀 합성 |
-| `character-story-mv` | `3d-cg` | `code-blender` | `code-threejs` | CG·조명은 Blender EEVEE, 빠른 웹 3D·네온은 Three.js |
-| `host-explainer` | `mascot-overlay` | `hybrid-flow-remotion` | `hybrid-flow-reelforge` | Flow `--transparent` 표정 PNG 3~5장 + 코드 립싱크·자료 |
+| `character-story-mv` | `hybrid-ai-code` / `ai-keyframe-i2v` | `hybrid-flow-remotion` | `hybrid-flow-reelforge` / `flow-studio`(히어로 컷만) | Flow 배경·`--transparent`·`layers`·표정 시트 → 2.5D 결정론 합성(`video.ts compose`/Remotion); Veo/Omni는 확률적 모션·타이밍·표정 드리프트가 있어 짧은 히어로 컷만 선택 사용 |
+| `character-story-mv` | `3d-cg` | `code-threejs` | `code-blender`(외부 GLB/2.5D 투영 전용) | 웹/실시간 3D는 Three.js, Blender는 승인된 GLB·CAD·2.5D 투영만(`VD-BLENDER-001`) |
+| `host-explainer` | `mascot-overlay` | `hybrid-flow-remotion` | `hybrid-flow-reelforge` | Flow `--transparent` 표정 PNG 3~5장 + 2.5D 눈깜빡임·립싱크·자료 합성 |
 | `host-explainer` | `svg-rig` | `code-motion-canvas` | `code-remotion` | 벡터 캐릭터·코드·다이어그램·나레이션 싱크 |
 | `kinetic-infographic` | `none` | `reelforge` | `code-remotion` / `code-motion-canvas` | HTML 결정론 모션 + edge-tts + 1fps Strip QC |
 | `kinetic-infographic` | `none` (수식·차트) | `code-python` | `code-motion-canvas` | Manim 수식 변환, matplotlib CSV 차트 |
-| `live-motion-overlay` | `none` / `mascot-overlay` | `hybrid-flow-remotion` | `flow-studio` | 실사/AI 컷 위 Whisper 단어 자막·로워서드·콜아웃 |
-| `illustrated-essay` | `ai-keyframe-i2v` / `none` | `flow-studio` | `hybrid-flow-reelforge` | 화풍 잠금 키프레임 + 은은한 카메라·감성 자막 |
+| `live-motion-overlay` | `none` / `mascot-overlay` | `hybrid-flow-remotion` | `code-remotion` / `flow-studio`(B-roll 컷) | 실사/Flow 레이어 위 2.5D 모션·단어 자막·로워서드·콜아웃 |
+| `illustrated-essay` | `hybrid-ai-code` / `none` | `hybrid-flow-remotion` | `hybrid-flow-reelforge` / `flow-studio`(히어로 컷만) | Flow `layers` 분리 삽화 + 2.5D Z-depth 패럴랙스 카메라·감성 자막 |
 
-## 2. Flow Studio 10종 스타일 (`--video-style`) & ReelForge
+## 2. Flow Studio (이미지·레이어 에셋 팩토리 기본 · 영상은 선택형 히어로 컷) & ReelForge
 
-- **Flow Studio (`flow-studio`)**: Google Flow(Nano Banana 3 이미지 / Omni·Veo 영상) 실사·애니·투명 PNG(`--transparent`)·캐릭터/세계관 시트·멀티씬 `story`. 화면 내 한글 텍스트 금지(자막은 합본/코드에서).
-  - 실사: `luxury_cf`(24fps), `k_drama_cinema`(24fps), `editorial_docu`(24fps), `vintage_analog`(16mm, 24fps), `cyber_neon`(24fps), `viral_shorts_pop`(30fps)
-  - 애니·일러스트: `anime_feature`(24fps), `pixar_3d`(24fps), `webtoon_motion`(24fps), `clay_stopmotion`(15fps)
+- **Flow Studio 기본 역할 (에셋 팩토리)**: Google Flow(Nano Banana 3)로 검증된 이미지 에셋 — **클린 배경, `--transparent` 컷아웃, `flow.ts layers` 다중 레이어 분리, 캐릭터/표정 시트(`generate-sheet`)** — 를 공급하고 `video.ts compose` 2.5D 합성 엔진(또는 Remotion)에서 프레임 정확도로 조립해요.
+- **Flow Studio 생성형 영상 (`flow-studio` Veo/Omni, 선택형 히어로·B-roll 컷 전용)**: 확률적 모션·타이밍·표정 드리프트가 발생할 수 있으므로 전체 본편 기본 스택이 아니라, 2.5D만으로 표현하기 어려운 3~6초 클라이맥스·B-roll 컷 보강에만 제한 사용해요. 화면 내 한글 텍스트 금지.
+  - 10종 스타일(`--video-style`): 실사(`luxury_cf`, `k_drama_cinema`, `editorial_docu`, `vintage_analog`, `cyber_neon`, `viral_shorts_pop`) · 애니/일러스트(`anime_feature`, `pixar_3d`, `webtoon_motion`, `clay_stopmotion`).
+- **Blender 제한 (`VD-BLENDER-001`)**: `code-blender`는 Image-to-3D GLB(`image-to-3d-glb`), 외부 CAD/리그(`external-asset`/`glb`/`fbx`/`usd`/`cad-mesh`), Flow 레이어 2.5D 카메라 투영(`25d-projection`)에만 사용해요. 빈 씬 `bpy` 프리미티브 조형은 린트 `fail`로 차단돼요.
 - **ReelForge (`reelforge`)**: 브리프·대본 → `edge-tts`·자막·HTML 모션그래픽 + 1fps Strip QC(13종 금지 심사). `scene_specs.json`에 `duration` 수동 입력 금지(오디오 자동 산출), 이미지는 `reelforge.ts images`로 공급. 미설치 시 `bun {repo}/features/reelforge/bin/onboard.ts`.
 
 ## 3. 실전 레시피 4종 (Shot IR · Pilot Gate · 국소 재렌더 통합)
 
 모든 레시피는 풀 렌더 전에 **Shot IR 정적 린트(`plan lint`) → Audio-First 자동 타이밍(`plan derive-timing`) → 1샷 파일럿 선검증(`plan pilot`) → 풀 렌더 → 1fps 스트립 QC(`qc --strip-fps 1`) & `surgicalTargets` 국소 재렌더** 루프를 따라요. 상세 아키텍처는 `references/architecture-and-methods.md` 참조.
 
-### A — Flow → Remotion (하이브리드 3-Plane: 마스코트·뮤비·가사/도표·자막)
-1. `video.ts bible create`+`lock` (`--expression-range natural --character-detail "..."` + `--motion-preset`·`--audio-preset`·`--fx-preset`). 샷 플랜(`plan.json`)은 `VD-PLAN-001~007`·`VD-FLOW-001~004`·`VD-CHAR-001~003`·`VD-UNSLOP-001~003` 전부 통과(70%+ 깔끔한 컷·`layered-rig` `grounding`·on-model 표정 준수).
+### A — Flow 에셋 팩토리 → 2.5D 합성 엔진 / Remotion (1순위 기본 레시피)
+1. `video.ts bible create`+`lock` (`--stack hybrid-flow-remotion --expression-range natural --character-detail "..."` + `--motion-preset`·`--audio-preset`·`--fx-preset`). Flow로 배경·`--transparent` 캐릭터 표정 3~5장·`flow.ts layers` 분리 레이어를 먼저 확보해요. 샷 플랜(`plan.json`)은 `VD-PLAN`/`VD-FLOW`/`VD-CHAR`/`VD-UNSLOP`/`VD-BLENDER-001` 전부 통과.
 2. TTS/음원 확정 후 `video.ts sync <audio> --fps 30 --subtitles <srt|vtt|json> --out sync-map.json --json` → `video.ts plan derive-timing plan.json --sync sync-map.json --beat-snap --jcut 0.25 --lcut 0.2 --emit-sfx-cues sfx-cues.json --out timed-plan.json --json`으로 정수 프레임 경계와 전환 SFX 큐를 동시 산출.
-3. `video.ts plan pilot timed-plan.json --json`으로 대표 1샷 선검증(Tier 1 헤드 앵커 `--transparent` 표정 + 눈깜빡임 2.8~4.5s + `energyCurveSmooth` 바이짐 립싱크 + 림라이트/그림자 접지; 클라이맥스는 Tier 2 FLF2V 컷인 혼합)한 뒤 본편 `<Sequence>` 전체 렌더.
-4. `video.ts mix --cues sfx-cues.json`(보이스+BGM 덕킹+SFX 큐+`room_tone`) → `npx remotion render` → `video.ts fx finish --preset <fx> --ken-burns breathe --scrim-bottom 0.45` → `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → `commercialGate.ready` 확인 + `qc-contact-sheet.jpg` 육안 검수 + `video.ts qc compare` 개선 검증.
+3. `video.ts compose init scene25d.json --platform <p> [--from-layers layers.json]` → `video.ts compose lint scene25d.json --json` → `video.ts compose render scene25d.json --pilot --json`으로 3프레임 선검증(Z-depth 패럴랙스 + 눈깜빡임 2.8~4.5s + `energyCurveSmooth` 립싱크 + 콘택트 그림자·림라이트 접지 + 세이프존 한글 자막) 후 본편 렌더(필요 시 `compose export-remotion`으로 Remotion 병행, 클라이맥스만 Flow Veo/Omni 히어로 컷인 혼합).
+4. `video.ts mix --cues sfx-cues.json`(보이스+BGM 덕킹+SFX 큐+`room_tone`) → `video.ts compose render scene25d.json --audio mix.m4a --out raw.mp4` → `video.ts fx finish --preset <fx> --scrim-bottom 0.4` → `video.ts qc <out.mp4> --platform <p> --bible <slug> --strip-fps 1 --json` → `commercialGate.ready` 확인 + `qc-contact-sheet.jpg` 육안 검수 + `video.ts qc compare` 개선 검증.
 
 ### B — Flow → ReelForge (HTML 모션 + AI 삽화 + Strip QC)
 1. `reelforge.ts init <projectDir> --format 9:16` → 바이블 팔레트·비율·프리셋 반영(D1~D5 동결) → `reelforge.ts lint <projectDir>` + `video.ts plan lint plan.json --bible <slug> --json` 교차 검증.
@@ -47,7 +47,8 @@ bun {repo}/features/video-direction/bin/video.ts stacks \
 3. 자유 씬 2+ 시 `video.ts plan pilot` 기준 1씬 파일럿 통과 후 `reelforge.ts run <projectDir> --profile real` → `reelforge.ts strip-qc <projectDir>`(13종 금지 심사).
 4. 필요 시 `video.ts sync`+`mix`(BGM 덕킹·SFX 보강) 및 `video.ts fx finish --preset <fx>` 적용 → 최종 `video.ts qc --strip-fps 1` (`surgicalTargets` 국소 수정, 2연속 동일 실패 시 Flywheel 규칙으로 바이블·레퍼런스 수리).
 
-### C — Flow 순수 멀티씬 (`world` + `character` + `story`)
+### C — Flow 선택형 히어로·B-roll 멀티씬 (`world` + `character` + `story`, 보조)
+> 확률적 모션·타이밍·표정 드리프트가 있어 전체 본편 기본값은 레시피 A(2.5D 합성)를 우선하고, 짧은 히어로 연기·특수 B-roll 컷 보강에만 사용해요.
 1. `flow.ts world create` + `character create` + `character generate-sheet` (`portrait`/`turnaround`) → 오너 확인 후 `character lock` → 바이블 `--flow-world`/`--flow-character`/`--flow-style` 및 품질 프리셋 연결.
 2. `plan.json`에 연속 AI 샷별 `continuityAnchor`(`prev-last-frame`/`turnaround-sheet`/`first-last-frame`) 명시 후 `video.ts plan lint` → `plan pilot` 1씬 선검증 → `flow.ts story plan`/`audit`/`keyframes`/`approve`/`render`.
 3. 씬 합본은 `story assemble --bgm <path> --subtitle-style <style>` 또는 고급 후반 시 `video.ts sync` + `plan derive-timing --lcut 0.2 --emit-sfx-cues cues.json` + `fx concat --plan timed-plan.json --jcut 0.25 --lcut 0.2 --emit-sfx-cues fx-cues.json` + `sfx`/`mix --cues fx-cues.json` + `fx finish --preset <fx> --ken-burns slow_in --scrim-bottom 0.4` 실행.

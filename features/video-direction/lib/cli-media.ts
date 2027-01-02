@@ -51,6 +51,7 @@ const BOOL_OPTIONS = new Set([
 	"no-strip",
 	"beat-snap",
 	"include-setup",
+	"pilot",
 ]);
 
 const OPTIONAL_VALUE_OPTIONS = new Set(["decision-card"]);

@@ -695,4 +695,14 @@ test("스택 능력 매트릭스·buildStackComparison·lookbook --decision-card
 	const standaloneCard = buildLookbookDecisionCard(created.lookbook.frames, { topic: "경제 요약 쇼츠", platform: "shorts" });
 	expect(standaloneCard).toContain("Flow 시안 즉시 생성");
 	expect(standaloneCard).toContain("코드 3프레임 사전 렌더");
+
+	// Option 1 overhaul: Flow image/layer assets + 2.5D compositing is 1st-priority default for story/host/essay/live
+	for (const fmt of ["character-story-mv", "host-explainer", "illustrated-essay", "live-motion-overlay"] as const) {
+		const comp = buildStackComparison(env, { format: fmt, platform: "youtube", maxOptions: 3 });
+		expect(comp.recommended?.stack).toBe("hybrid-flow-remotion");
+		expect(comp.recommended?.stack).not.toBe("flow-studio");
+		expect(comp.recommended?.stack).not.toBe("code-blender");
+	}
+	expect(env.stackNotes["code-blender"]).toContain("프리미티브 모델링 금지");
+	expect(env.stackNotes["hybrid-flow-remotion"]).toContain("video.ts compose");
 });

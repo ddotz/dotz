@@ -239,8 +239,6 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 		{ ok: features.flowStudio.ready, reason: features.flowStudio.reason ?? "flow-studio 준비 안 됨" },
 		{ ok: tools.bun.available, reason: "bun 미설치" },
 		{ ok: tools.aside.available, reason: "aside CLI 미설치" },
-		{ ok: tools.node.available, reason: "node 미설치" },
-		{ ok: tools.npx.available, reason: "npx 미설치" },
 		{ ok: tools.ffmpeg.available, reason: "ffmpeg 미설치" },
 	], readyStacks, setupNeededStacks);
 
@@ -283,11 +281,17 @@ export function probeVideoEnv(dataDir: string, repoRoot: string, opts: ProbeEnvO
 	], readyStacks, setupNeededStacks);
 
 	const stackNotes: Partial<Record<StackId, string>> = {};
+	if (readyStacks.includes("hybrid-flow-remotion")) {
+		stackNotes["hybrid-flow-remotion"] = tools.node.available && tools.npx.available
+			? "내장 2.5D 엔진(video.ts compose) + Remotion 내보내기 모두 바로 실행 가능"
+			: "내장 2.5D 엔진(video.ts compose) 바로 실행 가능 (Remotion CLI 병행 시 node/npx 설치)";
+	}
 	if (readyStacks.includes("code-python")) {
 		stackNotes["code-python"] = tools.manim.available
 			? "Manim CLI 준비됨 (칠판 수식 스타일 바로 실행 가능)"
 			: "Manim CLI 미설치 (수식 스타일 필요 시 manim + LaTeX 설치; matplotlib/Pillow/Pyxel은 바로 가능)";
 	}
+	stackNotes["code-blender"] = "외부 GLB/FBX/USD·CAD 임포트 또는 Flow 2.5D 카메라 투영 전용 (빈 씬 bpy 프리미티브 모델링 금지)";
 
 	const availableTools = TOOL_NAMES.filter(t => tools[t].available);
 	const missingTools = TOOL_NAMES.filter(t => !tools[t].available);
@@ -353,8 +357,8 @@ export type StackComparisonResult = {
 
 const FORMAT_AFFINITY: Record<DesignFormatId, { primary: readonly StackId[]; secondary: readonly StackId[] }> = {
 	"character-story-mv": {
-		primary: ["flow-studio", "hybrid-flow-remotion"],
-		secondary: ["code-blender", "hybrid-flow-reelforge", "code-threejs"],
+		primary: ["hybrid-flow-remotion", "hybrid-flow-reelforge"],
+		secondary: ["flow-studio", "code-threejs"],
 	},
 	"host-explainer": {
 		primary: ["hybrid-flow-remotion", "hybrid-flow-reelforge"],
@@ -369,17 +373,17 @@ const FORMAT_AFFINITY: Record<DesignFormatId, { primary: readonly StackId[]; sec
 		secondary: ["hybrid-flow-reelforge", "flow-studio"],
 	},
 	"illustrated-essay": {
-		primary: ["flow-studio", "hybrid-flow-reelforge"],
-		secondary: ["hybrid-flow-remotion", "code-python"],
+		primary: ["hybrid-flow-remotion", "hybrid-flow-reelforge"],
+		secondary: ["flow-studio", "code-python"],
 	},
 };
 
 const CHARACTER_AFFINITY: Record<CharacterModeId, readonly StackId[]> = {
 	"mascot-overlay": ["hybrid-flow-remotion", "hybrid-flow-reelforge", "code-remotion"],
 	"svg-rig": ["code-motion-canvas", "code-remotion", "reelforge"],
-	"ai-keyframe-i2v": ["flow-studio", "hybrid-flow-remotion", "hybrid-flow-reelforge"],
+	"ai-keyframe-i2v": ["hybrid-flow-remotion", "flow-studio", "hybrid-flow-reelforge"],
 	"hybrid-ai-code": ["hybrid-flow-remotion", "hybrid-flow-reelforge"],
-	"3d-cg": ["code-blender", "code-threejs", "flow-studio"],
+	"3d-cg": ["code-threejs", "code-blender", "hybrid-flow-remotion"],
 	none: ["reelforge", "code-remotion", "code-motion-canvas", "code-python", "hybrid-flow-remotion", "hybrid-flow-reelforge", "code-threejs", "flow-studio"],
 };
 

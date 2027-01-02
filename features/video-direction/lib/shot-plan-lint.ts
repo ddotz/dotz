@@ -44,7 +44,18 @@ export type PlanLintCode =
 	| "VD-CHAR-003"
 	| "VD-UNSLOP-001"
 	| "VD-UNSLOP-002"
-	| "VD-UNSLOP-003";
+	| "VD-UNSLOP-003"
+	| "VD-BLENDER-001";
+
+export type BlenderAssetSource =
+	| "image-to-3d-glb"
+	| "external-asset"
+	| "25d-projection"
+	| "glb"
+	| "fbx"
+	| "usd"
+	| "external-rig"
+	| "cad-mesh";
 
 export type DirectionFreeze = {
 	palette?: string;
@@ -98,6 +109,9 @@ export type ShotSpec = {
 	visualPrompt?: string;
 	actingTier?: "layered-rig" | "ai-acting-cutin" | "3d-rig";
 	grounding?: { shadow?: boolean; rimLightMatch?: boolean; headAnchorLocked?: boolean };
+	stack?: string;
+	assetSource?: BlenderAssetSource | (string & {});
+	assetPath?: string;
 	sfxCues?: ShotSfxCue[];
 	acceptanceRubric?: string[];
 };
@@ -137,6 +151,21 @@ const AI_LAYERS = new Set<ShotLayerMode>(["ai-plate", "hybrid-3plane"]);
 const CLEAN_CUT_TRANSITIONS = new Set<string>(["", "cut", "none", "match_frame", "j_cut", "l_cut"]);
 const AI_CHARACTER_PROMPT_RE =
 	/\b(?:character|protagonist|mascot|girl|boy|hero|host|singer|person|woman|man)\b|캐릭터|주인공|마스코트|인물|소녀|소년|호스트/i;
+const APPROVED_BLENDER_ASSET_SOURCES = new Set<string>([
+	"image-to-3d-glb",
+	"external-asset",
+	"25d-projection",
+	"glb",
+	"fbx",
+	"usd",
+	"external-rig",
+	"cad-mesh",
+]);
+const BLENDER_ASSET_EXT_RE = /\.(?:glb|gltf|fbx|usd|usda|usdc|usdz|obj|stl|step|stp|blend)$/i;
+const PROJECTION_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|exr)$/i;
+const BLENDER_HINT_RE = /\b(?:blender|bpy|eevee|cycles)\b/i;
+const BLENDER_EMPTY_PRIMITIVE_RE =
+	/빈\s*장면에서\s*시작|빈\s*씬|empty\s+scene|from\s+scratch\s+in\s+blender|bpy\.ops\.mesh\.primitive|primitive_[a-z_]+_add|\bmetaball\b|프리미티브\s*(?:모델링|조형|스컬핑)|procedural\s+character\s+sculpt/i;
 
 const OPPOSITE_CAMERA_MOVES: Record<string, string> = {
 	"pan-left": "pan-right",
@@ -534,6 +563,47 @@ function lintCharacterAndUnslop(plan: ShotPlan, bible: SeriesBible | null, issue
 	}
 }
 
+function lintBlenderAssetPolicy(plan: ShotPlan, bible: SeriesBible | null, issues: PlanLintIssue[]): void {
+	const bibleIsBlender = bible?.stack === "code-blender";
+	for (const shot of plan.shots) {
+		const promptText = [shot.visualPrompt, shot.beat, shot.motionBeat]
+			.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+			.join(" ");
+		const isBlenderShot =
+			shot.stack === "code-blender" ||
+			(shot.layerMode === "3d-cg" && (bibleIsBlender || BLENDER_HINT_RE.test(promptText)));
+		if (!isBlenderShot) continue;
+
+		if (promptText && BLENDER_EMPTY_PRIMITIVE_RE.test(promptText)) {
+			issues.push({
+				code: "VD-BLENDER-001",
+				shotId: shot.id,
+				severity: "fail",
+				message: "Blender 빈 씬 bpy 프리미티브 직접 모델링(메타볼·기본 도형 조형)은 금지돼 있어요",
+				fixHint: "Image-to-3D GLB(image-to-3d-glb)·외부 CAD/리그(external-asset)·Flow 레이어 2.5D 투영(25d-projection)으로 전환하고 assetSource와 assetPath를 지정하세요",
+			});
+			continue;
+		}
+
+		const src = shot.assetSource?.trim().toLowerCase() ?? "";
+		const assetPath = shot.assetPath?.trim() ?? "";
+		const hasApprovedSource = APPROVED_BLENDER_ASSET_SOURCES.has(src);
+		const hasApprovedPath =
+			BLENDER_ASSET_EXT_RE.test(assetPath) ||
+			(src === "25d-projection" && PROJECTION_IMAGE_EXT_RE.test(assetPath));
+
+		if (!hasApprovedSource && !hasApprovedPath) {
+			issues.push({
+				code: "VD-BLENDER-001",
+				shotId: shot.id,
+				severity: "fail",
+				message: "code-blender 샷에 승인된 3D 에셋 소스(assetSource/assetPath)가 없어 빈 씬 프리미티브 모델링 위험으로 차단됐어요",
+				fixHint: "assetSource(image-to-3d-glb | external-asset | 25d-projection | glb | fbx | usd | external-rig | cad-mesh)와 assetPath(.glb/.fbx/.usd 또는 25d-projection 이미지)를 명시하거나 hybrid-flow-remotion 2.5D 스택을 사용하세요",
+			});
+		}
+	}
+}
+
 export function lintShotPlan(
 	plan: ShotPlan,
 	opts: {
@@ -659,6 +729,7 @@ export function lintShotPlan(
 	flushSilentStreak(shots.length - 1);
 	lintFlowNaturalness(shots, issues);
 	lintCharacterAndUnslop(plan, opts.bible ?? null, issues);
+	lintBlenderAssetPolicy(plan, opts.bible ?? null, issues);
 
 	if (opts.bible) {
 		const bible = opts.bible;

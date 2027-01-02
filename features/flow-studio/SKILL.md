@@ -1,8 +1,10 @@
 # Flow 스튜디오 플레이북 (`flow.google.com`)
 
-Google Flow(Nano Banana 3 이미지 생성·객체 편집 / Omni·Veo 영상 생성·편집)를 `aside repl`로 제어하는 CLI 도구입니다.
+Google Flow(Nano Banana 3 이미지·레이어 에셋 생성·객체 편집 / 선택형 Omni·Veo 히어로 영상 컷)를 `aside repl`로 제어하는 CLI 도구입니다.
 
-> **사전 디렉팅·마감 검수 연계**: 새 영상 시리즈·포맷의 환경 확인(`env`)·디자인 형식·캐릭터·기술스택 선정, 시리즈 바이블 고정과 마감 실측 검수(`qc`)는 `{repo}/features/video-direction/SKILL.md`를 거쳐요.
+> **영상 제작 기본 역할 (이미지·레이어 에셋 팩토리 우선)**:
+> 새 영상 시리즈·본편 제작에서는 Flow를 **검증된 이미지·레이어 에셋 팩토리**(배경, `--transparent` 투명 컷아웃, `layers` 다중 레이어 분리, 캐릭터/표정 시트)로 기본 사용하고, 최종 영상 조립은 `{repo}/features/video-direction/SKILL.md`의 **2.5D 합성 엔진(`video.ts compose`) / Remotion(`hybrid-flow-remotion`)**에서 프레임 정확도로 수행해요.
+> Flow 생성형 영상(`--kind video`, Veo/Omni, `story render`)은 **확률적 모션·타이밍·표정 드리프트**가 발생할 수 있으므로 전체 본편 기본값이 아니라 2.5D만으로 표현하기 어려운 **선택적 히어로·B-roll 컷(3~6초)**에만 제한 사용해요.
 
 CLI 진입점:
 ```bash
@@ -121,9 +123,11 @@ bun {repo}/features/flow-studio/bin/flow.ts character lock shiba-milo --json
 - 확정된 캐릭터·세계관은 `generate --character <id> --world <id>` 및 `story` 파이프라인에서 텍스트 불변 토큰(`--detail-json`/`--proportions`/`--hair`/`--eyes`/`--skin`/`--outfit-details`/`--props`/`--linework`)과 레퍼런스 이미지(우선순위: `turnaround` → `portrait` → `expressions` → 직전 씬 프레임/로케이션, 최대 4장)가 자동 주입돼요.
 - 표정 애셋은 `--expression-range subtle|natural|expressive`(기본 `natural`) 및 `generate-sheet --variant expressions --expression-preset <neutral|warm_smile|gentle_laugh|singing_open|curious_focus|soft_surprise|eyes_closed_blink>`로 두상·눈높이·실루엣을 고정한 on-model 표정만 생성해요.
 
-## 1-3. 상업용 스타일 10종 · 스토리라인 → 사전 QA → 교차 앵커 키프레임 → 멀티씬 렌더 & 합본 (`styles`, `story`, `fonts`)
+## 1-3. 선택형 히어로·B-roll 영상 컷 (`styles`, `story`, `fonts`)
 
-단순한 AI 클립이 아니라 **수익화 가능한 상업 영상 수준**으로 뽑으려면, 기획 단계에서 10종 상업 제작 스타일(`flow.ts styles list`) 중 하나를 세계관(`world --video-style`) 또는 스토리(`story plan --video-style`)에 고정하고, **샷 크기·렌즈·앵글·3비트 미세동작·시선/조명 연속성·타 매체 혼입 금지 락**을 유지한 채 **교차 키프레임 앵커 체이닝 + 컷 경계 노출 보정 + 프레임 적응형 20fps 키네틱 자막**으로 마감해요.
+> **권장 기본 경로**: 캐릭터 스토리·뮤비·호스트 설명·일러스트 에세이 본편은 `generate --kind image --transparent`, `layers`, `character generate-sheet --variant expressions`로 검증된 정지·투명 레이어 에셋을 뽑아 `video.ts compose`(2.5D 합성 엔진)에서 결정론 합성하는 것이 1순위예요. 아래 `story` 멀티씬 Veo/Omni 영상 생성은 확률적 모션·타이밍·표정 드리프트 위험이 있으므로 짧은 히어로·B-roll 컷 보강 또는 명시적 순수 AI 영상 요청에만 사용해요.
+
+단발·히어로 AI 영상 컷을 상업 수준으로 뽑을 때는 10종 제작 스타일(`flow.ts styles list`) 중 하나를 세계관(`world --video-style`) 또는 스토리(`story plan --video-style`)에 고정하고, **샷 크기·렌즈·앵글·3비트 미세동작·시선/조명 연속성·타 매체 혼입 금지 락**을 유지한 채 **교차 키프레임 앵커 체이닝 + 컷 경계 노출 보정 + 프레임 적응형 20fps 키네틱 자막**으로 마감해요.
 
 - **10종 상업 수익화 제작 스타일 (`--video-style <id>`)**:
   - `luxury_cf` (럭셔리 브랜드 CF · 24fps) · `k_drama_cinema` (K-드라마 실사 · 24fps) · `anime_feature` (극장판 2D 애니 · 24fps) · `pixar_3d` (3D 캐릭터 애니 · 24fps) · `webtoon_motion` (감성 인스타툰 모션 · 24fps) · `clay_stopmotion` (클레이 스톱모션 · 15fps) · `cyber_neon` (사이버 네온 뮤비 · 24fps) · `vintage_analog` (16mm 필름 레트로 · 24fps) · `editorial_docu` (매거진 다큐 · 24fps) · `viral_shorts_pop` (고리텐션 쇼츠 팝 · 30fps)

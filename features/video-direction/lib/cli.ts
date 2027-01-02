@@ -36,6 +36,13 @@ import {
 	type FlagMap,
 	type VideoCliOutcome,
 } from "./cli-media.ts";
+import {
+	createCompose25dTemplate,
+	exportCompose25dRemotion,
+	lintCompose25dSpec,
+	loadCompose25dSpec,
+	renderCompose25d,
+} from "./compose25d.ts";
 import { buildStackComparison, probeVideoEnv, type ProbeEnvOptions } from "./env.ts";
 import {
 	createLookbook,
@@ -466,6 +473,92 @@ function handlePlan(pos: string[], flags: FlagMap, deps: VideoCliDeps, asJson: b
 	return fail("plan 하위 명령은 lint | derive-timing | pilot 중 하나여야 해요", asJson);
 }
 
+async function handleCompose(pos: string[], flags: FlagMap, asJson: boolean): Promise<VideoCliOutcome> {
+	const sub = pos[1];
+	const target = pos[2] ?? getStr(flags, "spec") ?? getStr(flags, "out");
+	if (sub === "init") {
+		if (!target) return fail("compose init requires <out.json>", asJson);
+		const rawPlatform = getStr(flags, "platform");
+		if (rawPlatform && !isPlatform(rawPlatform)) {
+			return fail(`지원하지 않는 --platform 값이에요: "${rawPlatform}"`, asJson);
+		}
+		let layersManifest:
+			| { backgroundPath?: string; layers?: Array<{ id?: string; name?: string; role?: string; path: string; bbox?: number[] }> }
+			| undefined;
+		const fromLayers = getStr(flags, "from-layers");
+		if (fromLayers) {
+			const absLayers = resolve(fromLayers);
+			if (!existsSync(absLayers)) {
+				return fail(`layers.json 파일을 찾을 수 없어요: ${absLayers}`, asJson);
+			}
+			layersManifest = JSON.parse(readFileSync(absLayers, "utf8")) as typeof layersManifest;
+		}
+		const spec = createCompose25dTemplate({
+			platform: (rawPlatform as PlatformId | undefined) ?? "youtube",
+			title: getStr(flags, "title"),
+			durationSec: parseDurationFlag(flags),
+			fps: parseOptionalNumber(flags, "fps"),
+			layersManifest,
+		});
+		const absOut = resolve(target);
+		writeAtomic(absOut, `${JSON.stringify(spec, null, 2)}\n`);
+		return {
+			code: 0,
+			asJson,
+			json: { ok: true, outPath: absOut, spec },
+			lines: [`2.5D 씬 스펙 템플릿을 생성했어요: ${absOut}`, `[file] ${absOut}`],
+		};
+	}
+	if (sub === "lint") {
+		if (!target) return fail("compose lint requires <scene25d.json>", asJson);
+		const loaded = loadCompose25dSpec(target);
+		const report = lintCompose25dSpec(loaded.spec, { baseDir: loaded.baseDir, checkFiles: true });
+		const { summaryLines, ...jsonReport } = report;
+		return {
+			code: report.ok ? 0 : 1,
+			asJson,
+			json: { ...jsonReport, specPath: loaded.absPath } as unknown as Record<string, unknown>,
+			lines: summaryLines,
+		};
+	}
+	if (sub === "render") {
+		if (!target) return fail("compose render requires <scene25d.json>", asJson);
+		const outPath = getStr(flags, "out");
+		if (!outPath) return fail("compose render requires --out <out.mp4|pilotDir>", asJson);
+		const loaded = loadCompose25dSpec(target);
+		const res = await renderCompose25d(loaded.spec, {
+			outPath,
+			baseDir: loaded.baseDir,
+			audioPath: getStr(flags, "audio"),
+			syncMapPath: getStr(flags, "sync"),
+			pilot: getBool(flags, "pilot"),
+			crf: parseOptionalNumber(flags, "crf"),
+		});
+		const { summaryLines, ...jsonRes } = res;
+		return {
+			code: 0,
+			asJson,
+			json: jsonRes as unknown as Record<string, unknown>,
+			lines: summaryLines,
+		};
+	}
+	if (sub === "export-remotion") {
+		if (!target) return fail("compose export-remotion requires <scene25d.json>", asJson);
+		const outDir = getStr(flags, "out");
+		if (!outDir) return fail("compose export-remotion requires --out <dir>", asJson);
+		const loaded = loadCompose25dSpec(target);
+		const res = exportCompose25dRemotion(loaded.spec, outDir);
+		const { summaryLines, ...jsonRes } = res;
+		return {
+			code: 0,
+			asJson,
+			json: jsonRes as unknown as Record<string, unknown>,
+			lines: summaryLines,
+		};
+	}
+	return fail("compose 하위 명령은 init | lint | render | export-remotion 중 하나여야 해요", asJson);
+}
+
 const USAGE = [
 	"usage: bun features/video-direction/bin/video.ts <command> [options]",
 	"  env [--json]",
@@ -473,6 +566,10 @@ const USAGE = [
 	"  plan lint <plan.json> [--bible <slug>] [--sync <sync-map.json>] [--json]",
 	"  plan derive-timing <plan.json> --sync <sync-map.json> [--out <p>] [--fps 30] [--beat-snap] [--jcut 0.25] [--lcut 0.2] [--emit-sfx-cues <p>] [--json]",
 	"  plan pilot <plan.json> [--shot <id>] [--json]",
+	"  compose init <out.json> [--platform youtube|shorts|reels|square] [--title <t>] [--duration N] [--fps 30] [--from-layers <layers.json>] [--json]",
+	"  compose lint <scene25d.json> [--json]",
+	"  compose render <scene25d.json> --out <out.mp4|pilotDir> [--audio <p>] [--sync <sync.json>] [--pilot] [--crf 18] [--json]",
+	"  compose export-remotion <scene25d.json> --out <dir> [--json]",
 	"  motion curve <spring|anticipation|overshoot|breathe|stagger> [--fps 30] [--duration 1.0] [--stiffness 180] [--damping 18] [--mass 1] [--from 0] [--to 1] [--pullback 0.15] [--amount 0.15] [--period 3.2] [--amplitude 0.03] [--count 5] [--step 0.08] [--stagger-curve ease-out] [--out <json>] [--json]",
 	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
 	"  qc compare <before.json|mp4> <after.json|mp4> [--platform <p>] [--bible <slug>] [--json]",
@@ -508,6 +605,7 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 		if (cmd === "env") return handleEnv(deps, asJson);
 		if (cmd === "stacks") return handleStacks(flags, deps, asJson);
 		if (cmd === "plan") return handlePlan(pos, flags, deps, asJson);
+		if (cmd === "compose") return await handleCompose(pos, flags, asJson);
 		if (cmd === "motion") return handleMotion(pos, flags, asJson);
 		if (cmd === "qc") return await handleQc(pos, flags, deps, asJson);
 		if (cmd === "catalog") return handleCatalog(asJson);
