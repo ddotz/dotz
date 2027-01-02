@@ -4,10 +4,20 @@ import {
 	fail,
 	getBool,
 	getStr,
+	parseDurationFlag,
 	parseOptionalNumber,
 	type FlagMap,
 	type VideoCliOutcome,
 } from "./cli-media.ts";
+import {
+	initMotionCanvasProject,
+	isMotionCanvasPlatform,
+	isMotionCanvasPreset,
+	MOTION_CANVAS_PLATFORMS,
+	MOTION_CANVAS_PRESETS,
+	type MotionCanvasPlatformId,
+	type MotionCanvasPresetId,
+} from "./motion-canvas-scaffold.ts";
 import {
 	estimateDepthMap,
 	probeDepthEngine,
@@ -410,4 +420,42 @@ export async function handleDepth(
 		};
 	}
 	return fail("depth 하위 명령은 probe | estimate 중 하나여야 해요", asJson);
+}
+
+export function handleMotionCanvas(pos: string[], flags: FlagMap, asJson: boolean): VideoCliOutcome {
+	const sub = pos[1];
+	if (sub !== "init") {
+		return fail("mc 하위 명령은 init만 지원해요 (mc init <outDir> [--preset comic-music|editorial-promo] [--platform youtube|reels|shorts])", asJson);
+	}
+	const outDir = pos[2] ?? getStr(flags, "out");
+	if (!outDir) {
+		return fail("mc init requires <outDir>", asJson);
+	}
+	const rawPreset = getStr(flags, "preset");
+	if (rawPreset && !isMotionCanvasPreset(rawPreset)) {
+		return fail(`지원하지 않는 --preset 값이에요: "${rawPreset}" (${MOTION_CANVAS_PRESETS.join(" | ")})`, asJson);
+	}
+	const rawPlatform = getStr(flags, "platform");
+	if (rawPlatform && !isMotionCanvasPlatform(rawPlatform)) {
+		return fail(`지원하지 않는 --platform 값이에요: "${rawPlatform}" (${MOTION_CANVAS_PLATFORMS.join(" | ")})`, asJson);
+	}
+	const res = initMotionCanvasProject(outDir, {
+		preset: rawPreset as MotionCanvasPresetId | undefined,
+		platform: rawPlatform as MotionCanvasPlatformId | undefined,
+		title: getStr(flags, "title"),
+		subtitle: getStr(flags, "subtitle"),
+		artist: getStr(flags, "artist"),
+		audioPath: getStr(flags, "audio"),
+		syncPath: getStr(flags, "sync"),
+		fps: parseOptionalNumber(flags, "fps"),
+		durationSec: parseDurationFlag(flags),
+		force: getBool(flags, "force") || getBool(flags, "overwrite"),
+	});
+	const { summaryLines, ...jsonRes } = res;
+	return {
+		code: 0,
+		asJson,
+		json: jsonRes as unknown as Record<string, unknown>,
+		lines: summaryLines,
+	};
 }

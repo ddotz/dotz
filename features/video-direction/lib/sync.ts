@@ -15,6 +15,7 @@ import {
 	type SuggestedSfxCue,
 	type TimeSegment,
 } from "./sync-helpers.ts";
+import { SpectralStreamAccumulator, type SpectralFrame } from "./sync-spectral.ts";
 
 export {
 	computeMaxEventSec,
@@ -23,6 +24,7 @@ export {
 	downsampleEnergyCurve,
 	parseSubtitles,
 	smoothEnergyCurve,
+	type SpectralFrame,
 	type SubtitleCue,
 	type SuggestedSfxCue,
 	type TimeSegment,
@@ -46,6 +48,8 @@ export type SyncAnalysisResult = {
 	suggestedShotBoundsSec: number[];
 	subtitleCues?: SubtitleCue[];
 	suggestedCues: SuggestedSfxCue[];
+	spectralFrames?: SpectralFrame[];
+	spectralFrameCount?: number;
 	outPath?: string;
 	truncated?: boolean;
 	syncNote: string;
@@ -57,6 +61,7 @@ export type RunSyncOptions = {
 	subtitlesPath?: string;
 	minGapSec?: number;
 	maxDurationSec?: number;
+	spectral?: boolean;
 };
 
 const SAMPLE_RATE = 16_000;
@@ -431,6 +436,9 @@ export async function runAudioSync(inputPath: string, opts: RunSyncOptions = {})
 	const maxHops = Math.max(1, Math.ceil(maxDurationSec * HOP_RATE));
 	const hopRms: number[] = [];
 	const hopFlux: number[] = [];
+	const spectralAcc = opts.spectral
+		? new SpectralStreamAccumulator(fps, SAMPLE_RATE, Math.max(1, Math.ceil(maxDurationSec * fps)) + 4)
+		: null;
 	let truncated = false;
 
 	const proc = Bun.spawn(
@@ -494,6 +502,7 @@ export async function runAudioSync(inputPath: string, opts: RunSyncOptions = {})
 			const sampleCount = usableBytes >> 2;
 			for (let i = 0; i < sampleCount; i++) {
 				const s = view.getFloat32(i << 2, true);
+				if (spectralAcc) spectralAcc.pushSample(s);
 				hopSumSq += s * s;
 				if (hasPrev) hopSumDiff += Math.abs(s - prevSample);
 				prevSample = s;
@@ -539,12 +548,31 @@ export async function runAudioSync(inputPath: string, opts: RunSyncOptions = {})
 		truncated,
 	});
 
+	const spectralFrames = spectralAcc
+		? spectralAcc.finalize({
+			totalFrames: full.energyCurve.length,
+			beatsSec: full.beatsSec,
+			bpm: full.bpm,
+		})
+		: undefined;
+
 	if (opts.outPath) {
 		const absOut = resolve(opts.outPath);
-		const outPayload: SyncAnalysisResult = { ...full, outPath: absOut };
+		const outPayload: SyncAnalysisResult = {
+			...full,
+			...(spectralFrames ? { spectralFrames, spectralFrameCount: spectralFrames.length } : {}),
+			outPath: absOut,
+		};
 		writeAtomic(absOut, `${JSON.stringify(outPayload)}\n`);
-		return { ...compact, outPath: absOut };
+		return {
+			...compact,
+			...(spectralFrames ? { spectralFrameCount: spectralFrames.length } : {}),
+			outPath: absOut,
+		};
 	}
 
-	return compact;
+	return {
+		...compact,
+		...(spectralFrames ? { spectralFrames, spectralFrameCount: spectralFrames.length } : {}),
+	};
 }

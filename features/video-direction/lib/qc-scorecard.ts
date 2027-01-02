@@ -28,6 +28,8 @@ export type ScorecardAxis = {
 };
 
 export type QualityScorecard = {
+	scope: "technical-hygiene";
+	visualReviewStatus: "pending";
 	totalScore: number;
 	maxScore: 100;
 	grade: QualityGrade;
@@ -45,6 +47,8 @@ export type VisualChecklistContext = {
 };
 
 export type CommercialGate = {
+	scope: "technical-hygiene";
+	visualReviewStatus: "pending";
 	ready: boolean;
 	minScore: 85;
 	score: number;
@@ -155,6 +159,8 @@ export function evaluateCommercialGate(
 	const ready = scorecard.totalScore >= minScore && failChecks.length === 0 && blockers.length === 0;
 	const resolved = resolveVisualChecklist(visualCtx);
 	return {
+		scope: "technical-hygiene",
+		visualReviewStatus: "pending",
 		ready,
 		minScore,
 		score: scorecard.totalScore,
@@ -269,6 +275,8 @@ export function computeQualityScorecard(input: {
 	}
 
 	return {
+		scope: "technical-hygiene",
+		visualReviewStatus: "pending",
 		totalScore,
 		maxScore: 100,
 		grade,

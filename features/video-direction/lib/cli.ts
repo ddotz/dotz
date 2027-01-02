@@ -22,6 +22,7 @@ import {
 	handleDepth,
 	handleEngines,
 	handleFlf2v,
+	handleMotionCanvas,
 	handlePortrait,
 	type ThreeAxisCliDeps,
 } from "./cli-3axis.ts";
@@ -603,7 +604,8 @@ const USAGE = [
 	"  qc <video.mp4> [--platform youtube|shorts|reels|square] [--bible <slug>] [--format <id>] [--character-mode <id>] [--out-dir <dir>] [--strip-fps N] [--silent-ok] [--no-strip] [--json]",
 	"  qc compare <before.json|mp4> <after.json|mp4> [--platform <p>] [--bible <slug>] [--json]",
 	"  catalog [--json]",
-	"  sync <inputAudioOrVideo> [--fps 30] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",
+	"  sync <inputAudioOrVideo> [--fps 30] [--spectral] [--out <sync.json>] [--subtitles <srt|vtt|json>] [--min-gap 0.18] [--json]",
+	"  mc|motion-canvas init <outDir> [--preset comic-music|editorial-promo] [--platform youtube|reels|shorts] [--title <t>] [--audio <p>] [--fps 30] [--duration N] [--force] [--json]",
 	"  sfx list [--json]",
 	"  sfx synth <preset> --out <file.wav> [--duration N] [--pitch N] [--intensity 0..1] [--pan -1..1] [--seed N] [--json]",
 	"  mix --out <mix.wav|m4a> [--voice <p>] [--bgm <p>] [--cues <json|->] [--ambience <p|room_tone>] [--duration N] [--fps 30] [--bgm-db -12] [--duck-db -20] [--voice-offset N] [--bgm-offset N] [--lufs -14] [--tp -1.5] [--json]",
@@ -644,6 +646,7 @@ export async function dispatchVideoCli(argv: readonly string[], deps: VideoCliDe
 		if (cmd === "qc") return await handleQc(pos, flags, deps, asJson);
 		if (cmd === "catalog") return handleCatalog(asJson);
 		if (cmd === "sync") return await handleSync(pos, flags, asJson);
+		if (cmd === "mc" || cmd === "motion-canvas") return handleMotionCanvas(pos, flags, asJson);
 		if (cmd === "sfx") return handleSfx(pos, flags, asJson);
 		if (cmd === "mix") return await handleMix(flags, asJson);
 		if (cmd === "fx") return await handleFx(pos, flags, asJson);

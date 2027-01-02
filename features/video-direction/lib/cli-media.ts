@@ -50,6 +50,7 @@ const BOOL_OPTIONS = new Set([
 	"silent-ok",
 	"no-strip",
 	"beat-snap",
+	"spectral",
 	"include-setup",
 	"pilot",
 	"with-joyvasa",
@@ -222,9 +223,10 @@ export async function handleSync(pos: string[], flags: FlagMap, asJson: boolean)
 		outPath: getStr(flags, "out"),
 		subtitlesPath: getStr(flags, "subtitles"),
 		minGapSec: parseOptionalNumber(flags, "min-gap"),
+		spectral: getBool(flags, "spectral"),
 	});
 	const lines = [
-		`싱크 분석 완료: ${res.durationSec}s @ ${res.fps}fps | BPM=${res.bpm ?? "none"} | 온셋 ${res.onsetsSec.length}건 · 비트 ${res.beatsSec.length}건 · 발화 ${res.speechSegments.length}구간 · 무음 ${res.silenceSegments.length}구간 · 추천 SFX ${res.suggestedCues.length}건`,
+		`싱크 분석 완료: ${res.durationSec}s @ ${res.fps}fps | BPM=${res.bpm ?? "none"} | 온셋 ${res.onsetsSec.length}건 · 비트 ${res.beatsSec.length}건 · 발화 ${res.speechSegments.length}구간 · 무음 ${res.silenceSegments.length}구간 · 추천 SFX ${res.suggestedCues.length}건${res.spectralFrameCount ? ` · 스펙트럼 ${res.spectralFrameCount}f` : ""}`,
 		...(res.outPath ? [`[file] ${res.outPath}`] : []),
 	];
 	return { code: 0, asJson, json: res as unknown as Record<string, unknown>, lines };

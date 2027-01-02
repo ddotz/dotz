@@ -63,9 +63,10 @@ $V bible lock kids-song --json
 - `catalog` · `env` · `engines status|setup <depth|portrait-mlx>` · `stacks [--format] [--platform] [--max N]`
 - `plan lint|derive-timing|pilot <plan.json>` · `motion curve <kind>` · `depth probe|estimate`
 - `compose init|lint|render|export-remotion <scene.json> [--renderer auto|depth-parallax|svg] [--pilot]`
+- `mc init <dir> [--preset comic-music|editorial-promo] [--platform youtube|reels|shorts]` (Aside 무인 하이브리드 2D)
 - `portrait backends|animate` · `flf2v plan|render|verify|assemble` · `critique contact-sheet|beat-check`
 - `lookbook create|get|render <slug>` · `bible create|update|get|list|brief|lock|delete <slug>`
-- `sync <media> [--subtitles]` · `sfx list|synth` · `mix --out <wav|m4a>` · `fx presets|finish|concat`
+- `sync <media> [--spectral] [--subtitles]` · `sfx list|synth` · `mix --out <wav|m4a>` · `fx presets|finish|concat`
 - `qc <video.mp4> [--strip-fps N]` · `qc compare <before> <after>`
 
 ## 온디맨드 레퍼런스

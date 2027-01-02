@@ -92,6 +92,7 @@ export type QcArtifacts = {
 export type VideoQcReport = {
 	ok: boolean;
 	status: QcStatus;
+	visualReviewStatus: "pending";
 	videoPath: string;
 	platform?: PlatformId;
 	bibleSlug?: string;
@@ -552,11 +553,14 @@ function errorReport(
 	return {
 		ok: false,
 		status: "fail",
+		visualReviewStatus: "pending",
 		videoPath,
 		blackIntervals: [],
 		freezeIntervals: [],
 		silenceIntervals: [],
 		commercialGate: {
+			scope: "technical-hygiene",
+			visualReviewStatus: "pending",
 			ready: false,
 			minScore: 85,
 			score: 0,
@@ -714,9 +718,9 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	const fixHints = [...new Set(checks.map(c => c.fixHint).filter((v): v is string => Boolean(v)))];
 	const flywheelNote = status === "fail" ? FLYWHEEL_NOTE : undefined;
 	const axisSummary = `기술 ${scorecard.axes.technical.score}/20 · 오디오 ${scorecard.axes.audio.score}/20 · 시각 ${scorecard.axes.visual.score}/20 · 페이싱 ${scorecard.axes.pacing.score}/20 · 플랫폼 ${scorecard.axes.platformReadiness.score}/20`;
-	const gateLine = `  상용 게이트: ${commercialGate.ready ? "READY" : "NOT READY"} (${commercialGate.score}/${commercialGate.minScore}, ${commercialGate.grade}${commercialGate.blockers.length > 0 ? ` · 차단 ${commercialGate.blockers.length}건` : ""})`;
+	const gateLine = `  상용 게이트: ${commercialGate.ready ? "READY" : "NOT READY"} (${commercialGate.score}/${commercialGate.minScore}, ${commercialGate.grade}, 기술 위생 전용 · 육안 검수 ${commercialGate.visualReviewStatus}${commercialGate.blockers.length > 0 ? ` · 차단 ${commercialGate.blockers.length}건` : ""})`;
 	const summaryLines: string[] = [
-		`QC 판정: ${status.toUpperCase()} | 점수 ${scorecard.totalScore}/100 (${scorecard.grade}${scorecard.cappedByFail ? ", fail 상한" : ""}) | ${basename(absVideo)}${platform ? ` (${platform})` : ""} | ${meta.width}x${meta.height} ${meta.fps}fps ${meta.durationSec}s ${meta.pixFmt}`,
+		`QC 판정: ${status.toUpperCase()} | 기술 위생 점수 ${scorecard.totalScore}/100 (${scorecard.grade}${scorecard.cappedByFail ? ", fail 상한" : ""}) · 아트 디렉션·연출 육안 검수 별도 필요 | ${basename(absVideo)}${platform ? ` (${platform})` : ""} | ${meta.width}x${meta.height} ${meta.fps}fps ${meta.durationSec}s ${meta.pixFmt}`,
 		`  5축 점수: ${axisSummary}`,
 		gateLine,
 		...commercialGate.blockers.map(b => `    - 차단: ${b}`),
@@ -736,6 +740,7 @@ export async function runVideoQc(videoPath: string, opts: RunVideoQcOptions = {}
 	return {
 		ok: status !== "fail",
 		status,
+		visualReviewStatus: "pending",
 		videoPath: absVideo,
 		...(platform ? { platform } : {}),
 		...(opts.bibleSlug ? { bibleSlug: opts.bibleSlug } : {}),
